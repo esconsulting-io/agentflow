@@ -69,6 +69,26 @@ _ALLOWED_IMPORTS: dict[str, Any] = {
     "statistics": statistics,
     "datetime": sys.modules["datetime"],
 }
+_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
+_RESTRICTED_PYTHON_DEV_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
+
+
+def _env_truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def _restricted_python_fallback_allowed() -> bool:
+    if _env_truthy("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK"):
+        return True
+    environment = os.getenv("ENVIRONMENT")
+    return bool(environment and environment.strip().lower() in _RESTRICTED_PYTHON_DEV_ENVIRONMENTS)
+
+
+def _restricted_import(name: str, _globals=None, _locals=None, _fromlist=(), level: int = 0):
+    root_name = name.split(".", 1)[0]
+    if level != 0 or root_name not in _ALLOWED_IMPORTS:
+        raise ImportError(f"Import of '{name}' is not allowed in secure tool execution")
+    return _ALLOWED_IMPORTS[root_name]
 
 
 @dataclass
@@ -95,17 +115,23 @@ class SecureExecutor:
     def _initialize(self) -> None:
         """Initialize WASM executor with RestrictedPython fallback."""
         if self.mode == "restricted":
+            if not _restricted_python_fallback_allowed():
+                raise RuntimeError(
+                    "RestrictedPython tool execution is disabled outside development/test. "
+                    "Use the WASM sandbox or set AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true."
+                )
             # Force RestrictedPython path (when available).
             self._use_wasm = False
             self._executor = None
             return
 
         # Respect environment flag to disable WASM
-        if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in (
-            "1",
-            "true",
-            "yes",
-        ):
+        if _env_truthy("AGENTFLOW_DISABLE_WASM"):
+            if not _restricted_python_fallback_allowed():
+                raise RuntimeError(
+                    "AGENTFLOW_DISABLE_WASM would require RestrictedPython fallback, which is disabled outside "
+                    "development/test. Set AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true to override."
+                )
             logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
             return
         # Try WASM first
@@ -123,6 +149,11 @@ class SecureExecutor:
         finally:
             if self.mode == "wasm" and not self._use_wasm:
                 raise RuntimeError("WASM execution mode requested but WASM executor is unavailable")
+        if not self._use_wasm and not _restricted_python_fallback_allowed():
+            raise RuntimeError(
+                "WASM executor is unavailable and RestrictedPython fallback is disabled outside development/test. "
+                "Install/enable WASM or set AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true."
+            )
 
     def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Execute function call securely in sandbox."""
@@ -157,7 +188,12 @@ class SecureExecutor:
                         execution_time=execution_time,
                     )
                 except Exception as e:  # noqa: BLE001 - WASM fallback should preserve tool availability
-                    if self.mode == "wasm" or has_async_def or not self._has_restricted_python():
+                    if (
+                        self.mode == "wasm"
+                        or has_async_def
+                        or not self._has_restricted_python()
+                        or not _restricted_python_fallback_allowed()
+                    ):
                         raise
                     logger.debug(f"WASM execution failed, falling back to RestrictedPython: {e}")
 
@@ -285,15 +321,9 @@ class SecureExecutor:
                 execution_time=time.monotonic() - start_time,
             )
 
-        def _allowlisted_import(name: str, _globals=None, _locals=None, _fromlist=(), level: int = 0):
-            root_name = name.split(".", 1)[0]
-            if level != 0 or root_name not in _ALLOWED_IMPORTS:
-                raise ImportError(f"Import of '{name}' is not allowed in secure tool execution")
-            return _ALLOWED_IMPORTS[root_name]
-
         # Create safe builtins with allowlisted imports.
         safe_builtins_with_import = safe_builtins.copy()
-        safe_builtins_with_import["__import__"] = _allowlisted_import
+        safe_builtins_with_import["__import__"] = _restricted_import
         safe_builtins_with_import["hasattr"] = hasattr
         # Common safe builtins used in analysis code
         safe_builtins_with_import["len"] = len

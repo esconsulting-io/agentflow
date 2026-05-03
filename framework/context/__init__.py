@@ -12,12 +12,14 @@ from framework.context.tool_context import (
     clear_context,
     get_agent_id,
     get_bearer_token,
+    get_is_tenant_admin,
     get_tenant_context,
     get_tenant_id,
     get_user_id,
     set_agent_id,
     set_bearer_token,
     set_full_context,
+    set_is_tenant_admin,
     set_tenant_context,
 )
 
@@ -30,6 +32,8 @@ __all__ = [
     "get_user_id",
     "get_agent_id",
     "set_agent_id",
+    "get_is_tenant_admin",
+    "set_is_tenant_admin",
     "clear_context",
     "set_full_context",
 ]

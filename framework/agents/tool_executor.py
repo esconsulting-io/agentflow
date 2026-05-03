@@ -153,6 +153,20 @@ def _record_background_task(context: ExecutionContext, result_payload: dict[str,
     context.add_custom_metric("background_tasks", tasks)
 
 
+def _tool_call_function_name(tool_call: dict[str, Any]) -> str | None:
+    name = (tool_call.get("function") or {}).get("name")
+    return name if isinstance(name, str) and name else None
+
+
+def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
+    raw_timeout = getattr(tool_obj, "timeout", None)
+    try:
+        timeout = float(raw_timeout)
+    except (TypeError, ValueError):
+        return default_timeout
+    return max(timeout, default_timeout)
+
+
 async def _emit_non_blocking_start(
     *,
     event_queue: "asyncio.Queue[Event | None]",
@@ -238,11 +252,13 @@ class ToolExecutor:
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
         agent_id: str | None = None,
+        allowed_tool_names: set[str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
         self.agent_name = agent_name
         self.agent_id = agent_id
+        self.allowed_tool_names = allowed_tool_names
 
     async def execute(
         self,
@@ -343,7 +359,17 @@ class ToolExecutor:
 
             from config.settings import DEFAULT_TOOL_TIMEOUT
 
-            queue_drain_timeout = DEFAULT_TOOL_TIMEOUT + 60
+            max_tool_timeout = float(DEFAULT_TOOL_TIMEOUT)
+            for tool_call in tool_calls:
+                name = _tool_call_function_name(tool_call)
+                if not name:
+                    continue
+                with contextlib.suppress(Exception):
+                    max_tool_timeout = max(
+                        max_tool_timeout,
+                        _execution_timeout_seconds(self.tool_manager.get_tool(name), float(DEFAULT_TOOL_TIMEOUT)),
+                    )
+            queue_drain_timeout = max_tool_timeout + 60
             abort = False
             while True:
                 try:
@@ -605,8 +631,10 @@ class ToolExecutor:
     async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
         context = batch.context
-        tool_name = (tool_call.get("function") or {}).get("name")
-        tool_call_id = tool_call.get("id")
+        raw_tool_name = (tool_call.get("function") or {}).get("name")
+        raw_tool_call_id = tool_call.get("id")
+        tool_name = raw_tool_name if isinstance(raw_tool_name, str) and raw_tool_name.strip() else None
+        tool_call_id = raw_tool_call_id if isinstance(raw_tool_call_id, str) and raw_tool_call_id.strip() else None
         raw_args = (tool_call.get("function") or {}).get("arguments", "")
         tool_args: dict[str, Any] = {}
         final_result: Any = None
@@ -616,39 +644,36 @@ class ToolExecutor:
         cached_summary: dict | None = None
         tool_blocking: bool = True
         tool_start_time = time.perf_counter()
-        # Resolve the registry entry up front so the sub-agent vs tool
-        # discriminator is driven by ``entry.role`` instead of a parallel
-        # name-keyed sub_agents dict.
-        tool_obj = self.tool_manager.get_tool(tool_name) if tool_name else None
-        is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
-        _llmobs_span_kind = "agent" if is_sub_agent else "tool"
-        _llmobs_exec_role = "sub_agent" if is_sub_agent else "tool"
-        tool_llmobs_handle = start_llmobs_span(
-            _llmobs_span_kind,
-            name=tool_name or "<unknown>",
-            ml_app=resolve_ml_app(self.agent_name),
-            session_id=context.conversation_id or context.root_call_id or context.call_id,
-            tags=build_llmobs_context_tags(
-                context,
-                executable_name=tool_name or "<unknown>",
-                executable_role=_llmobs_exec_role,
-                request_context=self._request_context,
-            ),
-        )
-        tool_llmobs_tags = build_llmobs_context_tags(
-            context,
-            executable_name=tool_name or "<unknown>",
-            executable_role=_llmobs_exec_role,
-            request_context=self._request_context,
-        )
+        tool_llmobs_handle = None
+        tool_llmobs_tags: dict[str, str] = {}
         terminal_error_result: dict[str, Any] | None = None
         execution_part_started = False
 
         try:
-            if not tool_name or not tool_call_id:
+            if tool_name is None or tool_call_id is None:
                 raise ValueError("Malformed tool call (missing id or function.name)")
+            if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
+                raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
 
-            # ``tool_obj`` and ``is_sub_agent`` were resolved above.
+            # Resolve the registry entry inside the guarded block so lookup or
+            # observability failures still record a tool result and queue sentinel.
+            tool_obj = self.tool_manager.get_tool(tool_name)
+            is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
+            _llmobs_span_kind = "agent" if is_sub_agent else "tool"
+            _llmobs_exec_role = "sub_agent" if is_sub_agent else "tool"
+            tool_llmobs_tags = build_llmobs_context_tags(
+                context,
+                executable_name=tool_name,
+                executable_role=_llmobs_exec_role,
+                request_context=self._request_context,
+            )
+            tool_llmobs_handle = start_llmobs_span(
+                _llmobs_span_kind,
+                name=tool_name,
+                ml_app=resolve_ml_app(self.agent_name),
+                session_id=context.conversation_id or context.root_call_id or context.call_id,
+                tags=tool_llmobs_tags,
+            )
 
             tool_args = parse_tool_input_to_args(
                 tool_name=tool_name,
@@ -941,7 +966,7 @@ class ToolExecutor:
                 from config.settings import DEFAULT_TOOL_TIMEOUT
 
                 _runner_iter = runner.__aiter__()
-                _event_timeout = DEFAULT_TOOL_TIMEOUT + 30  # generous per-event timeout
+                _event_timeout = _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
                 while True:
                     try:
                         event = await asyncio.wait_for(_runner_iter.__anext__(), timeout=_event_timeout)

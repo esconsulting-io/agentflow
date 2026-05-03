@@ -31,7 +31,7 @@ def _metric(call_id: str):
         duration_ms=1200,
         timestamp=utc_now_naive(),
         custom_metrics={
-            "primary_model": "openai/gpt-5.2",
+            "primary_model": "openai/gpt-5.4",
             "primary_total_tokens": 123,
             "primary_context_window_size": 128000,
             "primary_context_usage_percentage": 0.7,

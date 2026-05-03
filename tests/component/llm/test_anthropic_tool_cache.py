@@ -286,6 +286,10 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
+        ),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
@@ -361,6 +365,10 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
         patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),

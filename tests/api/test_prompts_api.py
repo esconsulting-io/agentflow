@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -365,12 +366,16 @@ def prompt_api_harness(monkeypatch):
         )
         return enriched_text
 
-    async def _search_knowledge_bases_by_ids(
+    async def _get_authorized_kb_from_database(kb_id: str, _current_user: Auth0User):
+        return SimpleNamespace(id=kb_id)
+
+    async def _search_multiple_kbs(
         *,
-        kb_ids: list[str],
+        knowledge_bases: list[Any],
         params: Any,
         limit: int | None = None,
     ) -> dict[str, Any]:
+        kb_ids = [kb.id for kb in knowledge_bases]
         captures["kb_calls"].append(
             {
                 "query": params.query,
@@ -467,7 +472,8 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
     monkeypatch.setattr(prompts_endpoints, "gather_attachment_contents", _gather_attachment_contents)
     monkeypatch.setattr(prompts_endpoints, "build_user_content", _build_user_content)
-    monkeypatch.setattr(prompts_endpoints, "search_knowledge_bases_by_ids", _search_knowledge_bases_by_ids)
+    monkeypatch.setattr(prompts_endpoints, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
+    monkeypatch.setattr(prompts_endpoints, "search_multiple_kbs", _search_multiple_kbs)
     monkeypatch.setattr(prompts_endpoints, "build_llm_input_with_context_tags", _build_llm_input_with_context_tags)
 
     async def _load_prompt_configs(user_id: str) -> dict[str, dict[str, Any]]:
@@ -774,11 +780,62 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert agent.system_message_requests[0]["user_name"] == "Prompt Tester"
     assert agent.system_message_requests[0]["personalization"]["baseStyleTone"] == "warm"
     assert agent.system_message_requests[0]["prompt_configs"][agent_id]["block_ids"] == ["role"]
-    assert agent.system_message_requests[0]["_context_snapshots"] == {"PromptAgent": {"context": "snapshot"}}
+    assert agent.system_message_requests[0]["_context_snapshots"] == {
+        agent_id: {"context": "snapshot"},
+        agent.name: {"context": "snapshot"},
+    }
     prompt_api_harness["recall_archival"].assert_awaited_once()
     recall_kwargs = prompt_api_harness["recall_archival"].await_args.kwargs
     assert recall_kwargs["memory_policy"] is None
     assert "<archival_memory>" not in data["messages"][-1]["content"]
+
+
+async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+    agent = prompt_api_harness["primary_agent"]
+
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[None, list[Any]]:
+        return None, []
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"message": "Hello there"},
+    )
+
+    assert resp.status_code == 200
+    assert "_context_snapshots" not in agent.system_message_requests[0]
+
+
+async def test_full_prompt_preview_loads_requested_kbs_concurrently(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+    captures = prompt_api_harness["captures"]
+    started: list[str] = []
+    all_started = asyncio.Event()
+
+    async def _get_authorized_kb_from_database(kb_id: str, _current_user: Auth0User):
+        started.append(kb_id)
+        if len(started) == 3:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=1.0)
+        return SimpleNamespace(id=kb_id)
+
+    monkeypatch.setattr(prompts_endpoints, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Hello there",
+            "knowledge_bases": ["kb-1", "kb-2", "kb-3"],
+        },
+    )
+
+    assert resp.status_code == 200
+    assert started == ["kb-1", "kb-2", "kb-3"]
+    assert captures["kb_calls"][0]["kb_ids"] == ["kb-1", "kb-2", "kb-3"]
 
 
 async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(prompt_api_harness):

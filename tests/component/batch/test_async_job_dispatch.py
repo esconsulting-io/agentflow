@@ -15,20 +15,34 @@ from framework.models.executable import Event, EventType
 
 
 class _FakeToolManager:
-    def __init__(self, tool_by_name: dict[str, object]) -> None:
+    def __init__(self, tool_by_name: dict[str, object], approval_overrides: dict[str, object] | None = None) -> None:
         self._tool_by_name = tool_by_name
+        self._approval_overrides = approval_overrides or {}
 
     def get_tool(self, name: str):
         return self._tool_by_name.get(name)
 
+    def has_approval_override(self, name: str) -> bool:
+        return name in self._approval_overrides
+
+    def get_approval_override(self, name: str):
+        return self._approval_overrides.get(name)
+
 
 class _FakeAgent:
-    def __init__(self, *, name: str, tools: dict[str, object], sub_agents: dict[str, object]) -> None:
+    def __init__(
+        self,
+        *,
+        name: str,
+        tools: dict[str, object],
+        sub_agents: dict[str, object],
+        approval_overrides: dict[str, object] | None = None,
+    ) -> None:
         # Sub-agents are stored in the same tool_manager as tools, discriminated
         # by role — this matches how the real Agent works after W2.1.
         combined = {**tools, **sub_agents}
         self.name = name
-        self.tool_manager = _FakeToolManager(combined)
+        self.tool_manager = _FakeToolManager(combined, approval_overrides=approval_overrides)
 
 
 def _tool_entry() -> object:
@@ -60,7 +74,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "parent_call_id": "parent_1",
         "root_call_id": "root_1",
         "raw_args": '{"query":"test","blocking":false}',
-        "model": "openai/gpt-5.2",
+        "model": "openai/gpt-5.4",
         "temperature": 0.2,
         "request_context": {"client_timezone": "UTC"},
     }
@@ -100,7 +114,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         message_id="msg_1",
         parent_call_id="parent_1",
         root_call_id="root_1",
-        model="openai/gpt-5.2",
+        model="openai/gpt-5.4",
         temperature=0.2,
         max_tokens=None,
         top_p=None,
@@ -108,9 +122,58 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         presence_penalty=None,
         reasoning_effort=None,
         request_context={"client_timezone": "UTC"},
+        approval_config_override=None,
+        has_approval_config_override=False,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_preserves_tool_approval_override_from_parent_agent():
+    tool_obj = _tool_entry()
+    approval_override = SimpleNamespace(enabled=False)
+    agent = _FakeAgent(
+        name="MainAgent",
+        tools={"search_web": tool_obj},
+        sub_agents={},
+        approval_overrides={"search_web": approval_override},
+    )
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "root_call_id": "root_1",
+        "raw_args": '{"query":"test","blocking":false}',
+    }
+
+    with (
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(return_value=agent),
+        ),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch(
+            "framework.batch.processor.process_tool_job",
+            new=AsyncMock(return_value=None),
+        ) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_tool_approval",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    process_tool_job_mock.assert_awaited_once()
+    kwargs = process_tool_job_mock.await_args.kwargs
+    assert kwargs["approval_config_override"] is approval_override
+    assert kwargs["has_approval_config_override"] is True
+    assert kwargs["timeout_seconds"] == BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio

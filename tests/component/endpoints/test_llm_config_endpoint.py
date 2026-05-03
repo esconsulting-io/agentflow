@@ -27,6 +27,7 @@ async def _machine_principal() -> Auth0User:
         principal_type="machine",
         auth0_client_id="syncly-api-client",
         token_subject="syncly-api-client@clients",
+        token_scopes=["agentflow:admin"],
     )
 
 

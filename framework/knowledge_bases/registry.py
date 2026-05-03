@@ -23,6 +23,9 @@ async def list_knowledge_bases(
     db,
     agent_id: str | None = None,
     scope: list[str] | None = None,
+    user_id: str | None = None,
+    include_private: bool = False,
+    enforce_read_policy: bool = False,
 ) -> list[KnowledgeBase]:
     """KBs visible to an agent, sorted by name.
 
@@ -30,7 +33,25 @@ async def list_knowledge_bases(
     - ``scope`` is an allowlist intersect (KB ids) for per-call narrowing;
       it can't grant KBs the agent isn't already entitled to via the
       ``agent_knowledge_bases`` junction.
+    - ``enforce_read_policy`` applies owner/public/admin filtering for
+      user-facing catalog paths. Internal agent catalogs leave it disabled so
+      agents can see every assigned KB, including private assignments.
     """
+    if enforce_read_policy and user_id is None:
+        from framework.context.tool_context import get_is_tenant_admin, get_user_id
+
+        user_id = get_user_id()
+        include_private = include_private or get_is_tenant_admin()
+
+    access_clause = ""
+    access_params: dict[str, str] = {}
+    if enforce_read_policy and not include_private:
+        if user_id:
+            access_clause = " AND (kb.is_public = true OR kb.created_by_user_id = :user_id)"
+            access_params["user_id"] = user_id
+        else:
+            access_clause = " AND kb.is_public = true"
+
     async with db.async_session_factory() as session:
         if agent_id:
             result = await session.execute(
@@ -39,13 +60,20 @@ async def list_knowledge_bases(
                     "FROM knowledge_bases kb "
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
                     "WHERE ak.agent_id = :agent_id AND ak.is_active = true AND kb.is_active = true "
+                    f"{access_clause} "
                     "ORDER BY kb.name"
                 ),
-                {"agent_id": agent_id},
+                {"agent_id": agent_id, **access_params},
             )
         else:
             result = await session.execute(
-                sa_text("SELECT id::text, name, description FROM knowledge_bases WHERE is_active = true ORDER BY name")
+                sa_text(
+                    "SELECT kb.id::text, kb.name, kb.description "
+                    "FROM knowledge_bases kb "
+                    f"WHERE kb.is_active = true {access_clause} "
+                    "ORDER BY kb.name"
+                ),
+                access_params,
             )
         rows = result.all()
 

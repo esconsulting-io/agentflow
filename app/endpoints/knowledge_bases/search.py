@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database, resolve_history_for_rewrite
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
@@ -70,12 +70,13 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     with metadata filters for precise control over returned documents.
     """
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user)
     raise_if_website_requires_refresh(kb)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
+        user_id=current_user.auth0_user_id,
     )
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
@@ -121,7 +122,7 @@ async def search_multiple_knowledge_bases(
 
     async def _load(kb_id: str):
         async with sem:
-            return await get_kb_from_database(kb_id)
+            return await get_authorized_kb_from_database(kb_id, current_user)
 
     kb_results = await asyncio.gather(
         *(_load(kb_id) for kb_id in search_request.kb_ids),
@@ -144,6 +145,7 @@ async def search_multiple_knowledge_bases(
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
+        user_id=current_user.auth0_user_id,
     )
 
     try:

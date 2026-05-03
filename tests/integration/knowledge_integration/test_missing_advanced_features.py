@@ -463,7 +463,7 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
                 chunk_size=100,
                 chunk_overlap=20,
                 enable_contextual_retrieval=True,  # Enable contextual processing
-                contextual_model="openai/gpt-5-mini",
+                contextual_model="openai/gpt-5.4-mini",
             )
 
             print("   Initializing KB with contextual retrieval...")

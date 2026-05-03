@@ -24,6 +24,8 @@ class VapiCallState:
     vapi_call_id: str
     status: str  # queued, ringing, in-progress, ended, error
     phone_number: str
+    tenant_id: str
+    user_id: str
     contact_name: str | None
     objective: str
     tool_call_id: str | None = None
@@ -87,6 +89,8 @@ async def register_call(
     vapi_call_id: str,
     *,
     phone_number: str,
+    tenant_id: str,
+    user_id: str,
     contact_name: str | None,
     objective: str,
     tool_call_id: str | None = None,
@@ -97,6 +101,8 @@ async def register_call(
         vapi_call_id=vapi_call_id,
         status="queued",
         phone_number=phone_number,
+        tenant_id=tenant_id,
+        user_id=user_id,
         contact_name=contact_name,
         objective=objective,
         tool_call_id=tool_call_id,
@@ -225,14 +231,25 @@ async def finalize_call(
     await _persist_live_result_delta(state)
 
 
-async def find_active_by_phone(phone_number: str) -> VapiCallState | None:
+async def find_active_by_phone(
+    phone_number: str,
+    *,
+    tenant_id: str,
+    user_id: str | None = None,
+) -> VapiCallState | None:
     """Find the most recent non-ended call for a phone number."""
+
+    def _matches_scope(state: VapiCallState) -> bool:
+        if state.tenant_id != tenant_id:
+            return False
+        return user_id is None or state.user_id == user_id
+
     for state in reversed(list(_store.values())):
-        if state.phone_number == phone_number and state.status != "ended":
+        if state.phone_number == phone_number and state.status != "ended" and _matches_scope(state):
             return state
     # Fall back to most recent ended call if no active call
     for state in reversed(list(_store.values())):
-        if state.phone_number == phone_number:
+        if state.phone_number == phone_number and _matches_scope(state):
             return state
     return None
 

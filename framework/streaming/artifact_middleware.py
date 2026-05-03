@@ -360,9 +360,8 @@ class ArtifactMiddleware:
 
                 if data is None:
                     logger.warning(
-                        "Cache ref %s expired or missing for conversation %s",
-                        cache_id,
-                        self.conversation_id,
+                        "Cache ref expired or missing",
+                        data={"cache_id": cache_id, "conversation_id": self.conversation_id},
                     )
                     parts.append(_EXPIRED_CACHE_MSG.format(cache_id=cache_id))
                 elif tag_name == "table":

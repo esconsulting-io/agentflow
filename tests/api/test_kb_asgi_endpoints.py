@@ -96,6 +96,11 @@ class FakeSession:
 
         if "from knowledge_bases k" in statement_text.lower():
             records = list(self._records)
+            if params and params.get("current_user_id"):
+                current_user_id = str(params["current_user_id"])
+                records = [
+                    record for record in records if record.is_public or record.created_by_user_id == current_user_id
+                ]
             if params and params.get("search"):
                 needle = str(params["search"]).strip("%").lower()
                 records = [
@@ -501,16 +506,13 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     }
 
 
-async def test_list_knowledge_bases_returns_all_kbs_for_authenticated_user(
+async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
     monkeypatch,
     kb_catalog,
     auth_user: Auth0User,
 ):
-    expected_ids = [
-        "11111111-1111-1111-1111-111111111111",
-        "22222222-2222-2222-2222-222222222222",
-    ]
-    expected_agents = [["Public Agent"], ["Private Agent"]]
+    expected_ids = ["11111111-1111-1111-1111-111111111111"]
+    expected_agents = [["Public Agent"]]
     try:
         _set_dependency_override(get_current_user, auth_user)
 
@@ -533,7 +535,7 @@ async def test_list_knowledge_bases_returns_all_kbs_for_authenticated_user(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_list_knowledge_bases_applies_search_and_pagination(
+async def test_list_knowledge_bases_applies_search_pagination_and_access_filter(
     kb_catalog,
     auth_user: Auth0User,
 ):
@@ -549,8 +551,7 @@ async def test_list_knowledge_bases_applies_search_and_pagination(
 
         assert response.status_code == 200, response.text
         payload = response.json()
-        assert [item["id"] for item in payload] == ["22222222-2222-2222-2222-222222222222"]
-        assert payload[0]["agents"] == ["Private Agent"]
+        assert payload == []
         assert any(
             params and params.get("search") == "%private%" and params.get("limit") == 1 and params.get("offset") == 0
             for params in kb_catalog["fake_db"].session.params
@@ -691,7 +692,6 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
     ("kb_key", "expected_file_count", "expected_chunk_count"),
     [
         ("public", 2, 6),
-        ("private", 1, 4),
     ],
 )
 async def test_get_knowledge_base_returns_summary_for_authenticated_user(
@@ -732,6 +732,50 @@ async def test_get_knowledge_base_returns_summary_for_authenticated_user(
             assert payload["files"][0]["filename"] == "gamma.txt"
             assert payload["processing_stats"]["total_characters"] == 2000
             assert payload["processing_stats"]["total_words"] == 400
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_get_private_knowledge_base_returns_404_for_non_owner(
+    kb_catalog,
+    auth_user: Auth0User,
+):
+    kb = kb_catalog["private"]
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
+
+        assert response.status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_get_private_knowledge_base_returns_summary_for_owner(
+    kb_catalog,
+):
+    kb = kb_catalog["private"]
+    owner = Auth0User(
+        auth0_user_id="auth0|kb-test-user",
+        email="owner@example.com",
+        tenant_name="test-tenant",
+    )
+
+    try:
+        _set_dependency_override(get_current_user, owner)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["id"] == kb.id
+        assert payload["is_public"] is False
+        assert payload["created_by_user_id"] == "auth0|kb-test-user"
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

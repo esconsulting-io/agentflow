@@ -15,6 +15,8 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
+    LEGACY_SYSTEM_CONTEXT_PART_TYPE,
+    SYSTEM_EVENT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     is_execution_request_part_type,
@@ -505,6 +507,11 @@ class TimelineBuilder:
                 sc_extra = getattr(p, "extra_metadata", None) or {}
                 if sc_extra.get("show_in_timeline") is False:
                     continue
+                default_trigger_type = (
+                    LEGACY_SYSTEM_CONTEXT_PART_TYPE
+                    if p.part_type == LEGACY_SYSTEM_CONTEXT_PART_TYPE
+                    else SYSTEM_EVENT_PART_TYPE
+                )
                 sc_events.append(
                     {
                         "type": "event",
@@ -513,7 +520,7 @@ class TimelineBuilder:
                         "content": str(sc_extra.get("trigger_display", "System update")),
                         "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
                         "seq": p.seq,
-                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", "system_event"))},
+                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", default_trigger_type))},
                     }
                 )
             else:

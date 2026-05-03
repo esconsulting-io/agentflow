@@ -1,9 +1,15 @@
 import pytest
 
+from framework.tools import secure_executor as secure_executor_module
 from framework.tools.secure_executor import SecureExecutor
 from framework.tools.tool import Tool
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def allow_restricted_executor_in_unit_tests(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
 
 
 @pytest.mark.asyncio
@@ -36,6 +42,40 @@ def test_restricted_executor_blocks_non_allowlisted_imports():
 
     assert result.success is False
     assert "not allowed" in (result.error or "")
+
+
+def test_restricted_executor_disabled_in_production_without_override(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", raising=False)
+
+    with pytest.raises(RuntimeError, match="RestrictedPython tool execution is disabled"):
+        SecureExecutor(mode="restricted")
+
+
+def test_restricted_executor_disabled_when_environment_unset_without_override(monkeypatch):
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", raising=False)
+
+    with pytest.raises(RuntimeError, match="RestrictedPython tool execution is disabled"):
+        SecureExecutor(mode="restricted")
+
+
+def test_auto_executor_refuses_production_restricted_fallback_when_wasm_unavailable(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", raising=False)
+    monkeypatch.setattr(secure_executor_module, "WasmExecutor", None)
+
+    with pytest.raises(RuntimeError, match="RestrictedPython fallback is disabled"):
+        SecureExecutor(mode="auto")
+
+
+def test_auto_executor_refuses_unset_environment_restricted_fallback_when_wasm_unavailable(monkeypatch):
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", raising=False)
+    monkeypatch.setattr(secure_executor_module, "WasmExecutor", None)
+
+    with pytest.raises(RuntimeError, match="RestrictedPython fallback is disabled"):
+        SecureExecutor(mode="auto")
 
 
 def test_restricted_executor_blocks_inspect_frame_escape():

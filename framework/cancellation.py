@@ -12,9 +12,13 @@ that cancel their own stream without re-resolving the owner.
 """
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
+import json
 import time
+import uuid
 
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -26,6 +30,8 @@ class _ActiveCall:
     registered_at: float
     tenant: str | None
     user_id: str | None
+    generation: str | None = None
+    poll_task: asyncio.Task[None] | None = None
 
 
 # Global registry of active calls: call_id → _ActiveCall
@@ -33,6 +39,18 @@ ACTIVE_CALLS: dict[str, _ActiveCall] = {}
 _ACTIVE_CALLS_LOCK = asyncio.Lock()
 
 DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 3600
+_DISTRIBUTED_CANCEL_TTL_SECONDS = DEFAULT_STALE_CALL_MAX_AGE_SECONDS
+
+
+def _redis_key_segment(value: str | None) -> str:
+    normalized = str(value or "dev").strip().lower()
+    segment = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in normalized)
+    return segment or "dev"
+
+
+_DISTRIBUTED_KEY_NAMESPACE = _redis_key_segment(settings.ENVIRONMENT)
+_DISTRIBUTED_CANCEL_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:cancel:"
+_DISTRIBUTED_ACTIVE_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:active_call:"
 
 
 class OperationCancelled(Exception):
@@ -76,6 +94,124 @@ def _matches_owner(
     return not (user_id is not None and active.user_id != user_id)
 
 
+def _cancel_key(call_id: str) -> str:
+    return f"{_DISTRIBUTED_CANCEL_KEY_PREFIX}{call_id}"
+
+
+def _active_key(call_id: str) -> str:
+    return f"{_DISTRIBUTED_ACTIVE_KEY_PREFIX}{call_id}"
+
+
+def _decode_redis_text(value: object) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return str(value)
+
+
+async def _get_redis():
+    from framework.utils.redis_pool import get_shared_redis
+
+    return await get_shared_redis()
+
+
+async def _write_distributed_active_call(
+    call_id: str,
+    *,
+    tenant: str | None,
+    user_id: str | None,
+    generation: str | None,
+) -> bool:
+    redis = await _get_redis()
+    if redis is None:
+        return False
+    payload = json.dumps({"tenant": tenant, "user_id": user_id, "generation": generation}, separators=(",", ":"))
+    await redis.setex(_active_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, payload)
+    return True
+
+
+async def _read_distributed_active_call(call_id: str) -> _ActiveCall | None:
+    redis = await _get_redis()
+    if redis is None:
+        return None
+    raw = await redis.get(_active_key(call_id))
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+        return None
+    return _ActiveCall(
+        token=asyncio.Event(),
+        registered_at=time.monotonic(),
+        tenant=payload.get("tenant") if isinstance(payload, dict) else None,
+        user_id=payload.get("user_id") if isinstance(payload, dict) else None,
+        generation=payload.get("generation") if isinstance(payload, dict) else None,
+    )
+
+
+async def _set_distributed_cancel(call_id: str, generation: str | None = None) -> bool:
+    redis = await _get_redis()
+    if redis is None:
+        return False
+    await redis.setex(_cancel_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, generation or "1")
+    return True
+
+
+async def _is_distributed_cancelled(call_id: str, generation: str | None = None) -> bool:
+    redis = await _get_redis()
+    if redis is None:
+        return False
+    raw = await redis.get(_cancel_key(call_id))
+    if not raw:
+        return False
+    if generation is None:
+        return True
+    return _decode_redis_text(raw) == generation
+
+
+async def _delete_distributed_active_call(call_id: str) -> None:
+    redis = await _get_redis()
+    if redis is None:
+        return
+    await redis.delete(_active_key(call_id))
+
+
+async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
+    redis = await _get_redis()
+    if redis is None:
+        return []
+
+    calls: list[tuple[str, _ActiveCall]] = []
+    try:
+        async for key in redis.scan_iter(f"{_DISTRIBUTED_ACTIVE_KEY_PREFIX}*"):
+            key_text = _decode_redis_text(key)
+            if not key_text.startswith(_DISTRIBUTED_ACTIVE_KEY_PREFIX):
+                continue
+            call_id = key_text.removeprefix(_DISTRIBUTED_ACTIVE_KEY_PREFIX)
+            if not call_id:
+                continue
+            active = await _read_distributed_active_call(call_id)
+            if active is not None:
+                calls.append((call_id, active))
+    except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
+        logger.debug(f"Distributed active call scan failed: {exc}")
+    return calls
+
+
+async def _poll_distributed_cancel(call_id: str, token: asyncio.Event, generation: str | None = None) -> None:
+    while not token.is_set():
+        try:
+            if await _is_distributed_cancelled(call_id, generation):
+                token.set()
+                logger.info(f"Distributed cancellation observed for call: {call_id}")
+                return
+        except Exception as exc:  # noqa: BLE001 — Redis is optional; local cancellation still works
+            logger.debug(f"Distributed cancellation poll failed for {call_id}: {exc}")
+            await asyncio.sleep(1.0)
+            continue
+        await asyncio.sleep(1.0)
+
+
 async def register_call(
     call_id: str,
     *,
@@ -96,15 +232,55 @@ async def register_call(
             tenant = ctx_tenant
         if user_id is None:
             user_id = ctx_user
-    async with _ACTIVE_CALLS_LOCK:
-        if call_id in ACTIVE_CALLS:
-            raise ValueError(f"Call already registered: {call_id}")
-        ACTIVE_CALLS[call_id] = _ActiveCall(
-            token=cancellation_token,
-            registered_at=time.monotonic(),
-            tenant=tenant,
-            user_id=user_id,
-        )
+    generation = uuid.uuid4().hex
+    poll_task: asyncio.Task[None] | None = None
+    inserted = False
+    try:
+        async with _ACTIVE_CALLS_LOCK:
+            if call_id in ACTIVE_CALLS:
+                raise ValueError(f"Call already registered: {call_id}")
+            ACTIVE_CALLS[call_id] = _ActiveCall(
+                token=cancellation_token,
+                registered_at=time.monotonic(),
+                tenant=tenant,
+                user_id=user_id,
+                generation=generation,
+            )
+            inserted = True
+        try:
+            distributed_active = await _write_distributed_active_call(
+                call_id,
+                tenant=tenant,
+                user_id=user_id,
+                generation=generation,
+            )
+        except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process mirror
+            distributed_active = False
+            logger.warning(f"Distributed active-call registration failed for {call_id}; using local registry: {exc}")
+        if distributed_active:
+            poll_task = asyncio.create_task(_poll_distributed_cancel(call_id, cancellation_token, generation))
+            async with _ACTIVE_CALLS_LOCK:
+                active = ACTIVE_CALLS.get(call_id)
+                if active is None or active.token is not cancellation_token:
+                    poll_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await poll_task
+                else:
+                    active.poll_task = poll_task
+                    poll_task = None
+    except BaseException:
+        if poll_task is not None:
+            poll_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await poll_task
+        if inserted:
+            async with _ACTIVE_CALLS_LOCK:
+                active = ACTIVE_CALLS.get(call_id)
+                if active is not None and active.token is cancellation_token:
+                    ACTIVE_CALLS.pop(call_id, None)
+            with contextlib.suppress(Exception):
+                await _delete_distributed_active_call(call_id)
+        raise
     logger.debug(f"Registered active call: {call_id}")
     return cancellation_token
 
@@ -112,11 +288,17 @@ async def register_call(
 async def deregister_call(call_id: str) -> bool:
     """Remove a call from the active registry."""
     async with _ACTIVE_CALLS_LOCK:
-        if call_id in ACTIVE_CALLS:
-            del ACTIVE_CALLS[call_id]
-            logger.debug(f"Deregistered active call: {call_id}")
-            return True
+        active = ACTIVE_CALLS.pop(call_id, None)
+    if active is None:
         return False
+    if active.poll_task and not active.poll_task.done():
+        active.poll_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await active.poll_task
+    with contextlib.suppress(Exception):
+        await _delete_distributed_active_call(call_id)
+    logger.debug(f"Deregistered active call: {call_id}")
+    return True
 
 
 async def cancel_call(
@@ -133,15 +315,41 @@ async def cancel_call(
     """
     async with _ACTIVE_CALLS_LOCK:
         active = ACTIVE_CALLS.get(call_id)
-        if active is None:
-            logger.warning(f"Attempted to cancel unknown call: {call_id}")
-            return False
-        if not _matches_owner(active, tenant, user_id):
+        if active is not None and not _matches_owner(active, tenant, user_id):
             logger.warning(f"Cancellation of {call_id} denied for non-owner")
             return False
-        # Flip the token under the lock so a concurrent deregister/register
-        # can't swap ACTIVE_CALLS[call_id] between the ownership check and set().
-        active.token.set()
+        if active is not None:
+            # Flip the token under the lock so a concurrent deregister/register
+            # can't swap ACTIVE_CALLS[call_id] between the ownership check and set().
+            active.token.set()
+            generation = active.generation
+        else:
+            generation = None
+
+    if active is None:
+        try:
+            distributed_active = await _read_distributed_active_call(call_id)
+        except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
+            logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+            distributed_active = None
+        if distributed_active is None:
+            logger.warning(f"Attempted to cancel unknown call: {call_id}")
+            return False
+        if not _matches_owner(distributed_active, tenant, user_id):
+            logger.warning(f"Cancellation of {call_id} denied for non-owner")
+            return False
+        try:
+            delivered = await _set_distributed_cancel(call_id, distributed_active.generation)
+        except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
+            logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
+            return False
+        if not delivered:
+            logger.warning(f"Distributed cancellation delivery unavailable for {call_id}")
+            return False
+    else:
+        with contextlib.suppress(Exception):
+            await _set_distributed_cancel(call_id, generation)
+
     logger.info(f"Cancellation requested for call: {call_id}")
     return True
 
@@ -160,6 +368,22 @@ async def cancel_all_calls(
         for _, active in items:
             active.token.set()
     cancelled_calls = [cid for cid, _ in items]
+    local_ids = set(cancelled_calls)
+    for call_id, active in items:
+        with contextlib.suppress(Exception):
+            await _set_distributed_cancel(call_id, active.generation)
+    for call_id, active in await _scan_distributed_active_calls():
+        if call_id in local_ids or not _matches_owner(active, tenant, user_id):
+            continue
+        try:
+            delivered = await _set_distributed_cancel(call_id, active.generation)
+        except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
+            logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
+            continue
+        if not delivered:
+            logger.warning(f"Distributed cancellation delivery unavailable for {call_id}")
+            continue
+        cancelled_calls.append(call_id)
     for call_id in cancelled_calls:
         logger.info(f"Cancellation requested for call: {call_id}")
 
@@ -178,33 +402,63 @@ async def get_active_calls(
 ) -> list[str]:
     """Return the call IDs the caller is allowed to see."""
     async with _ACTIVE_CALLS_LOCK:
-        return [cid for cid, active in ACTIVE_CALLS.items() if _matches_owner(active, tenant, user_id)]
+        local = [cid for cid, active in ACTIVE_CALLS.items() if _matches_owner(active, tenant, user_id)]
+    seen = set(local)
+    for call_id, active in await _scan_distributed_active_calls():
+        if call_id not in seen and _matches_owner(active, tenant, user_id):
+            local.append(call_id)
+            seen.add(call_id)
+    return local
 
 
 async def is_call_active(call_id: str) -> bool:
     """Check if a call is registered (under lock)."""
     async with _ACTIVE_CALLS_LOCK:
-        return call_id in ACTIVE_CALLS
+        if call_id in ACTIVE_CALLS:
+            return True
+    try:
+        return await _read_distributed_active_call(call_id) is not None
+    except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
+        logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+        return False
 
 
 async def is_call_cancelled(call_id: str) -> bool:
     """Check if a call has been cancelled."""
     async with _ACTIVE_CALLS_LOCK:
         active = ACTIVE_CALLS.get(call_id)
-    return active is not None and active.token.is_set()
+        locally_cancelled = active is not None and active.token.is_set()
+        generation = active.generation if active is not None else None
+    if locally_cancelled:
+        return True
+    try:
+        return await _is_distributed_cancelled(call_id, generation)
+    except Exception as exc:  # noqa: BLE001 — Redis cancellation visibility is best-effort
+        logger.debug(f"Distributed cancellation lookup failed for {call_id}: {exc}")
+        return False
 
 
 async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_SECONDS) -> list[str]:
     """Remove entries from ACTIVE_CALLS older than `max_age_seconds`."""
     now = time.monotonic()
     stale_ids: list[str] = []
+    stale_tasks: list[asyncio.Task[None]] = []
     async with _ACTIVE_CALLS_LOCK:
         for call_id, active in list(ACTIVE_CALLS.items()):
             if now - active.registered_at > max_age_seconds:
                 stale_ids.append(call_id)
                 # Wake any awaiting coroutine so it can exit.
                 active.token.set()
+                if active.poll_task and not active.poll_task.done():
+                    stale_tasks.append(active.poll_task)
+                    active.poll_task.cancel()
                 del ACTIVE_CALLS[call_id]
+    for call_id in stale_ids:
+        with contextlib.suppress(Exception):
+            await _delete_distributed_active_call(call_id)
+    for task in stale_tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
     if stale_ids:
         logger.info(f"Cleaned up {len(stale_ids)} stale ACTIVE_CALLS entries: {stale_ids}")
     return stale_ids

@@ -67,6 +67,8 @@ async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pyt
     await call_state.register_call(
         "vapi_live_123",
         phone_number="+14155551234",
+        tenant_id="tenant-123",
+        user_id="user-123",
         contact_name="Alex",
         objective="Confirm renewal timing",
         tool_call_id="tool_call_123",

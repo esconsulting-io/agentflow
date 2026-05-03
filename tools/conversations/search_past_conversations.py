@@ -249,9 +249,8 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
             )
         except (RuntimeError, ValueError, KeyError) as e:
             logger.warning(
-                "search_past_conversations: failed to rebuild conversation_id=%s error=%s",
-                conversation.id,
-                e,
+                "search_past_conversations: failed to rebuild conversation history",
+                data={"conversation_id": conversation.id, "error": str(e)},
             )
             continue
 

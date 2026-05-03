@@ -8,6 +8,7 @@ from framework.context.tool_context import (
     clear_context,
     get_agent_id,
     get_bearer_token,
+    get_is_tenant_admin,
     get_tenant_context,
     set_agent_id,
     set_bearer_token,
@@ -38,6 +39,22 @@ def test_set_full_context_normalizes_values():
     assert tenant_id == "tenant-a"
     assert user_id == "user-a"
     assert get_agent_id() == "agent-a"
+    assert get_is_tenant_admin() is False
+
+
+def test_set_full_context_tracks_tenant_admin_flag():
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="user-a",
+        is_tenant_admin=True,
+    )
+
+    assert get_is_tenant_admin() is True
+
+    clear_context()
+
+    assert get_is_tenant_admin() is False
 
 
 def test_set_bearer_token_rejects_blank_string():

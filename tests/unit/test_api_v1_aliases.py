@@ -49,6 +49,7 @@ class TestV1RoutesMounted:
             "/api/v1/settings",
             "/api/v1/tasks/",
             "/api/v1/knowledge-bases",
+            "/api/v1/documents/viewer",
             "/api/v1/agent/{id}/chat",
             # doc_router lives under /knowledge, not /knowledge-bases.
             "/api/v1/knowledge/document",

@@ -1,10 +1,13 @@
 """Agent-scoped knowledge-base request validation."""
 
+import asyncio
 from typing import Any
 
 from fastapi import HTTPException
 
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.shared import logger
+from app.middleware.auth0_middleware import Auth0User
 
 
 async def resolve_agent_knowledge_base_scope(
@@ -13,8 +16,9 @@ async def resolve_agent_knowledge_base_scope(
     agent_db_id: str | None,
     agent_label: str,
     requested_kb_ids: list[str] | None,
+    current_user: Auth0User,
 ) -> list[str] | None:
-    """Return requested KB IDs after verifying every one is assigned to the agent."""
+    """Return requested KB IDs after verifying assignment and caller read access."""
     if not requested_kb_ids:
         return None
 
@@ -35,5 +39,7 @@ async def resolve_agent_knowledge_base_scope(
         else:
             detail = "One or more requested knowledge bases are not assigned to this agent."
         raise HTTPException(status_code=403, detail=f"{detail} Denied knowledge base IDs: {denied_ids}")
+
+    await asyncio.gather(*(get_authorized_kb_from_database(kb_id, current_user) for kb_id in requested_kb_ids))
 
     return list(requested_kb_ids)

@@ -19,11 +19,12 @@ Usage:
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import contextlib
 from datetime import datetime, timezone
 import json
 import os
-from typing import Any, Optional
+from typing import Any, Optional, cast
 import uuid
 
 import sqlalchemy as sa
@@ -304,7 +305,33 @@ class KnowledgeBase:
         if not hasattr(self.vector_db, "document_count"):
             return False
         count = await self.vector_db.document_count()
-        return count > 0
+        if count <= 0:
+            return False
+
+        get_fingerprints = getattr(self.vector_db, "cache_fingerprints", None)
+        if not callable(get_fingerprints):
+            return True
+
+        from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+
+        get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
+        fingerprints = await get_fingerprints_fn()
+        expected = build_kb_cache_fingerprint(self)
+        if fingerprints == {expected}:
+            return True
+        logger.info(
+            f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
+            data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+        )
+        return False
+
+    def _stamp_cache_fingerprint(self, documents: list[BaseDocument]) -> None:
+        from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+
+        cache_fingerprint = build_kb_cache_fingerprint(self)
+        for document in documents:
+            if isinstance(document.metadata, dict):
+                document.metadata["kb_cache_fingerprint"] = cache_fingerprint
 
     def _create_vector_db(self) -> BaseVectorDB:
         """Factory method to create the appropriate vector DB."""
@@ -567,7 +594,6 @@ class KnowledgeBase:
 
             indexed_document_ids: set[str] = set()
             docs_to_embed: list[BaseDocument] = []
-
             self._source = self._create_source()
             self._vector_db = self._create_vector_db()
 
@@ -674,6 +700,7 @@ class KnowledgeBase:
                         _chunk.metadata["chunk_index"] = _idx
                         _chunk.metadata["document_uuid"] = document_uuid
                         _chunk.metadata["source_file"] = effective_source_file
+                    self._stamp_cache_fingerprint(doc_chunks)
 
                     await self.vector_db.add_document_chunks(
                         document_id=document_id,
@@ -893,6 +920,7 @@ class KnowledgeBase:
                 status = "added"
 
             source_file = chunks[0].metadata.get("source_file", Path(s3_key).name) if chunks else Path(s3_key).name
+            self._stamp_cache_fingerprint(chunks)
 
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
@@ -1019,6 +1047,7 @@ class KnowledgeBase:
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
+            self._stamp_cache_fingerprint(chunks)
 
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
@@ -1075,6 +1104,7 @@ class KnowledgeBase:
             await self.embedder.initialize()
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
+            self._stamp_cache_fingerprint(chunks)
 
             file_hash = hashlib.sha256(text.encode()).hexdigest()
             await self.vector_db.add_document_chunks(
@@ -1120,6 +1150,7 @@ class KnowledgeBase:
             for doc in documents:
                 if isinstance(doc.metadata, dict):
                     doc.metadata.update(metadata)
+        self._stamp_cache_fingerprint(documents)
 
         await self.embedder.initialize()
         contents = [doc.content for doc in documents]
@@ -1623,7 +1654,12 @@ class KnowledgeBase:
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.id == kb_id,
+                    KnowledgeBaseModel.is_active.is_(True),
+                )
+            )
             record = result.scalar_one_or_none()
 
             if not record:
@@ -1689,7 +1725,12 @@ class KnowledgeBase:
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.name == name,
+                    KnowledgeBaseModel.is_active.is_(True),
+                )
+            )
             record = result.scalar_one_or_none()
 
             if not record:

@@ -32,6 +32,15 @@ class _FakeTool:
         yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
 
 
+class _ProbeTool(_FakeTool):
+    def __init__(self):
+        self.ran = False
+
+    async def run(self, **kwargs):
+        self.ran = True
+        yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+
 class _FakeToolManager:
     def get_tool(self, name):
         if name == "search_web":
@@ -46,6 +55,21 @@ class _FakeToolManager:
 
     def get_approval_override(self, tool_name):
         return None
+
+
+class _ProbeToolManager(_FakeToolManager):
+    def __init__(self, tool: _ProbeTool):
+        self.tool = tool
+
+    def get_tool(self, name):
+        if name == "search_web":
+            return self.tool
+        return None
+
+
+class _RaisingToolManager(_FakeToolManager):
+    def get_tool(self, name):
+        raise RuntimeError(f"registry unavailable for {name}")
 
 
 class _OrderingTool(_FakeTool):
@@ -128,6 +152,97 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
     assert payload["part_id"] == "tool_call_1"
     assert payload["status"] == "cancelled"
     assert payload["seq"] is not None
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_rejects_tools_outside_selected_scope():
+    tool = _ProbeTool()
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        allowed_tool_names={"resolve_users"},
+    )
+    context = ExecutionContext(call_id="agent_root_1", root_call_id="agent_root_1")
+    tool_calls = [
+        {
+            "id": "tool_call_1",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test"}',
+            },
+        }
+    ]
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    assert tool.ran is False
+    assert any(event.type == EventType.ERROR for event in events)
+    assert context.conversation_history[-1]["tool_call_id"] == "tool_call_1"
+    assert "not available in this execution scope" in context.conversation_history[-1]["content"]
+
+
+@pytest.mark.parametrize("tool_call_id", ["", "   "])
+@pytest.mark.asyncio
+async def test_tool_executor_rejects_blank_tool_call_ids(tool_call_id):
+    tool = _ProbeTool()
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_1", root_call_id="agent_root_1")
+    tool_calls = [
+        {
+            "id": tool_call_id,
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test"}',
+            },
+        }
+    ]
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    assert tool.ran is False
+    assert any(
+        event.type == EventType.ERROR
+        and event.call_id == "agent_root_1"
+        and "Malformed tool call" in str(event.content)
+        for event in events
+    )
+    assert all(message.get("tool_call_id") != tool_call_id for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_tool_lookup_failure_records_result_and_does_not_hang_queue():
+    executor = ToolExecutor(
+        tool_manager=_RaisingToolManager(),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_1", root_call_id="agent_root_1")
+    tool_calls = [
+        {
+            "id": "tool_call_registry",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test"}',
+            },
+        }
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    events = await asyncio.wait_for(_collect_events(), timeout=1.0)
+
+    assert any(event.type == EventType.ERROR and "registry unavailable" in str(event.content) for event in events)
+    assert context.conversation_history[-1]["tool_call_id"] == "tool_call_registry"
+    assert "registry unavailable for search_web" in context.conversation_history[-1]["content"]
 
 
 @pytest.mark.asyncio

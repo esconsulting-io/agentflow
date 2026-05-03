@@ -4,7 +4,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import get_file_metadata
@@ -37,7 +37,7 @@ async def _get_s3_file_size(
 @router.get("/{id}/files")
 async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
     try:
-        kb = await get_kb_from_database(id)
+        kb = await get_authorized_kb_from_database(id, current_user)
 
         # Ensure KB is initialized
         if not kb._initialized:

@@ -685,7 +685,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
 
 
 @pytest.mark.asyncio
-async def test_tool_run_aggregated_events_returns_events_key(test_registry):
+async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch):
     # Reuse same agent; register a trivial tool that returns a dict
     from framework.context.tool_context import get_agent_id
     from framework.tools.tool import Tool
@@ -701,6 +701,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry):
     t = Tool(name="simple_tool", description="d", func=simple_tool)
     master.register_tool(t)
     agent_id = test_registry.register(master)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -829,7 +830,48 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
 
 
 @pytest.mark.asyncio
-async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry):
+async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+    from framework.utils import sse as sse_utils
+
+    def streaming_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct stream release")
+    master.register_tool(Tool(name="streaming_tool", description="d", func=streaming_tool))
+    agent_id = test_registry.register(master)
+
+    release_calls = 0
+    original_release = sse_utils.release_sse_slot
+
+    def tracked_release() -> None:
+        nonlocal release_calls
+        release_calls += 1
+        if release_calls == 1:
+            original_release()
+
+    monkeypatch.setattr(sse_utils, "release_sse_slot", tracked_release)
+    monkeypatch.setattr(execution_endpoints, "release_sse_slot", tracked_release)
+
+    transport = ASGITransport(app=app)
+    async with (
+        AsyncClient(transport=transport, base_url="http://test") as ac,
+        ac.stream(
+            "POST",
+            f"/api/v1/agent/{agent_id}/tools/streaming_tool/run",
+            json={"arguments": {}, "stream": True},
+            headers={"Authorization": "Bearer test-token"},
+        ) as resp,
+    ):
+        assert resp.status_code == 200
+        async for _chunk in resp.aiter_text():
+            pass
+
+    assert release_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry, monkeypatch):
     from framework.context.tool_context import get_agent_id
     from framework.tools.tool import Tool
 
@@ -854,6 +896,7 @@ async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry)
 
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -885,6 +928,7 @@ async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registr
 
     try_lock = AsyncMock(return_value=False)
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", try_lock)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -923,6 +967,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     release_lock = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

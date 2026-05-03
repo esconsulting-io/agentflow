@@ -274,7 +274,11 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     result = await management_endpoints.register_tool(
         request=request,
         id="primary-agent",
-        current_user=SimpleNamespace(auth0_user_id="auth0|tester"),
+        current_user=SimpleNamespace(
+            auth0_user_id="auth0|tester",
+            principal_type="user",
+            token_scopes=["tenant:admin", "tools:write"],
+        ),
     )
 
     assert result["persisted"] is True
@@ -460,6 +464,11 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
             return ["550e8400-e29b-41d4-a716-446655440000"]
 
     monkeypatch.setattr(capabilities, "get_database", AsyncMock(return_value=_FakeDb()))
+    monkeypatch.setattr(
+        capabilities,
+        "resolve_agent_knowledge_base_scope",
+        AsyncMock(return_value=["550e8400-e29b-41d4-a716-446655440000"]),
+    )
 
     try:
         response = await capabilities.call_retrieval_capability(

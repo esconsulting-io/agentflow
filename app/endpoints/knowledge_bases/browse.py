@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.search_models import SearchParams
@@ -20,7 +20,7 @@ async def browse_kb_content(
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
-        kb = await get_kb_from_database(id)
+        kb = await get_authorized_kb_from_database(id, current_user)
 
         if not kb._initialized:
             await kb.initialize()

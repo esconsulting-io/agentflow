@@ -377,6 +377,7 @@ async def process_async_job(
             tool_obj = parent_agent.tool_manager.get_tool(tool_name)
             if tool_obj is None:
                 raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
+            has_approval_override = parent_agent.tool_manager.has_approval_override(tool_name)
             await process_tool_job(
                 job_id=job_id,
                 tool_obj=tool_obj,
@@ -395,6 +396,10 @@ async def process_async_job(
                 presence_penalty=request_payload.get("presence_penalty"),
                 reasoning_effort=request_payload.get("reasoning_effort"),
                 request_context=request_context,
+                approval_config_override=(
+                    parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
+                ),
+                has_approval_config_override=has_approval_override,
                 timeout_seconds=timeout_seconds,
             )
             return
@@ -1296,30 +1301,35 @@ async def process_tool_job(
     presence_penalty: float | None = None,
     reasoning_effort: str | None = None,
     request_context: dict[str, Any] | None = None,
+    approval_config_override: Any = None,
+    has_approval_config_override: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
-        runner = tool_obj.run(
-            input=raw_args,
-            call_id=tool_call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=False,
-            verbose=False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            reasoning_effort=reasoning_effort,
-            request_context=request_context,
-            cancellation_token=cancellation_token,
-        )
+        run_kwargs: dict[str, Any] = {
+            "input": raw_args,
+            "call_id": tool_call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "stream": False,
+            "verbose": False,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "reasoning_effort": reasoning_effort,
+            "request_context": request_context,
+            "cancellation_token": cancellation_token,
+        }
+        if has_approval_config_override:
+            run_kwargs["approval_config_override"] = approval_config_override
+        runner = tool_obj.run(**run_kwargs)
     except Exception:
         await deregister_call(tool_call_id)
         raise

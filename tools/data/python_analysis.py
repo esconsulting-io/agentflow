@@ -172,8 +172,9 @@ def python_analysis(
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
 
-        # Create secure executor - prefer RestrictedPython for pandas support
-        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME, mode="restricted")
+        # Use the production sandbox when available; RestrictedPython remains
+        # the dev/test fallback configured by SecureExecutor.
+        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME, mode="auto")
 
         # Inject shared DuckDB connection for table access
         injected_globals = {

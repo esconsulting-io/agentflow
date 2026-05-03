@@ -155,6 +155,7 @@ async def call_retrieval_capability(
             agent_db_id=getattr(agent, "_db_agent_id", None),
             agent_label=id,
             requested_kb_ids=request.knowledge_bases,
+            current_user=current_user,
         )
     _bind_capability_context(
         agent=agent,

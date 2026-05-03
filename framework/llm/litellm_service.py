@@ -37,6 +37,7 @@ import asyncio
 import contextlib
 import copy
 from datetime import datetime, timezone
+import inspect
 import os
 import sys
 import time
@@ -99,6 +100,88 @@ warnings.filterwarnings(
 )
 
 logger = get_logger()
+
+
+async def _close_async_resource(resource: Any) -> None:
+    close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            maybe_awaitable = close()
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+
+
+class _LLMSlotStream:
+    """Async iterator that releases the LLM slot even if closed before iteration."""
+
+    def __init__(self, stream: Any, semaphore: asyncio.Semaphore) -> None:
+        self._stream = stream
+        self._semaphore = semaphore
+        self._iterator: Any | None = None
+        self._released = False
+
+    def __aiter__(self):
+        if self._iterator is None:
+            self._iterator = self._stream.__aiter__()
+        return self
+
+    async def __anext__(self):
+        if self._iterator is None:
+            self._iterator = self._stream.__aiter__()
+        try:
+            return await self._iterator.__anext__()
+        except StopAsyncIteration:
+            await self.aclose()
+            raise
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            await _close_async_resource(self._stream)
+        finally:
+            self._semaphore.release()
+
+
+class _ManagedStream:
+    """Async iterator that can clean up an inner provider stream before first iteration."""
+
+    def __init__(self, stream: Any, cleanup: Any) -> None:
+        self._stream = stream
+        self._cleanup = cleanup
+        self._iterator: Any | None = None
+        self._closed = False
+
+    def __aiter__(self):
+        if self._iterator is None:
+            self._iterator = self._stream.__aiter__()
+        return self
+
+    async def __anext__(self):
+        if self._iterator is None:
+            self._iterator = self._stream.__aiter__()
+        try:
+            return await self._iterator.__anext__()
+        except StopAsyncIteration:
+            await self.aclose()
+            raise
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await _close_async_resource(self._stream)
+        finally:
+            await _close_async_resource(self._cleanup)
+
 
 # ============================================================================
 # LITELLM SHIM
@@ -1582,6 +1665,14 @@ class LiteLLMService:
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 
+    def _wrap_stream_with_llm_slot(self, stream):
+        """Release the LLM concurrency slot only after a provider stream is closed."""
+        return _LLMSlotStream(stream, self._llm_semaphore)
+
+    @staticmethod
+    def _managed_stream_response(stream, cleanup):
+        return _ManagedStream(stream, cleanup)
+
     async def _wrap_stream_with_metrics(
         self,
         stream_generator,
@@ -2143,11 +2234,14 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    async with self._llm_semaphore:
+                    await self._llm_semaphore.acquire()
+                    try:
                         result = await litellm.acompletion(**litellm_params)
+                    except (asyncio.CancelledError, Exception):
+                        self._llm_semaphore.release()
+                        raise
 
-                request_end = time.perf_counter()
-                request_duration = request_end - request_start
+                request_duration = time.perf_counter() - request_start
 
                 _llm_span.set_tag("llm.ttft_seconds", request_duration)
                 _emit_llm_histograms_async(
@@ -2155,8 +2249,9 @@ class LiteLLMService:
                     histograms={"llm.ttft_seconds": request_duration},
                     counters={"llm.calls": 1},
                 )
-                return self._wrap_stream_with_metrics(
-                    result,
+                slot_stream = self._wrap_stream_with_llm_slot(result)
+                metrics_stream = self._wrap_stream_with_metrics(
+                    slot_stream,
                     messages,
                     target_model,
                     context,
@@ -2171,6 +2266,7 @@ class LiteLLMService:
                     llmobs_operation="chat_completion",
                     tenant_id=tenant_id,
                 )
+                return self._managed_stream_response(metrics_stream, slot_stream)
             except Exception as e:
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*sys.exc_info())
@@ -3128,6 +3224,232 @@ class LiteLLMService:
             f"reasoning={reasoning_param})",
         )
 
+        if not stream:
+            with start_span("llm.response", resource=target_model, tags=llmobs_tags) as _resp_span:
+                try:
+                    with annotation_context(prompt=llmobs_prompt):
+                        llmobs_span_handle = start_llm_span(
+                            name="llm",
+                            ml_app=resolve_ml_app(use_service_fallback=False),
+                            model_name=target_model,
+                            model_provider=llmobs_model_provider,
+                            input_data=llmobs_input_data,
+                            metadata={
+                                "model_name": target_model,
+                                "model_provider": llmobs_model_provider,
+                                "stream": stream,
+                                "operation": "responses_api",
+                            },
+                            tags=llmobs_tags,
+                        )
+                        annotate_llm_span(
+                            span=llmobs_span_handle.span,
+                            input_data=llmobs_input_data,
+                            metadata={
+                                "model_name": target_model,
+                                "model_provider": llmobs_model_provider,
+                                "stream": stream,
+                                "operation": "responses_api",
+                            },
+                            tags=llmobs_tags,
+                        )
+                        async with self._llm_semaphore:
+                            result = await _litellm_any.aresponses(
+                                **params,
+                                num_retries=3,
+                                retry_strategy="exponential_backoff_retry",
+                            )
+
+                    request_duration = time.perf_counter() - request_start
+                    response_id = getattr(result, "id", None)
+                    if response_id:
+                        response_metadata["response_id"] = response_id
+                    self._extract_reasoning_from_output(getattr(result, "output", []) or [], response_metadata)
+
+                    usage = getattr(result, "usage", None)
+                    input_tokens = (
+                        (getattr(usage, "input_tokens", 0) or getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+                    )
+                    output_tokens = (
+                        (getattr(usage, "output_tokens", 0) or getattr(usage, "completion_tokens", 0) or 0)
+                        if usage
+                        else 0
+                    )
+                    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
+                    reasoning_tokens = _extract_reasoning_tokens(usage)
+                    total_tokens = input_tokens + output_tokens
+
+                    total_cost: float | None = None
+                    input_cost: float | None = None
+                    output_cost: float | None = None
+                    usage_input_cost = 0.0
+                    cached_cost = 0.0
+                    cache_write_cost = 0.0
+                    pricing_version = PRICING_VERSION
+                    if self.enable_cost_tracking and total_tokens > 0:
+                        non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+                        try:
+                            breakdown = compute_cost(
+                                model_name=target_model,
+                                input_tokens=non_cached_input,
+                                output_tokens=output_tokens,
+                                cached_tokens=cache_read_tokens,
+                                cache_write_tokens=cache_creation_tokens,
+                            )
+                        except KeyError:
+                            logger.warning(
+                                f"Pricing missing for model '{target_model}' at non-stream Responses cost "
+                                "computation; skipping cost accounting for this call.",
+                                event="llm.cost_computation.pricing_missing",
+                                data={"model": target_model, "tenant_id": tenant_id},
+                            )
+                        else:
+                            input_cost = (
+                                breakdown["input_cost_usd"]
+                                + breakdown["cached_cost_usd"]
+                                + breakdown["cache_write_cost_usd"]
+                            )
+                            output_cost = breakdown["output_cost_usd"]
+                            usage_input_cost = breakdown["input_cost_usd"]
+                            cached_cost = breakdown["cached_cost_usd"]
+                            cache_write_cost = breakdown["cache_write_cost_usd"]
+                            total_cost = breakdown["total_cost_usd"]
+                            pricing_version = breakdown["pricing_version"]
+
+                    if total_cost is not None:
+                        await record_tenant_spend(tenant_id, total_cost)
+                        await record_user_spend(tenant_id, _resolve_usage_user_id(context), total_cost)
+
+                    await _record_llm_usage_event(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=target_model,
+                        input_tokens=int(input_tokens or 0),
+                        output_tokens=int(output_tokens or 0),
+                        cached_tokens=int(cache_read_tokens or 0),
+                        cache_write_tokens=int(cache_creation_tokens or 0),
+                        reasoning_tokens=int(reasoning_tokens or 0),
+                        input_cost_usd=float(usage_input_cost),
+                        output_cost_usd=float(output_cost or 0.0),
+                        cached_cost_usd=float(cached_cost),
+                        cache_write_cost_usd=float(cache_write_cost),
+                        total_cost_usd=float(total_cost or 0.0),
+                        pricing_version=pricing_version,
+                        duration_ms=int(request_duration * 1000),
+                        success=True,
+                        metadata={
+                            "operation": "responses_api",
+                            "stream": False,
+                            "reasoning_effort": reasoning_effort,
+                        },
+                    )
+
+                    if context is not None and hasattr(context, "add_llm_metrics"):
+                        context_window = get_model_context_window(target_model) if self.enable_token_counting else None
+                        context_usage_pct = (
+                            (total_tokens / context_window * 100.0) if context_window and total_tokens else None
+                        )
+                        context.add_llm_metrics(
+                            input_tokens,
+                            output_tokens,
+                            total_cost or 0.0,
+                            target_model,
+                            context_window,
+                            context_usage_pct,
+                        )
+                        self._record_primary_metrics(
+                            context,
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            total_tokens=total_tokens,
+                            model=target_model,
+                            context_window_size=context_window,
+                            context_usage_percentage=context_usage_pct,
+                            reasoning_effort=reasoning_effort,
+                            label="non-stream-responses",
+                            cache_read_tokens=cache_read_tokens,
+                            cache_creation_tokens=cache_creation_tokens,
+                        )
+
+                    _resp_span.set_tag("llm.ttft_seconds", request_duration)
+                    _resp_span.set_tag("llm.input_tokens", input_tokens)
+                    _resp_span.set_tag("llm.output_tokens", output_tokens)
+                    if total_cost is not None:
+                        _resp_span.set_tag("llm.cost", total_cost)
+
+                    histograms: dict[str, float] = {
+                        "llm.ttft_seconds": request_duration,
+                        "llm.input_tokens": input_tokens,
+                        "llm.output_tokens": output_tokens,
+                        "llm.cache_read_tokens": cache_read_tokens,
+                        "llm.cache_creation_tokens": cache_creation_tokens,
+                    }
+                    if total_cost is not None:
+                        histograms["llm.cost"] = total_cost
+                    if input_tokens > 0:
+                        histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
+                    _emit_llm_histograms_async(model=target_model, histograms=histograms, counters={"llm.calls": 1})
+                    if _is_anthropic_model(target_model):
+                        _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
+
+                    if llmobs_span_handle is not None:
+                        try:
+                            annotate_llm_span(
+                                span=llmobs_span_handle.span,
+                                input_data=llmobs_input_data,
+                                output_data=build_output_data(
+                                    content=None,
+                                    reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+                                    tool_calls=None,
+                                ),
+                                metadata={
+                                    "model_name": target_model,
+                                    "model_provider": llmobs_model_provider,
+                                    "operation": "responses_api",
+                                },
+                                metrics=build_metrics(
+                                    input_tokens=input_tokens,
+                                    output_tokens=output_tokens,
+                                    total_cost=total_cost,
+                                    input_cost=input_cost,
+                                    output_cost=output_cost,
+                                ),
+                                tags=llmobs_tags,
+                            )
+                        finally:
+                            finish_llm_span(llmobs_span_handle)
+                            llmobs_span_handle = None
+
+                    return result
+                except Exception as e:
+                    if llmobs_span_handle is not None:
+                        finish_llm_span(llmobs_span_handle, exc_info=sys.exc_info())
+                    if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                        raise InvalidPreviousResponseIdError(
+                            model=target_model,
+                            previous_response_id=previous_response_id,
+                            cause=e,
+                        ) from e
+                    await _record_llm_usage_event(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=target_model,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_tokens=0,
+                        cache_write_tokens=0,
+                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        success=False,
+                        error_type=type(e).__name__,
+                        metadata={
+                            "operation": "responses_api",
+                            "stream": False,
+                            "reasoning_effort": reasoning_effort,
+                        },
+                    )
+                    logger.error(f"Responses API non-stream request failed for '{target_model}': {e}")
+                    raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+
         try:
             _resp_span_cm = start_span(
                 "llm.response",
@@ -3161,42 +3483,16 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                async with self._llm_semaphore:
+                await self._llm_semaphore.acquire()
+                try:
                     raw_stream = await _litellm_any.aresponses(
                         **params,
                         num_retries=3,
                         retry_strategy="exponential_backoff_retry",
                     )
-            request_duration = time.perf_counter() - request_start
-            logger.info(
-                f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
-            )
-
-            _resp_span.set_tag("llm.ttft_seconds", request_duration)
-            _emit_llm_histograms_async(
-                model=target_model,
-                histograms={"llm.ttft_seconds": request_duration},
-                counters={"llm.calls": 1},
-            )
-
-            adapted = self._adapt_responses_stream(raw_stream, response_metadata)
-            return self._wrap_stream_with_metrics(
-                adapted,
-                messages,
-                target_model,
-                context,
-                stream,
-                request_start,
-                reasoning_effort=reasoning_effort,
-                response_metadata=response_metadata,
-                span=_resp_span,
-                span_cm=_resp_span_cm,
-                llmobs_span=llmobs_span_handle,
-                llmobs_input_data=llmobs_input_data,
-                llmobs_model_provider=llmobs_model_provider,
-                llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
-                tenant_id=tenant_id,
-            )
+                except (asyncio.CancelledError, Exception):
+                    self._llm_semaphore.release()
+                    raise
         except Exception as e:
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):
@@ -3231,6 +3527,39 @@ class LiteLLMService:
             )
             logger.error(f"Responses API request failed for '{target_model}': {e}")
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+
+        request_duration = time.perf_counter() - request_start
+        logger.info(
+            f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
+        )
+
+        _resp_span.set_tag("llm.ttft_seconds", request_duration)
+        _emit_llm_histograms_async(
+            model=target_model,
+            histograms={"llm.ttft_seconds": request_duration},
+            counters={"llm.calls": 1},
+        )
+
+        slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
+        adapted = self._adapt_responses_stream(slot_stream, response_metadata)
+        metrics_stream = self._wrap_stream_with_metrics(
+            adapted,
+            messages,
+            target_model,
+            context,
+            stream,
+            request_start,
+            reasoning_effort=reasoning_effort,
+            response_metadata=response_metadata,
+            span=_resp_span,
+            span_cm=_resp_span_cm,
+            llmobs_span=llmobs_span_handle,
+            llmobs_input_data=llmobs_input_data,
+            llmobs_model_provider=llmobs_model_provider,
+            llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+            tenant_id=tenant_id,
+        )
+        return self._managed_stream_response(metrics_stream, slot_stream)
 
     async def create_batch_completion(
         self,

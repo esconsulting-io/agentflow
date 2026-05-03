@@ -60,6 +60,43 @@ async def test_create_chat_completion_requires_model(service):
         )
 
 
+@pytest.mark.asyncio
+async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iteration(service):
+    async def _fake_stream():
+        if False:
+            yield SimpleNamespace(choices=[])
+
+    async def _acquire_available_slot() -> None:
+        await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=0.05)
+        service._llm_semaphore.release()
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=_fake_stream())
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+
+        mock_litellm.acompletion.assert_awaited_once()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=0.01)
+        await stream.aclose()
+        await _acquire_available_slot()
+
+
 # ---------------------------------------------------------------------------
 # 2. Message normalization skips copy when messages already valid (fast-path)
 # ---------------------------------------------------------------------------
@@ -393,6 +430,10 @@ async def test_non_stream_completion_enqueues_usage_event(service):
             patch("framework.llm.litellm_service.litellm") as mock_litellm,
             patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
             patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            ),
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
             patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
             patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()) as user_spend,

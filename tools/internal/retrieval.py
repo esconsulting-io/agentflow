@@ -39,7 +39,8 @@ async def _get_available_kbs(
         kb_filter: Optional list of KB IDs or names to search (from tool parameter)
         agent_id: Optional agent ID to filter by agent's assigned KBs
     """
-    from framework.context.tool_context import get_knowledge_bases
+    from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases, get_user_id
+    from framework.knowledge.access_policy import filter_readable_knowledge_bases
 
     scoped_ids = get_knowledge_bases()
     assigned_kb_ids: list[str] = []
@@ -49,13 +50,9 @@ async def _get_available_kbs(
         db = await get_database()
         assigned_kb_ids = await db.get_knowledge_bases(agent_id)
 
-        if assigned_kb_ids:
-            all_kbs = await list_registered_knowledge_bases(kb_ids=assigned_kb_ids, limit=len(assigned_kb_ids))
-        else:
-            all_kbs = await list_registered_knowledge_bases(limit=100)
-            all_kbs = [kb for kb in all_kbs if getattr(kb, "is_public", False)]
-            if not all_kbs:
-                return []
+        if not assigned_kb_ids:
+            return []
+        all_kbs = await list_registered_knowledge_bases(kb_ids=assigned_kb_ids, limit=len(assigned_kb_ids))
     elif scoped_ids or kb_filter:
         # `list_knowledge_bases(kb_ids=...)` matches BOTH the `id` (UUID) and
         # `name` columns via OR — see `framework/knowledge/kb_lookup.py`. So
@@ -70,6 +67,12 @@ async def _get_available_kbs(
 
     if not all_kbs:
         return []
+
+    all_kbs = filter_readable_knowledge_bases(
+        all_kbs,
+        user_id=get_user_id(),
+        is_tenant_admin=get_is_tenant_admin(),
+    )
 
     if scoped_ids:
         all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]

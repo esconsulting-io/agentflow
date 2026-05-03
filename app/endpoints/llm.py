@@ -1,8 +1,9 @@
 # pyright: reportArgumentType=false
+from collections.abc import Awaitable, Callable
 import contextlib
 import json
 import time
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -299,22 +300,24 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     content_type="text",
                 )
 
-                # Emit START event
-                yield Event.start(
-                    call_id=call_id,
-                    name="llm_chat",
-                    role=ExecutionType.TOOL,
-                    input={"model": model, "message_count": len(messages)},
-                    metadata=metadata,
-                    seq=ctx.next_seq(),
-                )
-
                 llm_start = time.perf_counter()
                 first_logged = False
                 accumulated_content = ""
                 finish_reason = None
 
                 try:
+                    # Emit START event inside the cleanup guard so closing the
+                    # SSE stream before the first provider chunk still closes
+                    # the underlying LiteLLM stream and releases its slot.
+                    yield Event.start(
+                        call_id=call_id,
+                        name="llm_chat",
+                        role=ExecutionType.TOOL,
+                        input={"model": model, "message_count": len(messages)},
+                        metadata=metadata,
+                        seq=ctx.next_seq(),
+                    )
+
                     async for chunk in stream_iter:
                         if not first_logged:
                             ttft_ms = (time.perf_counter() - llm_start) * 1000.0
@@ -344,6 +347,11 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                     return
 
                 finally:
+                    close_stream = getattr(stream_iter, "aclose", None)
+                    if callable(close_stream):
+                        close_stream_fn = cast(Callable[[], Awaitable[Any]], close_stream)
+                        with contextlib.suppress(Exception):
+                            await close_stream_fn()
                     total_ms = (time.perf_counter() - llm_start) * 1000.0
                     logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
 
@@ -497,7 +505,7 @@ async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0U
     Generate AI-powered autocomplete suggestions for chat input.
 
     Provides inline completion suggestions as users type, optimized for low latency
-    and concise responses. Uses a fast model (gpt-5-nano by default) with short
+    and concise responses. Uses a fast model (gpt-5.4-nano by default) with short
     max_tokens for quick suggestions.
 
     Args:

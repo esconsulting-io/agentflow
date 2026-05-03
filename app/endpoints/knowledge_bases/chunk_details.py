@@ -1,7 +1,7 @@
 from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 
@@ -12,7 +12,7 @@ async def get_chunk_details(
     chunk_id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user)
 
     try:
         await ensure_kb_connected(kb)

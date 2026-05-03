@@ -1,7 +1,7 @@
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -11,7 +11,7 @@ async def refresh_knowledge_base(
     id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
     if kb.source_type == "website":
         if not kb.source_paths:
@@ -115,9 +115,7 @@ async def refresh_single_document(
     Only works for PGVector KBs with S3 storage. Downloads the file,
     checks if it changed, and re-processes only if needed.
     """
-    kb = await get_kb_from_database(id)
-    if not kb:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(

@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import attachments as attachments_endpoints
+from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 import framework.services.s3_service as s3_service_module
 
@@ -133,6 +133,7 @@ def universal_attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
 
     try:

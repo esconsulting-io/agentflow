@@ -1,0 +1,119 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.endpoints import knowledge_bases_catalog as catalog
+from app.middleware.auth0_middleware import Auth0User
+from framework.knowledge_bases import KnowledgeBase
+
+pytestmark = pytest.mark.unit
+
+
+def _user(*, admin: bool = False) -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|kb-user",
+        email="kb-user@example.com",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"] if admin else [],
+    )
+
+
+def _agent():
+    return SimpleNamespace(_db_agent_id="agent-db-id")
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
+    captured: dict[str, object] = {}
+
+    async def _get_agent_by_id(agent_id: str):
+        assert agent_id == "MainAgent"
+        return _agent()
+
+    async def _get_database():
+        return object()
+
+    async def _list_knowledge_bases(**kwargs):
+        captured.update(kwargs)
+        return [KnowledgeBase(id="kb-1", name="Knowledge", description="Assigned KB")]
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "list_knowledge_bases", _list_knowledge_bases)
+
+    result = await catalog.get_agent_knowledge_bases(id="MainAgent", current_user=_user())
+
+    assert captured["agent_id"] == "agent-db-id"
+    assert captured["enforce_read_policy"] is True
+    assert result == [{"id": "kb-1", "name": "Knowledge", "description": "Assigned KB"}]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_assignment_uses_resolved_agent_database_id(monkeypatch):
+    assigned: list[tuple[str, str]] = []
+
+    class _Db:
+        async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
+            assigned.append((agent_id, knowledge_base_id))
+            return True
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_knowledge_base(_db, _knowledge_base_id: str):
+        return KnowledgeBase(id="kb-1", name="Knowledge", description=None)
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    monkeypatch.setattr(catalog, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    await catalog.attach_knowledge_base_to_agent(
+        id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
+    )
+
+    assert assigned == [("agent-db-id", "kb-1")]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch):
+    seen_agent_ids: list[str] = []
+
+    class _Db:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            seen_agent_ids.append(agent_id)
+            return ["kb-1"]
+
+    class _Kb:
+        async def search(self, *, query: str, params):
+            return []
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_authorized_kb_from_database(_kb_id: str, _current_user: Auth0User):
+        return _Kb()
+
+    async def _resolve_history_for_rewrite(**_kwargs):
+        return None
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
+    monkeypatch.setattr(catalog, "resolve_history_for_rewrite", _resolve_history_for_rewrite)
+
+    result = await catalog.search_agent_knowledge_base(
+        request=catalog.KBSearchRequest(query="find renewal notes"),
+        id="MainAgent",
+        knowledge_base_id="kb-1",
+        current_user=_user(),
+    )
+
+    assert seen_agent_ids == ["agent-db-id"]
+    assert result["documents"] == []

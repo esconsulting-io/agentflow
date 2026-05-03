@@ -6,7 +6,7 @@ import uuid as _uuid
 from fastapi import Depends, File, HTTPException, Path, UploadFile
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
@@ -44,7 +44,7 @@ async def list_kb_documents(
     current_user: Auth0User = Depends(get_current_user),
 ):
     """List all documents in a knowledge base with their metadata."""
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user)
 
     if kb.vector_db_type != "pgvector":
         return {
@@ -87,7 +87,7 @@ async def delete_kb_document(
     Removes all chunks for the document. For PGVector KBs, also deletes
     from S3 if possible.
     """
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(status_code=400, detail="Document deletion only supported for PGVector knowledge bases")
@@ -138,7 +138,7 @@ async def upload_kb_documents(
     Files are saved to S3 and a background ingestion job is created.
     Poll GET /api/v1/batches/{job_id} for progress.
     """
-    kb = await get_kb_from_database(id)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 

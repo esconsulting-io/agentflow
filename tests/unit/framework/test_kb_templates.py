@@ -213,10 +213,16 @@ class _FakeWebsiteKB:
 async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeWebsiteKB({"kept", "new"})
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str,
+        _current_user: Auth0User,
+        *,
+        write: bool = False,
+    ) -> _FakeWebsiteKB:
+        assert write is True
         return kb
 
-    monkeypatch.setattr(refresh_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
 
@@ -231,10 +237,16 @@ async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch
 async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeWebsiteKB(set())
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str,
+        _current_user: Auth0User,
+        *,
+        write: bool = False,
+    ) -> _FakeWebsiteKB:
+        assert write is True
         return kb
 
-    monkeypatch.setattr(refresh_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
@@ -250,10 +262,16 @@ async def test_website_refresh_preserves_stale_documents_after_partial_recrawl(
 ) -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, crawl_errors=[{"url": "https://example.com/missing", "error": "HTTP 500"}])
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str,
+        _current_user: Auth0User,
+        *,
+        write: bool = False,
+    ) -> _FakeWebsiteKB:
+        assert write is True
         return kb
 
-    monkeypatch.setattr(refresh_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
 
@@ -275,10 +293,16 @@ async def test_website_refresh_skips_initial_crawl_when_uninitialized(
 ) -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, initialized=False)
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str,
+        _current_user: Auth0User,
+        *,
+        write: bool = False,
+    ) -> _FakeWebsiteKB:
+        assert write is True
         return kb
 
-    monkeypatch.setattr(refresh_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
 

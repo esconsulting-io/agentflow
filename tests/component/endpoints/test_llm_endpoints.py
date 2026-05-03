@@ -47,7 +47,10 @@ def test_recommend_threads_tenant_id_to_llm_service():
         create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 1, "reason": "best fit"}'))
     )
 
-    with patch.object(llm.ServiceRegistry, "get", return_value=llm_service):
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+    ):
         response = client.post(
             "/llm/recommend",
             json={
@@ -71,7 +74,10 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
         create_chat_completion=AsyncMock(return_value=_mock_chat_result("for your consideration"))
     )
 
-    with patch.object(llm.ServiceRegistry, "get", return_value=llm_service):
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-nano")),
+    ):
         response = client.post(
             "/llm/autocomplete",
             json={

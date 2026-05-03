@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,
@@ -228,6 +229,10 @@ def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> No
         raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
 
 
+def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
+    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for agent control-plane changes.")
+
+
 async def _get_persisted_tool_for_runtime_tool(runtime_tool):
     """Resolve the persisted tools row for a runtime tool by ID, then name."""
     from framework.services.tool_service import ToolService
@@ -298,7 +303,10 @@ async def get_agent_info(
 
 
 @router.delete("/{id}")
-async def remove_agent(id: str = Path(..., description="The agent ID")):
+async def remove_agent(
+    id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
     """
     Delete an agent from the database.
 
@@ -307,6 +315,7 @@ async def remove_agent(id: str = Path(..., description="The agent ID")):
     and cannot be deleted.
     """
     try:
+        _require_agent_control_plane_admin(current_user)
         db = await get_database()
         agent = await db.get_agent(id)
         if not agent:
@@ -337,7 +346,10 @@ async def remove_agent(id: str = Path(..., description="The agent ID")):
 
 
 @router.get("/{id}/config", response_model=AgentConfigResponse)
-async def get_agent_config(id: str) -> AgentConfigResponse:
+async def get_agent_config(
+    id: str,
+    current_user: Auth0User = Depends(get_current_user),  # noqa: ARG001 — router auth plus explicit schema
+) -> AgentConfigResponse:
     """Get complete agent configuration."""
     db = await get_database()
     agent, kb_ids = await asyncio.gather(
@@ -360,6 +372,7 @@ async def patch_agent_config(
     Requires authentication.
     """
     try:
+        _require_agent_control_plane_admin(current_user)
         return await _apply_agent_config_updates(id, config_update)
     except HTTPException:
         raise
@@ -426,6 +439,7 @@ async def update_tool_approval(
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
+        _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:approve-config")
         agent = await get_agent_by_id(id)
         tool = _get_tool_by_identifier(agent, tool_identifier)
@@ -483,6 +497,7 @@ async def register_tool(
     Tool will be saved to database and survive server restarts.
     """
     try:
+        _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         from framework.services.tool_service import ToolService, tool_runtime_from_data
         from framework.tools.secure_executor import SecureExecutor
@@ -674,6 +689,9 @@ async def generate_tool_code(
 ):
     """Generate Python function code for a tool using the configured LLM service."""
     try:
+        _require_agent_control_plane_admin(current_user)
+        require_tool_scope(current_user, "tools:write")
+
         # Access LLM service via ServiceRegistry to align with existing design
         llm_service = ServiceRegistry.get("llm_service")
 
@@ -812,9 +830,15 @@ async def generate_tool_code(
 
 
 @router.post("/{id}/tools/dry-run")
-async def dry_run_tool(request: ToolDryRunRequest, id: str = Path(..., description="The agent ID")):
+async def dry_run_tool(
+    request: ToolDryRunRequest,
+    id: str = Path(..., description="The agent ID"),  # noqa: ARG001 — route grouping only
+    current_user: Auth0User = Depends(get_current_user),
+):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     try:
+        _require_agent_control_plane_admin(current_user)
+        require_tool_scope(current_user, "tools:write")
         # Build a temporary Tool instance with secure execution enabled
         from framework.tools.tool import Tool
 
@@ -858,6 +882,7 @@ async def update_tool(
 ):
     """Update a persistent user-created tool and increment its revision."""
     try:
+        _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
 
         from framework.services.tool_service import ToolService, tool_runtime_from_data
@@ -954,6 +979,7 @@ async def persist_tool(
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     try:
+        _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         if not _is_non_production_environment():
             raise HTTPException(
@@ -997,6 +1023,7 @@ async def unregister_tool(
 ):
     """Unregister a tool from an agent."""
     try:
+        _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         agent = await get_agent_by_id(id)
 

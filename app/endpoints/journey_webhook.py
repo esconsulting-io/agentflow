@@ -570,19 +570,23 @@ async def execute_journey_agentflow_chat(
         )
     except asyncio.TimeoutError:
         logger.error(
-            "Journey agent execution timed out journey=%s instance=%s node=%s",
-            payload.journeyUuid,
-            payload.instanceUuid,
-            payload.nodeKey,
+            "Journey agent execution timed out",
+            data={
+                "journey_uuid": payload.journeyUuid,
+                "instance_uuid": payload.instanceUuid,
+                "node_key": payload.nodeKey,
+            },
         )
         return NodeExecutionResponse(success=False, error="Agent execution timed out")
     except Exception as exc:
         logger.error(
-            "Journey webhook execution failed journey=%s instance=%s node=%s error=%s",
-            payload.journeyUuid,
-            payload.instanceUuid,
-            payload.nodeKey,
-            str(exc),
+            "Journey webhook execution failed",
+            data={
+                "journey_uuid": payload.journeyUuid,
+                "instance_uuid": payload.instanceUuid,
+                "node_key": payload.nodeKey,
+                "error": str(exc),
+            },
             exc_info=True,
         )
         return NodeExecutionResponse(success=False, error=str(exc))
@@ -752,19 +756,23 @@ async def execute_scheduled_task(
         )
     except asyncio.TimeoutError:
         logger.error(
-            "Scheduled task agent execution timed out conversation=%s task=%s execution_key=%s",
-            conversation_id,
-            scheduled_task_id,
-            execution_key,
+            "Scheduled task agent execution timed out",
+            data={
+                "conversation_id": conversation_id,
+                "scheduled_task_id": scheduled_task_id,
+                "execution_key": execution_key,
+            },
         )
         return NodeExecutionResponse(success=False, error="Scheduled task agent execution timed out")
     except Exception as exc:
         logger.error(
-            "Scheduled task execution failed conversation=%s task=%s execution_key=%s error=%s",
-            conversation_id,
-            scheduled_task_id,
-            execution_key,
-            str(exc),
+            "Scheduled task execution failed",
+            data={
+                "conversation_id": conversation_id,
+                "scheduled_task_id": scheduled_task_id,
+                "execution_key": execution_key,
+                "error": str(exc),
+            },
             exc_info=True,
         )
         return NodeExecutionResponse(success=False, error=str(exc))

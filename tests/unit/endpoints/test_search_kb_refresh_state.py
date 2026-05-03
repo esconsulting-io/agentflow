@@ -25,10 +25,10 @@ class _FakeSearchKB:
 
 @pytest.mark.asyncio
 async def test_website_search_requires_refresh_when_index_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_kb_from_database(_id: str) -> _FakeSearchKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeSearchKB:
         return _FakeSearchKB()
 
-    monkeypatch.setattr(search_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     with pytest.raises(HTTPException) as exc_info:
         await search_endpoint.search_knowledge_base(
@@ -43,10 +43,10 @@ async def test_website_search_requires_refresh_when_index_is_stale(monkeypatch: 
 
 @pytest.mark.asyncio
 async def test_multi_kb_search_requires_refresh_for_stale_website_kb(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_kb_from_database(_id: str) -> _FakeSearchKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeSearchKB:
         return _FakeSearchKB()
 
-    monkeypatch.setattr(search_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     with pytest.raises(HTTPException) as exc_info:
         await search_endpoint.search_multiple_knowledge_bases(

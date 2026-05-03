@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import litellm
 
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
     PromptBlocksResponse,
@@ -41,7 +42,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
-from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.models.enums import FileType
 from framework.prompts.block_registry import prompt_block_registry
@@ -53,6 +54,7 @@ from framework.prompts.builder import (
     validate_prompt_configuration,
 )
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
 from framework.prompts.runtime_blocks import (
     add_system_blocks_to_request_context,
@@ -183,7 +185,10 @@ async def _save_and_persist(
 
 
 @router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse, include_in_schema=False)
-async def get_prompt_blocks(id: str = Path(..., description="The agent ID")):
+async def get_prompt_blocks(
+    id: str = Path(..., description="The agent ID"),
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
     blocks_metadata = list_prompt_blocks(agent.name)
@@ -243,7 +248,11 @@ async def reset_prompt_configuration(
 
 
 @router.post("/{id}/prompts/preview", include_in_schema=False)
-async def get_prompt_preview(id: str, request: PromptConfigurationRequest):
+async def get_prompt_preview(
+    id: str,
+    request: PromptConfigurationRequest,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
     return build_prompt_preview(
@@ -300,11 +309,16 @@ async def preview_system_prompt(
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=False,
                 )
-                search_result = await search_knowledge_bases_by_ids(
-                    kb_ids=request.knowledge_bases,
+                knowledge_bases = await asyncio.gather(
+                    *(get_authorized_kb_from_database(kb_id, current_user) for kb_id in request.knowledge_bases)
+                )
+                search_result = await search_multiple_kbs(
+                    knowledge_bases=knowledge_bases,
                     params=search_params,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                 )
+            except HTTPException:
+                raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Knowledge base search failed for preview: {exc}")
                 return None
@@ -402,7 +416,7 @@ async def preview_system_prompt(
             reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
         )
         if context_blocks_snapshot:
-            request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
+            request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
 
         messages = agent._build_system_messages(request_context=request_context)
         if user_message_content:
@@ -434,14 +448,22 @@ async def preview_system_prompt(
 
 
 @router.post("/{id}/prompts/validate", include_in_schema=False)
-async def validate_prompt_config(id: str, request: PromptConfigurationRequest):
+async def validate_prompt_config(
+    id: str,
+    request: PromptConfigurationRequest,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
     return validate_prompt_configuration(agent.name, {"block_ids": request.block_ids})
 
 
 @router.get("/{id}/prompts/blocks/{block_id}", include_in_schema=False)
-async def get_prompt_block_details(id: str, block_id: str):
+async def get_prompt_block_details(
+    id: str,
+    block_id: str,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
     details = get_block_details(block_id, agent.name)
@@ -460,7 +482,11 @@ async def get_prompt_block_details(id: str, block_id: str):
     response_model=PromptBlocksResponse,
     include_in_schema=False,
 )
-async def get_subagent_prompt_blocks(id: str, subagent_id: str):
+async def get_subagent_prompt_blocks(
+    id: str,
+    subagent_id: str,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Get available prompt blocks for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
@@ -477,7 +503,12 @@ async def get_subagent_prompt_blocks(id: str, subagent_id: str):
 
 
 @router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}", include_in_schema=False)
-async def get_subagent_prompt_block_details(id: str, subagent_id: str, block_id: str):
+async def get_subagent_prompt_block_details(
+    id: str,
+    subagent_id: str,
+    block_id: str,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Get detailed information about a specific prompt block for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
@@ -563,7 +594,12 @@ async def reset_subagent_prompt_configuration(
 
 
 @router.post("/{id}/subagents/{subagent_id}/prompts/preview", include_in_schema=False)
-async def get_subagent_prompt_preview(id: str, subagent_id: str, request: PromptConfigurationRequest):
+async def get_subagent_prompt_preview(
+    id: str,
+    subagent_id: str,
+    request: PromptConfigurationRequest,
+    _current_user: Auth0User = Depends(get_current_user),
+):
     """Generate prompt preview for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)

@@ -9,12 +9,14 @@ and standard SSE features.
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+import contextvars
 from datetime import datetime, timezone
 import inspect
 import json
 import os
 import time
 from typing import TYPE_CHECKING, Any
+import uuid
 
 from fastapi.responses import StreamingResponse
 
@@ -226,11 +228,21 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
 
 
 DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
+DEFAULT_SSE_HEARTBEAT_INTERVAL = float(os.getenv("SSE_HEARTBEAT_INTERVAL_SECONDS", "15"))
+_DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
+_DISTRIBUTED_SSE_SLOT_TTL_SECONDS = int(
+    os.getenv("SSE_CONNECTION_SLOT_TTL_SECONDS", str(DEFAULT_SSE_CONNECTION_TIMEOUT + 300))
+)
 
-# Cap concurrent SSE streams per replica. When full, create_sse_response returns
-# 503 so the load balancer routes to another replica.
+# Cap concurrent SSE streams. Redis, when configured, turns this into a
+# best-effort fleet-wide cap; the local semaphore remains the per-replica guard
+# and fallback when Redis is unavailable.
 _MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
+_current_sse_slot_lease_id: contextvars.ContextVar[tuple[str, ...] | None] = contextvars.ContextVar(
+    "current_sse_slot_lease_id",
+    default=None,
+)
 
 # Shutdown flag: flipped by ``mark_sse_shutting_down`` at the top of the
 # lifespan teardown so new SSE requests get an immediate 503 instead of
@@ -293,6 +305,80 @@ def _encode_sse_frame(payload: Any) -> str:
     return f"data: {data}\n\n"
 
 
+async def _get_sse_redis():
+    from framework.utils.redis_pool import get_shared_redis
+
+    return await get_shared_redis()
+
+
+_DISTRIBUTED_SSE_ACQUIRE_SCRIPT = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+local count = redis.call('ZCARD', KEYS[1])
+if count >= tonumber(ARGV[3]) then
+    if count == 0 then
+        redis.call('DEL', KEYS[1])
+    else
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+    end
+    return 0
+end
+redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[4])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+return 1
+"""
+
+
+async def _try_acquire_distributed_sse_slot() -> tuple[bool, str | None]:
+    """Return (allowed, lease_id)."""
+    redis = await _get_sse_redis()
+    if redis is None:
+        return True, None
+    lease_id = uuid.uuid4().hex
+    now = time.time()
+    stale_before = now - _DISTRIBUTED_SSE_SLOT_TTL_SECONDS
+    try:
+        allowed = await redis.eval(
+            _DISTRIBUTED_SSE_ACQUIRE_SCRIPT,
+            1,
+            _DISTRIBUTED_SSE_SLOT_KEY,
+            now,
+            stale_before,
+            _MAX_SSE_CONNECTIONS,
+            lease_id,
+            _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,
+        )
+    except asyncio.CancelledError:
+        await _release_distributed_sse_slot(lease_id)
+        raise
+    except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process capacity mirror
+        await _release_distributed_sse_slot(lease_id)
+        logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
+        return True, None
+    if int(allowed or 0) == 1:
+        return True, lease_id
+    return False, None
+
+
+async def _release_distributed_sse_slot(lease_id: str) -> bool:
+    redis = await _get_sse_redis()
+    if redis is None:
+        return True
+    try:
+        await redis.zrem(_DISTRIBUTED_SSE_SLOT_KEY, lease_id)
+    except Exception as exc:  # noqa: BLE001 — caller may need to fail closed
+        logger.warning(f"Distributed SSE slot release failed: {exc}")
+        return False
+    try:
+        active_count = int(await redis.zcard(_DISTRIBUTED_SSE_SLOT_KEY))
+        if active_count <= 0:
+            await redis.delete(_DISTRIBUTED_SSE_SLOT_KEY)
+        else:
+            await redis.expire(_DISTRIBUTED_SSE_SLOT_KEY, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS)
+    except Exception as exc:  # noqa: BLE001 — stale-lease cleanup is the backstop
+        logger.warning(f"Distributed SSE slot cleanup failed after release: {exc}")
+    return True
+
+
 async def try_acquire_sse_slot() -> bool:
     """Non-blocking attempt to reserve an SSE connection slot.
 
@@ -305,13 +391,46 @@ async def try_acquire_sse_slot() -> bool:
         return False
     try:
         await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
-        return True
     except asyncio.TimeoutError:
         return False
+    try:
+        allowed, lease_id = await _try_acquire_distributed_sse_slot()
+    except BaseException:
+        _sse_semaphore.release()
+        raise
+    if not allowed:
+        _sse_semaphore.release()
+        return False
+    if lease_id is not None:
+        current_lease_ids = _current_sse_slot_lease_id.get()
+        if isinstance(current_lease_ids, tuple):
+            _current_sse_slot_lease_id.set((*current_lease_ids, lease_id))
+        elif current_lease_ids is not None:
+            _current_sse_slot_lease_id.set((current_lease_ids, lease_id))
+        else:
+            _current_sse_slot_lease_id.set((lease_id,))
+    return True
 
 
 def release_sse_slot() -> None:
     _sse_semaphore.release()
+    current_lease_ids = _current_sse_slot_lease_id.get()
+    if current_lease_ids is None:
+        return
+    if isinstance(current_lease_ids, tuple):
+        if not current_lease_ids:
+            _current_sse_slot_lease_id.set(None)
+            return
+        lease_id = current_lease_ids[-1]
+        remaining_lease_ids = current_lease_ids[:-1]
+        _current_sse_slot_lease_id.set(remaining_lease_ids or None)
+    else:
+        lease_id = current_lease_ids
+        _current_sse_slot_lease_id.set(None)
+    # Process teardown without a running loop: stale leases are cleaned by the
+    # next acquire after the lease age exceeds the configured TTL.
+    with contextlib.suppress(RuntimeError):
+        asyncio.get_running_loop().create_task(_release_distributed_sse_slot(lease_id))
 
 
 def create_sse_response(
@@ -319,6 +438,8 @@ def create_sse_response(
     retry_timeout: int = 5000,
     connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
     cancel_on_disconnect: bool = True,
+    heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_INTERVAL,
+    release_sse_slot_on_close: bool = True,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -336,6 +457,10 @@ def create_sse_response(
         cancel_on_disconnect: When true, cancel the tracked root call if the
             client disconnects. Set false only for streams backed by detached
             background execution that should continue after navigation.
+        release_sse_slot_on_close: When true, release one previously acquired
+            SSE capacity slot when this response closes. Set false only when the
+            caller wraps ``event_generator`` and releases the slot in that
+            generator's close path.
 
     Returns:
         StreamingResponse configured for SSE
@@ -343,18 +468,8 @@ def create_sse_response(
 
     async def sse_event_stream():
         """Convert events to proper SSE format."""
-        # Lazy import to avoid circular import at module import time:
-        # framework.models.executable -> framework.utils.serialization -> framework.utils.sse
-        from framework.models.executable import Event
-        from framework.observability.metrics import MetricsClient as _SSEMetrics
-
-        _sse_metrics = _SSEMetrics.get()
+        _sse_metrics: Any | None = None
         _sse_start = time.perf_counter()
-        _sse_metrics.increment("sse.connections_opened")
-
-        # Send SSE retry directive before any data events so the client
-        # knows how long to wait before reconnecting on disconnect.
-        yield f"retry: {retry_timeout}\n\n"
 
         connection_start = time.monotonic()
         seq = 0  # fallback sequencing for non-Event payloads only
@@ -367,9 +482,15 @@ def create_sse_response(
 
         def _release_slot_once() -> None:
             nonlocal _slot_released
-            if not _slot_released:
+            if release_sse_slot_on_close and not _slot_released:
                 _slot_released = True
                 release_sse_slot()
+
+        def _record_sse_metric(method_name: str, *args: Any, **kwargs: Any) -> None:
+            if _sse_metrics is None:
+                return
+            with contextlib.suppress(Exception):
+                getattr(_sse_metrics, method_name)(*args, **kwargs)
 
         async def _handle_stream_disconnect() -> None:
             """Best-effort cleanup when the client disconnects.
@@ -392,10 +513,33 @@ def create_sse_response(
                 with contextlib.suppress(Exception):
                     await event_generator.aclose()
 
+        next_event_task: asyncio.Task[Any] | None = None
+
+        async def _next_event_task() -> asyncio.Task[Any]:
+            return asyncio.create_task(event_generator.__anext__())
+
         try:
-            async for event in event_generator:
-                # Check connection timeout
-                if time.monotonic() - connection_start > connection_timeout:
+            # Lazy imports avoid circular import at module import time:
+            # framework.models.executable -> framework.utils.serialization -> framework.utils.sse
+            from framework.models.executable import Event
+
+            try:
+                from framework.observability.metrics import MetricsClient as _SSEMetrics
+
+                _sse_metrics = _SSEMetrics.get()
+                _record_sse_metric("increment", "sse.connections_opened")
+            except Exception as metrics_exc:  # noqa: BLE001 — metrics must never affect stream cleanup
+                logger.debug(f"SSE metrics unavailable: {metrics_exc}")
+
+            # Send SSE retry directive before any data events so the client
+            # knows how long to wait before reconnecting on disconnect.
+            yield f"retry: {retry_timeout}\n\n"
+
+            next_event_task = await _next_event_task()
+            while True:
+                elapsed = time.monotonic() - connection_start
+                remaining = connection_timeout - elapsed
+                if remaining <= 0:
                     logger.warning(
                         f"SSE connection timed out after {connection_timeout}s (root_call_id={last_root_call_id})",
                     )
@@ -407,8 +551,26 @@ def create_sse_response(
                         error_event["root_call_id"] = last_root_call_id
                     error_event.setdefault("seq", seq)
                     yield _encode_sse_frame(error_event)
+                    if next_event_task and not next_event_task.done():
+                        next_event_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await next_event_task
                     await _handle_stream_disconnect()
                     return
+
+                wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
+                done, _pending = await asyncio.wait({next_event_task}, timeout=wait_timeout)
+                if not done:
+                    yield ": heartbeat\n\n"
+                    continue
+
+                try:
+                    event = next_event_task.result()
+                except StopAsyncIteration:
+                    break
+
+                next_event_task = await _next_event_task()
+
                 # Handle Event objects
                 if isinstance(event, Event):
                     # Track the root call_id so error events can be attributed
@@ -442,7 +604,7 @@ def create_sse_response(
             # Client disconnected — either cancel the backing call or only
             # detach from it, depending on how the stream was constructed.
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
-            _sse_metrics.increment("sse.disconnects", tags=["reason:cancelled"])
+            _record_sse_metric("increment", "sse.disconnects", tags=["reason:cancelled"])
             # Release BEFORE re-raise: CancelledError propagation during task
             # teardown can prevent the finally block from executing. Swallow
             # any release failure so the primary CancelledError propagates —
@@ -455,7 +617,7 @@ def create_sse_response(
             raise
         except GeneratorExit:
             logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
-            _sse_metrics.increment("sse.disconnects", tags=["reason:generator_exit"])
+            _record_sse_metric("increment", "sse.disconnects", tags=["reason:generator_exit"])
             # Release BEFORE re-raise: GeneratorExit during GC can skip finally.
             # Same swallow-on-release pattern: never mask GeneratorExit.
             try:
@@ -467,7 +629,7 @@ def create_sse_response(
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
-            _sse_metrics.increment("sse.disconnects", tags=["reason:error"])
+            _record_sse_metric("increment", "sse.disconnects", tags=["reason:error"])
 
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
@@ -477,10 +639,14 @@ def create_sse_response(
             error_event.setdefault("seq", seq)
             yield _encode_sse_frame(error_event)
         finally:
+            if next_event_task is not None and not next_event_task.done():
+                next_event_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await next_event_task
             _release_slot_once()
             _sse_duration = time.perf_counter() - _sse_start
-            _sse_metrics.histogram("sse.duration_seconds", _sse_duration)
-            _sse_metrics.increment("sse.connections_closed")
+            _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
+            _record_sse_metric("increment", "sse.connections_closed")
 
     # Return StreamingResponse with proper SSE configuration
     return StreamingResponse(

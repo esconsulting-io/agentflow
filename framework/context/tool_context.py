@@ -15,6 +15,7 @@ current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token"
 current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
+current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
@@ -113,6 +114,16 @@ def get_tenant_id() -> str | None:
 def get_user_id() -> str | None:
     """Get only the user ID from context."""
     return current_user_id.get()
+
+
+def set_is_tenant_admin(is_tenant_admin: bool) -> None:
+    """Set whether the current principal has tenant-admin read privileges."""
+    current_is_tenant_admin.set(bool(is_tenant_admin))
+
+
+def get_is_tenant_admin() -> bool:
+    """Return whether the current principal has tenant-admin read privileges."""
+    return current_is_tenant_admin.get()
 
 
 def set_agent_id(agent_id: str | None) -> None:
@@ -243,6 +254,7 @@ def clear_context() -> None:
     current_tenant_id.set(None)
     current_user_id.set(None)
     current_agent_id.set(None)
+    current_is_tenant_admin.set(False)
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)
@@ -253,6 +265,7 @@ def set_full_context(
     tenant_id: str | None,
     user_id: str | None,
     agent_id: str | None = None,
+    is_tenant_admin: bool = False,
 ) -> None:
     """
     Set all context variables at once (convenience method).
@@ -262,6 +275,7 @@ def set_full_context(
         tenant_id: Tenant UUID
         user_id: User UUID
         agent_id: Agent UUID (optional, for KB access filtering)
+        is_tenant_admin: Whether the principal may read tenant-wide private KBs
     """
     normalized_tenant_id = _normalize_required_context_value(tenant_id, "tenant_id")
     normalized_user_id = _normalize_required_context_value(user_id, "user_id")
@@ -271,3 +285,4 @@ def set_full_context(
     current_tenant_id.set(normalized_tenant_id)
     current_user_id.set(normalized_user_id)
     current_agent_id.set(normalized_agent_id)
+    current_is_tenant_admin.set(bool(is_tenant_admin))

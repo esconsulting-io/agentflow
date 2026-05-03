@@ -6,9 +6,12 @@ cancellation registry.
 """
 
 import asyncio
+import fnmatch
+import json
 
 import pytest
 
+from framework import cancellation as cancellation_module
 from framework.cancellation import (
     ACTIVE_CALLS,
     OperationCancelled,
@@ -21,6 +24,29 @@ from framework.cancellation import (
 )
 
 pytestmark = [pytest.mark.core, pytest.mark.slow]
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.values: dict[str, str] = {}
+        self.scan_returns_bytes = False
+        self.raise_on_setex = False
+
+    async def setex(self, key: str, _ttl: int, value: str) -> None:
+        if self.raise_on_setex:
+            raise RuntimeError("setex unavailable")
+        self.values[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.values.pop(key, None)
+
+    async def scan_iter(self, pattern: str):
+        for key in list(self.values):
+            if fnmatch.fnmatch(key, pattern):
+                yield key.encode("utf-8") if self.scan_returns_bytes else key
 
 
 class TestCancellationCore:
@@ -61,6 +87,25 @@ class TestCancellationCore:
         assert ACTIVE_CALLS[call_id].token is token
 
     @pytest.mark.asyncio
+    async def test_register_call_keeps_local_state_when_distributed_write_fails(self, monkeypatch):
+        redis = _FakeRedis()
+        redis.raise_on_setex = True
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        token = await register_call("local-after-redis-blip", tenant="tenant-a", user_id="user-a")
+
+        try:
+            assert token.is_set() is False
+            assert "local-after-redis-blip" in ACTIVE_CALLS
+            assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["local-after-redis-blip"]
+        finally:
+            await deregister_call("local-after-redis-blip")
+
+    @pytest.mark.asyncio
     async def test_cancel_call(self):
         """Test call cancellation sets the token and is_call_cancelled returns True."""
         call_id = "test-call-789"
@@ -95,6 +140,123 @@ class TestCancellationCore:
 
         ACTIVE_CALLS.clear()
         assert await cancel_all_calls() == []
+
+    @pytest.mark.asyncio
+    async def test_distributed_active_calls_are_visible_and_cancellable(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        await redis.setex(
+            cancellation_module._active_key("remote-call"),
+            3600,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a"}),
+        )
+
+        assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["remote-call"]
+        assert await get_active_calls(tenant="tenant-b", user_id="user-a") == []
+        assert await cancel_call("remote-call", tenant="tenant-b", user_id="user-a") is False
+
+        assert await cancel_call("remote-call", tenant="tenant-a", user_id="user-a") is True
+        assert await is_call_cancelled("remote-call") is True
+
+    @pytest.mark.asyncio
+    async def test_distributed_active_scan_accepts_byte_keys(self, monkeypatch):
+        redis = _FakeRedis()
+        redis.scan_returns_bytes = True
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        await redis.setex(
+            cancellation_module._active_key("remote-bytes"),
+            3600,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a"}),
+        )
+
+        assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["remote-bytes"]
+
+    @pytest.mark.asyncio
+    async def test_distributed_cancellation_poll_survives_transient_redis_error(self, monkeypatch):
+        attempts = 0
+
+        async def _is_distributed_cancelled(_call_id, _generation=None):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("redis blip")
+            return True
+
+        async def _fast_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(cancellation_module, "_is_distributed_cancelled", _is_distributed_cancelled)
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", _fast_sleep)
+
+        token = asyncio.Event()
+        await cancellation_module._poll_distributed_cancel("call-after-blip", token)
+
+        assert token.is_set()
+        assert attempts == 2
+
+    @pytest.mark.asyncio
+    async def test_remote_cancel_returns_false_when_distributed_delivery_fails(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        await redis.setex(
+            cancellation_module._active_key("remote-undeliverable"),
+            3600,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a", "generation": "gen-a"}),
+        )
+        redis.raise_on_setex = True
+
+        assert await cancel_call("remote-undeliverable", tenant="tenant-a", user_id="user-a") is False
+
+    @pytest.mark.asyncio
+    async def test_remote_cancel_returns_false_when_redis_disappears_before_delivery(self, monkeypatch):
+        redis = _FakeRedis()
+        await redis.setex(
+            cancellation_module._active_key("remote-disappears"),
+            3600,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a", "generation": "gen-a"}),
+        )
+        redis_results = iter([redis, None])
+
+        async def _get_redis():
+            return next(redis_results)
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        assert await cancel_call("remote-disappears", tenant="tenant-a", user_id="user-a") is False
+
+    @pytest.mark.asyncio
+    async def test_stale_distributed_cancel_marker_does_not_cancel_new_generation(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        await redis.setex(cancellation_module._cancel_key("call-reused"), 3600, "old-generation")
+        token = await register_call("call-reused", tenant="tenant-a", user_id="user-a")
+
+        try:
+            await asyncio.sleep(0)
+            assert token.is_set() is False
+            assert await is_call_cancelled("call-reused") is False
+        finally:
+            await deregister_call("call-reused")
 
     @pytest.mark.asyncio
     async def test_concurrent_access(self):

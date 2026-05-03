@@ -747,6 +747,16 @@ class Agent(PromptMixin, Executable):
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
         return self.tool_definitions
 
+    @staticmethod
+    def _tool_names_from_definitions(tools: list[dict[str, Any]] | None) -> set[str]:
+        names: set[str] = set()
+        for definition in tools or []:
+            function = definition.get("function") if isinstance(definition, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            if isinstance(name, str) and name:
+                names.add(name)
+        return names
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -1622,17 +1632,18 @@ class Agent(PromptMixin, Executable):
             "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
         }
 
+        # System messages and tools are stable across turns; cache once.
+        cached_system_messages = self._build_system_messages(request_context=request_context)
+        cached_tools = self._resolve_selected_tool_definitions(selected_tools)
+
         # One ToolExecutor per _do(); sub-agents resolve via tool_manager by role.
         executor = ToolExecutor(
             tool_manager=self.tool_manager,
             memory_manager=self.memory_manager,
             agent_name=self.name,
             agent_id=self._db_agent_id,
+            allowed_tool_names=self._tool_names_from_definitions(cached_tools),
         )
-
-        # System messages and tools are stable across turns; cache once.
-        cached_system_messages = self._build_system_messages(request_context=request_context)
-        cached_tools = self._resolve_selected_tool_definitions(selected_tools)
 
         chat_kwargs: dict[str, Any] = {
             "model": model,

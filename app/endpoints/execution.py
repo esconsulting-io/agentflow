@@ -77,6 +77,7 @@ from framework.models.enums import FileType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
+from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
 from framework.prompts.runtime_blocks import (
     add_system_blocks_to_request_context,
@@ -395,6 +396,21 @@ def _build_retrieval_search_params(
         enable_query_rewrite=_effective_enable_query_rewrite(request),
         conversation_history=conversation_history,
     )
+
+
+def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Use already-authorized rebuilt history as query-rewrite context."""
+    rewrite_history: list[dict[str, Any]] = []
+    for message in history or []:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in {"user", "assistant"}:
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            rewrite_history.append({"role": role, "content": content})
+    return rewrite_history[-ConversationService.REWRITE_HISTORY_TURNS :]
 
 
 def _clean_origin_string(value: Any) -> str | None:
@@ -1143,6 +1159,7 @@ async def chat_with_agent(
                 agent_db_id=agent._db_agent_id,
                 agent_label=id,
                 requested_kb_ids=request.knowledge_bases,
+                current_user=current_user,
             )
 
         # Per-call allowlist — narrows the catalog rendering.
@@ -1240,20 +1257,15 @@ async def chat_with_agent(
                 logger.warning(f"Context reference resolution failed (non-fatal): {e}")
                 return []
 
-        async def _search_kb():
+        async def _search_kb(conversation_history_for_rewrite: list[dict[str, Any]] | None = None):
             if not allowed_kb_ids:
                 return None
             try:
-                # Rewrite is opt-in: auto-enabling on any existing history
-                # would add an LLM call to every multi-turn KB search.
-                history_for_rewrite = (
-                    await ConversationService.recent_history_for_rewrite(conversation_id)
-                    if _effective_enable_query_rewrite(request)
-                    else None
-                )
                 search_params = _build_retrieval_search_params(
                     request,
-                    conversation_history=history_for_rewrite,
+                    conversation_history=(
+                        conversation_history_for_rewrite if _effective_enable_query_rewrite(request) else None
+                    ),
                 )
                 search_result = await search_knowledge_bases_by_ids(
                     kb_ids=allowed_kb_ids,
@@ -1274,6 +1286,25 @@ async def chat_with_agent(
                 logger.warning(f"Knowledge base search failed (non-fatal): {e}")
             return None
 
+        defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+        history_task = asyncio.create_task(_ensure_and_rebuild_history())
+
+        async def _search_kb_with_authorized_history():
+            """Start KB search as soon as access-checked history is available."""
+            _, conversation_history, _, _ = await asyncio.shield(history_task)
+            return await _with_timeout(
+                _search_kb(_conversation_history_for_query_rewrite(conversation_history)),
+                _GATHER_TIMEOUT_KB_SEARCH,
+                None,
+                "kb_search",
+            )
+
+        kb_search_awaitable = (
+            _search_kb_with_authorized_history()
+            if defer_kb_search_until_history
+            else _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search")
+        )
+
         async def _fetch_attachments():
             try:
                 return await gather_attachment_contents(request.attachment_ids)
@@ -1290,10 +1321,10 @@ async def chat_with_agent(
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
-            _ensure_and_rebuild_history(),
+            history_task,
             _fetch_attachments(),
             _with_timeout(_resolve_context_refs(), _GATHER_TIMEOUT_CONTEXT_REFS, [], "context_refs"),
-            _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search"),
+            kb_search_awaitable,
             _with_timeout(
                 build_registered_prompt_blocks(agent.name, registry=prompt_block_registry),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -1406,7 +1437,7 @@ async def chat_with_agent(
         )
         # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
-        request_context["_context_snapshots"] = {agent.name: context_blocks_snapshot}
+        request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
 
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -1498,6 +1529,11 @@ async def chat_with_agent(
                 response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
                 _execution_handed_off = True
                 return response
+            except asyncio.CancelledError:
+                if _sse_slot_acquired:
+                    release_sse_slot()
+                    _sse_slot_acquired = False
+                raise
             except Exception:
                 if _sse_slot_acquired:
                     release_sse_slot()
@@ -1549,7 +1585,30 @@ async def chat_with_agent(
                 )
             return {"events": events}
 
+    except asyncio.CancelledError:
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
+        raise
     except HTTPException as http_exc:
+        # Release critical capacity guards before best-effort persistence:
+        # cancellation during the persistence awaits must not strand the lock
+        # or SSE slot until TTL.
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
             await _finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
@@ -1563,17 +1622,6 @@ async def chat_with_agent(
                 },
             )
             _conversation_run_finalized = True
-        # Release the dedup lock on post-acquisition failure so the client
-        # can retry immediately.
-        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
-            await release_request_lock(
-                current_user.tenant_name,
-                _request_lock_key[0],
-                _request_lock_key[1],
-            )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -1583,6 +1631,15 @@ async def chat_with_agent(
         raise
     except Exception as e:
         logger.exception("Error chatting with agent")
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
             await _finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
@@ -1596,15 +1653,6 @@ async def chat_with_agent(
                 },
             )
             _conversation_run_finalized = True
-        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
-            await release_request_lock(
-                current_user.tenant_name,
-                _request_lock_key[0],
-                _request_lock_key[1],
-            )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -1766,6 +1814,7 @@ async def run_tool_directly(
         )
         if request.conversation_id:
             conversation_id = request.conversation_id
+            await require_conversation_access(conversation_id, current_user.auth0_user_id)
         elif idempotency_key:
             conversation_id = f"direct_tool:{id}:{tool_id}"
         else:
@@ -1821,20 +1870,15 @@ async def run_tool_directly(
                         async for event in event_generator:
                             yield event
                     finally:
-                        # Once we hand the SSE slot off to the generator
-                        # (`_sse_slot_handed_off=True` below), the slot has to
-                        # be released *here* — the outer `except` no longer
-                        # owns it. Suppress release errors so a Redis flap
-                        # can't tear down the stream mid-flight or mask the
-                        # original tool execution result.
-                        if lock_acquired and lock_id:
-                            with contextlib.suppress(Exception):
-                                await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
-                        with contextlib.suppress(Exception):
+                        try:
                             release_sse_slot()
+                        finally:
+                            if lock_acquired and lock_id:
+                                with contextlib.suppress(Exception):
+                                    await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
 
-                response = create_sse_response(_release_after_stream())
-                # Slot ownership now belongs to the SSE generator's finally;
+                response = create_sse_response(_release_after_stream(), release_sse_slot_on_close=False)
+                # Slot ownership now belongs to this generator's finally;
                 # ``_sse_slot_handed_off`` suppresses the outer except's
                 # release so we don't double-release.
                 _sse_slot_handed_off = True
@@ -1847,6 +1891,10 @@ async def run_tool_directly(
             if not release_handled_by_stream and lock_acquired and lock_id:
                 await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
 
+    except asyncio.CancelledError:
+        if _sse_slot_acquired and not _sse_slot_handed_off:
+            release_sse_slot()
+        raise
     except HTTPException:
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
@@ -1923,6 +1971,7 @@ async def run_sub_agent_directly(
                 agent_db_id=getattr(sub_agent, "_db_agent_id", None),
                 agent_label=subagent_id,
                 requested_kb_ids=request.knowledge_bases,
+                current_user=current_user,
             )
             if allowed_kb_ids:
                 set_knowledge_bases(allowed_kb_ids)
@@ -1968,7 +2017,11 @@ async def run_sub_agent_directly(
         prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
         if prompt_block_overrides:
             request_context["_prompt_block_overrides"] = prompt_block_overrides
-        request_context["_context_snapshots"] = {sub_agent.name: _context_blocks_snapshot}
+        request_context["_context_snapshots"] = build_context_snapshot_map(
+            sub_agent,
+            subagent_id,
+            _context_blocks_snapshot,
+        )
         prompt_block_payloads = list(db_prompt_blocks or [])
         if request.prompt_blocks:
             prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
@@ -2023,8 +2076,12 @@ async def run_sub_agent_directly(
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             try:
+                response = create_sse_response(event_generator)
                 _execution_handed_off = True
-                return create_sse_response(event_generator)
+                return response
+            except asyncio.CancelledError:
+                release_sse_slot()
+                raise
             except Exception:
                 release_sse_slot()
                 raise
@@ -2170,6 +2227,9 @@ async def compress_conversation_history(
         raise HTTPException(status_code=503, detail="Server at streaming capacity")
     try:
         return create_sse_response(compress_stream())
+    except asyncio.CancelledError:
+        release_sse_slot()
+        raise
     except Exception:
         release_sse_slot()
         raise

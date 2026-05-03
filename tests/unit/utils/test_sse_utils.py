@@ -10,6 +10,59 @@ from framework.utils import sse as sse_utils
 pytestmark = [pytest.mark.unit]
 
 
+@pytest.fixture(autouse=True)
+def reset_sse_slot_context():
+    sse_utils._current_sse_slot_lease_id.set(None)
+    yield
+    sse_utils._current_sse_slot_lease_id.set(None)
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.zsets: dict[str, dict[str, float]] = {}
+        self.expirations: dict[str, int] = {}
+        self.raise_on_expire = False
+        self.raise_on_zrem = False
+
+    async def eval(
+        self,
+        _script: str,
+        _numkeys: int,
+        key: str,
+        now: float,
+        stale_before: float,
+        limit: int,
+        lease_id: str,
+        ttl: int,
+    ) -> int:
+        zset = self.zsets.setdefault(key, {})
+        for member, score in list(zset.items()):
+            if score <= stale_before:
+                zset.pop(member, None)
+        if len(zset) >= limit:
+            await self.expire(key, ttl)
+            return 0
+        zset[lease_id] = now
+        await self.expire(key, ttl)
+        return 1
+
+    async def zrem(self, key: str, member: str) -> int:
+        if self.raise_on_zrem:
+            raise RuntimeError("zrem unavailable")
+        return int(self.zsets.get(key, {}).pop(member, None) is not None)
+
+    async def zcard(self, key: str) -> int:
+        return len(self.zsets.get(key, {}))
+
+    async def expire(self, key: str, seconds: int) -> None:
+        if self.raise_on_expire:
+            raise RuntimeError("expire unavailable")
+        self.expirations[key] = seconds
+
+    async def delete(self, key: str) -> None:
+        self.zsets.pop(key, None)
+
+
 @pytest.mark.asyncio
 async def test_try_acquire_sse_slot_succeeds_when_capacity_available(monkeypatch):
     semaphore = asyncio.Semaphore(1)
@@ -19,6 +72,176 @@ async def test_try_acquire_sse_slot_succeeds_when_capacity_available(monkeypatch
 
     assert acquired is True
     assert semaphore.locked() is True
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_respects_distributed_capacity(monkeypatch):
+    redis = _FakeRedis()
+    semaphore = asyncio.Semaphore(2)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 1)
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    assert await sse_utils.try_acquire_sse_slot() is False
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+
+    sse_utils.release_sse_slot()
+    await asyncio.sleep(0)
+
+    assert sse_utils._DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
+    assert await sse_utils.try_acquire_sse_slot() is True
+    sse_utils.release_sse_slot()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_rolls_back_distributed_count_after_post_incr_failure(monkeypatch):
+    redis = _FakeRedis()
+    redis.raise_on_expire = True
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    assert sse_utils._DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
+
+    sse_utils.release_sse_slot()
+
+
+@pytest.mark.asyncio
+async def test_local_only_sse_release_does_not_release_another_task_distributed_slot(monkeypatch):
+    redis = _FakeRedis()
+    semaphore = asyncio.Semaphore(2)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 2)
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    first_acquired = asyncio.Event()
+    release_first = asyncio.Event()
+    second_acquired = asyncio.Event()
+    release_second = asyncio.Event()
+
+    async def first_stream():
+        assert await sse_utils.try_acquire_sse_slot() is True
+        first_acquired.set()
+        await release_first.wait()
+        sse_utils.release_sse_slot()
+
+    async def second_stream():
+        assert await sse_utils.try_acquire_sse_slot() is True
+        second_acquired.set()
+        await release_second.wait()
+        sse_utils.release_sse_slot()
+
+    first_task = asyncio.create_task(first_stream())
+    await asyncio.wait_for(first_acquired.wait(), timeout=0.2)
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+
+    redis.raise_on_expire = True
+    second_task = asyncio.create_task(second_stream())
+    await asyncio.wait_for(second_acquired.wait(), timeout=0.2)
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+
+    release_second.set()
+    await second_task
+    await asyncio.sleep(0)
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+
+    redis.raise_on_expire = False
+    release_first.set()
+    await first_task
+    await asyncio.sleep(0)
+    assert sse_utils._DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_rollback_fails(monkeypatch):
+    redis = _FakeRedis()
+    redis.raise_on_expire = True
+    redis.raise_on_zrem = True
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    assert semaphore.locked() is True
+    sse_utils.release_sse_slot()
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_capacity_check_fails(monkeypatch):
+    redis = _FakeRedis()
+    redis.raise_on_expire = True
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 1)
+    redis.zsets[sse_utils._DISTRIBUTED_SSE_SLOT_KEY] = {"existing": sse_utils.time.time()}
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+    assert semaphore.locked() is True
+    sse_utils.release_sse_slot()
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_releases_local_slot_on_cancelled_distributed_acquire(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def _cancelled_distributed_acquire():
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(sse_utils, "_try_acquire_distributed_sse_slot", _cancelled_distributed_acquire)
+
+    with pytest.raises(asyncio.CancelledError):
+        await sse_utils.try_acquire_sse_slot()
+
+    assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_removes_stale_distributed_leases(monkeypatch):
+    redis = _FakeRedis()
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 1)
+    redis.zsets[sse_utils._DISTRIBUTED_SSE_SLOT_KEY] = {
+        "stale": sse_utils.time.time() - sse_utils._DISTRIBUTED_SSE_SLOT_TTL_SECONDS - 1
+    }
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    assert "stale" not in redis.zsets[sse_utils._DISTRIBUTED_SSE_SLOT_KEY]
+    assert await redis.zcard(sse_utils._DISTRIBUTED_SSE_SLOT_KEY) == 1
+
+    sse_utils.release_sse_slot()
+    await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -85,6 +308,50 @@ async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_create_sse_response_releases_slot_when_closed_after_retry_frame(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def event_generator():
+        await asyncio.sleep(60)
+        yield {"type": "never"}
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator(), cancel_on_disconnect=False)
+
+    iterator = response.body_iterator
+    assert await anext(iterator) == "retry: 5000\n\n"
+    await iterator.aclose()
+
+    assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_releases_slot_when_metrics_initialization_fails(monkeypatch):
+    from framework.observability import metrics as metrics_mod
+
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    def _raise_metrics_error():
+        raise RuntimeError("metrics unavailable")
+
+    monkeypatch.setattr(metrics_mod.MetricsClient, "get", classmethod(lambda _cls: _raise_metrics_error()))
+
+    async def event_generator():
+        yield Event.start(call_id="call_1", name="Agent", role="agent", input={}, seq=1)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator())
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    assert chunks[0] == "retry: 5000\n\n"
+    assert chunks[1].startswith("id: 1\ndata: ")
+    assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
 async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatch):
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
@@ -98,3 +365,28 @@ async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatc
     chunks = [chunk async for chunk in response.body_iterator]
 
     assert chunks[1].startswith("id: conversation:conv_1:seq:7\ndata: ")
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_emits_heartbeat_while_generator_is_silent(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    ready = asyncio.Event()
+
+    async def event_generator():
+        await ready.wait()
+        yield {"type": "done"}
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(
+        event_generator(),
+        heartbeat_interval=0.01,
+        connection_timeout=1,
+        cancel_on_disconnect=False,
+    )
+
+    iterator = response.body_iterator
+    assert await anext(iterator) == "retry: 5000\n\n"
+    assert await asyncio.wait_for(anext(iterator), timeout=0.2) == ": heartbeat\n\n"
+    await iterator.aclose()

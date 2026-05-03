@@ -10,6 +10,7 @@ import os
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel
 
+from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import (
@@ -102,6 +103,18 @@ def _to_attachment_response(att: dict) -> AttachmentResponse:
     )
 
 
+def _agent_metadata_id(agent, fallback_id: str) -> str:
+    db_agent_id = getattr(agent, "_db_agent_id", None)
+    if isinstance(db_agent_id, str) and db_agent_id.strip():
+        return db_agent_id
+    return fallback_id
+
+
+async def _get_agent_metadata_id(agent_id: str) -> str:
+    agent = await get_agent_by_id(agent_id)
+    return _agent_metadata_id(agent, agent_id)
+
+
 @router.post("/{id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
     current_user: Auth0User = Depends(get_current_user),
@@ -119,6 +132,7 @@ async def upload_attachment(
     conversation_id = _require_conversation_id(conversation_id)
 
     agent = await get_agent_by_id(id)
+    agent_metadata_id = _agent_metadata_id(agent, id)
     logger.debug(f"Upload for agent: {agent.name}")
 
     # Validate file type
@@ -170,7 +184,7 @@ async def upload_attachment(
             result = await ingest_file(
                 file_path=file_path,
                 original_filename=file.filename,
-                agent_id=id,
+                agent_id=agent_metadata_id,
                 conversation_id=conversation_id,
                 tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
             )
@@ -215,7 +229,7 @@ async def list_attachments(
     List attachments for an agent, optionally filtered by conversation, type, or name.
     """
 
-    await get_agent_by_id(id)
+    agent_metadata_id = await _get_agent_metadata_id(id)
 
     try:
         # Search attachments
@@ -223,7 +237,7 @@ async def list_attachments(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
             conversation_id=conversation_id if conversation_id is not None else "",
-            agent_id=id,
+            agent_id=agent_metadata_id,
             limit=limit,
             tenant=current_user.tenant_name,
         )
@@ -259,7 +273,7 @@ async def get_attachment_details(
 ):
     """Get detailed information about a specific attachment."""
 
-    await get_agent_by_id(id)
+    agent_metadata_id = await _get_agent_metadata_id(id)
 
     try:
         # Get attachment content
@@ -272,7 +286,7 @@ async def get_attachment_details(
         content = file_content["content"]
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != id:
+        if metadata["agent_id"] != agent_metadata_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         return {
@@ -308,7 +322,7 @@ async def delete_attachment_endpoint(
 ):
     """Delete an attachment."""
 
-    await get_agent_by_id(id)
+    agent_metadata_id = await _get_agent_metadata_id(id)
 
     try:
         # Get attachment metadata to verify ownership
@@ -320,7 +334,7 @@ async def delete_attachment_endpoint(
         metadata = file_content["metadata"]
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != id:
+        if metadata["agent_id"] != agent_metadata_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Delete the attachment
@@ -329,7 +343,7 @@ async def delete_attachment_endpoint(
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
 
-        logger.info(f"Deleted attachment {file_id} for agent {id}")
+        logger.info(f"Deleted attachment {file_id} for agent {agent_metadata_id}")
 
         return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
@@ -347,40 +361,7 @@ async def get_attachment_content_endpoint(
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
-
-    await get_agent_by_id(id)
-
-    try:
-        # Get attachment content
-        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
-
-        if not file_content:
-            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-
-        metadata = file_content["metadata"]
-        content = file_content["content"]
-
-        # Verify attachment belongs to this agent
-        if metadata["agent_id"] != id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
-
-        # Return full content in DocumentViewerModal format
-        return {
-            "filename": metadata["original_name"],
-            "file_path": f"attachment/{file_id}",
-            "content": content["text"],  # Full text content
-            "size": metadata["file_size"],
-            "last_modified": metadata["uploaded_at"],
-            "file_type": metadata["file_type"].replace(".", ""),  # Remove dot for consistency
-            "encoding": "utf-8",
-            "summary": content["summary"],
-        }
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error getting attachment content: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to get attachment content") from e
+    return await get_attachment_document_view(current_user=current_user, file_id=file_id, agent_id=id)
 
 
 @router.get("/{id}/attachments/{file_id}/download")
@@ -391,7 +372,7 @@ async def download_attachment(
 ):
     """Download the original attachment file."""
 
-    await get_agent_by_id(id)
+    agent_metadata_id = await _get_agent_metadata_id(id)
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
@@ -403,7 +384,7 @@ async def download_attachment(
         metadata = file_content
 
         # Verify attachment belongs to this agent
-        if metadata["agent_id"] != id:
+        if metadata["agent_id"] != agent_metadata_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         # Get file from S3 (no local fallback)
@@ -652,34 +633,7 @@ async def get_universal_attachment_content(
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
-
-    try:
-        # Get attachment content (universal - no agent validation)
-        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
-
-        if not file_content:
-            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-
-        metadata = file_content["metadata"]
-        content = file_content["content"]
-
-        # Return full content in DocumentViewerModal format
-        return {
-            "filename": metadata["original_name"],
-            "file_path": f"attachment/{file_id}",
-            "content": content["text"],  # Full text content
-            "size": metadata["file_size"],
-            "last_modified": metadata["uploaded_at"],
-            "file_type": metadata["file_type"].replace(".", ""),  # Remove dot for consistency
-            "encoding": "utf-8",
-            "summary": content["summary"],
-        }
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error getting universal attachment content: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to get attachment content") from e
+    return await get_attachment_document_view(current_user=current_user, file_id=file_id)
 
 
 # Universal attachment deletion (no agent requirement)

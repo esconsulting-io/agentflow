@@ -12,9 +12,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from tools.calls.call_state import (
+    VapiCallState,
     append_transcript,
     finalize_call,
     find_active_by_phone,
@@ -28,25 +31,43 @@ router = APIRouter(tags=["vapi"])
 
 
 _VAPI_SECRET_LOGGED = False
+_VAPI_SECRET_DEV_SKIP_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing", "local"})
+
+
+def _can_skip_vapi_secret() -> bool:
+    environment = os.getenv("ENVIRONMENT", "dev").strip().lower()
+    return environment in _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS
+
+
+def _is_tenant_admin(current_user: Auth0User) -> bool:
+    return is_tenant_admin_user_principal(current_user, detail="Tenant admin scope required for this call lookup.")
+
+
+def _caller_can_access_call(state: VapiCallState, current_user: Auth0User) -> bool:
+    if state.tenant_id != current_user.tenant_name:
+        return False
+    return _is_tenant_admin(current_user) or state.user_id == current_user.auth0_user_id
 
 
 def _verify_vapi_secret(request: Request) -> bool:
     """Verify the x-vapi-secret header matches the configured webhook secret.
 
-    In development (ENVIRONMENT=dev), verification is skipped when
-    VAPI_WEBHOOK_SECRET is not configured. In all other environments,
-    a missing secret causes rejection so misconfiguration cannot silently
-    disable authentication.
+    In local/dev/test environments, including when ENVIRONMENT is unset,
+    verification is skipped when VAPI_WEBHOOK_SECRET is not configured. In
+    all other environments, a missing secret causes rejection so
+    misconfiguration cannot silently disable authentication.
     """
     global _VAPI_SECRET_LOGGED  # noqa: PLW0603
     secret = os.getenv("VAPI_WEBHOOK_SECRET")
     if not secret:
-        is_dev = os.getenv("ENVIRONMENT", "dev") == "dev"
+        is_dev = _can_skip_vapi_secret()
         if not _VAPI_SECRET_LOGGED:
             if is_dev:
                 logger.warning("VAPI_WEBHOOK_SECRET not set — webhook accepts all requests (dev only)")
             else:
-                logger.error("VAPI_WEBHOOK_SECRET not set — rejecting all webhook requests")
+                logger.error(
+                    f"VAPI_WEBHOOK_SECRET not set — rejecting all webhook requests environment={settings.ENVIRONMENT!r}"
+                )
             _VAPI_SECRET_LOGGED = True
         return is_dev
     return hmac.compare_digest(
@@ -127,10 +148,14 @@ async def vapi_webhook(request: Request) -> JSONResponse:
 @router.get("/api/calls/lookup/by-phone")
 async def lookup_call_by_phone(
     phone_number: str,
-    _user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> JSONResponse:
     """Find the most recent call to a phone number. Used by the frontend before vapi_call_id is known."""
-    state = await find_active_by_phone(phone_number)
+    state = await find_active_by_phone(
+        phone_number,
+        tenant_id=current_user.tenant_name,
+        user_id=None if _is_tenant_admin(current_user) else current_user.auth0_user_id,
+    )
     if not state:
         return JSONResponse(status_code=404, content={"error": "No call found for this number"})
     return JSONResponse(status_code=200, content=state.to_dict())
@@ -139,10 +164,10 @@ async def lookup_call_by_phone(
 @router.get("/api/calls/{vapi_call_id}")
 async def get_call_status(
     vapi_call_id: str,
-    _user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_user),
 ) -> JSONResponse:
     """Return current call state for frontend polling."""
     state = await get_call(vapi_call_id)
-    if not state:
+    if not state or not _caller_can_access_call(state, current_user):
         return JSONResponse(status_code=404, content={"error": "Call not found"})
     return JSONResponse(status_code=200, content=state.to_dict())

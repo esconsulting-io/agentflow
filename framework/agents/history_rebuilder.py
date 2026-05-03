@@ -369,11 +369,8 @@ class _HistoryRebuilder:
                 existing = self._request_parts_by_call_id.get(call_id)
                 if existing is not None and existing.id != part.id:
                     logger.warning(
-                        "Duplicate execution request rows for call_id='%s' "
-                        "(conversation_id=%s, parent_call_id=%s); keeping latest",
-                        call_id,
-                        conv,
-                        parent,
+                        "Duplicate execution request rows; keeping latest",
+                        data={"call_id": call_id, "conversation_id": conv, "parent_call_id": parent},
                     )
                 self._request_parts_by_call_id[call_id] = part
 
@@ -381,11 +378,8 @@ class _HistoryRebuilder:
                 existing = self._response_parts_by_call_id.get(call_id)
                 if existing is not None and existing.id != part.id:
                     logger.warning(
-                        "Duplicate execution response rows for call_id='%s' "
-                        "(conversation_id=%s, parent_call_id=%s); keeping latest",
-                        call_id,
-                        conv,
-                        parent,
+                        "Duplicate execution response rows; keeping latest",
+                        data={"call_id": call_id, "conversation_id": conv, "parent_call_id": parent},
                     )
                 self._response_parts_by_call_id[call_id] = part
 
@@ -394,11 +388,8 @@ class _HistoryRebuilder:
         ]
         for cid in orphan_response_ids:
             logger.warning(
-                "Skipping orphan execution response '%s' without matching request "
-                "(conversation_id=%s, parent_call_id=%s)",
-                cid,
-                conv,
-                parent,
+                "Skipping orphan execution response without matching request",
+                data={"call_id": cid, "conversation_id": conv, "parent_call_id": parent},
             )
             del self._response_parts_by_call_id[cid]
 
@@ -520,21 +511,16 @@ class _HistoryRebuilder:
                     tc_id = tc.get("id")
                     if not isinstance(tc_id, str) or not tc_id.strip():
                         logger.warning(
-                            "Stripping assistant message with tool call missing id "
-                            "(conversation_id=%s, parent_call_id=%s)",
-                            conv,
-                            parent,
+                            "Stripping assistant message with tool call missing id",
+                            data={"conversation_id": conv, "parent_call_id": parent},
                         )
                         removable.add(idx)
                         declared_here.clear()
                         break
                     if tc_id in seen_in_msg or tc_id in tool_call_parent:
                         logger.warning(
-                            "Stripping assistant message with duplicate tool call id '%s' "
-                            "(conversation_id=%s, parent_call_id=%s)",
-                            tc_id,
-                            conv,
-                            parent,
+                            "Stripping assistant message with duplicate tool call id",
+                            data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
                         )
                         removable.add(idx)
                         declared_here.clear()
@@ -549,9 +535,8 @@ class _HistoryRebuilder:
                 tc_id = msg.get("tool_call_id")
                 if not isinstance(tc_id, str) or not tc_id.strip():
                     logger.warning(
-                        "Stripping tool message missing tool_call_id (conversation_id=%s, parent_call_id=%s)",
-                        conv,
-                        parent,
+                        "Stripping tool message missing tool_call_id",
+                        data={"conversation_id": conv, "parent_call_id": parent},
                     )
                     removable.add(idx)
                     continue
@@ -564,10 +549,8 @@ class _HistoryRebuilder:
         for tc_id, result_idx in tool_call_result.items():
             if tc_id not in tool_call_parent:
                 logger.warning(
-                    "Stripping orphan tool result '%s' (conversation_id=%s, parent_call_id=%s)",
-                    tc_id,
-                    conv,
-                    parent,
+                    "Stripping orphan tool result",
+                    data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
                 )
                 removable.add(result_idx)
 
@@ -581,10 +564,8 @@ class _HistoryRebuilder:
                 tc_id for tc_id, parent_idx in tool_call_parent.items() if parent_idx in incomplete_parents
             )
             logger.warning(
-                "Tool calls %s missing results — stripping those tool turns (conversation_id=%s, parent_call_id=%s)",
-                missing_ids,
-                conv,
-                parent,
+                "Tool calls missing results; stripping those tool turns",
+                data={"missing_tool_call_ids": missing_ids, "conversation_id": conv, "parent_call_id": parent},
             )
             removable.update(incomplete_parents)
             # Also strip any sibling tool-result messages declared by the now-stripped parents.
@@ -620,9 +601,8 @@ class _HistoryRebuilder:
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
             logger.warning(
-                "Invalid persisted user turn input — falling back to raw content (conversation_id=%s, part_id=%s)",
-                self._conversation_id,
-                getattr(part, "part_id", "?"),
+                "Invalid persisted user turn input; falling back to raw content",
+                data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
             replay_content = None
         user_content = replay_content if replay_content is not None else (part.content or "")
@@ -651,10 +631,12 @@ class _HistoryRebuilder:
             tc_id = tp.call_id
             if not isinstance(tc_id, str) or not tc_id.strip():
                 logger.warning(
-                    "Skipping tool/sub-agent part missing call_id (conversation_id=%s, parent_call_id=%s, part_id=%s)",
-                    self._conversation_id,
-                    self._parent_call_id,
-                    getattr(tp, "part_id", "?"),
+                    "Skipping tool/sub-agent part missing call_id",
+                    data={
+                        "conversation_id": self._conversation_id,
+                        "parent_call_id": self._parent_call_id,
+                        "part_id": getattr(tp, "part_id", "?"),
+                    },
                 )
                 continue
             tool_calls.append(

@@ -5,6 +5,7 @@ import httpx
 
 from config.settings import MAIN_AGENT_NAME, settings
 from framework import tool
+from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -272,6 +273,9 @@ async def make_call(
         dict: Call outcome including status, transcript, summary, duration, and recording URL
     """
     system_message = _build_system_message(objective, context, contact_name)
+    tenant_id, user_id = get_tenant_context()
+    if not tenant_id or not user_id:
+        raise ValueError("Voice calls require tenant and user execution context")
 
     logger.info(f"Initiating voice call to {phone_number}")
     call_data = await _initiate_call(phone_number, system_message, first_message, contact_name)
@@ -283,6 +287,8 @@ async def make_call(
     await register_call_state(
         call_id,
         phone_number=phone_number,
+        tenant_id=tenant_id,
+        user_id=user_id,
         contact_name=contact_name,
         objective=objective,
         tool_call_id=kwargs.get("call_id"),

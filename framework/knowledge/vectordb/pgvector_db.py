@@ -29,6 +29,8 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+_MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
+
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
 _shared_pool_lock = asyncio.Lock()
@@ -1267,6 +1269,22 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             except Exception as e:  # noqa: BLE001 — diagnostic; return 0 on DB failure
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
+
+    async def cache_fingerprints(self) -> set[str]:
+        """Return distinct KB cache fingerprints stored on indexed chunks."""
+        if not self.kb_id:
+            return set()
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT DISTINCT chunk_metadata->>'kb_cache_fingerprint' AS fingerprint
+                FROM {self.table_name}
+                WHERE kb_id = $1
+                """,
+                self.kb_id,
+            )
+        return {str(row["fingerprint"]) if row["fingerprint"] else _MISSING_CACHE_FINGERPRINT for row in rows}
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         """Look up one document by id.

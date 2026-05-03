@@ -23,7 +23,7 @@ class FakePreviousResponseNotFoundError(Exception):
 
 class TestPreviousResponseIdSupport:
     def test_openai_supports(self):
-        assert LiteLLMService._supports_previous_response_id("openai/gpt-5.2") is True
+        assert LiteLLMService._supports_previous_response_id("openai/gpt-5.4") is True
 
     def test_xai_supports(self):
         assert LiteLLMService._supports_previous_response_id("xai/grok-4") is True
@@ -35,7 +35,7 @@ class TestPreviousResponseIdSupport:
         assert LiteLLMService._supports_previous_response_id("gemini/gemini-2.5-flash") is False
 
     def test_bare_model_defaults_to_openai(self):
-        assert LiteLLMService._supports_previous_response_id("gpt-5.2") is True
+        assert LiteLLMService._supports_previous_response_id("gpt-5.4") is True
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +70,7 @@ class TestMessagesToResponsesInput:
                     ],
                 }
             ],
-            model="openai/gpt-5",
+            model="openai/gpt-5.4",
         )
         assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
 
@@ -163,7 +163,7 @@ class TestMessagesToResponsesInput:
                     ],
                 }
             ],
-            model="openai/gpt-5",
+            model="openai/gpt-5.4",
         )
         # Empty content → only the function_call item is emitted; reasoning
         # is dropped (no <thinking> wrap, no text round-trip).
@@ -691,7 +691,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 response_metadata=meta,
@@ -733,7 +733,7 @@ class TestCreateResponse:
                     {"role": "assistant", "content": "first answer"},
                     {"role": "user", "content": "follow-up"},
                 ],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 response_metadata={"previous_response_id": "resp_prev"},
@@ -831,7 +831,7 @@ class TestCreateResponse:
                         "content": '{"city":"Paris","temp_f":72}',
                     },
                 ],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 response_metadata={"previous_response_id": "resp_prev"},
@@ -876,7 +876,7 @@ class TestCreateResponse:
                         "content": [{"type": "text", "text": "follow-up with legacy part"}],
                     },
                 ],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 response_metadata={"previous_response_id": "resp_prev"},
@@ -972,7 +972,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "What is the weather in Paris?"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 tools=chat_completions_tools,
@@ -1017,7 +1017,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
             )
@@ -1063,7 +1063,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_reasoning_effort_none_is_sent(self):
-        """'none' is a valid Responses API value (GPT-5.2 default) and must be sent."""
+        """'none' is a valid Responses API value and must be sent when requested."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -1083,7 +1083,7 @@ class TestCreateResponse:
             with patch("framework.llm.litellm_service.map_reasoning_effort_for_model", return_value="none"):
                 stream = await service.create_response(
                     messages=[{"role": "user", "content": "Hi"}],
-                    model="openai/gpt-5.2",
+                    model="openai/gpt-5.4",
                     temperature=0.7,
                     stream=True,
                     reasoning_effort="none",
@@ -1099,7 +1099,7 @@ class TestCreateResponse:
     async def test_no_reasoning_effort_omits_reasoning_params(self):
         """When reasoning_effort is not passed, no reasoning params are sent.
 
-        Each model has its own default (GPT-5.2 defaults to 'none', GPT-5 to 'medium').
+        Each model has its own provider-side default.
         We let models use their built-in defaults rather than overriding them.
         """
         service = LiteLLMService()
@@ -1120,7 +1120,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
             )
@@ -1154,7 +1154,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
-                model="openai/gpt-5.2",
+                model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
                 response_metadata=meta,

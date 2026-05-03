@@ -70,13 +70,14 @@ def test_update_request_coerces_loose_inputs() -> None:
 async def test_website_update_persists_valid_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeUpdateKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+        assert write is True
         return kb
 
     async def allow_url(url: str) -> str:
         return url
 
-    monkeypatch.setattr(update_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
@@ -124,10 +125,11 @@ async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyP
     kb = _FakeUpdateKB()
     kb.source_config = {"website": {"include_patterns": ["/old"], "exclude_patterns": ["/old-bad"]}}
 
-    async def fake_get_kb_from_database(_id: str) -> _FakeUpdateKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+        assert write is True
         return kb
 
-    monkeypatch.setattr(update_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     body = UpdateKnowledgeBaseRequest(include_patterns=None, exclude_patterns=[])

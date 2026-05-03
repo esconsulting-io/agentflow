@@ -39,7 +39,7 @@ class TestOpenAIResponsesAPIIntegration:
 
         stream = await service.create_response(
             messages=[{"role": "user", "content": "Say just the word 'hello'."}],
-            model="openai/gpt-5.2",
+            model="openai/gpt-5.4",
             temperature=0.0,
             stream=True,
             max_tokens=50,
@@ -82,7 +82,7 @@ class TestOpenAIResponsesAPIIntegration:
 
         stream = await service.create_response(
             messages=[{"role": "user", "content": "What is the weather in London?"}],
-            model="openai/gpt-5.2",
+            model="openai/gpt-5.4",
             temperature=0.0,
             stream=True,
             tools=tools,

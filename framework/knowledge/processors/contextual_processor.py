@@ -147,10 +147,12 @@ class ContxtProcessor:
                     return await self._generate_context_for_chunk(document_text, chunk)
                 except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
                     logger.warning(
-                        "Context generation failed for chunk %s of document %s: %s",
-                        getattr(chunk, "chunk_index", "?"),
-                        document_id,
-                        e,
+                        "Context generation failed for chunk",
+                        data={
+                            "chunk_index": getattr(chunk, "chunk_index", "?"),
+                            "document_id": document_id,
+                            "error": str(e),
+                        },
                     )
                     return chunk
 

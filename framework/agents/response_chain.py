@@ -87,16 +87,15 @@ class ResponseChainManager:
                     has_match = True
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
-                    "Failed to load last_response_id for conversation '%s': %s",
-                    ctx.conversation_id,
-                    e,
+                    "Failed to load last_response_id",
+                    data={"conversation_id": ctx.conversation_id, "error": str(e)},
                 )
 
         if has_match and history_has_interrupted_turn:
             logger.info(
-                "Clearing previous_response_id for conversation '%s' before starting a new user turn "
-                "because the rebuilt history still contains an interrupted tool turn",
-                ctx.conversation_id,
+                "Clearing previous_response_id before starting a new user turn because history contains an "
+                "interrupted tool turn",
+                data={"conversation_id": ctx.conversation_id},
             )
             ctx.custom_metrics.pop("last_response_id", None)
             ctx.custom_metrics.pop("last_response_provider", None)
@@ -104,9 +103,8 @@ class ResponseChainManager:
                 await ConversationService.clear_last_response_id(ctx.conversation_id)
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
-                    "Failed to clear interrupted last_response_id for conversation '%s': %s",
-                    ctx.conversation_id,
-                    e,
+                    "Failed to clear interrupted last_response_id",
+                    data={"conversation_id": ctx.conversation_id, "error": str(e)},
                 )
 
     # -- Prepare ---------------------------------------------------------------
@@ -149,9 +147,8 @@ class ResponseChainManager:
                     )
                 except (ConnectionError, RuntimeError, OSError) as e:
                     logger.warning(
-                        "Failed to persist last_response_id for conversation '%s': %s",
-                        ctx.conversation_id,
-                        e,
+                        "Failed to persist last_response_id",
+                        data={"conversation_id": ctx.conversation_id, "error": str(e)},
                     )
         else:
             ctx.custom_metrics.pop("last_response_id", None)
@@ -161,9 +158,8 @@ class ResponseChainManager:
                     await ConversationService.clear_last_response_id(ctx.conversation_id)
                 except (ConnectionError, RuntimeError, OSError) as e:
                     logger.warning(
-                        "Failed to clear last_response_id for conversation '%s': %s",
-                        ctx.conversation_id,
-                        e,
+                        "Failed to clear last_response_id",
+                        data={"conversation_id": ctx.conversation_id, "error": str(e)},
                     )
 
     # -- Error recovery --------------------------------------------------------
@@ -172,11 +168,12 @@ class ResponseChainManager:
         """Clear stale response_id after an InvalidPreviousResponseIdError."""
         ctx = self._context
         logger.warning(
-            "Clearing stale previous_response_id '%s' for conversation '%s' before "
-            "retrying model '%s' with full history",
-            getattr(error, "previous_response_id", "?"),
-            ctx.conversation_id,
-            getattr(error, "model", "?"),
+            "Clearing stale previous_response_id before retrying with full history",
+            data={
+                "previous_response_id": getattr(error, "previous_response_id", "?"),
+                "conversation_id": ctx.conversation_id,
+                "model": getattr(error, "model", "?"),
+            },
         )
         ctx.custom_metrics.pop("last_response_id", None)
         ctx.custom_metrics.pop("last_response_provider", None)
@@ -185,7 +182,6 @@ class ResponseChainManager:
                 await ConversationService.clear_last_response_id(ctx.conversation_id)
             except (ConnectionError, RuntimeError, OSError) as clear_error:
                 logger.warning(
-                    "Failed to clear stale last_response_id for conversation '%s': %s",
-                    ctx.conversation_id,
-                    clear_error,
+                    "Failed to clear stale last_response_id",
+                    data={"conversation_id": ctx.conversation_id, "error": str(clear_error)},
                 )

@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
@@ -315,6 +316,10 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
 
     monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
     monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _fake_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
+        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+    )
 
     response = await exec_mod.chat_with_agent(
         _build_request(
@@ -387,6 +392,110 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_chat_query_rewrite_does_not_read_history_before_conversation_access(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["allowed-kb"]
+
+    fake_agent = _FakeAgent()
+    fake_agent._db_agent_id = "agent-db-id"
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    access_error = HTTPException(status_code=404, detail="Conversation not found")
+    observed_steps: list[str] = []
+
+    async def _deny_conversation_access(*_args, **_kwargs):
+        observed_steps.append("conversation_access")
+        raise access_error
+
+    async def _recent_history(_conversation_id: str | None):
+        observed_steps.append("rewrite_history")
+        return []
+
+    async def _search_knowledge_bases(**_kwargs):
+        observed_steps.append("kb_search")
+        return {"results": [], "total_results": 0}
+
+    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _deny_conversation_access)
+    monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
+        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, knowledge_bases=["allowed-kb"], enable_query_rewrite=True),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 404
+    assert observed_steps == ["conversation_access"]
+
+
+@pytest.mark.asyncio
+async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_ready(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _FakeDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["allowed-kb"]
+
+    fake_agent = _FakeAgent()
+    fake_agent._db_agent_id = "agent-db-id"
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    search_started = asyncio.Event()
+    order: list[str] = []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        order.append("blocks_started")
+        await asyncio.wait_for(search_started.wait(), timeout=1)
+        order.append("blocks_finished")
+        return {}, []
+
+    async def _search_knowledge_bases(**kwargs):
+        params = kwargs["params"]
+        assert params.enable_query_rewrite is True
+        assert params.conversation_history == []
+        order.append("kb_search")
+        search_started.set()
+        return {"results": [], "total_results": 0}
+
+    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
+        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+    )
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, knowledge_bases=["allowed-kb"], enable_query_rewrite=True),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    assert order.index("kb_search") < order.index("blocks_finished")
+
+
+@pytest.mark.asyncio
 async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabled(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -411,6 +520,10 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
     monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
     monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", build_runtime_kwargs)
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
+        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+    )
 
     response = await exec_mod.chat_with_agent(
         _build_request(

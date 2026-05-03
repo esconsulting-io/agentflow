@@ -303,12 +303,13 @@ class ConversationMemoryManager:
             )
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
-                "Conversation summarization failed; using recent messages only "
-                "(conversation_id=%s, old_count=%d, recent_count=%d): %s",
-                conversation_id,
-                len(old_msgs),
-                len(recent_msgs),
-                e,
+                "Conversation summarization failed; using recent messages only",
+                data={
+                    "conversation_id": conversation_id,
+                    "old_count": len(old_msgs),
+                    "recent_count": len(recent_msgs),
+                    "error": str(e),
+                },
             )
             notice = (
                 f"[Note: {len(old_msgs)} earlier messages could not be summarized and were "
@@ -379,14 +380,13 @@ class ConversationMemoryManager:
                         previous=existing_checkpoint,
                     )
                     logger.info(
-                        "Background summarization completed for conversation '%s'",
-                        conversation_id,
+                        "Background summarization completed",
+                        data={"conversation_id": conversation_id},
                     )
             except (RuntimeError, ValueError, OSError) as e:
                 logger.warning(
-                    "Background summarization failed for conversation '%s': %s",
-                    conversation_id,
-                    e,
+                    "Background summarization failed",
+                    data={"conversation_id": conversation_id, "error": str(e)},
                 )
 
         fire_and_forget(_background_summarize(), description="background conversation summarization")
@@ -407,24 +407,23 @@ class ConversationMemoryManager:
 
         if not self._is_checkpoint_compatible(existing_checkpoint):
             logger.info(
-                "Checkpoint incompatible (config/prompt mismatch); rebuilding summary over %d messages",
-                len(old_msgs),
+                "Checkpoint incompatible (config/prompt mismatch); rebuilding summary",
+                data={"message_count": len(old_msgs)},
             )
             return await self._summarize_messages(old_msgs)
 
         if existing_checkpoint.covered_until_seq < 0:
             logger.warning(
-                "Checkpoint covered_until_seq out of range (seq=%d); rebuilding summary",
-                existing_checkpoint.covered_until_seq,
+                "Checkpoint covered_until_seq out of range; rebuilding summary",
+                data={"covered_until_seq": existing_checkpoint.covered_until_seq},
             )
             return await self._summarize_messages(old_msgs)
 
         covered_count = self._count_messages_covered_by_seq(conversation_seqs, existing_checkpoint.covered_until_seq)
         if covered_count > target_covered_count:
             logger.info(
-                "Checkpoint coverage exceeds target (covered=%d, target=%d); rebuilding summary",
-                covered_count,
-                target_covered_count,
+                "Checkpoint coverage exceeds target; rebuilding summary",
+                data={"covered_count": covered_count, "target_covered_count": target_covered_count},
             )
             return await self._summarize_messages(old_msgs)
 
@@ -441,10 +440,12 @@ class ConversationMemoryManager:
             return base_summary
 
         logger.info(
-            "Updating summary incrementally (covered_seq=%d -> target_seq=%d, delta=%d)",
-            existing_checkpoint.covered_until_seq,
-            target_covered_seq,
-            len(delta_msgs),
+            "Updating summary incrementally",
+            data={
+                "covered_seq": existing_checkpoint.covered_until_seq,
+                "target_seq": target_covered_seq,
+                "delta_count": len(delta_msgs),
+            },
         )
         return await self._summarize_messages(delta_msgs, prior_summary=base_summary)
 
@@ -477,9 +478,8 @@ class ConversationMemoryManager:
             return MemoryCheckpoint.model_validate(raw)
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
-                "Failed to load memory checkpoint for conversation '%s': %s",
-                conversation_id,
-                e,
+                "Failed to load memory checkpoint",
+                data={"conversation_id": conversation_id, "error": str(e)},
             )
             return None
 
@@ -521,14 +521,13 @@ class ConversationMemoryManager:
                 expected_updated_at = latest.updated_at if latest else None
 
             logger.warning(
-                "Failed to persist memory checkpoint after retries for conversation '%s'",
-                conversation_id,
+                "Failed to persist memory checkpoint after retries",
+                data={"conversation_id": conversation_id},
             )
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
-                "Failed to persist memory checkpoint for conversation '%s': %s",
-                conversation_id,
-                e,
+                "Failed to persist memory checkpoint",
+                data={"conversation_id": conversation_id, "error": str(e)},
             )
 
     @staticmethod
@@ -556,9 +555,8 @@ class ConversationMemoryManager:
             )
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
-                "Failed to write compaction context for conversation '%s': %s",
-                conversation_id,
-                e,
+                "Failed to write compaction context",
+                data={"conversation_id": conversation_id, "error": str(e)},
             )
 
     @staticmethod

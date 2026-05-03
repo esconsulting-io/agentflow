@@ -6,6 +6,9 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.endpoints.principal_guards import is_tenant_admin_user_principal
+from app.middleware.auth0_middleware import Auth0User
+from framework.knowledge.access_policy import can_read_knowledge_base as _can_read_knowledge_base
 from framework.knowledge.kb_lookup import (
     list_knowledge_bases,
     load_knowledge_base,
@@ -19,10 +22,58 @@ from framework.services.conversation_service import ConversationService
 logger = get_logger()
 
 
+def _is_tenant_admin(current_user: Auth0User) -> bool:
+    return is_tenant_admin_user_principal(
+        current_user,
+        detail="Tenant admin scope required for this knowledge base operation.",
+    )
+
+
+def can_read_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+    """Return whether the principal may read this KB within the current tenant DB."""
+    return _can_read_knowledge_base(
+        kb,
+        user_id=current_user.auth0_user_id,
+        is_tenant_admin=_is_tenant_admin(current_user),
+    )
+
+
+def can_write_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+    """Return whether the principal may mutate this KB within the current tenant DB."""
+    return _is_tenant_admin(current_user) or (
+        kb.created_by_user_id is not None and kb.created_by_user_id == current_user.auth0_user_id
+    )
+
+
+async def get_authorized_kb_from_database(
+    kb_id: str,
+    current_user: Auth0User,
+    *,
+    write: bool = False,
+) -> KnowledgeBase:
+    """Load a KB and enforce same-tenant owner/public/admin access."""
+    kb = await get_kb_from_database(kb_id)
+    allowed = can_write_knowledge_base(kb, current_user) if write else can_read_knowledge_base(kb, current_user)
+    if not allowed:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    return kb
+
+
+def knowledge_base_access_predicate(current_user: Auth0User, *, table_alias: str = "k") -> tuple[str, dict[str, str]]:
+    """SQL predicate fragment for catalog/list queries using the same read policy."""
+    if _is_tenant_admin(current_user):
+        return "", {}
+    return (
+        f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :current_user_id)",
+        {"current_user_id": current_user.auth0_user_id},
+    )
+
+
 async def resolve_history_for_rewrite(
     *,
     conversation_id: str | None,
     enable_query_rewrite: bool,
+    user_id: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Fetch recent turns for conversation-aware KB query rewriting.
 
@@ -33,7 +84,7 @@ async def resolve_history_for_rewrite(
     """
     if not enable_query_rewrite or not conversation_id:
         return None
-    if not await verify_conversation_access(conversation_id):
+    if not await verify_conversation_access(conversation_id, user_id):
         logger.warning(
             f"Query rewrite requested against inaccessible conversation_id={conversation_id!r}; skipping rewrite"
         )

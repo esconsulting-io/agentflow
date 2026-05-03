@@ -5,6 +5,7 @@ import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import ProcessedQuery, SearchParams, SearchResponse, SearchResult
@@ -153,6 +154,25 @@ def test_kb_reranker_uses_configured_model(monkeypatch):
 
     assert kb.reranker is not None
     assert captured == {"model": "cohere/custom-rerank", "top_n": 4}
+
+
+def test_kb_cache_fingerprint_changes_when_kb_metadata_changes():
+    base_kb = KnowledgeBase(
+        name="kb",
+        description="test",
+        source_paths=["s3://bucket/doc.pdf"],
+        tenant="tenant-a",
+        kb_metadata={"audience": "sales"},
+    )
+    updated_kb = KnowledgeBase(
+        name="kb",
+        description="test",
+        source_paths=["s3://bucket/doc.pdf"],
+        tenant="tenant-a",
+        kb_metadata={"audience": "support"},
+    )
+
+    assert build_kb_cache_fingerprint(base_kb) != build_kb_cache_fingerprint(updated_kb)
 
 
 def test_metadata_filters_reject_unknown_operator():

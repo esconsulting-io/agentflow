@@ -406,9 +406,7 @@ class GraphQLClient:
                 ) from inner
             response = last.result()
             logger.error(
-                "GraphQL retry exhausted with retryable status %s for %s",
-                response.status_code,
-                operation_name,
+                f"GraphQL retry exhausted with retryable status={response.status_code} operation_name={operation_name}",
             )
             try:
                 error_body: Any = response.json()

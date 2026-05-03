@@ -73,10 +73,10 @@ class _UnexpectedS3Lookup:
 
 @pytest.mark.asyncio
 async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_kb_from_database(_id: str) -> _FakeKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeKB:
         return _FakeKB()
 
-    monkeypatch.setattr(files_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _MissingS3())
 
     response = await files_endpoint.list_kb_files(
@@ -107,10 +107,10 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
 async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_kb_from_database(_id: str) -> _FakeKBWithoutS3Key:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeKBWithoutS3Key:
         return _FakeKBWithoutS3Key()
 
-    monkeypatch.setattr(files_endpoint, "get_kb_from_database", fake_get_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
 
     response = await files_endpoint.list_kb_files(

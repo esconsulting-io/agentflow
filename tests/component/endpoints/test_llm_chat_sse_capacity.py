@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -53,6 +54,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         patch.object(llm, "try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
@@ -68,6 +70,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=False)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
@@ -86,6 +89,7 @@ async def test_llm_chat_non_streaming_preserves_user_budget_exception():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         pytest.raises(UserBudgetExceeded) as exc_info,
     ):
         await llm.llm_chat(llm.LLMChatRequest(prompt="hello", stream=False), current_user=_user())
@@ -99,6 +103,7 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
         patch.object(llm, "release_sse_slot", Mock()) as release_sse_slot,
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
@@ -109,3 +114,46 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
     assert exc_info.value.user_id == "auth0|u1"
     release_sse_slot.assert_called_once_with()
     create_sse_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_provider_iteration():
+    class _ClosableStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(60)
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    provider_stream = _ClosableStream()
+    service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=provider_stream))
+    captured_stream = None
+
+    def _create_sse_response(stream):
+        nonlocal captured_stream
+        captured_stream = stream
+        return SimpleNamespace(headers={})
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(llm, "create_sse_response", new=_create_sse_response),
+    ):
+        await llm.llm_chat(llm.LLMChatRequest(prompt="hello", stream=True), current_user=_user())
+
+    assert captured_stream is not None
+    iterator = captured_stream.__aiter__()
+    start_event = await anext(iterator)
+    assert start_event.type.value == "start"
+
+    await iterator.aclose()
+
+    assert provider_stream.closed is True

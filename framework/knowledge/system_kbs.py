@@ -357,9 +357,6 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
 
         docs_ingested = 0
         for spec in specs_with_sources:
-            if doc_counts.get(spec.id, 0) > 0:
-                continue
-
             if not spec.source_path:
                 continue
 
@@ -369,6 +366,10 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                 kb = await KnowledgeBase.load_from_database(spec.id)
                 if not kb:
                     continue
+                if doc_counts.get(spec.id, 0) > 0:
+                    await kb.initialize(load_source=False)
+                    if await kb._is_cache_valid():
+                        continue
                 if spec.config.get("source_type") == "website":
                     # source_paths/source_config were rehydrated by
                     # load_from_database() from the upserted row config above.

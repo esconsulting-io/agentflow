@@ -65,6 +65,10 @@ def test_retrieval_capability_endpoint_passes_search_options():
         patch.object(capabilities, "get_agent_by_id", new=AsyncMock(return_value=agent)),
         patch.object(capabilities, "get_database", new=AsyncMock(return_value=_CapabilityDatabase(["kb_123"]))),
         patch.object(capabilities, "_load_capability_history", new=AsyncMock(return_value=[])),
+        patch(
+            "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
+            new=AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+        ),
     ):
         response = client.post(
             "/agent/agent_123/capability/retrieve",

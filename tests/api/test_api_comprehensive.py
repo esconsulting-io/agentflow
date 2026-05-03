@@ -731,10 +731,10 @@ class ComprehensiveAPITests:
             print("      Streaming response received successfully")
 
         # Test 4: Model override functionality (regression test for model override bug)
-        print_test("Model override - openai/gpt-5-mini")
+        print_test("Model override - openai/gpt-5.4-mini")
         model_override_data = {
             "message": "Just say hello briefly",
-            "model": "openai/gpt-5-mini",
+            "model": "openai/gpt-5.4-mini",
             "temperature": 0.9,
             "stream": False,
             "verbose": False,
@@ -751,8 +751,8 @@ class ComprehensiveAPITests:
             for event in events:
                 if event.get("type") == "end" and "result" in event.get("content", {}):
                     models_used = event["content"].get("models_used", [])
-                    if "openai/gpt-5-mini" in models_used:
-                        print("      ✅ Model override working correctly - openai/gpt-5-mini used")
+                    if "openai/gpt-5.4-mini" in models_used:
+                        print("      ✅ Model override working correctly - openai/gpt-5.4-mini used")
                     else:
                         print(f"      ❌ Model override failed - models used: {models_used}")
                         print("      This indicates the model override bug has regressed!")
@@ -780,7 +780,7 @@ class ComprehensiveAPITests:
         print_test("Both model and temperature overrides")
         both_override_data = {
             "message": "Say hello",
-            "model": "openai/gpt-5-mini",
+            "model": "openai/gpt-5.4-mini",
             "temperature": 0.5,
             "stream": False,
             "verbose": False,
@@ -797,7 +797,7 @@ class ComprehensiveAPITests:
             for event in events:
                 if event.get("type") == "end" and "result" in event.get("content", {}):
                     models_used = event["content"].get("models_used", [])
-                    if "openai/gpt-5-mini" in models_used:
+                    if "openai/gpt-5.4-mini" in models_used:
                         print("      ✅ Both overrides working correctly")
                     else:
                         print(f"      ❌ Override failed - models used: {models_used}")
@@ -1214,7 +1214,7 @@ class ComprehensiveAPITests:
             "enable_planning": True,
             "enable_reflection": False,
             "llm_config": {
-                "model": "openai/gpt-5-mini",
+                "model": "openai/gpt-5.4-mini",
                 "temperature": 0.5,
                 "max_tokens": 1000,
             },
@@ -1292,10 +1292,9 @@ class ComprehensiveAPITests:
 
         # Test valid OpenAI models are accepted
         valid_models = [
-            "openai/gpt-5",
-            "openai/gpt-5-mini",
-            "openai/gpt-5-nano",
+            "openai/gpt-5.4",
             "openai/gpt-5.4-mini",
+            "openai/gpt-5.4-nano",
         ]
         for model in valid_models:
             chat_data = {

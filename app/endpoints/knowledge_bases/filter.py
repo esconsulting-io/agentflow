@@ -12,7 +12,7 @@ from fastapi import Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 
 
@@ -142,9 +142,7 @@ async def filter_kb_documents(
     ```
     """
     try:
-        kb = await get_kb_from_database(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        kb = await get_authorized_kb_from_database(id, current_user)
 
         # List documents with filters
         documents = await kb.list_documents(
@@ -212,9 +210,7 @@ async def get_kb_metadata_schema(
     Perfect for building dynamic filter UIs that only show relevant options.
     """
     try:
-        kb = await get_kb_from_database(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        kb = await get_authorized_kb_from_database(id, current_user)
 
         # Sample documents to analyze metadata
         sample_docs = await kb.list_documents(limit=sample_size)

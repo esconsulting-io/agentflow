@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import attachments as attachments_endpoints
+from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 import framework.services.s3_service as s3_service_module
 
@@ -32,6 +32,7 @@ async def api_client() -> AsyncIterator[AsyncClient]:
 def attachments_harness(monkeypatch):
     state: dict[str, Any] = {
         "known_agents": {AGENT_ID},
+        "agent_db_ids": {},
         "ingest_result": {
             "metadata": {
                 "file_id": "file-1",
@@ -69,7 +70,7 @@ def attachments_harness(monkeypatch):
     async def _get_agent_by_id(agent_id: str):
         if agent_id not in state["known_agents"]:
             raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-        return SimpleNamespace(name=f"Agent {agent_id}")
+        return SimpleNamespace(name=f"Agent {agent_id}", _db_agent_id=state["agent_db_ids"].get(agent_id))
 
     async def _ingest_file(
         file_path: str,
@@ -135,6 +136,8 @@ def attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(document_viewer_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
 
     try:
@@ -164,6 +167,20 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["agent_id"] == AGENT_ID
     assert call["conversation_id"] == "convo-1"
     assert call["tenant"] == "test-tenant"
+
+
+async def test_upload_attachment_stores_resolved_agent_id(api_client: AsyncClient, attachments_harness):
+    attachments_harness["known_agents"].add("MainAgent")
+    attachments_harness["agent_db_ids"]["MainAgent"] = "agent-db-id"
+
+    response = await api_client.post(
+        "/api/v1/agents/MainAgent/attachments",
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+        data={"conversation_id": "convo-1"},
+    )
+
+    assert response.status_code == 200
+    assert attachments_harness["ingest_calls"][0]["agent_id"] == "agent-db-id"
 
 
 async def test_upload_attachment_rejects_unsupported_extensions(api_client: AsyncClient, attachments_harness):
@@ -367,6 +384,26 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
     assert 'inline; filename="download.txt"' in response.headers["content-disposition"]
     assert attachments_harness["s3_service_tenants"] == ["test-tenant"]
     assert attachments_harness["download_calls"] == [{"key": "attachments/download.txt", "return_content": True}]
+
+
+async def test_download_attachment_uses_resolved_agent_id(api_client: AsyncClient, attachments_harness):
+    attachments_harness["known_agents"].add("MainAgent")
+    attachments_harness["agent_db_ids"]["MainAgent"] = "agent-db-id"
+    attachments_harness["attachment_metadata"]["file-download"] = {
+        "file_id": "file-download",
+        "agent_id": "agent-db-id",
+        "original_name": "download.txt",
+        "file_type": ".txt",
+        "file_size": 8,
+        "uploaded_at": "2026-04-10T09:00:00Z",
+        "s3_key": "attachments/download.txt",
+    }
+    attachments_harness["download_map"]["attachments/download.txt"] = b"payload"
+
+    response = await api_client.get("/api/v1/agents/MainAgent/attachments/file-download/download")
+
+    assert response.status_code == 200
+    assert response.content == b"payload"
 
 
 async def test_download_attachment_requires_s3_key(api_client: AsyncClient, attachments_harness):

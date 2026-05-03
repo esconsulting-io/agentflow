@@ -962,10 +962,12 @@ async def _load_record_metadata(
     metadata: RecordMetadata = (field_mappings, object_definition)
     cache[object_type] = metadata
     logger.debug(
-        "Loaded record metadata for %s: %d field_mappings, %d object_definition entries",
-        object_type,
-        len(field_mappings),
-        len(object_definition),
+        "Loaded record metadata",
+        data={
+            "object_type": object_type,
+            "field_mapping_count": len(field_mappings),
+            "object_definition_count": len(object_definition),
+        },
     )
     return metadata
 
@@ -1146,14 +1148,15 @@ def _resolve_search_field(
     builtin_names = [d.get("name") for d in object_definition if isinstance(d, dict)]
     mapping_names = [d.get("name") for d in field_mappings if isinstance(d, dict)]
     logger.warning(
-        "Field resolution failed for '%s' (tool=%s). "
-        "field_mappings=%d entries (names=%s), object_definition=%d entries (names=%s)",
-        normalized_field_name,
-        tool_name,
-        len(field_mappings),
-        mapping_names[:10],
-        len(object_definition),
-        builtin_names[:10],
+        "Field resolution failed",
+        data={
+            "field_name": normalized_field_name,
+            "tool_name": tool_name,
+            "field_mapping_count": len(field_mappings),
+            "field_mapping_names": mapping_names[:10],
+            "object_definition_count": len(object_definition),
+            "object_definition_names": builtin_names[:10],
+        },
     )
 
     raise ToolError(

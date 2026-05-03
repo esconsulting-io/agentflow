@@ -52,7 +52,7 @@ async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypat
     kb = _FakeKnowledgeBase(doc)
     ensure_connected = AsyncMock()
 
-    monkeypatch.setattr(chunk_details, "get_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(chunk_details, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", ensure_connected)
 
     result = await chunk_details.get_chunk_details(
@@ -73,7 +73,7 @@ async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypat
 async def test_get_chunk_details_returns_not_found_for_missing_chunk(monkeypatch):
     kb = _FakeKnowledgeBase(None)
 
-    monkeypatch.setattr(chunk_details, "get_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(chunk_details, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
 
     result = await chunk_details.get_chunk_details(
@@ -91,7 +91,7 @@ async def test_get_chunk_details_returns_not_found_for_missing_chunk(monkeypatch
 async def test_get_chunk_details_distinguishes_fetch_errors_from_missing_chunks(monkeypatch):
     kb = _FakeKnowledgeBase(None, RuntimeError("database unavailable"))
 
-    monkeypatch.setattr(chunk_details, "get_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(chunk_details, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
 
     result = await chunk_details.get_chunk_details(

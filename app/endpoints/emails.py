@@ -366,9 +366,8 @@ async def create_email_draft(
         raise
     except Exception:
         logger.error(
-            "Error creating draft for recipient=%s subject=%s",
-            request.to,
-            request.subject,
+            "Error creating email draft",
+            data={"recipient": request.to, "subject": request.subject},
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to create email draft") from None
@@ -407,9 +406,8 @@ async def send_email(
         raise
     except Exception:
         logger.error(
-            "Error sending email to recipient=%s subject=%s",
-            request.to,
-            request.subject,
+            "Error sending email",
+            data={"recipient": request.to, "subject": request.subject},
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to send email") from None
@@ -504,10 +502,12 @@ async def query_emails(
         raise
     except Exception:
         logger.error(
-            "Error fetching related emails account_ids=%s recipient_emails=%s sender_emails=%s",
-            account_ids,
-            recipient_emails,
-            sender_emails,
+            "Error fetching related emails",
+            data={
+                "account_ids": account_ids,
+                "recipient_emails": recipient_emails,
+                "sender_emails": sender_emails,
+            },
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to fetch related emails") from None

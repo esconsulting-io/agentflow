@@ -6,10 +6,13 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected
+from app.endpoints.knowledge_bases.helpers import (
+    ensure_kb_connected,
+    get_authorized_kb_from_database,
+    knowledge_base_access_predicate,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
-from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
@@ -48,6 +51,9 @@ async def list_knowledge_bases(
         async with db.async_session_factory() as session:
             where_clause = "WHERE k.is_active = true"
             params: dict[str, object] = {"limit": limit, "offset": offset}
+            access_clause, access_params = knowledge_base_access_predicate(current_user)
+            where_clause += access_clause
+            params.update(access_params)
             if search:
                 # Escape `\`, `%`, and `_` so user input matches as a literal
                 # substring; otherwise a search for `100%` would ILIKE-match
@@ -162,11 +168,7 @@ def _serialize_catalog_row(row: Any) -> dict:
 @router.get("/{id}")
 async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
     try:
-        # Load KB from database (PGVector migration requirement)
-        kb = await KnowledgeBase.load_from_database(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-
+        kb = await get_authorized_kb_from_database(id, current_user)
         await ensure_kb_connected(kb)
         kb_info = kb.to_dict()
         kb_stats = await kb.get_stats()

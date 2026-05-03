@@ -1,0 +1,85 @@
+import asyncio
+
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints import knowledge_base_scope
+from app.middleware.auth0_middleware import Auth0User
+
+pytestmark = pytest.mark.unit
+
+
+def _user(user_id: str = "auth0|reader") -> Auth0User:
+    return Auth0User(auth0_user_id=user_id, email="reader@example.com", tenant_name="syncly")
+
+
+class _FakeDb:
+    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+        assert agent_id == "agent-db-id"
+        return ["private-kb"]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
+    async def deny_private_kb(_kb_id: str, _current_user: Auth0User):
+        raise HTTPException(status_code=404, detail="Knowledge base not found")
+
+    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+            db=_FakeDb(),
+            agent_db_id="agent-db-id",
+            agent_label="MainAgent",
+            requested_kb_ids=["private-kb"],
+            current_user=_user("auth0|not-owner"),
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
+    async def allow_public_kb(_kb_id: str, _current_user: Auth0User):
+        return None
+
+    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
+
+    assert await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+        db=_FakeDb(),
+        agent_db_id="agent-db-id",
+        agent_label="MainAgent",
+        requested_kb_ids=["private-kb"],
+        current_user=_user(),
+    ) == ["private-kb"]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch):
+    class MultiKbDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["kb-1", "kb-2", "kb-3"]
+
+    started: list[str] = []
+    all_started = asyncio.Event()
+
+    async def allow_public_kb(kb_id: str, _current_user: Auth0User):
+        started.append(kb_id)
+        if len(started) == 3:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=0.2)
+        return None
+
+    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
+
+    result = await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+        db=MultiKbDb(),
+        agent_db_id="agent-db-id",
+        agent_label="MainAgent",
+        requested_kb_ids=["kb-1", "kb-2", "kb-3"],
+        current_user=_user(),
+    )
+
+    assert result == ["kb-1", "kb-2", "kb-3"]
+    assert started == ["kb-1", "kb-2", "kb-3"]

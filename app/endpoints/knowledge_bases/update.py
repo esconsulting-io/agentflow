@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -150,7 +150,7 @@ async def update_knowledge_base(
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
-        kb = await get_kb_from_database(id)
+        kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
         # ``model_fields_set`` lets us distinguish "field was sent" from
         # "field defaulted to None", so callers can intentionally clear a
@@ -294,7 +294,7 @@ async def update_kb_files(
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
-        kb = await get_kb_from_database(id)
+        kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
         new_paths: list[str] = []
         if files:
@@ -374,7 +374,7 @@ async def update_kb_files_json(
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
     try:
-        kb = await get_kb_from_database(id)
+        kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
         action = str(request.get("action", "")).strip().lower()
 

@@ -5,6 +5,9 @@ This module contains helper functions for KB persistence operations.
 The main save/load methods are on KnowledgeBase class directly.
 """
 
+import copy
+import hashlib
+import json
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
@@ -15,6 +18,42 @@ if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
 
 logger = get_logger()
+
+
+def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
+    config = copy.deepcopy(source_config or {})
+    website = config.get("website")
+    if isinstance(website, dict):
+        website.pop("needs_refresh", None)
+    return config
+
+
+def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
+    """Build a stable fingerprint for fields that affect indexed chunks."""
+    embedder = getattr(kb, "embedder", None)
+    payload = {
+        "source_type": kb.source_type,
+        "source_paths": list(kb.source_paths or []),
+        "chunk_size": kb.chunk_size,
+        "overlap_percentage": kb.overlap_percentage,
+        "chunking_strategy": kb.chunking_strategy,
+        "vector_db_type": kb.vector_db_type,
+        "embedder_model": getattr(embedder, "model", None),
+        "embedder_dimensions": getattr(embedder, "dimensions", None),
+        "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
+        "contextual_model": kb.contextual_model,
+        "contextual_mode": kb.contextual_mode,
+        "contextual_batch_size": kb.contextual_batch_size,
+        "context_max_chars": kb.context_max_chars,
+        "multi_vector_fields": kb.multi_vector_fields,
+        "default_title_alpha": kb.default_title_alpha,
+        "default_field_alphas": kb.default_field_alphas,
+        "query_processor_config": kb.query_processor_config,
+        "source_config": _stable_source_config(kb.source_config),
+        "kb_metadata": kb.kb_metadata,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
@@ -56,6 +95,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "reranker_top_n": kb.reranker_top_n,
         "query_processor_config": kb.query_processor_config,
         "source_config": kb.source_config,
+        "cache_fingerprint": build_kb_cache_fingerprint(kb),
     }
     if kb.source_type in {"url", "website"} and kb.source_paths:
         config["source_paths"] = kb.source_paths

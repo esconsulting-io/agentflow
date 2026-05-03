@@ -847,10 +847,12 @@ class Executable(ABC):
                     )
                 except (ValueError, TypeError, RuntimeError) as persist_err:
                     logger.error(
-                        "Failed to persist error text conversation_id=%s call_id=%s: %s",
-                        context.conversation_id,
-                        call_id,
-                        persist_err,
+                        "Failed to persist error text",
+                        data={
+                            "conversation_id": context.conversation_id,
+                            "call_id": call_id,
+                            "error": str(persist_err),
+                        },
                     )
 
             # Preserve stable keys (error_message/error_type) while adding minimal context
@@ -950,9 +952,8 @@ class Executable(ABC):
                     from framework.logging.enhanced_logger import get_logger as _get_logger
 
                     _get_logger().warning(
-                        "Failed to clear last_response_id after failed root execution for conversation '%s': %s",
-                        context.conversation_id,
-                        e,
+                        "Failed to clear last_response_id after failed root execution",
+                        data={"conversation_id": context.conversation_id, "error": str(e)},
                     )
                 try:
                     from framework.services.execution_service import ExecutionService

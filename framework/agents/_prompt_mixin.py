@@ -194,6 +194,8 @@ class PromptMixin:
         """
         prepare_start = time.perf_counter()
         ctx = dict(request_context) if isinstance(request_context, dict) else {}
+        if isinstance(ctx.get("_context_snapshots"), dict):
+            ctx["_context_snapshots"] = dict(ctx["_context_snapshots"])
 
         raw_blocks = ctx.get("runtime_prompt_blocks")
         blocks = (
@@ -220,9 +222,12 @@ class PromptMixin:
                 all_snapshots = {}
                 ctx["_context_snapshots"] = all_snapshots
 
-            snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
+            snapshot_key = self._db_agent_id if isinstance(self._db_agent_id, str) and self._db_agent_id else self.name
+            snapshot = all_snapshots.get(snapshot_key, _SNAPSHOT_MISSING)
+            if snapshot is _SNAPSHOT_MISSING and snapshot_key != self.name:
+                snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             if isinstance(snapshot, dict):
-                registry_blocks = snapshot
+                registry_blocks = dict(snapshot)
                 if session_block_name_set is not None:
                     registry_blocks = {
                         key: value for key, value in registry_blocks.items() if key in session_block_name_set
@@ -245,7 +250,7 @@ class PromptMixin:
                     names=session_block_names,
                     metadata_overrides=prompt_block_overrides,
                 )
-                all_snapshots[self.name] = registry_blocks
+                all_snapshots[snapshot_key] = registry_blocks
 
             routed_blocks = route_registered_prompt_blocks(
                 registry_blocks,

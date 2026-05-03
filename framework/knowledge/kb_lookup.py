@@ -32,7 +32,12 @@ async def load_knowledge_base_by_name(name: str) -> KnowledgeBase | None:
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.name == name))
+        result = await session.execute(
+            sa.select(KnowledgeBaseModel).where(
+                KnowledgeBaseModel.name == name,
+                KnowledgeBaseModel.is_active.is_(True),
+            )
+        )
         record = result.scalar_one_or_none()
 
     if not record:
@@ -56,7 +61,7 @@ async def list_knowledge_bases(
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        query = sa.select(KnowledgeBaseModel)
+        query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.is_active.is_(True))
         if kb_ids:
             uuid_ids = []
             for kid in kb_ids:

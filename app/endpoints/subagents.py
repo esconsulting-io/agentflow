@@ -13,6 +13,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, Field
 
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
@@ -119,6 +120,10 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
     )
 
 
+def _require_sub_agent_control_plane_admin(current_user: Auth0User) -> None:
+    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for sub-agent changes.")
+
+
 async def _require_related_sub_agent(parent_agent_id: str, subagent_id: str) -> AgentConfig:
     """Require that a sub-agent belongs to the parent route scope."""
     try:
@@ -184,6 +189,7 @@ async def create_sub_agent(
     Creates a dynamic sub-agent without requiring Python code.
     """
     try:
+        _require_sub_agent_control_plane_admin(current_user)
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=id,
             user_id=current_user.auth0_user_id,
@@ -300,6 +306,7 @@ async def update_sub_agent(
     Can only update user sub-agents (not system sub-agents).
     """
     try:
+        _require_sub_agent_control_plane_admin(current_user)
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
             updates=request.model_dump(exclude_none=True),
@@ -344,6 +351,7 @@ async def delete_sub_agent(
     Can only delete user sub-agents (not system sub-agents).
     """
     try:
+        _require_sub_agent_control_plane_admin(current_user)
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
             parent_agent_id=id,
@@ -413,6 +421,7 @@ async def assign_tool_to_subagent(
     The tool must exist on the parent agent (MainAgent).
     """
     try:
+        _require_sub_agent_control_plane_admin(current_user)
         agent, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         try:
@@ -475,6 +484,7 @@ async def remove_tool_from_subagent(
     This doesn't delete the tool, just removes it from the sub-agent.
     """
     try:
+        _require_sub_agent_control_plane_admin(current_user)
         _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
 
         try:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
@@ -67,8 +68,17 @@ def test_ensure_user_tool_package_creates_initializer(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(management_endpoints.settings, "ENVIRONMENT", "prod")
+    current_user = SimpleNamespace(
+        auth0_user_id="auth0|admin",
+        principal_type="user",
+        token_scopes=["tenant:admin", "tools:write"],
+    )
 
     with pytest.raises(HTTPException) as exc_info:
-        await management_endpoints.persist_tool(_tool_persistence_request(), id="MainAgent")
+        await management_endpoints.persist_tool(
+            _tool_persistence_request(),
+            id="MainAgent",
+            current_user=current_user,
+        )
 
     assert exc_info.value.status_code == 403
