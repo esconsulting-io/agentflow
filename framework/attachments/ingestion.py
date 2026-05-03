@@ -60,6 +60,7 @@ async def ingest_file(
     conversation_id: str | None,
     tenant: str,
     uploaded_by_user_id: str | None = None,
+    source: str | None = None,
 ) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
@@ -70,6 +71,9 @@ async def ingest_file(
         agent_id: ID of the agent
         conversation_id: ID of the conversation
         tenant: Tenant name for S3 bucket scoping
+        source: Optional provenance tag persisted in attachment metadata.
+            ``"chart_png"`` skips vision-LLM analysis on PNG uploads — chart
+            screenshots are storage-only and never feed back into agent context.
 
     Returns:
         Dict with file_id, metadata, and content
@@ -98,9 +102,19 @@ async def ingest_file(
     file_type = FileType(ext)
 
     try:
-        # Parse file using appropriate parser
-        parser = get_parser(file_path)
-        parsed_content = await parser.parse(file_path)
+        # Parse file using appropriate parser. Chart-PNG uploads are storage-only
+        # — they exist solely so the DOCX export pipeline can re-embed the
+        # browser-rendered chart. Skip the vision-LLM call (the agent already
+        # has the chart spec in markdown).
+        if source == "chart_png":
+            from framework.attachments.parsers import ImageParser
+
+            if not isinstance(get_parser(file_path), ImageParser):
+                raise ValueError(f"chart_png source requires an image upload, got {file_type.value}")
+            parsed_content = ImageParser().parse_metadata_only(file_path, original_filename)
+        else:
+            parser = get_parser(file_path)
+            parsed_content = await parser.parse(file_path)
 
         # Estimate tokens and validate context size
         estimated_tokens = estimate_tokens(parsed_content["text"])
@@ -161,6 +175,7 @@ async def ingest_file(
             "summary": parsed_content["summary"],
             "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
+            "source": source,
         }
 
         # Store metadata in database — roll back S3 upload on failure
@@ -219,6 +234,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
                 "estimated_tokens": metadata.get("estimated_tokens"),
                 "summary": metadata.get("summary"),
                 "s3_key": metadata.get("s3_key"),
+                "source": metadata.get("source"),
             },
             uploaded_at=uploaded_at,
         )
@@ -252,6 +268,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
             "summary": attachment.metadata.get("summary") if attachment.metadata else None,
             "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
+            "source": attachment.metadata.get("source") if attachment.metadata else None,
         }
 
 
@@ -313,6 +330,44 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
                 exc_info=True,
             )
             raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
+
+
+async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> bytes:
+    """Fetch the raw binary contents of an attachment from S3.
+
+    Used by callers that need the original bytes (DOCX export embedding chart
+    PNGs, future direct file relays). Distinct from
+    :func:`get_attachment_content`, which re-parses the file into LLM-ready
+    text, and from :func:`resolve_file_attachments`, which base64-encodes for
+    email/Slack relays.
+
+    Raises:
+        ValueError: missing file_id, missing tenant, or attachment has no S3 key.
+        FileNotFoundError: attachment metadata not found.
+    """
+    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
+    if not normalized_file_id:
+        raise ValueError("file_id is required")
+
+    resolved_tenant = tenant if tenant is not None else get_tenant_id()
+    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
+    if not normalized_tenant:
+        raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
+
+    async with _optional_tenant_context(normalized_tenant):
+        metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
+        if not metadata:
+            raise FileNotFoundError(f"Attachment {normalized_file_id} not found")
+
+        s3_key = metadata.get("s3_key")
+        if not s3_key:
+            raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
+
+        s3_service = get_s3_service(normalized_tenant)
+        content = await s3_service.download_file(s3_key, return_content=True)
+        if not isinstance(content, (bytes, bytearray)):
+            raise RuntimeError(f"Attachment {normalized_file_id} returned non-bytes content from S3")
+        return bytes(content)
 
 
 async def search_attachment_files(

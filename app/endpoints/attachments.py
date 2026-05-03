@@ -440,11 +440,23 @@ universal_router = APIRouter(
 )
 
 
+# Recognized provenance tags for ``source``. Anything else is rejected up-front
+# so attribution stays meaningful for downstream cleanup tooling.
+_ALLOWED_UPLOAD_SOURCES = frozenset({"chart_png"})
+
+
 # Universal attachment upload (no agent requirement)
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
     current_user: Auth0User = Depends(get_current_user),
     conversation_id: str | None = Form(None, description="Conversation ID for the attachment"),
+    source: str | None = Form(
+        None,
+        description=(
+            "Optional provenance tag persisted in attachment metadata. Currently recognized: "
+            "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing)."
+        ),
+    ),
     file: UploadFile = _FILE_UPLOAD,
 ):
     """
@@ -454,6 +466,19 @@ async def upload_universal_attachment(
     Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
     """
     conversation_id = _normalize_optional_conversation_id(conversation_id)
+
+    normalized_source: str | None = None
+    if source is not None:
+        if not isinstance(source, str):
+            raise HTTPException(status_code=400, detail="source must be a string")
+        normalized_source = source.strip()
+        if not normalized_source:
+            normalized_source = None
+        elif normalized_source not in _ALLOWED_UPLOAD_SOURCES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported source: {normalized_source}. Allowed: {sorted(_ALLOWED_UPLOAD_SOURCES)}",
+            )
 
     if conversation_id:
         try:
@@ -472,6 +497,12 @@ async def upload_universal_attachment(
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported file type: {file_ext}. Supported types: {supported_types}",
+        )
+
+    if normalized_source == "chart_png" and file_ext != ".png":
+        raise HTTPException(
+            status_code=400,
+            detail=f"source=chart_png requires a .png upload, got {file_ext}",
         )
 
     # Validate file size (check content-length if available)
@@ -514,6 +545,7 @@ async def upload_universal_attachment(
                 conversation_id=conversation_id,
                 tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
                 uploaded_by_user_id=current_user.auth0_user_id,
+                source=normalized_source,
             )
 
             metadata = result["metadata"]

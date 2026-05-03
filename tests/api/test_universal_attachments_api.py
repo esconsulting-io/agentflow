@@ -76,6 +76,7 @@ def universal_attachments_harness(monkeypatch):
         conversation_id: str | None,
         tenant: str,
         uploaded_by_user_id: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         state["ingest_calls"].append(
             {
@@ -85,6 +86,7 @@ def universal_attachments_harness(monkeypatch):
                 "conversation_id": conversation_id,
                 "tenant": tenant,
                 "uploaded_by_user_id": uploaded_by_user_id,
+                "source": source,
             }
         )
         return dict(state["ingest_result"])
@@ -226,6 +228,47 @@ async def test_upload_universal_attachment_rejects_unsupported_file_type(
 
     assert response.status_code == 400
     assert "Unsupported file type" in response.json()["detail"]
+
+
+async def test_upload_universal_attachment_with_chart_png_source_pipes_through(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("chart.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        data={"source": "chart_png"},
+    )
+
+    assert response.status_code == 200
+    call = universal_attachments_harness["ingest_calls"][0]
+    assert call["source"] == "chart_png"
+
+
+async def test_upload_universal_attachment_chart_png_requires_png_extension(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("chart.txt", b"not a png", "text/plain")},
+        data={"source": "chart_png"},
+    )
+
+    assert response.status_code == 400
+    assert "chart_png" in response.json()["detail"]
+    assert universal_attachments_harness["ingest_calls"] == []
+
+
+async def test_upload_universal_attachment_rejects_unknown_source(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("doc.txt", b"hi", "text/plain")},
+        data={"source": "made_up"},
+    )
+
+    assert response.status_code == 400
+    assert "Unsupported source" in response.json()["detail"]
 
 
 async def test_list_universal_attachments_returns_search_results(

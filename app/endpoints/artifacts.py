@@ -517,7 +517,7 @@ async def download_artifact(
     try:
         from framework.services.docx_export import markdown_to_docx
 
-        docx_bytes = markdown_to_docx(markdown, title=title)
+        docx_bytes = await markdown_to_docx(markdown, title=title, tenant=current_user.tenant_name)
     except Exception as e:  # noqa: BLE001
         logger.error(f"Failed to convert report {artifact_id} to DOCX: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to convert report to DOCX") from e

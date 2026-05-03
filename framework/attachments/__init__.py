@@ -10,6 +10,7 @@ Metadata is stored in PostgreSQL database (attachments table).
 
 from framework.attachments.ingestion import (
     delete_attachment,
+    fetch_attachment_bytes,
     get_attachment_content,
     get_attachment_metadata,
     ingest_file,
@@ -24,6 +25,7 @@ __all__ = [
     "PARSER_REGISTRY",
     "FileParser",
     "ingest_file",
+    "fetch_attachment_bytes",
     "get_attachment_content",
     "get_attachment_metadata",
     "save_attachment_metadata",

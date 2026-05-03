@@ -239,7 +239,7 @@ class ImageParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         file_name = os.path.basename(file_path)
-        parsed_data = self._parse_metadata_only(file_path, file_name)
+        parsed_data = self.parse_metadata_only(file_path, file_name)
 
         # Only attempt vision analysis if VisionAnalyzer is properly configured
         try:
@@ -262,7 +262,7 @@ class ImageParser:
 
         return parsed_data
 
-    def _parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:
+    def parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:
         """Extract only metadata for an image file."""
         try:
             from PIL import Image
