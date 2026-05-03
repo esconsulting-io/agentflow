@@ -13,6 +13,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -117,6 +118,7 @@ class Conversation(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    replay_version = Column(BigInteger, nullable=False, server_default="0")
 
     # Relationships
     agent = relationship("Agent", back_populates="conversations")
@@ -187,6 +189,13 @@ class ConversationRun(Base):
             "root_call_id",
             unique=True,
             postgresql_where=sa.text("root_call_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_conversation_runs_open_message",
+            "conversation_id",
+            "message_id",
+            unique=True,
+            postgresql_where=sa.text("message_id IS NOT NULL AND status IN ('queued', 'running', 'waiting_for_user')"),
         ),
     )
 

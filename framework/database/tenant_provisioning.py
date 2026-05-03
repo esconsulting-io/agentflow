@@ -187,7 +187,7 @@ class TenantProvisioner:
         set_current_tenant(tenant)
 
         try:
-            from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+            from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
             from framework.database.connection import get_database
 
             db = await get_database()
@@ -201,12 +201,19 @@ class TenantProvisioner:
                 f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
                 f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
             )
-            if result.errors:
-                for err in result.errors:
-                    logger.warning(f"Bootstrap warning for '{tenant}': {err}")
+            if result.warnings:
+                for warning in result.warnings:
+                    logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
 
         except ImportError as e:
             logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
+            raise
+        except TenantBootstrapError as e:
+            for err in e.result.errors:
+                logger.error(f"Bootstrap error for '{tenant}': {err}")
+            for warning in e.result.warnings:
+                logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
+            logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
         except Exception as e:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")

@@ -1,0 +1,8 @@
+include README.md
+include alembic.ini
+include main.py
+recursive-include migrations *.py
+recursive-include prompts *.md *.py
+recursive-include skills *.md
+recursive-include artifacts *.py
+recursive-include knowledge_bases *.yaml *.yml *.md *.txt

@@ -80,6 +80,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     }
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
@@ -151,6 +152,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
     }
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
@@ -237,6 +239,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
     }
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
@@ -284,3 +287,32 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": "{}",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
+        patch("framework.batch.processor.set_full_context") as set_full_context_mock,
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_cancelled",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    create_agent.assert_not_awaited()
+    set_full_context_mock.assert_not_called()
+    process_tool_job_mock.assert_not_awaited()

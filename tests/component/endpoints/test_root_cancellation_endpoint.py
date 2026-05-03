@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -50,12 +50,14 @@ class _FakeDb:
         return [
             SimpleNamespace(
                 id="tool_call_1",
+                call_id="tool_call_1",
                 root_call_id="root_call_1",
                 part_type="tool_request",
                 status="running",
             ),
             SimpleNamespace(
                 id="sub_call_1",
+                call_id="sub_call_1",
                 root_call_id="root_call_1",
                 part_type="sub_agent_request",
                 status="processing",
@@ -100,12 +102,25 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
 
     with (
         patch.object(cancellation, "cancel_call", new=AsyncMock(return_value=True)) as cancel_call_mock,
+        patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled_mock,
         patch.object(cancellation, "get_database", new=AsyncMock(return_value=fake_db)),
     ):
         response = client.post("/cancel/root_call_1")
 
     assert response.status_code == 200
     assert response.json()["success"] is True
-    cancel_call_mock.assert_awaited_once_with("root_call_1", tenant="tenant-a", user_id="auth0|user_123")
+    cancel_call_mock.assert_has_awaits(
+        [
+            call("root_call_1", tenant="tenant-a", user_id="auth0|user_123"),
+            call("tool_call_1", tenant="tenant-a", user_id="auth0|user_123"),
+            call("sub_call_1", tenant="tenant-a", user_id="auth0|user_123"),
+        ]
+    )
+    mark_cancelled_mock.assert_has_awaits(
+        [
+            call("tool_tool_call_1", reason="Root execution was cancelled by user request"),
+            call("sub_agent_sub_call_1", reason="Root execution was cancelled by user request"),
+        ]
+    )
     assert fake_db.updated_parts == ["tool_call_1", "sub_call_1"]
     assert fake_db.updated_conversations == []

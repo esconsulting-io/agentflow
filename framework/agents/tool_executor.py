@@ -4,9 +4,12 @@
 import asyncio
 import contextlib
 import dataclasses
+import json
 import os
 import time
 from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ValidationError
 
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled
@@ -160,11 +163,21 @@ def _tool_call_function_name(tool_call: dict[str, Any]) -> str | None:
 
 def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     raw_timeout = getattr(tool_obj, "timeout", None)
+    if raw_timeout is None:
+        return default_timeout
     try:
         timeout = float(raw_timeout)
     except (TypeError, ValueError):
         return default_timeout
     return max(timeout, default_timeout)
+
+
+def _model_dump_json_preserving_explicit_none(model: BaseModel) -> dict[str, Any]:
+    dumped = model.model_dump(mode="json", exclude_none=True)
+    for field_name in model.model_fields_set:
+        if getattr(model, field_name, None) is None:
+            dumped[field_name] = None
+    return dumped
 
 
 async def _emit_non_blocking_start(
@@ -679,6 +692,13 @@ class ToolExecutor:
                 tool_name=tool_name,
                 raw_input=raw_args,
             )
+            if is_sub_agent and tool_obj is not None:
+                try:
+                    validated_sub_agent_args = tool_obj.args_schema.model_validate(tool_args)
+                except ValidationError as exc:
+                    raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
+                tool_args = _model_dump_json_preserving_explicit_none(validated_sub_agent_args)
+                raw_args = json.dumps(tool_args, ensure_ascii=False)
             tool_blocking = tool_args.get("blocking", True)
             if not isinstance(tool_blocking, bool):
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
@@ -1114,14 +1134,6 @@ class ToolExecutor:
                     metadata=context.metadata,
                     seq=terminal_part_seq,
                 )
-                if not context.verbose:
-                    # Re-scope to parent so error is visible in the non-verbose stream
-                    error_event = dataclasses.replace(
-                        error_event,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                    )
                 await batch.event_queue.put(error_event)
 
         finally:
@@ -1142,6 +1154,7 @@ class ToolExecutor:
 
             tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
             result = tool_result_data.get("result", terminal_error_result)
+            output_data: dict[str, Any] | None
             if isinstance(result, dict):
                 output_data = result
             elif isinstance(result, str):

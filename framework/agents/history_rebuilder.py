@@ -142,6 +142,7 @@ async def rebuild(
     redundant DB queries when no new parts have been appended.
     """
     use_cache = parent_call_id is None and min_seq is None
+    initial_replay_version = await _get_conversation_replay_version(conversation_id) if use_cache else None
 
     if use_cache:
         cache_key = _cache_key(conversation_id, user_timezone)
@@ -149,6 +150,22 @@ async def rebuild(
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
             snapshot = None
+        if isinstance(snapshot, dict):
+            cached_replay_version = snapshot.get("replay_version")
+            cached_max_seq = snapshot.get("max_seq")
+            cached_history = snapshot.get("history")
+            cached_seq_map = snapshot.get("seq_map")
+            if isinstance(initial_replay_version, int) and cached_replay_version != initial_replay_version:
+                snapshot = None
+            elif (
+                isinstance(initial_replay_version, int)
+                and cached_replay_version == initial_replay_version
+                and isinstance(cached_history, list)
+                and isinstance(cached_seq_map, list)
+            ):
+                if include_seq_map:
+                    return list(cached_history), list(cached_seq_map)
+                return list(cached_history)
         if isinstance(snapshot, dict):
             cached_max_seq = snapshot.get("max_seq")
             cached_history = snapshot.get("history")
@@ -189,6 +206,7 @@ async def rebuild(
                             merged_parts,
                             history,
                             seq_map,
+                            replay_version=initial_replay_version,
                             user_timezone=user_timezone,
                         )
                     if include_seq_map:
@@ -208,11 +226,36 @@ async def rebuild(
     history, seq_map = rebuilder.run()
 
     if use_cache and history:
-        await _write_cache_snapshot(conversation_id, all_parts, history, seq_map, user_timezone=user_timezone)
+        final_replay_version = await _get_conversation_replay_version(conversation_id)
+        if (
+            initial_replay_version is None
+            or final_replay_version is None
+            or initial_replay_version == final_replay_version
+        ):
+            await _write_cache_snapshot(
+                conversation_id,
+                all_parts,
+                history,
+                seq_map,
+                replay_version=final_replay_version,
+                user_timezone=user_timezone,
+            )
 
     if include_seq_map:
         return history, seq_map
     return history
+
+
+async def _get_conversation_replay_version(conversation_id: str) -> int | None:
+    try:
+        conversation = await ConversationService.get_conversation(conversation_id)
+    except Exception as exc:  # noqa: BLE001 — cache freshness should not break replay fallback
+        logger.debug(f"history cache: replay_version lookup failed for {conversation_id}: {exc}")
+        return None
+    if conversation is None:
+        return None
+    value = getattr(conversation, "replay_version", None)
+    return value if isinstance(value, int) else None
 
 
 def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:
@@ -242,6 +285,7 @@ async def _write_cache_snapshot(
     history: list[dict[str, Any]],
     seq_map: list[int | None],
     *,
+    replay_version: int | None = None,
     user_timezone: str | None = None,
 ) -> None:
     """Persist raw parts + rebuilt history under the conversation cache key.
@@ -262,6 +306,8 @@ async def _write_cache_snapshot(
         "seq_map": list(seq_map),
         "max_seq": max_seq_val,
     }
+    if replay_version is not None:
+        snapshot["replay_version"] = replay_version
     if all(isinstance(p, ConversationPartData) for p in all_parts):
         snapshot["parts"] = [p.model_dump(mode="json") for p in all_parts]
     await _history_cache.set(_cache_key(conversation_id, user_timezone), snapshot)

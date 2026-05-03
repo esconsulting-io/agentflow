@@ -55,6 +55,10 @@ venv.bak/
 !prompts/**/PROMPT.md
 !skills/**/SKILL.md
 !skills/**/*.md
+!knowledge_bases/**/KB.yaml
+!knowledge_bases/**/*.yml
+!knowledge_bases/**/*.md
+!knowledge_bases/**/*.txt
 CHANGELOG*
 LICENSE*
 

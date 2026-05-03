@@ -278,6 +278,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     created_at=conversation.created_at,
                     updated_at=conversation.updated_at,
                     is_active=conversation.is_active,
+                    replay_version=conversation.replay_version,
                 )
                 session.add(db_conversation)
                 await session.commit()
@@ -872,7 +873,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 session.add(db_part)
                 await session.execute(
-                    text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                    text(
+                        "UPDATE conversations "
+                        "SET updated_at = :now, replay_version = replay_version + 1 "
+                        "WHERE id = :conversation_id"
+                    ),
                     {"now": utc_now_naive(), "conversation_id": part.conversation_id},
                 )
                 await session.commit()
@@ -918,8 +923,19 @@ class PostgreSQLDatabase(DatabaseInterface):
                     db_part.completed_at = utc_now_naive()
                 if touch_conversation:
                     await session.execute(
-                        text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                        text(
+                            "UPDATE conversations "
+                            "SET updated_at = :now, replay_version = replay_version + 1 "
+                            "WHERE id = :conversation_id"
+                        ),
                         {"now": utc_now_naive(), "conversation_id": db_part.conversation_id},
+                    )
+                else:
+                    await session.execute(
+                        text(
+                            "UPDATE conversations SET replay_version = replay_version + 1 WHERE id = :conversation_id"
+                        ),
+                        {"conversation_id": db_part.conversation_id},
                     )
 
                 await session.commit()
@@ -1047,7 +1063,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 # the sidebar sort + unread-dot comparison. Same rationale as
                 # ``create_conversation_part``.
                 await session.execute(
-                    text("UPDATE conversations SET updated_at = :now WHERE id = :conversation_id"),
+                    text(
+                        "UPDATE conversations "
+                        "SET updated_at = :now, replay_version = replay_version + 1 "
+                        "WHERE id = :conversation_id"
+                    ),
                     {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
                 )
 
@@ -1303,7 +1323,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 # Load all children of those invocations
                 children_stmt = (
                     select(ConversationPart)
-                    .where(ConversationPart.parent_call_id.in_(prior_call_ids))
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.parent_call_id.in_(prior_call_ids),
+                    )
                     .order_by(
                         ConversationPart.seq,
                         ConversationPart.started_at,
@@ -3488,6 +3511,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
+            replay_version=int(getattr(db_conversation, "replay_version", 0) or 0),
             has_active_generation=has_active_generation,
             message_count=message_count,
             attention_status=attention_status,

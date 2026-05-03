@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import json
 
+from pydantic import BaseModel, ConfigDict
 import pytest
 
 from framework.agents.agent import Agent
@@ -74,6 +75,53 @@ class _CaptureRunKwargsSubAgent(SubAgent):
             parent_call_id=kwargs.get("parent_call_id"),
             root_call_id=kwargs.get("root_call_id"),
         )
+        yield Event.end(
+            call_id=str(kwargs["call_id"]),
+            result=input,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+        )
+
+
+class _TypedHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int
+
+
+class _NullableHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int
+    note: str | None = None
+
+
+class _TypedHandoffSubAgent(SubAgent):
+    _sub_agent_input_model = _TypedHandoffInput
+
+    def __init__(self, name: str = "TypedHandoff"):
+        super().__init__(name=name, description="Requires typed handoff input")
+        self.called = False
+
+    async def execute_as_tool(self, **kwargs):  # type: ignore[override]
+        self.called = True
+        yield Event.end(
+            call_id=str(kwargs["call_id"]),
+            result="should not run",
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+        )
+
+
+class _CaptureInputSubAgent(SubAgent):
+    _sub_agent_input_model = _NullableHandoffInput
+
+    def __init__(self, name: str = "CaptureInput"):
+        super().__init__(name=name, description="Captures validated handoff input")
+        self.input_text: str | None = None
+
+    async def run(self, input: str, **kwargs):  # type: ignore[override]
+        self.input_text = input
         yield Event.end(
             call_id=str(kwargs["call_id"]),
             result=input,
@@ -340,3 +388,77 @@ async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "tc_reasoning_1"
     assert json.loads(tool_messages[0]["content"]) == "ack"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_validates_sub_agent_schema_before_calling_sub_agent():
+    master = Agent(name="TypedHandoffMaster", description="t")
+    sub = _TypedHandoffSubAgent(name="TypedHandoffSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_typed_1",
+            "type": "function",
+            "function": {
+                "name": "TypedHandoffSub",
+                "arguments": json.dumps({"account_id": "not-an-int"}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    assert sub.called is False
+    error = next(event for event in events if event.type == EventType.ERROR and event.call_id == "tc_typed_1")
+    assert "Invalid sub-agent input" in error.content["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_preserves_explicit_null_typed_sub_agent_fields_without_control_noise():
+    master = Agent(name="NullableHandoffMaster", description="t")
+    sub = _CaptureInputSubAgent(name="NullableHandoffSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_nullable_1",
+            "type": "function",
+            "function": {
+                "name": "NullableHandoffSub",
+                "arguments": json.dumps({"account_id": 123, "note": None}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    assert any(event.type == EventType.END and event.call_id == "tc_nullable_1" for event in events)
+    assert sub.input_text is not None
+    delegated_payload = json.loads(sub.input_text)
+    assert delegated_payload["note"] is None
+    assert "model" not in delegated_payload
+    assert "temperature" not in delegated_payload
+    assert "reasoning_effort" not in delegated_payload

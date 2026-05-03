@@ -155,6 +155,7 @@ async def test_live_stream_deltas_do_not_hide_terminal_event_result(
     end_event = events[-1]
     assert end_event.type == EventType.END
     assert end_event.content["result"] == "final answer"
+    assert [event.type for event in events].count(EventType.END) == 1
 
 
 async def test_tool_progress_detection_is_exact() -> None:

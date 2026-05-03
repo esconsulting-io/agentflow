@@ -25,7 +25,7 @@ from urllib.parse import quote_plus
 import pytest
 from sqlalchemy.engine.url import make_url
 
-from framework.bootstrap.tenant_bootstrap import BootstrapResult
+from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
 
@@ -86,6 +86,42 @@ async def test_provision_tenant_propagates_bootstrap_failure():
         pytest.raises(RuntimeError, match="bootstrap blew up"),
     ):
         await provisioner.provision_tenant("acme")
+
+
+@pytest.mark.asyncio
+async def test_seed_default_data_logs_structured_bootstrap_failure_details():
+    """Fatal bootstrap errors raise, but per-error and warning details stay visible in logs."""
+    provisioner = TenantProvisioner()
+    fake_db = SimpleNamespace()
+    bootstrap_error = TenantBootstrapError(
+        BootstrapResult(errors=["Agent upsert failed: write failed"], warnings=["Prompt default sync failed: soft"])
+    )
+    log_messages: dict[str, list[str]] = {"error": [], "warning": [], "info": []}
+
+    class FakeLogger:
+        def error(self, message: str, **kwargs):  # noqa: ARG002
+            log_messages["error"].append(message)
+
+        def warning(self, message: str, **kwargs):  # noqa: ARG002
+            log_messages["warning"].append(message)
+
+        def info(self, message: str, **kwargs):  # noqa: ARG002
+            log_messages["info"].append(message)
+
+    with (
+        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=bootstrap_error)),
+        patch("framework.database.tenant_provisioning.logger", FakeLogger()),
+        pytest.raises(TenantBootstrapError),
+    ):
+        await provisioner.seed_default_data("acme")
+
+    assert "Bootstrap error for 'acme': Agent upsert failed: write failed" in log_messages["error"]
+    assert "Bootstrap warning for 'acme': Prompt default sync failed: soft" in log_messages["warning"]
+    assert any(
+        message.startswith("Failed to bootstrap system data for tenant 'acme'") for message in log_messages["error"]
+    )
+    assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
 
 
 def test_connection_strings_percent_encode_special_characters_in_password(monkeypatch):

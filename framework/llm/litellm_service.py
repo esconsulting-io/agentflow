@@ -798,7 +798,10 @@ async def record_llm_usage_event(
         "metadata": metadata or {},
     }
     try:
-        await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
+        from framework.database.connection import tenant_context
+
+        async with tenant_context(tenant_id):
+            await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
     except Exception as exc:  # noqa: BLE001 - usage telemetry must not break LLM calls
         logger.warning(
             f"Failed to enqueue LLM usage event for tenant={tenant_id} model={model}: {exc}",

@@ -1045,12 +1045,15 @@ class Tool(Executable):
                                 deadline += time.monotonic() - interaction_timeout_pause_started_at
                                 interaction_timeout_pause_started_at = None
 
-                        if (
-                            chunk_type == EventType.END
-                            and isinstance(chunk.content, dict)
-                            and "result" in chunk.content
-                        ):
+                        is_own_end_event = chunk_type == EventType.END and chunk.call_id == context.call_id
+                        if is_own_end_event and isinstance(chunk.content, dict) and "result" in chunk.content:
                             terminal_result_from_events = chunk.content.get("result")
+                        if is_own_end_event:
+                            # The wrapped Executable owns the public lifecycle
+                            # END. Treat generator END chunks as result signals
+                            # so clients never see an END followed by more tool
+                            # output and then another END from Executable.run().
+                            continue
 
                         # Forward tool-emitted Event chunks as first-class events.
                         # Normalize sequencing and context linkage so downstream timeline

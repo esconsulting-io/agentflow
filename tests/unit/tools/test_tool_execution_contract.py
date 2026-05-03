@@ -185,14 +185,10 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
 
 
 @pytest.mark.asyncio
-async def test_event_only_generator_end_result_is_reflected_in_parent_end():
+async def test_event_only_generator_own_end_result_is_reflected_in_parent_end():
     async def event_only_stream():
-        yield Event.delta(
-            call_id="child_call",
-            content={"phase": "done"},
-        )
         yield Event.end(
-            call_id="child_call",
+            call_id="tool_call",
             result={"status": "ok", "value": 42},
         )
 
@@ -203,13 +199,62 @@ async def test_event_only_generator_end_result_is_reflected_in_parent_end():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+    async for event in tool.run(input=json.dumps({}), call_id="tool_call", stream=False, verbose=False):
         events.append(event)
 
     assert events
     assert events[-1].type == EventType.END
     assert isinstance(events[-1].content, dict)
     assert events[-1].content.get("result") == {"status": "ok", "value": 42}
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_forwards_nested_end_events():
+    async def nested_event_stream():
+        yield Event.start(
+            call_id="nested_call",
+            name="NestedTool",
+            role="tool",
+            input={},
+            parent_call_id="tool_call",
+            root_call_id="tool_call",
+        )
+        yield Event.end(
+            call_id="nested_call",
+            result={"nested": "done"},
+            parent_call_id="tool_call",
+            root_call_id="tool_call",
+        )
+        yield Event.end(
+            call_id="tool_call",
+            result={"tool": "done"},
+        )
+
+    tool = Tool(
+        name=f"nested_event_stream_{uuid.uuid4().hex}",
+        description="event stream should preserve nested lifecycle events",
+        func=nested_event_stream,
+    )
+
+    events = []
+    async for event in tool.run(input=json.dumps({}), call_id="tool_call", stream=False, verbose=True):
+        events.append(event)
+
+    nested_end = [
+        event
+        for event in events
+        if (
+            event.type == EventType.END
+            and event.call_id == "nested_call"
+            and event.content.get("result") == {"nested": "done"}
+        )
+    ]
+    tool_ends = [event for event in events if event.type == EventType.END and event.call_id == "tool_call"]
+
+    assert len(nested_end) == 1
+    assert len(tool_ends) == 1
+    assert tool_ends[0] is events[-1]
+    assert tool_ends[0].content.get("result") == {"tool": "done"}
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ This module provides endpoints for cancelling active agent executions:
 """
 
 import asyncio
+import contextlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -123,7 +124,11 @@ async def _cancel_conversation_run(
         )
 
     try:
-        await _mark_active_execution_children_cancelled(run.root_call_id)
+        await _mark_active_execution_children_cancelled(
+            run.root_call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
     except (RuntimeError, OSError) as e:
         logger.warning(f"Failed to mark cancelled child execution parts for {run.root_call_id}: {e}")
 
@@ -150,7 +155,12 @@ async def _cancel_conversation_run(
     }
 
 
-async def _mark_active_execution_children_cancelled(root_call_id: str) -> int:
+async def _mark_active_execution_children_cancelled(
+    root_call_id: str,
+    *,
+    tenant: str | None = None,
+    user_id: str | None = None,
+) -> int:
     """Mark active execution request parts under a cancelled root call as cancelled."""
     db = await get_database()
     root_parts = await db.get_parts_by_call_id(root_call_id)
@@ -168,6 +178,16 @@ async def _mark_active_execution_children_cancelled(root_call_id: str) -> int:
             continue
         if part.status not in {"queued", "running", "processing"}:
             continue
+        child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
+        if child_call_id:
+            with contextlib.suppress(Exception):
+                await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
+            job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
+            with contextlib.suppress(Exception):
+                await mark_cancelled(
+                    f"{job_prefix}_{child_call_id}",
+                    reason="Root execution was cancelled by user request",
+                )
         updated = await db.update_conversation_part(part.id, {"status": "cancelled"}, touch_conversation=True)
         if updated is not None:
             cancelled_count += 1
@@ -191,7 +211,11 @@ async def cancel_all_executions(
     )
     for call_id in cancelled_calls:
         try:
-            await _mark_active_execution_children_cancelled(call_id)
+            await _mark_active_execution_children_cancelled(
+                call_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.auth0_user_id,
+            )
         except (RuntimeError, OSError) as e:
             logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
 
@@ -390,7 +414,11 @@ async def cancel_execution(
 
     if success:
         try:
-            await _mark_active_execution_children_cancelled(call_id)
+            await _mark_active_execution_children_cancelled(
+                call_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.auth0_user_id,
+            )
         except (RuntimeError, OSError) as e:
             logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
 

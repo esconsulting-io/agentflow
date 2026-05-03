@@ -532,6 +532,37 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
 
 
 @pytest.mark.asyncio
+async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    scoped_tenants: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(tenant_id: str):
+        scoped_tenants.append(tenant_id)
+        yield
+
+    with (
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
+    ):
+        await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
+            model="openai/gpt-5.4",
+            input_tokens=10,
+            output_tokens=5,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            success=True,
+        )
+
+    assert scoped_tenants == ["tenant-a"]
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[1]["tenant_name"] == "tenant-a"
+
+
+@pytest.mark.asyncio
 async def test_effective_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
     from framework.llm.litellm_service import _effective_budget_cap
 

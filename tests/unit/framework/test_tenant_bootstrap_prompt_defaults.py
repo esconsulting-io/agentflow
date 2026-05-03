@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.bootstrap.tenant_bootstrap import (
+    TenantBootstrapError,
     _assert_tenant_scoped_database,
     _sync_prompt_defaults,
     _sync_relationships,
@@ -190,7 +191,7 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
+async def test_bootstrap_tenant_records_prompt_default_sync_errors_as_warnings():
     class _FakeDb:
         pass
 
@@ -225,7 +226,42 @@ async def test_bootstrap_tenant_collects_prompt_default_sync_errors():
     assert result.kbs_synced == 2
     assert result.counts_updated == 1
     assert result.prompt_defaults_seeded == 0
-    assert any("Prompt default sync failed: prompt default write failed" in err for err in result.errors)
+    assert result.errors == []
+    assert any("Prompt default sync failed: prompt default write failed" in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
+    class _FakeDb:
+        pass
+
+    async def _ok_int(*_args, **_kwargs):
+        return 1
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("agent write failed")
+
+    async def _ok_pair(*_args, **_kwargs):
+        return 1, 1
+
+    with (
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _boom),
+        patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch(
+            "framework.knowledge.system_kbs.sync_system_kbs",
+            new=AsyncMock(return_value={"kbs_upserted": 2}),
+        ),
+        pytest.raises(TenantBootstrapError) as excinfo,
+    ):
+        await bootstrap_tenant(_FakeDb())
+
+    result = excinfo.value.result
+    assert any("Agent upsert failed: agent write failed" in err for err in result.errors)
 
 
 @pytest.mark.asyncio

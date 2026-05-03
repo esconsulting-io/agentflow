@@ -713,9 +713,21 @@ def _error_info_from_event(event: Any) -> dict[str, Any]:
     }
 
 
-def _derive_run_status_from_events(events: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+def _is_root_error_event(event: Any, root_call_id: str | None) -> bool:
+    if _event_type_value(event) != EventType.ERROR.value:
+        return False
+    call_id, _, event_root_call_id = _event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
+
+
+def _derive_run_status_from_events(
+    events: list[dict[str, Any]],
+    *,
+    root_call_id: str | None = None,
+) -> tuple[str, dict[str, Any] | None]:
     for event in reversed(events):
-        if _event_type_value(event) == EventType.ERROR.value:
+        if _is_root_error_event(event, root_call_id):
             error_info = _error_info_from_event(event)
             if error_info.get("error_type") == "OperationCancelled":
                 return "cancelled", error_info
@@ -1001,7 +1013,7 @@ async def _consume_detached_chat_stream(
                 user_id=user_id,
                 run_id=conversation_run_id,
             )
-            if _event_type_value(event) == EventType.ERROR.value:
+            if _is_root_error_event(event, root_call_id):
                 error_info = _error_info_from_event(event)
                 final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
             await relay.publish(event)
@@ -1542,12 +1554,6 @@ async def chat_with_agent(
                         in_progress_marker_id=_in_progress_marker_id,
                     )
                     _conversation_run_finalized = True
-                    schedule_memory_creation(
-                        conversation_id,
-                        current_user.auth0_user_id,
-                        current_user.tenant_name,
-                        agent_id=agent._db_agent_id,
-                    )
 
                 fire_and_forget(
                     _consume_detached_stream(),
@@ -1575,7 +1581,7 @@ async def chat_with_agent(
                     user_id=current_user.auth0_user_id,
                     run_id=_conversation_run_id,
                 )
-            final_status, error_info = _derive_run_status_from_events(events)
+            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
             await _finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,

@@ -323,7 +323,7 @@ class Event:
         seq: int | None = None,
     ) -> "Event":
         """Create a start event."""
-        role_value = role.value if hasattr(role, "value") else str(role)
+        role_value = role.value if isinstance(role, ExecutionType) else str(role)
         return cls(
             EventType.START,
             call_id,
@@ -702,12 +702,20 @@ class Executable(ABC):
                     event = self._event_with_contract_metadata(event)
 
                 is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
+                content_type = getattr(event.metadata, "content_type", None)
+                event_additional_data = getattr(event.metadata, "additional_data", None) or {}
+                is_live_stream_delta = is_live_stream_content_type(content_type)
+                is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
 
                 # Determine if this event should be yielded to the client
                 should_yield = False
 
                 if is_user_interaction_event:
                     # Approval/question events always emit
+                    should_yield = True
+                elif is_nested_call and is_live_output_event:
+                    # Nested live progress/result output is public even when
+                    # ordinary nested lifecycle chatter stays verbose-only.
                     should_yield = True
                 elif is_nested_call:
                     # Nested events (tools, sub-agents) only emit when verbose=True
@@ -722,15 +730,25 @@ class Executable(ABC):
 
                 if should_yield:
                     yield event
+                if is_this_call and event.type == EventType.ERROR:
+                    success = False
+                    final_result = None
+                    self.error_count += 1
+                    content = event.content
+                    if isinstance(content, dict):
+                        terminal_error_type = str(content.get("error_type") or "ExecutionError")
+                        terminal_error_message = str(content.get("error_message") or content.get("message") or content)
+                    else:
+                        terminal_error_type = "ExecutionError"
+                        terminal_error_message = str(content) if content is not None else "Execution failed"
+                    return
 
                 # Always aggregate this execution's result deltas for the final
                 # result. Reasoning is a separate output channel: keep it available
                 # for root/direct callers, but never concatenate it into the answer
                 # string or expose it through a sub-agent's tool response.
                 is_tool_called_sub_agent = self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
-                content_type = getattr(event.metadata, "content_type", None)
                 is_reasoning_delta = content_type == "reasoning"
-                is_live_stream_delta = is_live_stream_content_type(content_type)
                 if is_this_call and event.type == EventType.DELTA and event.content is not None:
                     if is_reasoning_delta:
                         if not is_tool_called_sub_agent:

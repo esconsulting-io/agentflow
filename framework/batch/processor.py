@@ -430,6 +430,15 @@ async def process_async_job(
     user_id: str | None,
 ) -> None:
     """Dispatch a persisted async tool/sub-agent job from worker state."""
+    current_job = await get_status(job_id)
+    current_status = str(current_job.get("status") or "") if current_job else ""
+    if current_status != "queued":
+        logger.info(
+            "Skipping async job because it is no longer queued",
+            extra={"job_id": job_id, "tenant_id": tenant_id, "status": current_status or "missing"},
+        )
+        return
+
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")

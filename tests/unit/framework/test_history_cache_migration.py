@@ -117,6 +117,34 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rebuild_invalidates_same_seq_cache_when_replay_version_changes(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    stale = [_part(1, "agent_text", "stale", call_id="a1")]
+    fresh = [_part(1, "agent_text", "fresh", call_id="a1")]
+
+    get_parts = AsyncMock(side_effect=[stale, fresh])
+    get_conversation = AsyncMock(
+        side_effect=[
+            SimpleNamespace(replay_version=1),
+            SimpleNamespace(replay_version=1),
+            SimpleNamespace(replay_version=2),
+            SimpleNamespace(replay_version=2),
+        ]
+    )
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.rebuild("conv-1")
+        second = await history_rebuilder.rebuild("conv-1")
+
+    assert first[0]["content"] == "stale"
+    assert second[0]["content"] == "fresh"
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, None]
+
+
+@pytest.mark.asyncio
 async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,

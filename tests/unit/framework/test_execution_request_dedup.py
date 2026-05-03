@@ -257,12 +257,15 @@ def test_derive_run_status_classifies_operation_cancelled():
         [
             {
                 "type": EventType.ERROR.value,
+                "call_id": "root-call",
+                "root_call_id": "root-call",
                 "content": {
                     "error_type": "OperationCancelled",
                     "error_message": "Operation cancelled by user request",
                 },
             }
-        ]
+        ],
+        root_call_id="root-call",
     )
 
     assert status == "cancelled"

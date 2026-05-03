@@ -269,7 +269,18 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_summarization_failure_falls_back_to_recent_messages():
+async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
+    async def _get_checkpoint(_conversation_id: str) -> None:
+        return None
+
+    async def _unexpected_compare_and_set(_cid: str, _cp: dict, _ea: str | None):
+        raise AssertionError("checkpoint save should not run when summarization fails")
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(
+        ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_unexpected_compare_and_set)
+    )
+
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,

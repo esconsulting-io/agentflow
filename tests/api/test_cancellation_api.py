@@ -118,8 +118,9 @@ def cancellation_harness(monkeypatch):
     async def _update_execution_part_status(part_id: str, status: str) -> None:
         state["update_execution_status_calls"].append({"part_id": part_id, "status": status})
 
-    async def _mark_active_execution_children_cancelled(call_id: str) -> int:
+    async def _mark_active_execution_children_cancelled(call_id: str, *, tenant=None, user_id=None) -> int:
         state["mark_children_calls"].append(call_id)
+        state.setdefault("mark_children_owner_args", []).append((tenant, user_id))
         return int(state["mark_children_result"].get(call_id, 0))
 
     async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
@@ -207,6 +208,10 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
     assert cancellation_harness["mark_children_calls"] == ["call-a", "call-b"]
     # Owner-scoped cancel_all — regression guard for cross-tenant DoS.
     assert cancellation_harness["cancel_all_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
+    assert cancellation_harness["mark_children_owner_args"] == [
+        ("test-tenant", "auth0|cancel-test-user"),
+        ("test-tenant", "auth0|cancel-test-user"),
+    ]
 
 
 async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClient, cancellation_harness):
@@ -224,6 +229,7 @@ async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClien
     assert cancellation_harness["mark_children_calls"] == [call_id]
     # Owner-scoped cancel — regression guard for cross-user cancellation.
     assert cancellation_harness["cancel_call_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
+    assert cancellation_harness["mark_children_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
 
 
 async def test_cancel_execution_can_return_not_fully_cancelled(api_client: AsyncClient, cancellation_harness):

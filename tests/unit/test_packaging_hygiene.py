@@ -17,6 +17,19 @@ def test_dockerignore_keeps_runtime_prompt_and_skill_markdown() -> None:
     assert "!prompts/**/PROMPT.md" in dockerignore
     assert "!skills/**/SKILL.md" in dockerignore
     assert "!skills/**/*.md" in dockerignore
+    assert "!knowledge_bases/**/KB.yaml" in dockerignore
+    assert "!knowledge_bases/**/*.yml" in dockerignore
+    assert "!knowledge_bases/**/*.md" in dockerignore
+    assert "!knowledge_bases/**/*.txt" in dockerignore
+
+
+def test_manifest_includes_runtime_content_primitives() -> None:
+    manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+
+    assert "recursive-include prompts *.md *.py" in manifest
+    assert "recursive-include skills *.md" in manifest
+    assert "recursive-include artifacts *.py" in manifest
+    assert "recursive-include knowledge_bases *.yaml *.yml *.md *.txt" in manifest
 
 
 def test_gitignore_excludes_local_credentials_directory() -> None:

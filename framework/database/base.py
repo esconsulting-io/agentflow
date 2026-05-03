@@ -110,6 +110,7 @@ class ConversationData(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_active: bool = True
+    replay_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: str | None = None

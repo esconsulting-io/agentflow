@@ -470,8 +470,6 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
-        conversation_id="conv_1",
-        message_id="message_1",
     )
 
     closed = {"count": 0}

@@ -45,7 +45,17 @@ class BootstrapResult:
     artifacts_synced: int = 0
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
+    # Errors mean the tenant is not ready; warnings are non-critical cleanup/default-sync failures.
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+class TenantBootstrapError(RuntimeError):
+    """Raised when tenant bootstrap converges only partially."""
+
+    def __init__(self, result: BootstrapResult):
+        self.result = result
+        super().__init__("Tenant bootstrap failed: " + "; ".join(result.errors))
 
 
 def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -433,7 +443,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     try:
         result.orphans_deleted = await _delete_orphaned_system_agents(db)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
-        result.errors.append(f"Orphan cleanup failed: {e}")
+        result.warnings.append(f"Orphan cleanup failed: {e}")
         logger.warning(f"Tenant bootstrap: orphan cleanup failed: {e}")
 
     try:
@@ -479,13 +489,13 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     try:
         result.counts_updated = await _sync_counts(db)
     except (RuntimeError, ValueError, OSError) as e:
-        result.errors.append(f"Count sync failed: {e}")
+        result.warnings.append(f"Count sync failed: {e}")
         logger.warning(f"Tenant bootstrap: count sync failed: {e}")
 
     try:
         result.prompt_defaults_seeded = await _sync_prompt_defaults(db)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
-        result.errors.append(f"Prompt default sync failed: {e}")
+        result.warnings.append(f"Prompt default sync failed: {e}")
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 
     logger.info(
@@ -496,5 +506,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.prompt_defaults_seeded} prompt defaults"
     )
+
+    if result.errors:
+        raise TenantBootstrapError(result)
 
     return result

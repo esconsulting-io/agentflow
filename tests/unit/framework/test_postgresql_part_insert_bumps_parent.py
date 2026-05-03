@@ -13,6 +13,7 @@ the bump fires with the correct conversation_id.
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -102,6 +103,36 @@ class _SessionFactory:
         return _CapturingSession(self._captured, self._part_row)
 
 
+class _SubAgentHistorySession:
+    def __init__(self) -> None:
+        self.execute_calls: list[str] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, stmt, params=None):
+        self.execute_calls.append(str(stmt))
+        if len(self.execute_calls) == 1:
+            return SimpleNamespace(all=lambda: [("sub_call_shared",)])
+
+        class _Scalars:
+            def all(self):
+                return []
+
+        return SimpleNamespace(scalars=lambda: _Scalars())
+
+
+class _SubAgentHistorySessionFactory:
+    def __init__(self, session: _SubAgentHistorySession) -> None:
+        self._session = session
+
+    def __call__(self):
+        return self._session
+
+
 def _make_db() -> PostgreSQLDatabase:
     return PostgreSQLDatabase(
         DatabaseConfig(
@@ -119,6 +150,17 @@ def _bump_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         sql = str(entry["stmt"])
         if "UPDATE conversations" in sql and "updated_at" in sql:
+            bumps.append(entry)
+    return bumps
+
+
+def _replay_version_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    bumps: list[dict[str, Any]] = []
+    for entry in captured:
+        if entry.get("op") != "execute":
+            continue
+        sql = str(entry["stmt"])
+        if "UPDATE conversations" in sql and "replay_version = replay_version + 1" in sql:
             bumps.append(entry)
     return bumps
 
@@ -144,6 +186,7 @@ async def test_create_conversation_part_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_target"
     assert isinstance(bump["params"]["now"], datetime)
+    assert len(_replay_version_executes(captured)) == 1
     # Bump must commit alongside the part insert.
     assert any(e.get("op") == "commit" for e in captured)
 
@@ -180,6 +223,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_atomic"
     assert isinstance(bump["params"]["now"], datetime)
+    assert len(_replay_version_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -200,3 +244,37 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_update"
     assert isinstance(bump["params"]["now"], datetime)
+    assert len(_replay_version_executes(captured)) == 1
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_part_without_touch_still_bumps_replay_version():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
+    db = _make_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_1",
+        {"content": "stream checkpoint", "status": "streaming"},
+        touch_conversation=False,
+    )
+
+    assert _bump_executes(captured) == []
+    replay_bumps = _replay_version_executes(captured)
+    assert len(replay_bumps) == 1
+    assert replay_bumps[0]["params"]["conversation_id"] == "conv_update"
+
+
+@pytest.mark.asyncio
+async def test_get_sub_agent_history_filters_children_by_conversation_id():
+    session = _SubAgentHistorySession()
+    db = _make_db()
+    db._async_session_factory = _SubAgentHistorySessionFactory(session)
+
+    await db.get_sub_agent_history_parts("conv_target", "RecordsAgent", before_seq=10)
+
+    assert len(session.execute_calls) == 2
+    child_query = session.execute_calls[1]
+    assert "conversation_parts.conversation_id" in child_query
+    assert "conversation_parts.parent_call_id IN" in child_query

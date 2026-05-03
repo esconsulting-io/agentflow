@@ -673,6 +673,7 @@ class Agent(PromptMixin, Executable):
         # called AFTER this sub-agent returns see the sub-agent's id and resolve
         # the wrong KB / skill / artifact junctions.
         parent_agent_id = get_agent_id()
+        max_child_seq = context.seq_counter - 1
         try:
             async for event in sub_agent.execute_as_tool(
                 message=message,
@@ -689,8 +690,11 @@ class Agent(PromptMixin, Executable):
                 cancellation_token=context.cancellation_token,
                 depth=context.depth + 1,
             ):
+                if event.seq is not None:
+                    max_child_seq = max(max_child_seq, event.seq)
                 yield event
         finally:
+            context.seq_counter = max(context.seq_counter, max_child_seq + 1)
             if parent_agent_id is not None:
                 set_agent_id(parent_agent_id)
 
