@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
@@ -11,7 +12,11 @@ from framework.vision.message_formatter import create_image_content
 from framework.vision.types import VISION_FILE_TYPES
 
 
-async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[dict[str, Any]]:
+async def gather_attachment_contents(
+    attachment_ids: list[str] | None,
+    *,
+    authorize_file_id: Callable[[str], Awaitable[Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Fetch attachment payloads for the provided IDs with strict validation."""
     if not attachment_ids:
         return []
@@ -35,6 +40,8 @@ async def gather_attachment_contents(attachment_ids: list[str] | None) -> list[d
 
     async def _fetch(file_id: str) -> dict[str, Any]:
         async with sem:
+            if authorize_file_id is not None:
+                await authorize_file_id(file_id)
             content = await get_attachment_content(file_id, tenant=tenant_id)
             if content is None:
                 raise ValueError(f"Attachment not found or unavailable: {file_id}")

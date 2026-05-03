@@ -22,6 +22,13 @@ def _auth_user() -> Auth0User:
     )
 
 
+def _patch_attachment_metadata(monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]) -> None:
+    async def _authorized_metadata(_file_id: str, _current_user: Auth0User) -> dict[str, Any]:
+        return metadata
+
+    monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
+
+
 class _FakeS3Service:
     def __init__(self, state: dict[str, Any]) -> None:
         self._state = state
@@ -140,20 +147,22 @@ async def test_kb_document_viewer_raises_when_document_id_is_unknown(monkeypatch
 
 async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: pytest.MonkeyPatch):
     state: dict[str, Any] = {"content_calls": []}
+    metadata = {
+        "original_name": "brief.pdf",
+        "file_type": ".pdf",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-1",
+    }
 
     async def _get_attachment_content(file_id: str, tenant: str | None = None):
         state["content_calls"].append({"file_id": file_id, "tenant": tenant})
         return {
-            "metadata": {
-                "original_name": "brief.pdf",
-                "file_type": ".pdf",
-                "file_size": 21,
-                "uploaded_at": "2026-05-03T12:30:00Z",
-                "agent_id": "agent-1",
-            },
+            "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
+    _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
@@ -172,18 +181,21 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
 
 
 async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: pytest.MonkeyPatch):
+    metadata = {
+        "original_name": "brief.pdf",
+        "file_type": ".pdf",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-1",
+    }
+
     async def _get_attachment_content(_file_id: str, tenant: str | None = None):
         return {
-            "metadata": {
-                "original_name": "brief.pdf",
-                "file_type": ".pdf",
-                "file_size": 21,
-                "uploaded_at": "2026-05-03T12:30:00Z",
-                "agent_id": "agent-1",
-            },
+            "metadata": metadata,
             "content": {"text": "attachment text", "summary": None},
         }
 
+    _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
     payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
@@ -193,21 +205,24 @@ async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: py
 
 
 async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(monkeypatch: pytest.MonkeyPatch):
+    metadata = {
+        "original_name": "brief.pdf",
+        "file_type": ".pdf",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "different-agent",
+    }
+
     async def _get_agent_by_id(agent_id: str):
         return SimpleNamespace(id=agent_id)
 
     async def _get_attachment_content(_file_id: str, tenant: str | None = None):
         return {
-            "metadata": {
-                "original_name": "brief.pdf",
-                "file_type": ".pdf",
-                "file_size": 21,
-                "uploaded_at": "2026-05-03T12:30:00Z",
-                "agent_id": "different-agent",
-            },
+            "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
+    _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
@@ -223,21 +238,24 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
 
 
 async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(monkeypatch: pytest.MonkeyPatch):
+    metadata = {
+        "original_name": "brief.pdf",
+        "file_type": ".pdf",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-db-id",
+    }
+
     async def _get_agent_by_id(agent_id: str):
         return SimpleNamespace(name=agent_id, _db_agent_id="agent-db-id")
 
     async def _get_attachment_content(_file_id: str, tenant: str | None = None):
         return {
-            "metadata": {
-                "original_name": "brief.pdf",
-                "file_type": ".pdf",
-                "file_size": 21,
-                "uploaded_at": "2026-05-03T12:30:00Z",
-                "agent_id": "agent-db-id",
-            },
+            "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
+    _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
@@ -328,20 +346,23 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
     async def _current_user() -> Auth0User:
         return _auth_user()
 
+    metadata = {
+        "original_name": "brief.txt",
+        "file_type": ".txt",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-1",
+    }
+
     async def _get_attachment_content(file_id: str, tenant: str | None = None):
         return {
-            "metadata": {
-                "original_name": "brief.txt",
-                "file_type": ".txt",
-                "file_size": 21,
-                "uploaded_at": "2026-05-03T12:30:00Z",
-                "agent_id": "agent-1",
-            },
+            "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
     app.dependency_overrides[get_current_user] = _current_user
+    _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
     try:

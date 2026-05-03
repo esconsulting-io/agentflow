@@ -106,10 +106,10 @@ Three facets, one declaration:
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 
-The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
+The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/api/v1/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
 
 What stays manual (by design — domain business logic):
-- HTTP handlers for user-initiated actions (e.g. `POST /artifacts/{id}/send-email`) live in `app/endpoints/artifacts.py`.
+- HTTP handlers for user-initiated actions (e.g. `POST /api/v1/artifacts/{id}/action`) live in `app/endpoints/artifacts.py`.
 - Frontend UI rendering.
 
 ## Adding a skill
@@ -198,7 +198,7 @@ uv run python scripts/new_content.py artifact schedule_followup --agent MainAgen
 # Text table of everything MainAgent sees
 uv run python scripts/inspect_agent.py MainAgent
 
-# Same data as JSON (same shape as GET /agents/MainAgent/manifest)
+# Same data as JSON (same shape as GET /api/v1/agents/MainAgent/manifest)
 uv run python scripts/inspect_agent.py MainAgent --json
 
 # Full test + snapshot suite

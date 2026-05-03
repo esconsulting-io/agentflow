@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from queue import Empty, Full, Queue
+import re
 import threading
 from typing import Any
 
@@ -61,6 +62,72 @@ conversation_id_var: ContextVar[str | None] = ContextVar("conversation_id", defa
 message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
+_REDACTED = "[REDACTED]"
+_SECRET_KEY_NAMES = frozenset(
+    {
+        "apikey",
+        "api_key",
+        "authorization",
+        "bearer",
+        "credential",
+        "credentials",
+        "password",
+        "private_key",
+        "secret",
+        "token",
+    }
+)
+_SECRET_KEY_SUFFIXES = (
+    "apikey",
+    "api_key",
+    "credential",
+    "password",
+    "private_key",
+    "secret",
+    "token",
+)
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(api[_-]?key|authorization|bearer|credential|password|private[_-]?key|secret|token)"
+    r"(\s*[:=]\s*)"
+    r"((?:bearer\s+)?[^\s,;]+)"
+)
+_BEARER_VALUE_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+
+
+def _is_secret_key(key: Any) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+    compact = normalized.replace("_", "")
+    if normalized in _SECRET_KEY_NAMES or compact in _SECRET_KEY_NAMES:
+        return True
+    return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SECRET_KEY_SUFFIXES)
+
+
+def _redact_string(value: str) -> str:
+    redacted = _SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{_REDACTED}", value)
+    return _BEARER_VALUE_RE.sub(f"Bearer {_REDACTED}", redacted)
+
+
+def redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
+    """Best-effort recursive redaction for values emitted to logs."""
+    if _depth > 8:
+        return "<redaction depth exceeded>"
+    if isinstance(value, str):
+        return _redact_string(value)
+    if isinstance(value, bytes):
+        return f"<bytes of len {len(value)}>"
+    if isinstance(value, dict):
+        return {
+            key: _REDACTED if _is_secret_key(key) else redact_for_logging(item, _depth=_depth + 1)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_for_logging(item, _depth=_depth + 1) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_for_logging(item, _depth=_depth + 1) for item in value)
+    if isinstance(value, set):
+        return {redact_for_logging(item, _depth=_depth + 1) for item in value}
+    return value
+
 
 def json_serialize_default(obj):
     """Default serializer for JSON encoding that handles special objects."""
@@ -100,7 +167,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             "timestamp": log_timestamp,
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_for_logging(record.getMessage()),
         }
 
         conversation_id = getattr(record, "conversation_id", conversation_id_var.get(None))
@@ -124,7 +191,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             log_data["event"] = record.event
 
         if hasattr(record, "data") and record.data:
-            log_data["data"] = record.data
+            log_data["data"] = redact_for_logging(record.data)
             if isinstance(record.data, dict) and "call_id" in record.data and not log_data.get("call_id"):
                 log_data["call_id"] = record.data["call_id"]
 
@@ -149,7 +216,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             pass
 
         if record.exc_info:
-            log_data["exception"] = self.formatException(record.exc_info)
+            log_data["exception"] = redact_for_logging(self.formatException(record.exc_info))
 
         try:
             # ensure_ascii=False keeps non-ASCII characters (em-dashes,
@@ -222,7 +289,7 @@ class DatadogHandler(logging.Handler):
     def _format_record(self, record: logging.LogRecord) -> dict:
         """Convert a LogRecord into a Datadog-compatible JSON dict."""
         entry: dict[str, Any] = {
-            "message": record.getMessage(),
+            "message": redact_for_logging(record.getMessage()),
             "level": record.levelname,
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
@@ -243,15 +310,15 @@ class DatadogHandler(logging.Handler):
 
         data = getattr(record, "data", None)
         if data:
-            entry["data"] = data
+            entry["data"] = redact_for_logging(data)
 
         if record.exc_info:
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
-                "message": str(record.exc_info[1]),
-                "stack": self.format(record)
-                if self.formatter
-                else logging.Formatter().formatException(record.exc_info),
+                "message": redact_for_logging(str(record.exc_info[1])),
+                "stack": redact_for_logging(
+                    self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info)
+                ),
             }
 
         return entry

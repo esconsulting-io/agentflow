@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import json
+import logging
+import sys
+
+from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, redact_for_logging
+
+
+def test_redact_for_logging_masks_nested_secret_values() -> None:
+    payload = redact_for_logging(
+        {
+            "api_key": "sk-live",
+            "nested": {"Authorization": "Bearer abc.def", "safe": "ok"},
+            "message": "token=abc123 and password: hunter2",
+            "usage": {"prompt_tokens": 12, "estimated_tokens": 34},
+        }
+    )
+
+    assert payload["api_key"] == "[REDACTED]"
+    assert payload["nested"]["Authorization"] == "[REDACTED]"
+    assert payload["nested"]["safe"] == "ok"
+    assert payload["usage"] == {"prompt_tokens": 12, "estimated_tokens": 34}
+    assert "abc123" not in payload["message"]
+    assert "hunter2" not in payload["message"]
+
+
+def test_json_formatter_redacts_message_data_and_exception_text() -> None:
+    formatter = EnhancedJSONFormatter()
+    try:
+        raise RuntimeError("provider rejected api_key=sk-secret")
+    except RuntimeError:
+        exc_info = sys.exc_info()
+        record = logging.getLogger("test").makeRecord(
+            "test",
+            logging.ERROR,
+            __file__,
+            10,
+            "failed with Authorization: Bearer raw-token",
+            args=(),
+            exc_info=exc_info,
+            extra={"data": {"token": "raw-token", "safe": "ok"}},
+        )
+
+    rendered = json.loads(formatter.format(record))
+    assert "raw-token" not in json.dumps(rendered)
+    assert "sk-secret" not in json.dumps(rendered)
+    assert rendered["data"]["token"] == "[REDACTED]"
+    assert rendered["data"]["safe"] == "ok"
+
+
+def test_datadog_handler_redacts_record_payload_without_network() -> None:
+    handler = DatadogHandler(api_key="dd-key")
+    try:
+        record = logging.getLogger("test").makeRecord(
+            "test",
+            logging.INFO,
+            __file__,
+            10,
+            "saving secret=raw-secret",
+            args=(),
+            exc_info=None,
+            extra={"data": {"password": "raw-password"}},
+        )
+        entry = handler._format_record(record)
+    finally:
+        handler.close()
+
+    assert "raw-secret" not in json.dumps(entry)
+    assert "raw-password" not in json.dumps(entry)
+    assert entry["data"]["password"] == "[REDACTED]"

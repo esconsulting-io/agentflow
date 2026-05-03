@@ -108,6 +108,8 @@ class _FakeResponse:
         self.status = status
         self.headers = headers or {}
         self._text = text
+        self.charset = "utf-8"
+        self.content = _FakeContent(text)
         self.released = False
 
     async def text(self) -> str:
@@ -115,6 +117,14 @@ class _FakeResponse:
 
     def release(self) -> None:
         self.released = True
+
+
+class _FakeContent:
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    async def iter_chunked(self, _size: int):
+        yield self._text.encode("utf-8")
 
 
 class _FakeSession:
@@ -157,6 +167,21 @@ async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatc
         "https://www.example.test/final",
     ]
     assert all(request["allow_redirects"] is False for _, request in session.requests)
+
+
+@pytest.mark.asyncio
+async def test_fetch_text_with_safe_redirects_rejects_initial_cross_host(monkeypatch) -> None:
+    _stub_public_dns(monkeypatch)
+    session = _FakeSession([])
+
+    with pytest.raises(UnsafeUrlError, match="allowed host"):
+        await fetch_text_with_safe_redirects(
+            session,
+            "http://example.test/start",
+            allowed_hosts={"www.example.test"},
+        )
+
+    assert session.requests == []
 
 
 @pytest.mark.asyncio
@@ -205,3 +230,15 @@ async def test_fetch_text_with_safe_redirects_rejects_cross_netloc_redirects(mon
 
     assert first.released is True
     assert [url for url, _ in session.requests] == ["https://example.test:8080/start"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_text_with_safe_redirects_bounds_response_body(monkeypatch) -> None:
+    _stub_public_dns(monkeypatch)
+    response = _FakeResponse(200, {"Content-Type": "text/plain"}, "abcdef")
+    session = _FakeSession([response])
+
+    with pytest.raises(UnsafeUrlError, match="too large"):
+        await fetch_text_with_safe_redirects(session, "http://example.test/start", max_response_bytes=3)
+
+    assert response.released is True

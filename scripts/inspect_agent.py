@@ -9,7 +9,7 @@ Usage::
     uv run python scripts/inspect_agent.py MainAgent --json
 
 Prints a human-readable table by default. Pass ``--json`` for the same
-data structure returned by the ``/agents/<name>/manifest`` HTTP endpoint.
+data structure returned by the ``/api/v1/agents/<name>/manifest`` HTTP endpoint.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _print_section(title: str, rows: list[tuple[str, ...]], headers: tuple[str, 
 
 
 async def _gather(agent_name: str) -> dict:
-    """Build the same shape as ``/agents/<name>/manifest``, with one
+    """Build the same shape as ``/api/v1/agents/<name>/manifest``, with one
     deliberate divergence: when the agent has no ``_db_agent_id`` (e.g. a
     locally built agent that was never persisted), the HTTP handler returns
     404 while this script returns empty ``artifacts`` / ``skills`` lists so
@@ -53,17 +53,24 @@ async def _gather(agent_name: str) -> dict:
     from app.endpoints.shared import get_agent_registry
     from framework.database.connection import get_database
 
-    registry = get_agent_registry()
-    agent = await registry.get_agent_by_name(agent_name)
+    try:
+        registry = get_agent_registry()
+        agent = await registry.get_agent_by_name(agent_name)
+    except RuntimeError:
+        from framework.agents.agent_factory import AgentFactory
+
+        AgentFactory.ensure_implementations_registered()
+        agent_cls = AgentFactory.list_implementations().get(agent_name)
+        agent = agent_cls() if agent_cls else None
     if agent is None:
         raise SystemExit(f"Agent '{agent_name}' not found")
-    db = await get_database()
     agent_db_id = getattr(agent, "_db_agent_id", None)
+    db = await get_database() if agent_db_id else None
     return {
         "agent": agent_name,
         "prompts": prompts(agent_name),
-        "artifacts": await artifacts(db, agent_db_id) if agent_db_id else [],
-        "skills": await skills(db, agent_db_id) if agent_db_id else [],
+        "artifacts": await artifacts(db, agent_db_id) if db and agent_db_id else [],
+        "skills": await skills(db, agent_db_id) if db and agent_db_id else [],
         "tools": tools(agent),
         "sub_agents": sub_agents(agent),
     }

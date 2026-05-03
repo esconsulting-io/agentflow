@@ -11,7 +11,8 @@ import litellm
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import (
-    require_machine_principal,
+    MACHINE_LLM_KEY_RESOLVE_SCOPE,
+    require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
 from app.endpoints.shared import SuccessResponse
@@ -930,7 +931,11 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
 @internal_router.get("/config/resolve-key/{provider}")
 async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(get_current_principal)):
     """Resolve the effective API key for a provider inside the current tenant scope."""
-    require_machine_principal(current_user, detail="This endpoint requires a machine principal.")
+    require_scoped_machine_principal(
+        current_user,
+        required_scope=MACHINE_LLM_KEY_RESOLVE_SCOPE,
+        detail="This endpoint requires a machine principal.",
+    )
     tenant_service = get_tenant_llm_service()
 
     try:

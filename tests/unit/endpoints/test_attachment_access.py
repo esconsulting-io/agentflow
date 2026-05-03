@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints import attachment_access
+from app.middleware.auth0_middleware import Auth0User
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def _user(
+    *,
+    user_id: str = "auth0|owner",
+    principal_type: str = "user",
+    scopes: list[str] | None = None,
+) -> Auth0User:
+    return Auth0User(
+        auth0_user_id=user_id,
+        email="owner@example.com",
+        tenant_name="syncly",
+        principal_type=principal_type,  # type: ignore[arg-type]
+        token_scopes=scopes or [],
+    )
+
+
+async def test_attachment_access_allows_uploading_user_without_conversation() -> None:
+    await attachment_access.require_attachment_access({"uploaded_by_user_id": "auth0|owner"}, _user())
+
+
+async def test_attachment_access_rejects_unassigned_attachment_for_other_user() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access(
+            {"uploaded_by_user_id": "auth0|owner"}, _user(user_id="auth0|x")
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+async def test_attachment_access_delegates_linked_conversation_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+        calls.append((conversation_id, user_id))
+
+    monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
+
+    await attachment_access.require_attachment_access({"conversation_id": "conv-1"}, _user())
+
+    assert calls == [("conv-1", "auth0|owner")]
+
+
+async def test_attachment_access_allows_scoped_machine_admin_without_conversation() -> None:
+    await attachment_access.require_attachment_access(
+        {"uploaded_by_user_id": "auth0|owner"},
+        _user(user_id="machine-client", principal_type="machine", scopes=["agentflow:admin"]),
+    )
+
+
+async def test_attachment_access_rejects_unscoped_machine_principal_without_conversation() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access(
+            {"uploaded_by_user_id": "auth0|owner"},
+            _user(user_id="machine-client", principal_type="machine", scopes=["agentflow:conversations"]),
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+        if conversation_id == "conv-denied":
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
+
+    visible = await attachment_access.filter_authorized_attachments(
+        [
+            {"file_id": "a", "conversation_id": "conv-ok"},
+            {"file_id": "b", "conversation_id": "conv-denied"},
+            {"file_id": "c", "uploaded_by_user_id": "auth0|owner"},
+        ],
+        _user(),
+    )
+
+    assert [row["file_id"] for row in visible] == ["a", "c"]

@@ -78,6 +78,7 @@ def attachments_harness(monkeypatch):
         agent_id: str,
         conversation_id: str,
         tenant: str,
+        uploaded_by_user_id: str | None = None,
     ) -> dict[str, Any]:
         state["ingest_calls"].append(
             {
@@ -86,6 +87,7 @@ def attachments_harness(monkeypatch):
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
                 "tenant": tenant,
+                "uploaded_by_user_id": uploaded_by_user_id,
             }
         )
         return dict(state["ingest_result"])
@@ -113,12 +115,29 @@ def attachments_harness(monkeypatch):
     async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
         return state["attachment_contents"].get(file_id)
 
-    async def _get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
-        return state["attachment_metadata"].get(file_id)
+    async def _get_authorized_attachment_metadata(
+        file_id: str,
+        _current_user: Auth0User,
+    ) -> dict[str, Any]:
+        metadata = state["attachment_metadata"].get(file_id)
+        if metadata is None and file_id in state["attachment_contents"]:
+            metadata = state["attachment_contents"][file_id]["metadata"]
+        if metadata is None:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        return metadata
 
     async def _delete_attachment(file_id: str, tenant: str | None = None) -> bool:
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
+
+    async def _allow_conversation_access(_conversation_id: str, _user_id: str | None = None) -> None:
+        return None
+
+    async def _filter_authorized_attachments(
+        attachments: list[dict[str, Any]],
+        _current_user: Auth0User,
+    ) -> list[dict[str, Any]]:
+        return attachments
 
     class _FakeS3Service:
         async def download_file(self, key: str, return_content: bool = False):
@@ -134,10 +153,19 @@ def attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
-    monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(
+        attachments_endpoints, "get_authorized_attachment_metadata", _get_authorized_attachment_metadata
+    )
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _allow_conversation_access)
+    monkeypatch.setattr(attachments_endpoints, "filter_authorized_attachments", _filter_authorized_attachments)
     monkeypatch.setattr(document_viewer_endpoints, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
+    monkeypatch.setattr(
+        document_viewer_endpoints,
+        "get_authorized_attachment_metadata",
+        _get_authorized_attachment_metadata,
+    )
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
 
     try:
@@ -167,6 +195,7 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["agent_id"] == AGENT_ID
     assert call["conversation_id"] == "convo-1"
     assert call["tenant"] == "test-tenant"
+    assert call["uploaded_by_user_id"] == "auth0|attachments-test-user"
 
 
 async def test_upload_attachment_stores_resolved_agent_id(api_client: AsyncClient, attachments_harness):
@@ -192,6 +221,17 @@ async def test_upload_attachment_rejects_unsupported_extensions(api_client: Asyn
 
     assert response.status_code == 400
     assert "Unsupported file type" in response.json()["detail"]
+
+
+async def test_upload_attachment_rejects_path_like_filename(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        f"/api/v1/agents/{AGENT_ID}/attachments",
+        files={"file": ("../notes.txt", b"hello", "text/plain")},
+        data={"conversation_id": "convo-1"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Filename contains invalid characters"
 
 
 async def test_upload_attachment_requires_non_empty_conversation_id(api_client: AsyncClient, attachments_harness):
@@ -319,18 +359,15 @@ async def test_get_attachment_details_blocks_cross_agent_access(api_client: Asyn
 
 
 async def test_delete_attachment_success(api_client: AsyncClient, attachments_harness):
-    attachments_harness["attachment_contents"]["file-delete"] = {
-        "metadata": {
-            "file_id": "file-delete",
-            "agent_id": AGENT_ID,
-            "original_name": "delete.txt",
-            "file_type": ".txt",
-            "file_size": 9,
-            "conversation_id": "conv-1",
-            "uploaded_at": "2026-04-10T09:00:00Z",
-            "estimated_tokens": 1,
-        },
-        "content": {"summary": "s", "text": "delete me"},
+    attachments_harness["attachment_metadata"]["file-delete"] = {
+        "file_id": "file-delete",
+        "agent_id": AGENT_ID,
+        "original_name": "delete.txt",
+        "file_type": ".txt",
+        "file_size": 9,
+        "conversation_id": "conv-1",
+        "uploaded_at": "2026-04-10T09:00:00Z",
+        "estimated_tokens": 1,
     }
 
     response = await api_client.delete(f"/api/v1/agents/{AGENT_ID}/attachments/file-delete")
@@ -384,6 +421,15 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
     assert 'inline; filename="download.txt"' in response.headers["content-disposition"]
     assert attachments_harness["s3_service_tenants"] == ["test-tenant"]
     assert attachments_harness["download_calls"] == [{"key": "attachments/download.txt", "return_content": True}]
+
+
+async def test_inline_content_disposition_sanitizes_uploaded_filename():
+    header = attachments_endpoints._inline_content_disposition('bad"\r\nX-Evil: 1/../résumé.txt')
+
+    assert "\r" not in header
+    assert "\n" not in header
+    assert "filename*=UTF-8''" in header
+    assert "/" not in header
 
 
 async def test_download_attachment_uses_resolved_agent_id(api_client: AsyncClient, attachments_harness):

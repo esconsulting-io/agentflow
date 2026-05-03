@@ -8,6 +8,7 @@ Reduces code duplication and centralizes business logic.
 import contextlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -18,6 +19,23 @@ from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service
+
+_UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
+MAX_KB_CRAWL_DEPTH = 5
+MAX_KB_CRAWL_PAGES = 100
+MAX_KB_CRAWL_DELAY_SECONDS = 10.0
+
+
+def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, crawl_delay: float) -> None:
+    """Validate bounded website-crawl settings for synchronous KB ingestion."""
+    if max_crawl_depth < 0 or max_crawl_depth > MAX_KB_CRAWL_DEPTH:
+        raise HTTPException(status_code=400, detail=f"max_crawl_depth must be between 0 and {MAX_KB_CRAWL_DEPTH}")
+    if max_crawl_pages < 1 or max_crawl_pages > MAX_KB_CRAWL_PAGES:
+        raise HTTPException(status_code=400, detail=f"max_crawl_pages must be between 1 and {MAX_KB_CRAWL_PAGES}")
+    if crawl_delay < 0 or crawl_delay > MAX_KB_CRAWL_DELAY_SECONDS:
+        raise HTTPException(
+            status_code=400, detail=f"crawl_delay must be between 0 and {MAX_KB_CRAWL_DELAY_SECONDS} seconds"
+        )
 
 
 async def validate_kb_config(
@@ -46,6 +64,12 @@ async def validate_kb_config(
 
     if len(name) > 255:
         raise HTTPException(status_code=400, detail="KB name must be less than 255 characters")
+
+    if _UNSAFE_KB_NAME_RE.search(name) or name in {".", ".."}:
+        raise HTTPException(
+            status_code=400,
+            detail="KB name cannot contain path separators, dot path segments, or control characters",
+        )
 
     # Description validation (optional but recommended)
     if description and len(description) > 1000:

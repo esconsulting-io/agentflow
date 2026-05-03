@@ -171,9 +171,28 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
     assignments_created = 0
     assignments_pruned = 0
     agent_id_cache: dict[str, str | None] = {}
+    name_collisions: list[str] = []
 
     async with db.async_session_factory() as session:
         for spec in specs:
+            collision = await session.execute(
+                text("""
+                    SELECT id::text
+                    FROM knowledge_bases
+                    WHERE name = :name AND id::text <> :id
+                    LIMIT 1
+                """),
+                {"name": spec.name, "id": spec.id},
+            )
+            collision_row = collision.fetchone()
+            if collision_row is not None:
+                name_collisions.append(f"{spec.name} existing_id={collision_row[0]} desired_id={spec.id}")
+                logger.error(
+                    f"System KB '{spec.name}' collides with an existing tenant KB id={collision_row[0]}; "
+                    "skipping this managed KB"
+                )
+                continue
+
             upsert_config = dict(spec.config)
             # Persist source_paths in the row config for url/website seeds so
             # load_from_database() rehydrates the URL — system KBs have no
@@ -324,6 +343,9 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
         kbs_deactivated += result.rowcount or 0
 
         await session.commit()
+
+    if name_collisions:
+        raise ValueError("System KB name collision(s): " + "; ".join(name_collisions))
 
     spec_count = len(specs)
     if kbs_upserted or kbs_deactivated:

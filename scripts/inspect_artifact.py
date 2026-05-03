@@ -99,7 +99,7 @@ def _print_text(spec: dict) -> None:
 
     event_actions = spec["event_actions"]
     event_schemas = spec["event_schemas"]
-    print("\n  event actions (fire via POST /artifacts/{id}/action):")
+    print("\n  event actions (fire via POST /api/v1/artifacts/{id}/action):")
     if event_actions:
         for action in event_actions:
             schema_note = " (schema)" if action in event_schemas else ""

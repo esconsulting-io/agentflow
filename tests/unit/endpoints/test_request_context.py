@@ -48,6 +48,15 @@ def test_request_tool_context_leaves_machine_principal_unprivileged():
     assert get_is_tenant_admin() is False
 
 
+def test_request_tool_context_marks_scoped_machine_principal_as_tenant_admin():
+    set_request_tool_context(
+        current_user=_principal(principal_type="machine", scopes=["agentflow:admin"]),
+        credentials=SimpleNamespace(credentials="token"),
+    )
+
+    assert get_is_tenant_admin() is True
+
+
 def test_request_tool_context_leaves_non_admin_user_unprivileged():
     set_request_tool_context(
         current_user=_principal(),

@@ -8,6 +8,11 @@ from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.processors import (
+    MAX_KB_CRAWL_DELAY_SECONDS,
+    MAX_KB_CRAWL_DEPTH,
+    MAX_KB_CRAWL_PAGES,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -119,9 +124,9 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     overlap_percentage: float | None = None
 
     website_url: str | None = None
-    max_crawl_depth: int | None = Field(default=None, ge=0)
-    max_crawl_pages: int | None = Field(default=None, ge=1)
-    crawl_delay: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    max_crawl_depth: int | None = Field(default=None, ge=0, le=MAX_KB_CRAWL_DEPTH)
+    max_crawl_pages: int | None = Field(default=None, ge=1, le=MAX_KB_CRAWL_PAGES)
+    crawl_delay: float | None = Field(default=None, ge=0, le=MAX_KB_CRAWL_DELAY_SECONDS, allow_inf_nan=False)
     include_patterns: list[str] | None = None
     exclude_patterns: list[str] | None = None
 

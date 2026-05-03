@@ -7,14 +7,14 @@ Supports individual files and zip archives.
 
 import contextlib
 import mimetypes
-import os as _os
 from pathlib import Path
+import shutil
 import tempfile
 from typing import Any
 import zipfile
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
-from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -36,9 +36,124 @@ from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.utils.file_utils import (
     SUPPORTED_FILE_TYPES,
     determine_source_type,
+    save_temp_file,
     save_uploaded_files,
     validate_uploaded_files,
 )
+
+MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 500
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_ARCHIVE_COMPRESSION_RATIO = 100
+
+
+def _safe_archive_member_path(extract_dir: str, member_name: str) -> Path:
+    target = (Path(extract_dir) / member_name).resolve()
+    if not target.is_relative_to(Path(extract_dir).resolve()):
+        raise HTTPException(status_code=400, detail=f"Unsafe archive entry path: {member_name}")
+    return target
+
+
+def _validate_archive(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    infos = [info for info in zf.infolist() if not info.is_dir()]
+    if len(infos) > MAX_ARCHIVE_ENTRIES:
+        raise HTTPException(status_code=400, detail=f"Archive contains too many files (max {MAX_ARCHIVE_ENTRIES})")
+
+    total_uncompressed = sum(info.file_size for info in infos)
+    if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Archive is too large after extraction (max {MAX_ARCHIVE_UNCOMPRESSED_BYTES // 1024 // 1024}MB)",
+        )
+
+    for info in infos:
+        if Path(info.filename).is_absolute() or ".." in Path(info.filename).parts:
+            raise HTTPException(status_code=400, detail=f"Unsafe archive entry path: {info.filename}")
+        if info.compress_size == 0 and info.file_size > 0:
+            raise HTTPException(status_code=400, detail=f"Archive entry has invalid compressed size: {info.filename}")
+        if info.compress_size > 0 and info.file_size / info.compress_size > MAX_ARCHIVE_COMPRESSION_RATIO:
+            raise HTTPException(
+                status_code=400, detail=f"Archive entry has suspicious compression ratio: {info.filename}"
+            )
+    return infos
+
+
+def _append_zip_uploads(
+    *,
+    zip_path: str,
+    extract_dir: str,
+    all_files: list[UploadFile],
+    opened_archive_files: list[Any],
+) -> None:
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in _validate_archive(zf):
+            ext = Path(info.filename).suffix.lower()
+            if ext not in SUPPORTED_FILE_TYPES:
+                continue
+
+            target = _safe_archive_member_path(extract_dir, info.filename)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+            mime, _ = mimetypes.guess_type(target)
+            fh = open(target, "rb")  # noqa: SIM115
+            opened_archive_files.append(fh)
+            f = UploadFile(
+                file=fh,
+                filename=target.name,
+                size=info.file_size,
+                headers=Headers({"content-type": mime or "application/octet-stream"}),
+            )
+            all_files.append(f)
+
+
+def _close_files(files: list[Any]) -> None:
+    for fh in files:
+        with contextlib.suppress(Exception):
+            fh.close()
+    files.clear()
+
+
+async def _append_archive_bytes(
+    data_bytes: bytes,
+    *,
+    all_files: list[UploadFile],
+    opened_archive_files: list[Any],
+    temp_paths: list[str],
+    temp_dirs: list[str],
+    label: str,
+) -> None:
+    if not data_bytes:
+        return
+    if len(data_bytes) > MAX_ARCHIVE_BYTES:
+        raise HTTPException(status_code=400, detail="Archive file is too large")
+
+    tmp_path = await save_temp_file(data_bytes, suffix=".zip", prefix="kb_")
+    temp_paths.append(tmp_path)
+    extract_dir = tempfile.mkdtemp(prefix="kb_")
+    temp_dirs.append(extract_dir)
+    try:
+        _append_zip_uploads(
+            zip_path=tmp_path,
+            extract_dir=extract_dir,
+            all_files=all_files,
+            opened_archive_files=opened_archive_files,
+        )
+    except (OSError, zipfile.BadZipFile) as e:
+        logger.warning(f"Failed to process {label}: {e}")
+        raise HTTPException(status_code=400, detail="Invalid or unsupported archive") from e
+
+
+def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
+    for path in temp_paths:
+        with contextlib.suppress(OSError):
+            Path(path).unlink()
+    temp_paths.clear()
+    for directory in temp_dirs:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(directory, ignore_errors=True)
+    temp_dirs.clear()
 
 
 async def _generate_and_persist_description(
@@ -124,6 +239,10 @@ async def create_kb_from_files(
 
     Returns KB immediately with optional async enrichment queued in background.
     """
+    opened_archive_files: list[Any] = []
+    archive_temp_paths: list[str] = []
+    archive_temp_dirs: list[str] = []
+
     try:
         # Validate configuration
         await validate_kb_config(
@@ -139,51 +258,27 @@ async def create_kb_from_files(
 
         # Handle individual files
         if files:
-            from framework.utils.file_utils import save_temp_file
-
             for file_obj in files:
-                try:
-                    # Handle zip files
-                    if (file_obj.filename or "").lower().endswith(".zip"):
+                # Handle zip files
+                if (file_obj.filename or "").lower().endswith(".zip"):
+                    try:
                         zip_bytes = await file_obj.read()
-                        if not zip_bytes:
-                            continue
-
-                        tmp_zip = await save_temp_file(zip_bytes, suffix=".zip", prefix=f"kb_{name}_")
-                        extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
-
-                        try:
-                            with zipfile.ZipFile(tmp_zip, "r") as zf:
-                                zf.extractall(extract_dir)
-
-                            for root, _, filenames in _os.walk(extract_dir):
-                                for fn in filenames:
-                                    full = _os.path.join(root, fn)
-                                    ext = Path(full).suffix.lower()
-
-                                    if ext not in SUPPORTED_FILE_TYPES:
-                                        continue
-
-                                    mime, _ = mimetypes.guess_type(full)
-                                    fh = open(full, "rb")  # noqa: SIM115
-                                    f = StarletteUploadFile(filename=Path(full).name, file=fh)
-                                    with contextlib.suppress(Exception):
-                                        f.content_type = mime or "application/octet-stream"
-                                    all_files.append(f)
-
-                        except OSError as e:
-                            logger.warning(f"Failed to process zip file: {e}")
-
-                    else:
-                        all_files.append(file_obj)
-
-                except OSError as e:
-                    logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
+                    except OSError as e:
+                        logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
+                        continue
+                    await _append_archive_bytes(
+                        zip_bytes,
+                        all_files=all_files,
+                        opened_archive_files=opened_archive_files,
+                        temp_paths=archive_temp_paths,
+                        temp_dirs=archive_temp_dirs,
+                        label="zip file",
+                    )
+                else:
+                    all_files.append(file_obj)
 
         # Handle archive parameter (alternative zip upload method)
         if archive is not None or archive_bytes is not None:
-            from framework.utils.file_utils import save_temp_file
-
             data_bytes = b""
             if archive_bytes:
                 data_bytes = archive_bytes
@@ -201,31 +296,14 @@ async def create_kb_from_files(
                         except OSError:
                             data_bytes = b""
 
-            if data_bytes:
-                tmp_path = await save_temp_file(data_bytes, suffix=".zip", prefix=f"kb_{name}_")
-                extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
-
-                try:
-                    with zipfile.ZipFile(tmp_path, "r") as zf:
-                        zf.extractall(extract_dir)
-
-                    for root, _, filenames in _os.walk(extract_dir):
-                        for fn in filenames:
-                            full = _os.path.join(root, fn)
-                            ext = Path(full).suffix.lower()
-
-                            if ext not in SUPPORTED_FILE_TYPES:
-                                continue
-
-                            mime, _ = mimetypes.guess_type(full)
-                            fh = open(full, "rb")  # noqa: SIM115
-                            f = StarletteUploadFile(filename=Path(full).name, file=fh)
-                            with contextlib.suppress(Exception):
-                                f.content_type = mime or "application/octet-stream"
-                            all_files.append(f)
-
-                except OSError as e:
-                    logger.warning(f"Failed to process archive: {e}")
+            await _append_archive_bytes(
+                data_bytes,
+                all_files=all_files,
+                opened_archive_files=opened_archive_files,
+                temp_paths=archive_temp_paths,
+                temp_dirs=archive_temp_dirs,
+                label="archive",
+            )
 
         # Validate files
         if not all_files:
@@ -235,6 +313,8 @@ async def create_kb_from_files(
 
         # Save uploaded files
         saved_files = await save_uploaded_files(all_files, name)
+        _close_files(opened_archive_files)
+        _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
 
         # Parse tags
@@ -345,3 +425,6 @@ async def create_kb_from_files(
             logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
 
         raise HTTPException(status_code=500, detail="Error creating knowledge base") from e
+    finally:
+        _close_files(opened_archive_files)
+        _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)

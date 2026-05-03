@@ -20,6 +20,7 @@ from app.endpoints.knowledge_bases.processors import (
     parse_multi_vector_fields,
     register_kb_in_registry,
     validate_kb_config,
+    validate_website_crawl_config,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUrlCreateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -146,6 +147,7 @@ async def create_kb_from_url(
             overlap_percentage=overlap_percentage,
             vector_db_type=vector_db_type,
         )
+        validate_website_crawl_config(max_crawl_depth, max_crawl_pages, crawl_delay)
 
         # Parse tags
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []

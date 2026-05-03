@@ -7,6 +7,7 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 import hashlib
 import json
 from typing import Any, Literal
@@ -53,6 +54,7 @@ CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_STREAM_MARKER_LIMIT = 200
 CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
+STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
 
 # Singleton title service (module-level): shared by the conversation-title
@@ -509,6 +511,26 @@ async def _list_conversation_stream_runs(
             limit=CONVERSATION_STREAM_RUN_LIMIT * len(CONVERSATION_RUN_OPEN_STATUSES),
         ),
     )
+    stale_runs = [run for run in active_status_runs if _is_stale_conversation_run(run)]
+    if stale_runs:
+        stale_results = await asyncio.gather(
+            *(_mark_conversation_run_stale(run) for run in stale_runs),
+            return_exceptions=True,
+        )
+        for run, result in zip(stale_runs, stale_results, strict=True):
+            if isinstance(result, Exception):
+                logger.warning(
+                    f"Failed to mark stale conversation run {run.id}",
+                    data={"conversation_id": conversation_id, "run_id": run.id, "error": str(result)},
+                )
+        recent_runs, active_status_runs = await asyncio.gather(
+            ConversationService.list_runs(conversation_id, limit=CONVERSATION_STREAM_RUN_LIMIT),
+            ConversationService.list_runs(
+                conversation_id,
+                statuses=tuple(CONVERSATION_RUN_OPEN_STATUSES),
+                limit=CONVERSATION_STREAM_RUN_LIMIT * len(CONVERSATION_RUN_OPEN_STATUSES),
+            ),
+        )
     active_runs: list[ConversationRunData] = []
     active_ids: set[str] = set()
     for run in active_status_runs:
@@ -518,6 +540,26 @@ async def _list_conversation_stream_runs(
 
     displayed_ids = {run.id for run in recent_runs}
     return recent_runs + [run for run in active_runs if run.id not in displayed_ids], active_runs
+
+
+def _is_stale_conversation_run(run: ConversationRunData) -> bool:
+    if run.status not in CONVERSATION_RUN_OPEN_STATUSES:
+        return False
+    last_seen = run.last_heartbeat_at or run.updated_at or run.started_at
+    return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
+
+
+async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
+    await ConversationService.update_run(
+        run.id,
+        status="failed",
+        error_info={
+            "error_type": "StaleConversationRun",
+            "error_message": "Conversation run was marked failed after missing heartbeat timeout.",
+            "recovered": True,
+        },
+        metadata={**(run.metadata or {}), "stale_recovered": True},
+    )
 
 
 async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -> dict[str, Any]:

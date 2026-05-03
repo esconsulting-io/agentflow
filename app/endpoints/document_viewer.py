@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 import sqlalchemy as sa
 
+from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import get_attachment_content
@@ -228,15 +229,15 @@ async def get_attachment_document_view(
             agent = await get_agent_by_id(normalized_agent_id)
             agent_scope_id = getattr(agent, "_db_agent_id", None) or normalized_agent_id
 
+        metadata = await get_authorized_attachment_metadata(normalized_file_id, current_user)
+
+        if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
+            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+
         file_content = await get_attachment_content(normalized_file_id, tenant=current_user.tenant_name)
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
-
-        metadata = file_content["metadata"]
         content = file_content["content"]
-
-        if agent_scope_id and metadata["agent_id"] != agent_scope_id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
         return _document_payload(
             filename=metadata["original_name"],

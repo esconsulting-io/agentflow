@@ -1,0 +1,50 @@
+# AgentFlow Runtime Contract
+
+This repo keeps code-coupled runtime invariants here; broader client-facing docs
+live in `esconsulting-io/agentflow-docs`.
+
+## State Visibility
+
+- User transcript: user messages, final assistant text, artifacts, and explicit
+  system events intended for replay in the conversation UI.
+- Agent context: transcript plus curated prompt, memory, KB, entity, attachment,
+  and parent-agent context selected for the next LLM call.
+- Stream-only progress: tool/sub-agent progress events that may be shown live but
+  must not become next-turn LLM context unless a tool result explicitly returns it.
+- Execution state: tool requests/responses, run rows, markers, metrics, and
+  outbox rows used for replay, debugging, retries, and reconnects.
+- Observability state: logs, traces, metrics, and LLMObs spans. These are never
+  the source of durable conversation truth.
+
+## Conversation Runs
+
+Every root chat turn has at most one active `conversation_runs` row per
+`conversation_id` + `message_id`.
+
+- `queued` / `running`: execution is active or waiting to start.
+- `waiting_for_user`: execution is blocked on a user approval/question.
+- `completed`: final response was produced.
+- `failed`: execution ended due to a system or tool failure.
+- `cancelled`: user or caller intentionally cancelled execution.
+
+Retries with the same `conversation_id` + `message_id` must never create a second
+user message. They should either reconnect to the existing run/history or return
+a deliberate non-500 duplicate response.
+
+## Events And Markers
+
+All streamed events carry call identity and deterministic sequence ordering when
+persisted. Nested tool/sub-agent events are internal by default unless they are
+user-interaction events or explicitly live progress. Every pending approval or
+question event must project exactly one active conversation marker, including
+background sub-agent execution.
+
+## Attachments
+
+Attachment access requires tenant scope plus one of:
+
+- access to the linked conversation
+- the user who uploaded an unlinked attachment
+- explicit tenant-admin scope
+
+Tenant match alone is not an authorization grant.

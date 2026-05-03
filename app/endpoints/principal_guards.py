@@ -7,6 +7,9 @@ from config.settings import AGENTFLOW_ADMIN_SCOPES
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
 MACHINE_CANCELLATIONS_SCOPE = "agentflow:cancellations"
+MACHINE_EVAL_CHAT_SCOPE = "agentflow:evals:chat"
+MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
+MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
 
 _TENANT_ADMIN_SCOPES = frozenset(
@@ -32,6 +35,21 @@ def require_machine_principal(current_principal: Auth0User, *, detail: str) -> N
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
+        )
+
+
+def require_scoped_machine_principal(
+    current_principal: Auth0User,
+    *,
+    required_scope: str,
+    detail: str,
+) -> None:
+    """Require a machine token carrying the endpoint-specific scope."""
+    require_machine_principal(current_principal, detail=detail)
+    if not _machine_has_scope(current_principal, required_scope):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Machine token is missing required scope: {required_scope}",
         )
 
 
@@ -95,6 +113,17 @@ def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str)
         )
 
 
+def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> bool:
+    """Return true for user or machine principals with tenant-admin scope."""
+    try:
+        require_tenant_admin_principal(current_principal, detail=detail)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            return False
+        raise
+    return True
+
+
 def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str) -> bool:
     """Return true only for user principals with tenant-admin scope.
 
@@ -105,10 +134,4 @@ def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str)
     """
     if getattr(current_principal, "principal_type", None) != "user":
         return False
-    try:
-        require_tenant_admin_principal(current_principal, detail=detail)
-    except HTTPException as exc:
-        if exc.status_code == status.HTTP_403_FORBIDDEN:
-            return False
-        raise
-    return True
+    return is_tenant_admin_principal(current_principal, detail=detail)

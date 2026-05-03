@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import litellm
 
+from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
@@ -327,8 +328,14 @@ async def preview_system_prompt(
             return None
 
         async def _fetch_attachments():
+            async def _authorize_attachment(file_id: str) -> None:
+                await get_authorized_attachment_metadata(file_id, current_user)
+
             try:
-                return await gather_attachment_contents(request.attachment_ids)
+                return await gather_attachment_contents(
+                    request.attachment_ids,
+                    authorize_file_id=_authorize_attachment,
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -15,10 +15,16 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
+from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
-from app.endpoints.principal_guards import require_machine_principal
+from app.endpoints.principal_guards import (
+    MACHINE_EVAL_AGENTS_SCOPE,
+    MACHINE_EVAL_CHAT_SCOPE,
+    require_scoped_machine_principal,
+)
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -235,6 +241,18 @@ async def _persist_user_message(
                         )
 
             fire_and_forget(_link_all(), description="link attachments to user message")
+    except IntegrityError as e:
+        logger.info(
+            f"Duplicate user message part conversation_id={conversation_id} message_id={message_id}; "
+            "treating request as already processed"
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Message has already been processed. Reconnect to "
+                f"/api/v1/conversations/{conversation_id}/stream or fetch conversation history."
+            ),
+        ) from e
     except Exception as e:
         logger.error(
             f"Failed to persist {log_label} user message conversation_id={conversation_id} "
@@ -698,7 +716,10 @@ def _error_info_from_event(event: Any) -> dict[str, Any]:
 def _derive_run_status_from_events(events: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
     for event in reversed(events):
         if _event_type_value(event) == EventType.ERROR.value:
-            return "failed", _error_info_from_event(event)
+            error_info = _error_info_from_event(event)
+            if error_info.get("error_type") == "OperationCancelled":
+                return "cancelled", error_info
+            return "failed", error_info
     return "completed", None
 
 
@@ -981,8 +1002,8 @@ async def _consume_detached_chat_stream(
                 run_id=conversation_run_id,
             )
             if _event_type_value(event) == EventType.ERROR.value:
-                final_status = "failed"
                 error_info = _error_info_from_event(event)
+                final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
             await relay.publish(event)
     except asyncio.CancelledError:
         final_status = "cancelled"
@@ -1306,8 +1327,14 @@ async def chat_with_agent(
         )
 
         async def _fetch_attachments():
+            async def _authorize_attachment(file_id: str) -> None:
+                await get_authorized_attachment_metadata(file_id, current_user)
+
             try:
-                return await gather_attachment_contents(request.attachment_ids)
+                return await gather_attachment_contents(
+                    request.attachment_ids,
+                    authorize_file_id=_authorize_attachment,
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1670,8 +1697,9 @@ async def chat_with_agent_internal(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
-    require_machine_principal(
+    require_scoped_machine_principal(
         current_principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
     return await chat_with_agent(
@@ -1706,8 +1734,9 @@ async def list_eval_agents_internal(
     ),
 ):
     """List active agents for machine-authenticated eval runners."""
-    require_machine_principal(
+    require_scoped_machine_principal(
         current_principal,
+        required_scope=MACHINE_EVAL_AGENTS_SCOPE,
         detail="Internal eval agents endpoint requires a machine principal.",
     )
 

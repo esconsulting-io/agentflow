@@ -75,6 +75,7 @@ def universal_attachments_harness(monkeypatch):
         agent_id: str,
         conversation_id: str | None,
         tenant: str,
+        uploaded_by_user_id: str | None = None,
     ) -> dict[str, Any]:
         state["ingest_calls"].append(
             {
@@ -83,6 +84,7 @@ def universal_attachments_harness(monkeypatch):
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
                 "tenant": tenant,
+                "uploaded_by_user_id": uploaded_by_user_id,
             }
         )
         return dict(state["ingest_result"])
@@ -110,12 +112,26 @@ def universal_attachments_harness(monkeypatch):
     async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
         return state["attachment_contents"].get(file_id)
 
-    async def _get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
-        return state["attachment_metadata"].get(file_id)
+    async def _get_authorized_attachment_metadata(
+        file_id: str,
+        _current_user: Auth0User,
+    ) -> dict[str, Any]:
+        metadata = state["attachment_metadata"].get(file_id)
+        if metadata is None and file_id in state["attachment_contents"]:
+            metadata = state["attachment_contents"][file_id]["metadata"]
+        if metadata is None:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        return metadata
 
     async def _delete_attachment(file_id: str, tenant: str | None = None) -> bool:
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
+
+    async def _filter_authorized_attachments(
+        attachments: list[dict[str, Any]],
+        _current_user: Auth0User,
+    ) -> list[dict[str, Any]]:
+        return attachments
 
     class _FakeS3Service:
         async def download_file(self, key: str, return_content: bool = False):
@@ -131,9 +147,17 @@ def universal_attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
-    monkeypatch.setattr(attachments_endpoints, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(
+        attachments_endpoints, "get_authorized_attachment_metadata", _get_authorized_attachment_metadata
+    )
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
+    monkeypatch.setattr(attachments_endpoints, "filter_authorized_attachments", _filter_authorized_attachments)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
+    monkeypatch.setattr(
+        document_viewer_endpoints,
+        "get_authorized_attachment_metadata",
+        _get_authorized_attachment_metadata,
+    )
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
 
     try:
@@ -162,6 +186,7 @@ async def test_upload_universal_attachment_without_conversation_id(
     assert call["agent_id"] == "universal"
     assert call["conversation_id"] is None
     assert call["tenant"] == "test-tenant"
+    assert call["uploaded_by_user_id"] == "auth0|universal-attachments-test-user"
     assert universal_attachments_harness["verify_calls"] == []
 
 

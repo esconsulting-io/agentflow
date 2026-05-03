@@ -25,6 +25,7 @@ _LOCAL_HOSTNAMES = {
 }
 URL_DNS_RESOLUTION_TIMEOUT_SECONDS = 5.0
 URL_MAX_REDIRECTS = 3
+URL_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 
@@ -98,12 +99,22 @@ def _safe_redirect_target(
 
     redirected_url = urljoin(current_url, location.strip())
     parsed = parse_http_url(redirected_url)
-    if allowed_hosts is not None and _normalized_hostname(parsed.hostname or "") not in allowed_hosts:
-        raise UnsafeUrlError("URL redirect leaves the allowed host")
-    if allowed_netlocs is not None and parsed.netloc.lower() not in allowed_netlocs:
-        raise UnsafeUrlError("URL redirect leaves the allowed host")
+    _enforce_allowed_scope(parsed, allowed_hosts=allowed_hosts, allowed_netlocs=allowed_netlocs, label="redirect")
 
     return parsed.geturl()
+
+
+def _enforce_allowed_scope(
+    parsed: ParseResult,
+    *,
+    allowed_hosts: Container[str] | None,
+    allowed_netlocs: Container[str] | None,
+    label: str,
+) -> None:
+    if allowed_hosts is not None and _normalized_hostname(parsed.hostname or "") not in allowed_hosts:
+        raise UnsafeUrlError(f"URL {label} leaves the allowed host")
+    if allowed_netlocs is not None and parsed.netloc.lower() not in allowed_netlocs:
+        raise UnsafeUrlError(f"URL {label} leaves the allowed host")
 
 
 async def assert_url_fetch_allowed(raw_url: str) -> str:
@@ -149,16 +160,23 @@ async def fetch_text_with_safe_redirects(
     allowed_hosts: Container[str] | None = None,
     allowed_netlocs: Container[str] | None = None,
     max_redirects: int = URL_MAX_REDIRECTS,
+    max_response_bytes: int = URL_MAX_RESPONSE_BYTES,
 ) -> SafeUrlFetchResult:
     """Fetch text while validating each redirect target before following it."""
     current_url = raw_url
     for redirect_count in range(max_redirects + 1):
         safe_url = await assert_url_fetch_allowed(current_url)
+        _enforce_allowed_scope(
+            parse_http_url(safe_url),
+            allowed_hosts=allowed_hosts,
+            allowed_netlocs=allowed_netlocs,
+            label="fetch",
+        )
         response = await session.get(safe_url, headers=headers, timeout=timeout, allow_redirects=False)
         try:
             response_headers = CIMultiDict(response.headers)
             if response.status not in _REDIRECT_STATUS_CODES:
-                text = await response.text() if response.status == 200 else ""
+                text = await _bounded_response_text(response, max_response_bytes) if response.status == 200 else ""
                 return SafeUrlFetchResult(
                     url=safe_url,
                     status=response.status,
@@ -179,6 +197,24 @@ async def fetch_text_with_safe_redirects(
             response.release()
 
     raise UnsafeUrlError("URL exceeded redirect limit")
+
+
+async def _bounded_response_text(response: aiohttp.ClientResponse, max_response_bytes: int) -> str:
+    content_length = response.headers.get("Content-Length")
+    if content_length:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            declared_length = 0
+        if declared_length > max_response_bytes:
+            raise UnsafeUrlError("URL response is too large")
+
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        body.extend(chunk)
+        if len(body) > max_response_bytes:
+            raise UnsafeUrlError("URL response is too large")
+    return bytes(body).decode(response.charset or "utf-8", errors="replace")
 
 
 class PublicNetworkResolver(AbstractResolver):

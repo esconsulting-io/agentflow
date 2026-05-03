@@ -1,7 +1,13 @@
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.principal_guards import require_admin_principal, require_tenant_admin_principal
+from app.endpoints.principal_guards import (
+    is_tenant_admin_principal,
+    is_tenant_admin_user_principal,
+    require_admin_principal,
+    require_scoped_machine_principal,
+    require_tenant_admin_principal,
+)
 from app.middleware.auth0_middleware import AUTH0_CLAIM_KEY, Auth0User, _extract_agentflow_role_scopes
 
 
@@ -54,6 +60,57 @@ def test_require_tenant_admin_principal_accepts_machine_namespace_wildcard():
     require_tenant_admin_principal(
         _principal(principal_type="machine", scopes=["agentflow:*"]),
         detail="Tenant admin required.",
+    )
+
+
+def test_is_tenant_admin_principal_accepts_scoped_machine_principal():
+    assert is_tenant_admin_principal(
+        _principal(principal_type="machine", scopes=["agentflow:admin"]),
+        detail="Tenant admin required.",
+    )
+
+
+def test_is_tenant_admin_user_principal_rejects_scoped_machine_principal():
+    assert not is_tenant_admin_user_principal(
+        _principal(principal_type="machine", scopes=["agentflow:admin"]),
+        detail="Tenant admin required.",
+    )
+
+
+def test_require_scoped_machine_principal_rejects_user_principal():
+    with pytest.raises(HTTPException) as exc_info:
+        require_scoped_machine_principal(
+            _principal(scopes=["agentflow:llm-key:resolve"]),
+            required_scope="agentflow:llm-key:resolve",
+            detail="Machine required.",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine required."
+
+
+def test_require_scoped_machine_principal_rejects_missing_scope():
+    with pytest.raises(HTTPException) as exc_info:
+        require_scoped_machine_principal(
+            _principal(principal_type="machine", scopes=["agentflow:conversations"]),
+            required_scope="agentflow:llm-key:resolve",
+            detail="Machine required.",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert "agentflow:llm-key:resolve" in exc_info.value.detail
+
+
+def test_require_scoped_machine_principal_accepts_exact_and_wildcard_scopes():
+    require_scoped_machine_principal(
+        _principal(principal_type="machine", scopes=["agentflow:llm-key:resolve"]),
+        required_scope="agentflow:llm-key:resolve",
+        detail="Machine required.",
+    )
+    require_scoped_machine_principal(
+        _principal(principal_type="machine", scopes=["agentflow:*"]),
+        required_scope="agentflow:llm-key:resolve",
+        detail="Machine required.",
     )
 
 

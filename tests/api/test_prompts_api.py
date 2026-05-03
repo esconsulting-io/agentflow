@@ -333,7 +333,7 @@ def prompt_api_harness(monkeypatch):
             }
         return None
 
-    async def _gather_attachment_contents(attachment_ids: list[str] | None) -> list[dict[str, Any]]:
+    async def _gather_attachment_contents(attachment_ids: list[str] | None, **_kwargs: Any) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []
         captures["attachment_calls"].extend({"file_id": file_id, "tenant": "test-tenant"} for file_id in attachment_ids)

@@ -8,6 +8,8 @@ from datetime import datetime
 from typing import Any
 import uuid
 
+from sqlalchemy.exc import IntegrityError
+
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
@@ -653,17 +655,31 @@ class ConversationService:
         if existing:
             return existing
         seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-        return await db.create_conversation_part(
-            ConversationPartData(
-                id=part_id,
-                conversation_id=conversation_id,
-                part_type=SYSTEM_EVENT_PART_TYPE,
-                seq=seq,
-                content=content,
-                extra_metadata=extra_metadata,
-                started_at=utc_now_naive(),
+        try:
+            return await db.create_conversation_part(
+                ConversationPartData(
+                    id=part_id,
+                    conversation_id=conversation_id,
+                    part_type=SYSTEM_EVENT_PART_TYPE,
+                    seq=seq,
+                    content=content,
+                    extra_metadata=extra_metadata,
+                    started_at=utc_now_naive(),
+                )
             )
-        )
+        except IntegrityError:
+            replayed = await db.update_conversation_part(
+                part_id,
+                {
+                    "content": content,
+                    "extra_metadata": extra_metadata,
+                    "completed_at": utc_now_naive(),
+                },
+                touch_conversation=True,
+            )
+            if replayed is not None:
+                return replayed
+            raise
 
     @staticmethod
     async def get_conversation_parts(

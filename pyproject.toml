@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "FastAPI backend for the AgentFlow runtime."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = { text = "Proprietary" }
+license = "LicenseRef-Proprietary"
 authors = [{ name = "Syncly", email = "engineering@useagentflow.co" }]
 keywords = ["agentflow", "agents", "llm", "backend"]
 classifiers = [
@@ -27,6 +27,28 @@ Source = "https://github.com/SynclyUS/agentflow"
 default-groups = ["server", "dev"]
 required-version = "==0.11.7"
 package = false
+
+[tool.setuptools.packages.find]
+include = [
+    "app*",
+    "agents*",
+    "artifacts*",
+    "clients*",
+    "config*",
+    "framework*",
+    "knowledge_bases*",
+    "prompts*",
+    "skills*",
+    "tools*",
+]
+exclude = [
+    "docs*",
+    "migrations*",
+    "scripts*",
+    "sql*",
+    "tests*",
+    "uploads*",
+]
 
 [dependency-groups]
 server = [

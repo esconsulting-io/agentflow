@@ -14,6 +14,9 @@ class _Result:
     def fetchall(self) -> list[Any]:
         return []
 
+    def fetchone(self) -> Any | None:
+        return None
+
 
 class _Session:
     def __init__(self) -> None:

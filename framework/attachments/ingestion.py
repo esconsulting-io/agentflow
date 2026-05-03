@@ -59,6 +59,7 @@ async def ingest_file(
     agent_id: str,
     conversation_id: str | None,
     tenant: str,
+    uploaded_by_user_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
@@ -154,6 +155,7 @@ async def ingest_file(
             "file_size": file_size,
             "agent_id": agent_id,
             "conversation_id": conversation_id,
+            "uploaded_by_user_id": uploaded_by_user_id,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": estimated_tokens,
             "summary": parsed_content["summary"],
@@ -213,6 +215,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             file_path=metadata.get("file_path", ""),
             metadata={
                 "agent_id": metadata.get("agent_id"),
+                "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
                 "estimated_tokens": metadata.get("estimated_tokens"),
                 "summary": metadata.get("summary"),
                 "s3_key": metadata.get("s3_key"),
@@ -245,6 +248,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
             "file_path": attachment.file_path,
             "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
+            "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
             "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
             "summary": attachment.metadata.get("summary") if attachment.metadata else None,
             "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
@@ -363,6 +367,7 @@ async def search_attachment_files(
                     "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
                     "file_path": att.file_path,
                     "agent_id": att_agent_id,
+                    "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,
                     "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
                     "summary": att.metadata.get("summary") if att.metadata else None,
                     "s3_key": att.metadata.get("s3_key") if att.metadata else None,

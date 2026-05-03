@@ -12,7 +12,6 @@ live in the sibling ``email_ai_drafting`` module under the same ``/emails`` pref
 
 import asyncio
 import base64
-import logging
 import mimetypes
 from typing import Any
 
@@ -20,13 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
+from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import get_attachment_metadata
+from framework.logging.enhanced_logger import get_logger
 from framework.services.graphql_client import get_graphql_client
 from framework.services.s3_service import get_s3_service
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 router = APIRouter(
     prefix="/emails",
@@ -152,7 +152,7 @@ class SendEmailResponse(BaseModel):
 
 async def _resolve_attachments_for_graphql(
     attachments: list[str | dict[str, Any]] | None,
-    tenant_name: str,
+    current_user: Auth0User,
 ) -> list[dict[str, str]]:
     if not attachments:
         return []
@@ -173,18 +173,22 @@ async def _resolve_attachments_for_graphql(
         parsed.append((file_id, declared_name))
 
     # Fetch metadata + download pipelined per attachment, bounded concurrency
-    s3_service = get_s3_service(tenant_name)
+    tenant_name = current_user.tenant_name
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _resolve_one(file_id: str, declared_name: str) -> dict[str, str]:
         async with sem:
-            metadata = await get_attachment_metadata(file_id, tenant=tenant_name)
-            if not metadata:
-                raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found")
+            try:
+                metadata = await get_authorized_attachment_metadata(file_id, current_user)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found") from exc
+                raise
             s3_key = metadata.get("s3_key")
             if not s3_key:
                 raise HTTPException(status_code=400, detail=f"Attachment {file_id} is missing storage key")
 
+            s3_service = get_s3_service(tenant_name)
             content_bytes = await s3_service.download_file(s3_key, return_content=True)
             if not isinstance(content_bytes, (bytes, bytearray)):
                 raise HTTPException(status_code=500, detail=f"Attachment {file_id} content could not be loaded")
@@ -218,7 +222,7 @@ def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> N
 
 async def _build_email_mutation_variables(
     request: CreateDraftRequest | SendEmailRequest,
-    tenant_name: str,
+    current_user: Auth0User,
 ) -> dict[str, dict[str, Any]]:
     payload: dict[str, Any] = {
         "to": request.to.strip(),
@@ -229,7 +233,7 @@ async def _build_email_mutation_variables(
         payload["cc"] = request.cc.strip()
     if request.bcc and request.bcc.strip():
         payload["bcc"] = request.bcc.strip()
-    resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, tenant_name)
+    resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, current_user)
     if resolved_attachments:
         payload["attachments"] = resolved_attachments
     if request.inReplyTo and request.inReplyTo.strip():
@@ -332,7 +336,7 @@ async def create_email_draft(
     """Create an email draft via the connected provider."""
     try:
         _validate_email_request(request)
-        variables = await _build_email_mutation_variables(request, current_user.tenant_name)
+        variables = await _build_email_mutation_variables(request, current_user)
         logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
         draft_result = await _execute_email_mutation(
             operation_name="CreateEmailDraft",
@@ -382,7 +386,7 @@ async def send_email(
     """Send an email immediately via the connected provider."""
     try:
         _validate_email_request(request)
-        variables = await _build_email_mutation_variables(request, current_user.tenant_name)
+        variables = await _build_email_mutation_variables(request, current_user)
         logger.info(f"Sending email to {request.to} with subject: {request.subject}")
         send_result = await _execute_email_mutation(
             operation_name="SendEmail",

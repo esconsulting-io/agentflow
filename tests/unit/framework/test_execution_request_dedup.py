@@ -111,7 +111,7 @@ def _patch_common_chat_dependencies(
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_attachment_contents(_attachment_ids):  # noqa: ARG001
+    async def _fake_gather_attachment_contents(_attachment_ids, **_kwargs):  # noqa: ARG001
         if attachment_error is not None:
             raise attachment_error
         return []
@@ -247,6 +247,26 @@ def test_base_agent_request_rejects_unbounded_retrieval_options():
 
     with pytest.raises(ValidationError):
         _build_request(exec_mod, retrieval_options={"limit": 5000})
+
+
+def test_derive_run_status_classifies_operation_cancelled():
+    from app.endpoints import execution as exec_mod
+    from framework.models.executable import EventType
+
+    status, error_info = exec_mod._derive_run_status_from_events(
+        [
+            {
+                "type": EventType.ERROR.value,
+                "content": {
+                    "error_type": "OperationCancelled",
+                    "error_message": "Operation cancelled by user request",
+                },
+            }
+        ]
+    )
+
+    assert status == "cancelled"
+    assert error_info["error_type"] == "OperationCancelled"
 
 
 @pytest.mark.asyncio

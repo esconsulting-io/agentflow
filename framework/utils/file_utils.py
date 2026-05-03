@@ -190,7 +190,10 @@ async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str
     # Create directory for this KB
     upload_dir = Path("uploads/knowledge_bases")
     upload_dir.mkdir(parents=True, exist_ok=True)
-    kb_dir = upload_dir / kb_name
+    upload_root = upload_dir.resolve()
+    kb_dir = (upload_dir / kb_name).resolve()
+    if not kb_dir.is_relative_to(upload_root):
+        raise HTTPException(status_code=400, detail="KB name cannot escape upload root")
     kb_dir.mkdir(parents=True, exist_ok=True)
 
     saved_files = []

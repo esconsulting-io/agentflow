@@ -169,7 +169,7 @@ async def seed_database():
         print()
         print("You can now:")
         print("  - Start the application: uv run python -m uvicorn main:app --reload")
-        print("  - View agents: curl http://localhost:8000/agents")
+        print("  - View agents: curl http://localhost:8000/api/v1/agents")
         print("  - Access database: make db-shell-local")
         print()
 

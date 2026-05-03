@@ -1051,20 +1051,28 @@ async def _consume_background_runner_events(
     role: str,
 ) -> Any:
     background_result: Any = None
-    project_interactions = role != "sub-agent"
     async for event in runner:
-        if project_interactions and conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
+        if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
-                await _persist_background_interaction_event(
-                    conversation_id=conversation_id,
-                    root_call_id=root_call_id,
-                    job_id=job_id,
-                    role=role,
-                    event=event,
-                )
+                if role == "sub-agent":
+                    await _sync_background_interaction_marker(
+                        conversation_id=conversation_id,
+                        root_call_id=root_call_id,
+                        job_id=job_id,
+                        role=role,
+                        event=event,
+                    )
+                else:
+                    await _persist_background_interaction_event(
+                        conversation_id=conversation_id,
+                        root_call_id=root_call_id,
+                        job_id=job_id,
+                        role=role,
+                        event=event,
+                    )
             except Exception as exc:  # noqa: BLE001 — interaction projection is best-effort
                 logger.error(
-                    f"Failed to persist background {role} interaction event",
+                    f"Failed to project background {role} interaction event",
                     data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )
         if event.type == EventType.END and isinstance(event.content, dict):
