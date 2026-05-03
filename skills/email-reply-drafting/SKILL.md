@@ -122,3 +122,34 @@ When emitting a `<draft_email>` artifact in chat: include threading fields so th
 - `<thread_id>` — the provider thread ID (from the `thread_id` field in email_threads or get_email results)
 - `<in_reply_to>` — the Message-ID of the email being replied to (from the `message_id` field in get_email results)
 - `<references>` — space-separated Message-IDs for threading (from email headers if available)
+
+## Revising an Existing Draft
+
+When the user asks for changes to a reply you previously drafted, OR when the
+conversation already shows an `art_*` draft on the same thread, update that
+draft in place by adding the `id` attribute to the `<draft_email>` tag:
+
+```
+<draft_email id="art_abc123">
+  <to>alice@example.com</to>
+  <subject>Re: Onboarding next steps</subject>
+  <thread_id>thread_19abc</thread_id>
+  <in_reply_to>&lt;CAFx...@mail.gmail.com&gt;</in_reply_to>
+  <body>Hi Alice,
+
+Thanks — confirming the kickoff for Thursday at 2pm ET. ...full revised body...
+
+Best,
+Jordan</body>
+</draft_email>
+```
+
+- Always emit the **full revised body**, not a diff or a "(rest unchanged)"
+  placeholder — the body field replaces the existing one.
+- Re-include the threading fields (`thread_id`, `in_reply_to`, `references`)
+  on the revised draft so threading stays intact.
+- Read the current artifact's body (passed to you in context) before revising,
+  and apply only the requested changes.
+- Re-emitting the same draft without an `id` attribute creates a brand-new
+  artifact and leaves the user staring at an unchanged composer panel — never
+  do this when the user is asking for changes to an existing draft.

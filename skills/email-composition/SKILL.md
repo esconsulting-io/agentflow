@@ -107,3 +107,33 @@ Output valid JSON with these keys:
 - `"bcc"`: BCC addresses (comma-separated), or null
 
 Use null for any field you cannot determine. No markdown fences or explanation — just the JSON object.
+
+## Revising an Existing Draft
+
+Revisions skip the JSON output step — emit the `<draft_email>` artifact tag
+directly when called via main-agent chat to update an existing draft.
+
+When the user asks for changes to an email you previously drafted, OR when the
+conversation already shows an `art_*` draft on the same topic, update that
+draft in place by adding the `id` attribute to the `<draft_email>` tag:
+
+```
+<draft_email id="art_abc123">
+  <to>alice@example.com</to>
+  <subject>Following up on next steps</subject>
+  <body>Hi Alice,
+
+Thanks for the update. ...full revised body...
+
+Best,
+Jordan</body>
+</draft_email>
+```
+
+- Always emit the **full revised body**, not a diff or a "(rest unchanged)"
+  placeholder — the body field replaces the existing one.
+- Read the current artifact's body (passed to you in context) before revising,
+  and apply only the requested changes.
+- Re-emitting the same draft without an `id` attribute creates a brand-new
+  artifact and leaves the user staring at an unchanged composer panel — never
+  do this when the user is asking for changes to an existing draft.

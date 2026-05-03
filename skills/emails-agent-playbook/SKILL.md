@@ -221,6 +221,7 @@ Good examples:
 ## Output Requirements
 
 - Use `<draft_email>` only when recipients, subject, and body are grounded enough for a review-ready draft.
+- When the user asks to revise an `art_*` draft already in the conversation, emit `<draft_email id="art_xxx">` with the full revised body. See the `Revising an Existing Draft` sections in `email-composition` and `email-reply-drafting` for the exact tag form. Re-emitting without the `id` creates a brand-new draft instead of updating the open composer panel.
 - For analysis requests, show the evidence first, then the recommendation.
 - Include the exact evidence window whenever you say there has been no recent contact, no reply, or no explicit next step.
 - Keep facts and recommendations separate.

@@ -27,19 +27,22 @@ _summarize_magazine = get_summarizer("magazine")
 
 class TestSummarizeDraftEmail:
     def test_full_content(self):
+        body = "Please find attached the Q2 report." * 20
         content = {
             "to": "alice@example.com",
             "cc": "bob@example.com",
             "bcc": "eve@example.com",
             "subject": "Q2 Report",
-            "body": "Please find attached the Q2 report." * 20,
+            "body": body,
         }
         result = _summarize_draft_email(content)
         assert result["to"] == "alice@example.com"
         assert result["cc"] == "bob@example.com"
         assert result["bcc"] == "eve@example.com"
         assert result["subject"] == "Q2 Report"
-        assert len(result["body_preview"]) <= 200
+        # Full body flows through verbatim so the agent can ground
+        # revise-in-place turns against its own prior output.
+        assert result["body_preview"] == body
 
     def test_minimal_content(self):
         result = _summarize_draft_email({"to": "a@b.com", "subject": "Hi"})
@@ -57,6 +60,23 @@ class TestSummarizeDraftEmail:
         assert result["cc"] is None
         assert result["bcc"] is None
         assert result["body_preview"] == ""
+
+    def test_pathological_body_capped(self):
+        # Discovery imports ARTIFACT.py under a synthetic module name; reuse
+        # that import so the @artifact decorator doesn't fire twice and raise
+        # a duplicate-registration error.
+        import sys
+
+        artifact_module = sys.modules["framework.artifacts._discovered.draft_email"]
+        cap = artifact_module._MAX_BODY_PREVIEW_CHARS
+
+        body = "A" * (cap + 5_000)
+        result = _summarize_draft_email({"to": "a@b.com", "subject": "Big", "body": body})
+        # Pathological bodies (e.g. streamed-bug overflow, huge quoted reply
+        # chain) get truncated to the cap so they don't replay verbatim into
+        # every subsequent turn.
+        assert len(result["body_preview"]) == cap
+        assert result["body_preview"] == body[:cap]
 
 
 # ---------------------------------------------------------------------------

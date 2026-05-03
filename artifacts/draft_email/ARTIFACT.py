@@ -2,6 +2,16 @@ from typing import Any
 
 from framework.artifacts import StateAction, artifact
 
+# Defensive cap on ``body_preview``. Normal email bodies fit comfortably under
+# ~16K characters (a few thousand tokens); the cap exists only to bound
+# pathological cases — a streaming bug emitting a giant body before the close
+# tag, or a huge quoted reply chain — that would otherwise replay verbatim
+# into every subsequent turn of the conversation. Sized to the same order of
+# magnitude as ``_MAX_ACTION_SUMMARY_BYTES`` in ``app/endpoints/artifacts.py``
+# (which byte-counts a JSON-encoded payload; this one slices a Python str, so
+# the unit is characters).
+_MAX_BODY_PREVIEW_CHARS = 16 * 1024
+
 
 @artifact(
     artifact_type="draft_email",
@@ -31,6 +41,13 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     subject = content.get("subject") or "Untitled email"
     to_raw = content.get("to")
     to = to_raw or "?"
+    # Return the full body so the agent can ground revise-in-place turns
+    # against its own prior output. A truncated preview starves the model of
+    # the text it needs to revise, pushing it to re-author from scratch under
+    # a brand-new artifact id instead of emitting
+    # ``<draft_email id="art_xxx">`` to update in place. Cap at
+    # ``_MAX_BODY_PREVIEW_CHARS`` to bound pathological streams.
+    body_preview = body if isinstance(body, str) else ""
     return {
         "title": subject,
         "subtitle": f"To {to_raw}" if to_raw else None,
@@ -38,5 +55,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "cc": content.get("cc") or None,
         "bcc": content.get("bcc") or None,
         "subject": subject,
-        "body_preview": body[:200] if isinstance(body, str) else "",
+        "body_preview": body_preview[:_MAX_BODY_PREVIEW_CHARS],
     }
