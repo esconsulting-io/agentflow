@@ -11,6 +11,7 @@ Advanced RAG system under `framework/knowledge/` (~57 Python files across subdir
 - `knowledge_base.py` — core KB implementation (~1748 lines)
 - `search_orchestrator.py` — advanced search coordination
 - `multi_kb_search.py` — multi-KB search coordination
+- `access_policy.py` — shared owner/public/admin read-policy helpers
 - `search_config.py` / `search_models.py` — search configuration and models
 - `kb_config.py` — KB configuration
 - `chunking.py` — intelligent text segmentation
@@ -79,6 +80,8 @@ framework/knowledge/
 
 ### Agent-Scoped
 - `app/endpoints/knowledge_bases_catalog.py` — `/agents/{id}/knowledge-bases/*` assignment/search operations
+- Agent runtime `knowledge_bases` requests are checked twice before retrieval: every requested KB must be assigned
+  to the agent, and the caller must pass the same owner/public/admin read policy as direct KB reads.
 
 ### Key Search Endpoint
 ```
@@ -93,6 +96,8 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
   `keyword_weight` must be the complementary weight so the pair sums to `1.0`.
 - KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.
 - KB catalog `search` query text is escaped for literal substring matching of `%`, `_`, and `\`.
+- KB reads are visible to tenant admins, public KBs, and the creating user; unauthorized reads return `404` rather
+  than leaking the existence of private KBs.
 
 ## Storage
 - **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts

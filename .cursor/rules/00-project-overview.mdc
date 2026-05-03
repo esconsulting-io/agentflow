@@ -75,12 +75,12 @@ tools/                     # Tool implementations by domain
   youtube/                 # YouTube tools
 
 app/endpoints/             # FastAPI route handlers (30+ files)
-  knowledge_bases/         # KB sub-package (20 files)
+  knowledge_bases/         # KB sub-package (21 files)
 skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0043_restore_agent_retrieval_capability)
+migrations/versions/       # Alembic migrations (currently through 0052_batch_job_scale_indexes)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)

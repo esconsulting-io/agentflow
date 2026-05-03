@@ -95,7 +95,7 @@ Tools do **not** cascade through the parent graph — each agent sees only tools
 Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
 
 ### SnowflakeAgent
-`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-prefixes bare tables to `syncly` or `raw_data` before re-validating, and adds a default LIMIT to SELECT-like queries. `execute_sql_query` re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent.
+`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-prefixes bare tables to `syncly` or `raw_data` before re-validating, and adds a default LIMIT to SELECT-like queries. `execute_sql_query` re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent. Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views, scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in `skills/snowflake-tenant-data-model/SKILL.md`.
 
 ## @tool Decorator
 
@@ -264,6 +264,7 @@ skills/emails-agent-playbook/
 skills/meetings-agent-playbook/
 skills/records-agent-playbook/
 skills/research-agent-playbook/
+skills/snowflake-tenant-data-model/
 skills/snowflake-agent-playbook/
 skills/tasks-agent-playbook/
 skills/syncly-application-context/

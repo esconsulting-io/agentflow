@@ -20,6 +20,7 @@ app/endpoints/
   llm.py                 # Direct LLM service access
   prompts.py             # Legacy prompt configuration/preview
   prompt_blocks.py       # Tenant-admin prompt block CRUD/preview/cache invalidation
+  document_viewer.py     # Canonical document viewer for KB documents and attachments
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
@@ -44,7 +45,8 @@ app/endpoints/
   context_blocks.py      # Runtime context block introspection, build, and preload
   vapi_webhook.py        # VAPI voice AI webhook
   journey_webhook.py     # Customer journey webhook
-  knowledge_bases/       # KB sub-package (20 files: browse, create, delete, filter, preview, search, etc.)
+  knowledge_base_scope.py # Agent-scoped KB request validation
+  knowledge_bases/       # KB sub-package (21 files: browse, create, delete, filter, preview, search, etc.)
   shared.py              # Shared helpers (get_agent_by_id, etc.)
   request_context.py     # Request context middleware
 ```
@@ -60,10 +62,11 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Tools**: `/api/v1/agent/{agent_id}/tools/{tool_id}/run`
 - **Sub-agents**: `/api/v1/agent/{agent_id}/subagents/{subagent_id}/*`
 - **Agent KB assignment/search**: `/api/v1/agents/{id}/knowledge-bases/*`
+- **Document viewer**: `/api/v1/documents/viewer`
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,cancel,completions,conversations,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,cancel,completions,conversations,documents,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/journey/*` — server-to-server contracts
@@ -76,6 +79,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Helper**: `framework/utils/sse.py` — `create_sse_response(async_gen)`
 - **Events**: All generators yield events with `type`, `content`, optional `metadata`
 - **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type
+- **Capacity/shutdown**: `framework/utils/sse.py` enforces a per-replica connection semaphore and a best-effort
+  Redis fleet-wide slot cap when Redis is configured. `app/lifespan.py` calls `mark_sse_shutting_down()` during
+  shutdown so new streams fail fast while in-flight streams drain.
 - **KB preview**: Supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
 - **Artifact streaming**: Middleware in `app/endpoints/artifacts.py`
 - **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:

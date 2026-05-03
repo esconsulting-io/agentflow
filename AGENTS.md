@@ -103,6 +103,7 @@ make db-shell     # psql shell
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `app/endpoints/prompt_blocks.py` | Tenant-admin prompt block CRUD, preview, and cache invalidation |
 | `app/endpoints/context_blocks.py` | Runtime context block listing, build, and preload |
+| `app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
@@ -112,6 +113,7 @@ make db-shell     # psql shell
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
 | `framework/knowledge/knowledge_base.py` | Core KB implementation (~1626 lines) |
+| `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |
 | `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
 | `framework/database/tenant_database.py` | Multi-tenant DB management |
 | `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2654 lines) |

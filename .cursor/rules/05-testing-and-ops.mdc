@@ -169,8 +169,23 @@ scripts/migrate_all_databases.sh
 ### Drift Repair Migrations
 Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intentionally inert downgrade when reversing would drop a column that legitimately exists in correctly migrated databases. `0042_repair_kb_enrichment_completed_at.py` is the current example: it only ensures `knowledge_bases.enrichment_completed_at` exists after drifted stamps.
 
+### Scale/Repair Migration Patterns
+- `0046_update_legacy_gpt52_user_settings.py` rewrites legacy `openai/gpt-5.2` user model preferences to
+  `openai/gpt-5.4` / `openai/gpt-5.4-mini` with an intentional no-op downgrade because user settings are mutable.
+- `0051_merge_gpt52_prompt_heads.py` is a no-op merge migration joining the GPT-5.2 settings branch with the
+  conversation-attention branch.
+- `0052_batch_job_scale_indexes.py` uses PostgreSQL `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` inside
+  Alembic autocommit blocks for large `batch_jobs` and `batch_job_items` tables; preserve that pattern for
+  deploy-safe indexes on hot tenant tables.
+
 ### Retrieval Surfaces
 Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.
+
+### Batch/Background Jobs
+Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs` / `batch_job_items`, move public
+`processing` status to `running`, refresh processing leases while active, and enforce owner/agent/conversation access
+when polling or messaging background tasks. Long chunks are bounded by a 30-minute timeout so stale-lease recovery can
+requeue work without leaving workers permanently blocked.
 
 ## Pre-Commit Hooks
 Configured in `.pre-commit-config.yaml` (14+ hooks):
