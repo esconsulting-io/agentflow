@@ -70,6 +70,54 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     assert context.assistant_message_state == "streaming"
 
 
+@pytest.mark.asyncio
+async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    progress_payload = {
+        "type": "artifact_progress",
+        "artifact_id": "art_1",
+        "artifact_type": "magazine",
+        "phase": "cover",
+        "status": "Designing cover",
+    }
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(
+            call_id="call_1",
+            content=progress_payload,
+            root_call_id="call_1",
+            metadata=EventMetadata(content_type="artifact_progress", additional_data={"live_output": True}),
+            seq=3,
+        )
+        yield Event.delta(call_id="call_1", content="done", root_call_id="call_1", seq=4)
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    events = []
+    result = None
+    async for event, maybe_result in agent._process_chat_turn(context):
+        if event is not None:
+            events.append(event)
+        if maybe_result is not None:
+            result = maybe_result
+
+    assert [event.content for event in events] == [progress_payload, "done"]
+    assert events[0].metadata.content_type == "artifact_progress"
+    assert events[0].metadata.additional_data["live_output"] is True
+    assert result is not None
+    assert result.content == "done"
+
+
 def test_processed_content_events_extracts_artifact_markers_from_visible_text():
     agent = Agent(name="ArtifactAgent")
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")

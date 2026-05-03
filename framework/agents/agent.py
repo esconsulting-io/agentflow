@@ -1323,6 +1323,8 @@ class Agent(PromptMixin, Executable):
                         content_completed_at = event.timestamp
                         await _checkpoint_durable_text()
                         yield event, None
+                    elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
+                        yield event, None
                 elif event.type == EventType.ERROR:
                     error_message = (event.content or {}).get("error_message", "Unknown error")
                     error_type = (event.content or {}).get("error_type", "ChatError")
