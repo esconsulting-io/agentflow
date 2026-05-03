@@ -80,6 +80,18 @@ class Skill:
             rows = await session.execute(sa_text(sql), params)
             return [r[0] for r in rows.all()]
 
+    async def list_file_entries(self, db) -> list[dict]:
+        """Path + byte size for every support file (excludes SKILL.md), sorted by path."""
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                sa_text(
+                    "SELECT path, octet_length(content) FROM skill_files "
+                    "WHERE skill_id = CAST(:skill_id AS uuid) ORDER BY path"
+                ),
+                {"skill_id": self.id},
+            )
+            return [{"path": path, "size": int(size)} for path, size in rows.all()]
+
 
 def _row_to_skill(row) -> Skill:
     return Skill(

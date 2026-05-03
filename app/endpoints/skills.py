@@ -52,6 +52,14 @@ def _skill_to_dict(skill: Skill, *, include_body: bool = False) -> dict:
     return result
 
 
+async def _skill_detail_dict(db, skill: Skill) -> dict:
+    """Detail payload: skill metadata, full body, and the support-file listing
+    (path + byte size, sorted, excludes SKILL.md). Empty list for single-file skills."""
+    result = _skill_to_dict(skill, include_body=True)
+    result["files"] = await skill.list_file_entries(db)
+    return result
+
+
 @router.get("/skills", summary="List All Skills", dependencies=[Depends(get_current_user)])
 async def get_skills():
     db = await get_database()
@@ -64,7 +72,7 @@ async def get_skill_details(id_or_name: str = Path(..., description="Skill id or
     skill = await get_skill(db, id_or_name)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
-    return _skill_to_dict(skill, include_body=True)
+    return await _skill_detail_dict(db, skill)
 
 
 @router.get(
@@ -104,7 +112,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
     if skill is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    return _skill_to_dict(skill, include_body=True)
+    return await _skill_detail_dict(db, skill)
 
 
 @router.put("/skills/{id_or_name}", summary="Update Skill")
@@ -126,7 +134,7 @@ async def update_skill(
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id)
-    return _skill_to_dict(fresh, include_body=True) if fresh else _skill_to_dict(skill, include_body=True)
+    return await _skill_detail_dict(db, fresh or skill)
 
 
 @router.delete("/skills/{id_or_name}", summary="Delete Skill", response_model=MessageResponse)
