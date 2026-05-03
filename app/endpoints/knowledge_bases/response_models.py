@@ -50,4 +50,4 @@ class KnowledgeBaseDocumentUploadResponse(BaseModel):
     kb_id: str = Field(..., description="Knowledge base ID")
     job_id: str = Field(..., description="Batch job ID to poll for ingestion progress")
     files_queued: int = Field(..., description="Number of files queued for ingestion")
-    status: str = Field(..., description="Ingestion job status")
+    status: str = Field(..., description="Initial batch job status; poll the batch job for live progress")

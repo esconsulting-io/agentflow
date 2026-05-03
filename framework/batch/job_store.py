@@ -21,6 +21,12 @@ logger = get_logger()
 ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
+JOB_ITEM_WRITE_CHUNK_SIZE = 1000
+
+
+def _chunked(items: list[Any], size: int) -> Iterable[list[Any]]:
+    for index in range(0, len(items), size):
+        yield items[index : index + size]
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,14 @@ class JobMetadata:
             "idempotency_key": self.idempotency_key,
         }
         return json.dumps(payload)
+
+
+@dataclass(frozen=True)
+class PendingJobItem:
+    """One resumable batch item row that still needs worker execution."""
+
+    index: int
+    data: dict[str, Any]
 
 
 def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
@@ -146,29 +160,34 @@ async def create_job(
                 },
             )
 
-            for index, item in enumerate(item_list):
-                await session.execute(
-                    sa.text(
-                        """
-                        INSERT INTO batch_job_items (
-                            job_id,
-                            item_index,
-                            item_data,
-                            status
-                        ) VALUES (
-                            :job_id,
-                            :index,
-                            :data,
-                            'pending'
-                        )
-                        ON CONFLICT (job_id, item_index) DO NOTHING
-                        """
-                    ),
+            item_insert = sa.text(
+                """
+                INSERT INTO batch_job_items (
+                    job_id,
+                    item_index,
+                    item_data,
+                    status
+                ) VALUES (
+                    :job_id,
+                    :index,
+                    :data,
+                    'pending'
+                )
+                ON CONFLICT (job_id, item_index) DO NOTHING
+                """
+            )
+            for chunk_start, item_chunk in enumerate(_chunked(item_list, JOB_ITEM_WRITE_CHUNK_SIZE)):
+                item_params = [
                     {
                         "job_id": job_id,
-                        "index": index,
+                        "index": chunk_start * JOB_ITEM_WRITE_CHUNK_SIZE + offset,
                         "data": json.dumps(item),
-                    },
+                    }
+                    for offset, item in enumerate(item_chunk)
+                ]
+                await session.execute(
+                    item_insert,
+                    item_params,
                 )
 
             await session.commit()
@@ -222,6 +241,34 @@ async def _attach_request_payload(session, job: dict[str, Any]) -> dict[str, Any
     job["metadata"] = metadata
     job["request_payload"] = request_payload
     return job
+
+
+async def get_pending_items(job_id: str, limit: int | None = None) -> list[PendingJobItem]:
+    """Fetch items that still need execution for a resumable batch job."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        limit_clause = "LIMIT :limit" if limit is not None else ""
+        params: dict[str, Any] = {"job_id": job_id}
+        if limit is not None:
+            params["limit"] = limit
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT item_index, item_data
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                  AND status IN ('pending', 'processing')
+                ORDER BY item_index
+                {limit_clause}
+                """
+            ),
+            params,
+        )
+        items: list[PendingJobItem] = []
+        for row in result.fetchall():
+            item_data = row.item_data if isinstance(row.item_data, dict) else json.loads(row.item_data)
+            items.append(PendingJobItem(index=int(row.item_index), data=item_data))
+        return items
 
 
 async def find_job_by_idempotency_key(
@@ -382,7 +429,7 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                         error = :error,
                         processed_at = :now
                     WHERE job_id = :job_id
-                      AND status = 'pending'
+                      AND status IN ('pending', 'processing')
                     """
                 ),
                 {"job_id": job_id, "error": cancel_reason, "now": now},
@@ -436,47 +483,58 @@ async def save_results(
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
+            now = datetime.now(timezone.utc)
+            completed_params: list[dict[str, Any]] = []
+            failed_params: list[dict[str, Any]] = []
             for record in results:
-                payload = {
-                    "job_id": job_id,
-                    "index": record["index"],
-                    "now": datetime.now(timezone.utc),
-                }
-
                 if record["success"]:
-                    # Store dict as JSON string for JSONB column
                     result_value = record.get("result")
-                    result_json = json.dumps(result_value) if result_value is not None else None
-                    await session.execute(
-                        sa.text(
-                            """
-                            UPDATE batch_job_items
-                            SET status = 'completed',
-                                result = CAST(:result AS jsonb),
-                                processed_at = :now
-                            WHERE job_id = :job_id
-                              AND item_index = :index
-                              AND status IN ('pending', 'processing')
-                            """
-                        ),
-                        {"job_id": job_id, "index": record["index"], "result": result_json, "now": payload["now"]},
+                    completed_params.append(
+                        {
+                            "job_id": job_id,
+                            "index": record["index"],
+                            "result": json.dumps(result_value) if result_value is not None else None,
+                            "now": now,
+                        }
                     )
                 else:
-                    payload["error"] = record.get("error")
-                    await session.execute(
-                        sa.text(
-                            """
-                            UPDATE batch_job_items
-                            SET status = 'failed',
-                                error = :error,
-                                processed_at = :now
-                            WHERE job_id = :job_id
-                              AND item_index = :index
-                              AND status IN ('pending', 'processing')
-                            """
-                        ),
-                        payload,
+                    failed_params.append(
+                        {
+                            "job_id": job_id,
+                            "index": record["index"],
+                            "error": record.get("error"),
+                            "now": now,
+                        }
                     )
+
+            if completed_params:
+                completed_update = sa.text(
+                    """
+                    UPDATE batch_job_items
+                    SET status = 'completed',
+                        result = CAST(:result AS jsonb),
+                        processed_at = :now
+                    WHERE job_id = :job_id
+                      AND item_index = :index
+                      AND status IN ('pending', 'processing')
+                    """
+                )
+                for param_chunk in _chunked(completed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+                    await session.execute(completed_update, param_chunk)
+            if failed_params:
+                failed_update = sa.text(
+                    """
+                    UPDATE batch_job_items
+                    SET status = 'failed',
+                        error = :error,
+                        processed_at = :now
+                    WHERE job_id = :job_id
+                      AND item_index = :index
+                      AND status IN ('pending', 'processing')
+                    """
+                )
+                for param_chunk in _chunked(failed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+                    await session.execute(failed_update, param_chunk)
 
             processed_result = await session.execute(
                 sa.text(
@@ -585,6 +643,24 @@ async def count_results(job_id: str) -> int:
         return int(result.scalar() or 0)
 
 
+async def count_item_statuses(job_id: str) -> dict[str, int]:
+    """Count job items by status for checkpoint-aware finalization."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT status, COUNT(*) AS status_count
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                GROUP BY status
+                """
+            ),
+            {"job_id": job_id},
+        )
+        return {str(row.status): int(row.status_count or 0) for row in result.fetchall()}
+
+
 async def get_job(job_id: str) -> dict[str, Any] | None:
     """
     Get a job by ID with its request payload.
@@ -621,6 +697,7 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
 async def get_pending_jobs(
     tenant_id: str | None = None,
     limit: int = 10,
+    include_request_payload: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Get pending (queued) jobs, optionally filtered by tenant.
@@ -628,6 +705,10 @@ async def get_pending_jobs(
     Args:
         tenant_id: Optional tenant scope for queued jobs
         limit: Maximum number of jobs to return
+        include_request_payload: Include the serialized item payloads with
+            each job. Workers set this false so polling stays cheap for very
+            large queued jobs; processors fetch only pending rows after they
+            claim a job.
 
     Returns:
         List of pending job dicts
@@ -660,7 +741,11 @@ async def get_pending_jobs(
         jobs = []
         for row in rows:
             job = dict(row._mapping)
-            jobs.append(await _attach_request_payload(session, job))
+            if include_request_payload:
+                job = await _attach_request_payload(session, job)
+            else:
+                job["metadata"] = parse_metadata_dict(job.get("metadata")) or {}
+            jobs.append(job)
 
         return jobs
 
@@ -780,7 +865,7 @@ async def recover_stale_async_jobs(
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND started_at IS NOT NULL
-                      AND started_at < :cutoff
+                      AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                       {tenant_clause}
                     ORDER BY started_at ASC
                     """
@@ -850,13 +935,15 @@ async def recover_stale_async_jobs(
                                 processed_items = 0,
                                 started_at = NULL,
                                 completed_at = NULL,
-                                error = NULL
+                                error = NULL,
+                                metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                             WHERE id = :job_id
                               AND status = 'processing'
                               AND started_at = :original_started_at
+                              AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                             """
                         ),
-                        {"job_id": job_id, "original_started_at": row.started_at},
+                        {"job_id": job_id, "original_started_at": row.started_at, "cutoff": cutoff},
                     )
                     if (cas_result.rowcount or 0) == 0:
                         logger.info(f"Skipping stale job {job_id} — started_at changed (worker still alive?)")
@@ -888,16 +975,18 @@ async def recover_stale_async_jobs(
                     recovered += 1
                     continue
 
-                await session.execute(
+                terminal_result = await session.execute(
                     sa.text(
                         """
                         UPDATE batch_jobs
                         SET status = :status,
                             processed_items = :processed_items,
                             completed_at = :completed_at,
-                            error = :error
+                            error = :error,
+                            metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                         WHERE id = :job_id
                           AND status = 'processing'
+                          AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                         """
                     ),
                     {
@@ -906,8 +995,12 @@ async def recover_stale_async_jobs(
                         "processed_items": int(row.total_items or len(item_statuses)),
                         "completed_at": now,
                         "error": error,
+                        "cutoff": cutoff,
                     },
                 )
+                if (terminal_result.rowcount or 0) == 0:
+                    logger.info(f"Skipping stale job {job_id} — processing lease changed (worker still alive?)")
+                    continue
                 if isinstance(tool_call_id, str) and tool_call_id.strip():
                     await session.execute(
                         sa.text(
@@ -1040,6 +1133,7 @@ __all__ = [
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
     "JobMetadata",
+    "PendingJobItem",
     "is_running_async_job_status",
     "is_terminal_async_job_status",
     "parse_job_metadata",
@@ -1047,9 +1141,11 @@ __all__ = [
     "public_async_job_status",
     "validate_async_job_access",
     "create_job",
+    "count_item_statuses",
     "count_results",
     "delete_job",
     "find_job_by_idempotency_key",
+    "get_pending_items",
     "mark_processing",
     "mark_completed",
     "mark_failed",

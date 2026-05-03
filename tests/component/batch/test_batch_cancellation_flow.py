@@ -32,6 +32,13 @@ class _LongRunningExecutable:
             yield None
 
 
+class _SchedulerCancelledExecutable:
+    async def run(self, **_kwargs):  # type: ignore[override]
+        if False:
+            yield None
+        raise asyncio.CancelledError
+
+
 @pytest.mark.asyncio
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
@@ -183,3 +190,36 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     mark_failed.assert_not_awaited()
     saved_result = save_results.await_args.args[1][0]["result"]
     assert saved_result["error_type"] == "OperationCancelled"
+
+
+@pytest.mark.asyncio
+async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
+    with (
+        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("framework.batch.processor.mark_cancelled", new=AsyncMock()) as mark_cancelled,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await process_tool_job(
+            job_id="tool_job_scheduler_cancelled",
+            tool_obj=_SchedulerCancelledExecutable(),
+            raw_args="{}",
+            tool_call_id="tool_call_scheduler_cancelled",
+            tool_name="test_tool",
+            conversation_id=None,
+            message_id=None,
+            parent_call_id="parent_1",
+            root_call_id="root_1",
+            request_context=None,
+        )
+
+    save_results.assert_not_awaited()
+    mark_cancelled.assert_not_awaited()
+    mark_completed.assert_not_awaited()
+    mark_failed.assert_not_awaited()
+    deregister_mock.assert_awaited_once_with("tool_call_scheduler_cancelled")

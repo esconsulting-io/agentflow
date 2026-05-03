@@ -164,7 +164,7 @@ async def upload_kb_documents(
         items=[{"s3_key": key} for key in s3_keys],
         metadata=JobMetadata(
             operation="kb_ingest",
-            config={"kb_id": kb.id, "s3_keys": s3_keys},
+            config={"kb_id": kb.id},
             tenant_id=get_current_tenant(),
         ),
     )
@@ -175,5 +175,5 @@ async def upload_kb_documents(
         "kb_id": kb.id,
         "job_id": job_id,
         "files_queued": len(s3_keys),
-        "status": "processing",
+        "status": "queued",
     }

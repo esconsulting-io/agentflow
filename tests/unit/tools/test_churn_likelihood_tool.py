@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from framework.exceptions import ToolError
@@ -100,3 +102,61 @@ async def test_get_churn_likelihood_errors_when_score_not_synced(monkeypatch):
 
     with pytest.raises(ToolError, match="No churn likelihood score is saved"):
         await churn_likelihood.get_churn_likelihood("acct-1")
+
+
+@pytest.mark.asyncio
+async def test_get_churn_likelihood_accepts_serialized_camel_case_payload(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        return {
+            "synclyAccount": {
+                "accountId": "acct-1",
+                "accountName": "Acme",
+                "updatedAt": "2026-04-27T12:00:00Z",
+                "metrics": json.dumps(
+                    {
+                        "churnLikelihood": {
+                            "churnScore": 72.2,
+                            "riskBand": "high",
+                            "factors": [],
+                            "trajectory": [55, 62, 72.2],
+                            "modelUuid": "model-2",
+                            "cachedAt": "2026-04-27T11:59:00Z",
+                        },
+                    }
+                ),
+            },
+        }
+
+    monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
+
+    result = await churn_likelihood.get_churn_likelihood(" acct-1 ")
+
+    assert result["churn_score"] == 72
+    assert result["risk_band"] == "high"
+    assert result["model_uuid"] == "model-2"
+    assert result["cached_at"] == "2026-04-27T11:59:00Z"
+
+
+@pytest.mark.asyncio
+async def test_get_churn_likelihood_accepts_snake_case_metric_key(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        return {
+            "synclyAccount": {
+                "accountId": "acct-1",
+                "accountName": "Acme",
+                "updatedAt": "2026-04-27T12:00:00Z",
+                "metrics": {
+                    "churn_likelihood": {
+                        "churn_score": 12,
+                        "risk_band": "low",
+                    },
+                },
+            },
+        }
+
+    monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
+
+    result = await churn_likelihood.get_churn_likelihood("acct-1")
+
+    assert result["churn_score"] == 12
+    assert result["risk_band"] == "low"

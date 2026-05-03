@@ -10,6 +10,7 @@ the dedicated AgentFlow artifact.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import json
 from math import isfinite
 from typing import Any
 
@@ -57,6 +58,10 @@ async def get_churn_likelihood(
     Args:
         account_id: The Syncly account ID.
     """
+    if not isinstance(account_id, str) or not account_id.strip():
+        raise ToolError("account_id is required.", tool_name=_TOOL_NAME, error_type="INVALID_ARGUMENT")
+    account_id = account_id.strip()
+
     response = await execute_graphql(
         "AccountChurnLikelihood",
         ACCOUNT_CHURN_LIKELIHOOD_QUERY,
@@ -72,8 +77,12 @@ async def get_churn_likelihood(
             error_type="NOT_FOUND",
         )
 
-    metrics = account.get("metrics") if isinstance(account, dict) else None
-    payload = metrics.get("churnLikelihood") if isinstance(metrics, dict) else None
+    metrics = _coerce_mapping(account.get("metrics")) if isinstance(account, dict) else None
+    payload = (
+        _coerce_mapping(_first_present(metrics, "churnLikelihood", "churn_likelihood"))
+        if isinstance(metrics, dict)
+        else None
+    )
     if not isinstance(payload, dict):
         raise ToolError(
             "No churn likelihood score is saved for this account yet. "
@@ -86,13 +95,32 @@ async def get_churn_likelihood(
     return _normalize_payload(account_id, account, payload)
 
 
+def _coerce_mapping(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping:
+            return mapping[key]
+    return None
+
+
 def _normalize_payload(
     account_id: str,
     account: dict[str, Any],
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    score = _coerce_score(payload.get("churn_score"))
-    risk_band = payload.get("risk_band")
+    score = _coerce_score(_first_present(payload, "churn_score", "churnScore"))
+    risk_band = _first_present(payload, "risk_band", "riskBand")
     if risk_band not in _VALID_RISK_BANDS:
         raise ToolError(
             "Saved churn likelihood payload is missing a valid risk_band.",
@@ -106,7 +134,7 @@ def _normalize_payload(
     if not isinstance(summary, str) or not summary.strip():
         summary = _build_summary(risk_band, trajectory)
 
-    cached_at = payload.get("cached_at")
+    cached_at = _first_present(payload, "cached_at", "cachedAt")
     if not isinstance(cached_at, str) or not cached_at:
         cached_at = account.get("updatedAt") or datetime.now(UTC).isoformat()
 
@@ -120,7 +148,7 @@ def _normalize_payload(
         "trajectory": trajectory,
         "thresholds": _coerce_thresholds(payload.get("thresholds")),
         "summary": summary,
-        "model_uuid": payload.get("model_uuid"),
+        "model_uuid": _first_present(payload, "model_uuid", "modelUuid"),
         "cached_at": cached_at,
     }
 

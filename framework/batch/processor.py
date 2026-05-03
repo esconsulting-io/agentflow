@@ -8,7 +8,6 @@ Handles background processing of batch jobs submitted via the API.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 import contextlib
 import hashlib
 import hmac
@@ -19,6 +18,8 @@ import uuid
 import aiohttp
 
 from framework.batch.job_store import (
+    count_item_statuses,
+    get_pending_items,
     get_status,
     mark_cancelled,
     mark_completed,
@@ -47,7 +48,9 @@ from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
+ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
+KB_INGEST_FETCH_LIMIT = 100
 # Hard cap on how long a single batch chunk may run before we abort the
 # job. The lease-recovery sweep at `recover_stale_batch_jobs` requeues
 # jobs whose `processing_lease_at` exceeds 1800s, but that only frees
@@ -58,11 +61,6 @@ BATCH_COMPLETION_CHUNK_SIZE = 100
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 _WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-
-
-def _chunked(items: list[Any], size: int) -> Iterator[list[Any]]:
-    for index in range(0, len(items), size):
-        yield items[index : index + size]
 
 
 async def _deliver_batch_webhook(
@@ -141,6 +139,115 @@ async def _deliver_batch_webhook(
         await resolver.close()
 
 
+async def _finish_batch_job_without_pending_items(
+    *,
+    job_id: str,
+    request: CompletionRequest,
+    tenant_id: str | None,
+) -> bool:
+    """Complete a recovered job whose item rows are already terminal."""
+    status_counts = await count_item_statuses(job_id)
+    if not status_counts:
+        error = "Batch job has no item checkpoints to process"
+        failed = await mark_failed(job_id, error)
+        if failed:
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        else:
+            current = await get_status(job_id)
+            logger.warning(
+                "Batch job has no item checkpoints but mark_failed did not advance the job",
+                extra={
+                    "job_id": job_id,
+                    "tenant_id": tenant_id,
+                    "current_status": current.get("status") if current else None,
+                },
+            )
+        logger.warning(error, extra={"job_id": job_id, "tenant_id": tenant_id})
+        return False
+
+    failed_items = int(status_counts.get("failed", 0))
+    if failed_items == sum(status_counts.values()):
+        error = f"All {failed_items} items failed"
+        failed = await mark_failed(job_id, error)
+        if failed:
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        else:
+            current = await get_status(job_id)
+            logger.warning(
+                "Batch job has only failed item checkpoints but mark_failed did not advance the job",
+                extra={
+                    "job_id": job_id,
+                    "tenant_id": tenant_id,
+                    "current_status": current.get("status") if current else None,
+                },
+            )
+        logger.warning(error, extra={"job_id": job_id, "tenant_id": tenant_id})
+        return False
+
+    completed = await mark_completed(job_id)
+    if not completed:
+        current = await get_status(job_id)
+        current_status = current.get("status") if current else None
+        if current_status == "cancelled":
+            logger.info(
+                "Batch job has no pending items and remains cancelled by user request",
+                extra={"job_id": job_id, "tenant_id": tenant_id},
+            )
+        else:
+            logger.warning(
+                "Batch job has no pending items but mark_completed did not advance the job",
+                extra={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
+            )
+        return False
+    await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+    logger.info(
+        f"Batch job {job_id} completed from checkpoint with no pending items",
+        extra={"job_id": job_id, "tenant_id": tenant_id},
+    )
+    return True
+
+
+def _completion_request_with_fallback_item(
+    current: CompletionRequest | None,
+    request_payload: dict[str, Any],
+) -> CompletionRequest:
+    if current is not None:
+        return current
+    payload = dict(request_payload)
+    payload.setdefault("items", [{"content": ""}])
+    return CompletionRequest.model_validate(payload)
+
+
+def _format_checkpoint_results(
+    *,
+    job_id: str,
+    item_chunk: list[tuple[int, Any]],
+    results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    original_indexes = [original_index for original_index, _item in item_chunk]
+    seen_local_indexes: set[int] = set()
+    formatted: list[dict[str, Any]] = []
+    for record in results:
+        local_index = record.get("index")
+        if not isinstance(local_index, int) or local_index < 0 or local_index >= len(original_indexes):
+            raise RuntimeError(f"Batch job {job_id} returned invalid item index {local_index!r}")
+        if local_index in seen_local_indexes:
+            raise RuntimeError(f"Batch job {job_id} returned duplicate item index {local_index}")
+        seen_local_indexes.add(local_index)
+        formatted.append(
+            {
+                "index": original_indexes[local_index],
+                "success": record["success"],
+                "result": record["result"],
+                "error": record["error"],
+            }
+        )
+    if len(seen_local_indexes) != len(original_indexes):
+        missing = sorted(set(range(len(original_indexes))) - seen_local_indexes)
+        raise RuntimeError(f"Batch job {job_id} returned incomplete chunk results; missing indexes: {missing}")
+    return formatted
+
+
 async def process_batch_job(
     job_id: str,
     request_payload: dict[str, Any],
@@ -169,20 +276,43 @@ async def process_batch_job(
         return
     batch_call_id = f"batch_{job_id}"
     cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
+    webhook_request: CompletionRequest | None = None
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="batch", stop_event=heartbeat_stop),
+        name=f"batch_completion_heartbeat_{job_id}",
+    )
 
     try:
-        request = CompletionRequest.model_validate(request_payload)
-        config = request.to_config()
-        original_items = list(config.items)
-        max_concurrent = request.max_concurrent or 10
+        request_for_config = _completion_request_with_fallback_item(None, request_payload)
+        webhook_request = request_for_config
+        max_concurrent = request_for_config.max_concurrent or 10
         chunk_size = max(BATCH_COMPLETION_CHUNK_SIZE, max_concurrent)
         total_items = 0
         successful_items = 0
-        for base_index, item_chunk in enumerate(_chunked(original_items, chunk_size)):
+        while True:
+            pending_items = await get_pending_items(job_id, limit=chunk_size)
+            if not pending_items:
+                if total_items == 0:
+                    await _finish_batch_job_without_pending_items(
+                        job_id=job_id,
+                        request=request_for_config,
+                        tenant_id=tenant_id,
+                    )
+                    return
+                break
+
             if cancellation_token.is_set():
                 raise OperationCancelled("batch")
-            offset = base_index * chunk_size
-            config.items = item_chunk
+            payload = dict(request_payload)
+            payload["items"] = [item.data for item in pending_items]
+            request = CompletionRequest.model_validate(payload)
+            webhook_request = request
+            config = request.to_config()
+            item_chunk = [
+                (pending_item.index, config_item)
+                for pending_item, config_item in zip(pending_items, config.items, strict=True)
+            ]
             results = await asyncio.wait_for(
                 execute_operation(
                     config,
@@ -192,19 +322,16 @@ async def process_batch_job(
                 ),
                 timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
             )
-            chunk_formatted = [
-                {
-                    "index": offset + record["index"],
-                    "success": record["success"],
-                    "result": record["result"],
-                    "error": record["error"],
-                }
-                for record in results
-            ]
+            chunk_formatted = _format_checkpoint_results(job_id=job_id, item_chunk=item_chunk, results=results)
             total_items += len(chunk_formatted)
             successful_items += sum(1 for record in chunk_formatted if record["success"])
             await save_results(job_id, chunk_formatted)
-            await refresh_processing_lease(job_id)
+            if not await refresh_processing_lease(job_id):
+                logger.info(
+                    "Stopping batch job because the processing lease is no longer active",
+                    extra={"job_id": job_id, "tenant_id": tenant_id},
+                )
+                return
 
         completed = await mark_completed(job_id)
         if not completed:
@@ -244,7 +371,7 @@ async def process_batch_job(
     except OperationCancelled:
         await mark_cancelled(job_id, "Operation cancelled by user request")
         with contextlib.suppress(Exception):
-            request = CompletionRequest.model_validate(request_payload)
+            request = _completion_request_with_fallback_item(webhook_request, request_payload)
             await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
         logger.info(
             f"Batch job {job_id} cancelled",
@@ -261,7 +388,7 @@ async def process_batch_job(
         )
         await mark_failed(job_id, timeout_message)
         with contextlib.suppress(Exception):
-            request = CompletionRequest.model_validate(request_payload)
+            request = _completion_request_with_fallback_item(webhook_request, request_payload)
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     except Exception as exc:
         logger.error(
@@ -275,9 +402,12 @@ async def process_batch_job(
         )
         await mark_failed(job_id, str(exc))
         with contextlib.suppress(Exception):
-            request = CompletionRequest.model_validate(request_payload)
+            request = _completion_request_with_fallback_item(webhook_request, request_payload)
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
         await deregister_call(batch_call_id)
 
 
@@ -1000,6 +1130,36 @@ async def _await_background_runner_result(
                 await runner_task
 
 
+async def _heartbeat_processing_lease(
+    *,
+    job_id: str,
+    role: str,
+    stop_event: asyncio.Event,
+    interval_seconds: float | None = None,
+) -> None:
+    """Keep long-running async jobs from being reclaimed by stale recovery."""
+    interval = interval_seconds or ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+    while True:
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            return
+        except asyncio.TimeoutError:
+            try:
+                refreshed = await refresh_processing_lease(job_id)
+            except Exception as exc:  # noqa: BLE001 - heartbeat failure should not kill the running job
+                logger.warning(
+                    f"Failed to refresh background {role} job processing lease",
+                    extra={"job_id": job_id, "error": str(exc)},
+                )
+                continue
+            if not refreshed:
+                logger.warning(
+                    f"Background {role} job processing lease was not refreshed",
+                    extra={"job_id": job_id},
+                )
+                return
+
+
 async def _finalize_background_job(
     *,
     job_id: str,
@@ -1012,10 +1172,11 @@ async def _finalize_background_job(
 ) -> None:
     output_data = _coerce_output_data(background_result)
     is_cancelled = _is_cancelled_result(background_result)
+    terminal_applied = False
 
     if success:
         try:
-            await mark_completed(job_id)
+            terminal_applied = await mark_completed(job_id)
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
                 f"Failed to mark background {role} job completed",
@@ -1024,14 +1185,29 @@ async def _finalize_background_job(
     else:
         try:
             if is_cancelled:
-                await mark_cancelled(job_id, "Operation cancelled by user request")
+                terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
             else:
-                await mark_failed(job_id, str(background_result))
-        except (ConnectionError, TimeoutError, ValueError) as exc:
+                terminal_applied = await mark_failed(job_id, str(background_result))
+        except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
             logger.error(
                 f"Failed to mark background {role} job failed",
                 extra={"job_id": job_id, "error": str(exc)},
             )
+
+    if not terminal_applied:
+        current = await get_status(job_id)
+        current_status = current.get("status") if current else None
+        if current_status == "cancelled":
+            logger.info(
+                f"Skipping background {role} finalization because job is already cancelled",
+                extra={"job_id": job_id, "tool_call_id": tool_call_id},
+            )
+        else:
+            logger.warning(
+                f"Skipping background {role} finalization because terminal status did not advance",
+                extra={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
+            )
+        return
 
     if conversation_id:
         try:
@@ -1112,6 +1288,9 @@ async def _execute_background_job(
     """
     background_result: Any = None
     success = False
+    scheduler_cancelled = False
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task: asyncio.Task[None] | None = None
     try:
         started = await mark_processing(job_id)
     except (ValueError, TypeError, RuntimeError):
@@ -1135,6 +1314,10 @@ async def _execute_background_job(
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role=role, stop_event=heartbeat_stop),
+        name=f"batch_job_heartbeat_{job_id}",
+    )
     try:
         background_result = await _await_background_runner_result(
             runner=runner,
@@ -1181,18 +1364,11 @@ async def _execute_background_job(
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
     except asyncio.CancelledError:
-        background_result = {
-            "error_message": "Background job was cancelled by the task scheduler",
-            "error_type": "CancelledError",
-        }
+        scheduler_cancelled = True
         logger.warning(
             f"Background {role} job cancelled externally (CancelledError)",
             extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
         )
-        try:
-            await save_results(job_id, _single_result(False, background_result))
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
         raise
     except (ValueError, TypeError, RuntimeError) as exc:
         background_result = {
@@ -1204,16 +1380,21 @@ async def _execute_background_job(
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to save error result for {role} job {job_id}: {e}")
     finally:
+        heartbeat_stop.set()
+        if heartbeat_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
         try:
-            await _finalize_background_job(
-                job_id=job_id,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                conversation_id=conversation_id,
-                role=role,
-                success=success,
-                background_result=background_result,
-            )
+            if not scheduler_cancelled:
+                await _finalize_background_job(
+                    job_id=job_id,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    conversation_id=conversation_id,
+                    role=role,
+                    success=success,
+                    background_result=background_result,
+                )
         finally:
             await deregister_call(tool_call_id)
 
@@ -1346,6 +1527,18 @@ async def process_tool_job(
     )
 
 
+async def _finalize_kb_ingest_job(job_id: str) -> tuple[int, int]:
+    status_counts = await count_item_statuses(job_id)
+    total = sum(status_counts.values())
+    errors = int(status_counts.get("failed", 0))
+    completed = int(status_counts.get("completed", 0))
+    if total and errors == total:
+        await mark_failed(job_id, f"All {errors} items failed")
+    else:
+        await mark_completed(job_id)
+    return completed, errors
+
+
 async def process_kb_ingest_job(
     job_id: str,
     request_payload: dict[str, Any],
@@ -1360,41 +1553,76 @@ async def process_kb_ingest_job(
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     set_current_tenant(tenant_id)
-    await mark_processing(job_id)
-
-    kb_id = request_payload.get("kb_id")
-    if not kb_id:
-        await mark_failed(job_id, "Missing kb_id in job payload")
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping KB ingest job because job is not queued",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
         return
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="kb_ingest", stop_event=heartbeat_stop),
+        name=f"kb_ingest_heartbeat_{job_id}",
+    )
 
-    kb = await KnowledgeBase.load_from_database(kb_id)
-    if not kb:
-        await mark_failed(job_id, f"Knowledge base '{kb_id}' not found")
-        return
+    try:
+        kb_id = request_payload.get("kb_id")
+        if not kb_id:
+            await mark_failed(job_id, "Missing kb_id in job payload")
+            return
 
-    if not kb._initialized:
-        await kb.initialize()
+        kb = await KnowledgeBase.load_from_database(kb_id)
+        if not kb:
+            await mark_failed(job_id, f"Knowledge base '{kb_id}' not found")
+            return
 
-    s3_keys = request_payload.get("s3_keys", [])
-    results: list[dict[str, Any]] = []
+        if not kb._initialized:
+            await kb.initialize()
 
-    for idx, s3_key in enumerate(s3_keys):
-        try:
-            result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
-            results.append({"index": idx, "success": True, "result": result, "error": None})
-        except Exception as e:
-            logger.error(f"KB ingest failed for {s3_key}: {e}", exc_info=True)
-            results.append({"index": idx, "success": False, "result": None, "error": str(e)})
+        processed_any = False
+        while True:
+            pending_items = await get_pending_items(job_id, limit=KB_INGEST_FETCH_LIMIT)
+            if not pending_items:
+                if processed_any:
+                    break
+                status_counts = await count_item_statuses(job_id)
+                if status_counts:
+                    completed, errors = await _finalize_kb_ingest_job(job_id)
+                    logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
+                    return
+                await mark_failed(job_id, "KB ingest job has no item checkpoints to process")
+                return
+            else:
+                pending_sources = [(item.index, item.data.get("s3_key")) for item in pending_items]
 
-    await save_results(job_id, results)
+            page_results: list[dict[str, Any]] = []
+            for idx, s3_key in pending_sources:
+                try:
+                    if not isinstance(s3_key, str) or not s3_key.strip():
+                        raise ValueError("Missing s3_key for KB ingest item")
+                    result = await kb.add_content(s3_key=s3_key.strip(), force_reprocess=True)
+                    record = {"index": idx, "success": True, "result": result, "error": None}
+                except Exception as e:
+                    logger.error(f"KB ingest failed for {s3_key}: {e}", exc_info=True)
+                    record = {"index": idx, "success": False, "result": None, "error": str(e)}
+                page_results.append(record)
+                processed_any = True
+                if not await refresh_processing_lease(job_id):
+                    await save_results(job_id, page_results)
+                    logger.info(
+                        "Stopping KB ingest job because the processing lease is no longer active",
+                        extra={"job_id": job_id, "tenant_id": tenant_id},
+                    )
+                    return
+            await save_results(job_id, page_results)
 
-    errors = sum(1 for r in results if not r["success"])
-    if errors and errors == len(results):
-        await mark_failed(job_id, f"All {errors} items failed")
-    else:
-        await mark_completed(job_id)
-
-    logger.info(f"KB ingest job {job_id}: {len(results) - errors} ingested, {errors} errors")
+        completed, errors = await _finalize_kb_ingest_job(job_id)
+        logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
 
 
 __all__ = [

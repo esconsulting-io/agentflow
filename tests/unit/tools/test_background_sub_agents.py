@@ -150,6 +150,38 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_background_task_status_accepts_naive_database_timestamps(monkeypatch):
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    naive_started_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)
+
+    async def _get_status(_task_id: str):
+        return {
+            "status": "processing",
+            "created_by_user_id": "user_1",
+            "started_at": naive_started_at,
+            "metadata": {
+                "operation": "tool_async",
+                "config": {
+                    "agent_id": "parent_agent",
+                    "conversation_id": "conv_1",
+                    "tool_call_id": "tool_call_1",
+                    "tool_name": "search_web",
+                },
+            },
+        }
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+
+    try:
+        result = await background_sub_agents.get_background_sub_agent_result("task_1", conversation_id="conv_1")
+    finally:
+        clear_context()
+
+    assert result["status"] == "running"
+    assert result["running_for_seconds"] >= 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch, tool_name):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")

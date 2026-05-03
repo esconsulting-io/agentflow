@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.workers.batch_worker import BatchJobWorker
+from framework.workers.batch_worker import BatchJobWorker, SingleBatchJobWorker
 
 
 @pytest.mark.asyncio
@@ -30,7 +30,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
 
     recover_batch_mock.assert_awaited_once_with(tenant_id="tenant_a")
     recover_async_mock.assert_awaited_once_with(tenant_id="tenant_a")
-    get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a")
+    get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
 
 
 @pytest.mark.asyncio
@@ -126,3 +126,94 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
         user_id="auth0|user_123",
     )
     process_batch_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_marks_async_dispatch_failure_terminal():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "job_async_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"tool_name": "search_web"},
+        "metadata": {"operation": "tool_async"},
+    }
+
+    with (
+        patch(
+            "framework.workers.batch_worker.process_async_job",
+            new=AsyncMock(side_effect=RuntimeError("agent lookup failed")),
+        ),
+        patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(side_effect=[False, True])) as mark_failed,
+        patch("framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=True)) as mark_processing,
+    ):
+        await worker._process_job(job)
+        await worker._async_job_tasks["job_async_123"]
+
+    assert mark_failed.await_count == 2
+    mark_failed.assert_any_await("job_async_123", "agent lookup failed")
+    mark_processing.assert_awaited_once_with("job_async_123")
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_defers_async_job_when_background_capacity_is_full(monkeypatch):
+    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", "1")
+    worker = BatchJobWorker(tenant="tenant_a")
+    existing_task = asyncio.create_task(asyncio.sleep(5))
+    worker._async_job_tasks["already_running"] = existing_task
+    job = {
+        "id": "job_async_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"tool_name": "search_web"},
+        "metadata": {"operation": "tool_async"},
+    }
+
+    try:
+        with patch(
+            "framework.workers.batch_worker.process_async_job",
+            new=AsyncMock(return_value=None),
+        ) as process_async_mock:
+            await worker._process_job(job)
+
+        process_async_mock.assert_not_awaited()
+    finally:
+        existing_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await existing_task
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_shutdown_cancels_background_tasks():
+    worker = BatchJobWorker(tenant="tenant_a")
+    started = asyncio.Event()
+
+    async def _never_finishes():
+        started.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_never_finishes())
+    await started.wait()
+    worker._async_job_tasks["job_async_123"] = task
+
+    await worker.shutdown_background_tasks(timeout_seconds=1)
+
+    assert task.cancelled()
+    assert worker._async_job_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_single_batch_worker_loads_status_without_hydrating_items():
+    worker = SingleBatchJobWorker(tenant="tenant_a", job_id="job_123")
+    job = {
+        "id": "job_123",
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {"operation": "run", "config": {"operation": "run"}},
+    }
+
+    with (
+        patch("framework.batch.job_store.get_status", new=AsyncMock(return_value=job)) as get_status_mock,
+        patch("framework.workers.batch_worker.BatchJobWorker._process_job", new=AsyncMock()) as process_job_mock,
+    ):
+        await worker.run()
+
+    get_status_mock.assert_awaited_once_with("job_123")
+    process_job_mock.assert_awaited_once_with(job)

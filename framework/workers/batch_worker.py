@@ -10,6 +10,7 @@ Or deployed as an ECS task with TENANT environment override.
 """
 
 import asyncio
+from collections.abc import Awaitable
 import json
 import os
 from typing import Any
@@ -28,6 +29,19 @@ from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
 _metrics = MetricsClient.get()
+DEFAULT_MAX_BACKGROUND_TASKS = 20
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        logger.warning(f"Ignoring invalid integer value for {name}: {value!r}")
+        return default
+    return max(1, parsed)
 
 
 class BatchJobWorker(PollingWorker):
@@ -57,6 +71,9 @@ class BatchJobWorker(PollingWorker):
     def __init__(self, tenant: str | None = None) -> None:
         super().__init__(tenant)
         self._async_job_tasks: dict[str, asyncio.Task] = {}
+        self._max_background_tasks = _positive_int_env(
+            "BATCH_WORKER_MAX_BACKGROUND_TASKS", DEFAULT_MAX_BACKGROUND_TASKS
+        )
 
     def _reap_finished_tasks(self) -> None:
         finished = [jid for jid, t in self._async_job_tasks.items() if t.done()]
@@ -67,6 +84,52 @@ class BatchJobWorker(PollingWorker):
                     "Async job task failed with unhandled exception",
                     extra={"job_id": jid, "error": str(task.exception())},
                 )
+
+    def _has_background_capacity(self) -> bool:
+        return sum(1 for task in self._async_job_tasks.values() if not task.done()) < self._max_background_tasks
+
+    async def _mark_dispatch_failed(self, job_id: str, error: str) -> None:
+        failed = await mark_failed(job_id, error)
+        if failed:
+            return
+        started = await mark_processing(job_id)
+        if started:
+            await mark_failed(job_id, error)
+
+    async def _run_background_job(self, job_id: str, operation: str, coro: Awaitable[Any]) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "Background batch job failed before processor handled it",
+                exc_info=True,
+                extra={"job_id": job_id, "operation": operation, "tenant": self.tenant, "error": str(exc)},
+            )
+            await self._mark_dispatch_failed(job_id, str(exc))
+
+    async def shutdown_background_tasks(self, timeout_seconds: float = 5.0) -> None:
+        """Cancel in-flight async jobs owned by this worker during process shutdown."""
+        self._reap_finished_tasks()
+        active_tasks = [task for task in self._async_job_tasks.values() if not task.done()]
+        if not active_tasks:
+            return
+        for task in active_tasks:
+            task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.gather(*active_tasks, return_exceptions=True), timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Timed out waiting for background batch tasks to stop",
+                extra={
+                    "tenant": self.tenant,
+                    "active_tasks": sum(1 for task in active_tasks if not task.done()),
+                    "timeout_seconds": timeout_seconds,
+                },
+            )
+        finally:
+            self._reap_finished_tasks()
 
     async def poll(self) -> None:
         """Check for and process pending batch jobs."""
@@ -84,7 +147,7 @@ class BatchJobWorker(PollingWorker):
                 )
 
             # Get pending jobs for this tenant
-            pending_jobs = await get_pending_jobs(tenant_id=self.tenant)
+            pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
             if not pending_jobs:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")
@@ -119,17 +182,39 @@ class BatchJobWorker(PollingWorker):
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
         try:
-            request_payload = job.get("request_payload", {})
+            request_payload = job.get("request_payload")
+            if not isinstance(request_payload, dict):
+                config = (
+                    metadata.get("config")
+                    if isinstance(metadata, dict) and isinstance(metadata.get("config"), dict)
+                    else {}
+                )
+                request_payload = dict(config)
             if operation == "kb_ingest":
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                if not self._has_background_capacity():
+                    logger.info(
+                        "Deferring KB ingest job because background task capacity is full",
+                        extra={
+                            "job_id": job_id,
+                            "tenant": self.tenant,
+                            "active_tasks": len(self._async_job_tasks),
+                            "max_tasks": self._max_background_tasks,
+                        },
+                    )
                     return
                 from framework.batch.processor import process_kb_ingest_job
 
                 task = asyncio.create_task(
-                    process_kb_ingest_job(
-                        job_id=job_id,
-                        request_payload=request_payload if isinstance(request_payload, dict) else {},
-                        tenant_id=self.tenant,
+                    self._run_background_job(
+                        job_id,
+                        "kb_ingest",
+                        process_kb_ingest_job(
+                            job_id=job_id,
+                            request_payload=request_payload if isinstance(request_payload, dict) else {},
+                            tenant_id=self.tenant,
+                        ),
                     ),
                     name=f"kb_ingest_{job_id}",
                 )
@@ -138,14 +223,30 @@ class BatchJobWorker(PollingWorker):
             elif operation in {"sub_agent_async", "tool_async"}:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
+                if not self._has_background_capacity():
+                    logger.info(
+                        "Deferring async job because background task capacity is full",
+                        extra={
+                            "job_id": job_id,
+                            "operation": operation,
+                            "tenant": self.tenant,
+                            "active_tasks": len(self._async_job_tasks),
+                            "max_tasks": self._max_background_tasks,
+                        },
+                    )
+                    return
                 async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
                 async_request_payload["operation"] = operation
                 task = asyncio.create_task(
-                    process_async_job(
-                        job_id=job_id,
-                        request_payload=async_request_payload,
-                        tenant_id=self.tenant,
-                        user_id=job.get("created_by_user_id"),
+                    self._run_background_job(
+                        job_id,
+                        operation,
+                        process_async_job(
+                            job_id=job_id,
+                            request_payload=async_request_payload,
+                            tenant_id=self.tenant,
+                            user_id=job.get("created_by_user_id"),
+                        ),
                     ),
                     name=f"async_job_{job_id}",
                 )
@@ -169,11 +270,7 @@ class BatchJobWorker(PollingWorker):
                 extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc)},
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
-            failed = await mark_failed(job_id, str(exc))
-            if not failed:
-                started = await mark_processing(job_id)
-                if started:
-                    await mark_failed(job_id, str(exc))
+            await self._mark_dispatch_failed(job_id, str(exc))
 
 
 class SingleBatchJobWorker(TenantWorker):
@@ -204,12 +301,12 @@ class SingleBatchJobWorker(TenantWorker):
 
     async def run(self) -> None:
         """Process the single job."""
-        from framework.batch.job_store import get_job
+        from framework.batch.job_store import get_status
 
         logger.info(f"Processing single batch job {self.job_id} for tenant '{self.tenant}'")
 
         # Get the job
-        job = await get_job(self.job_id)
+        job = await get_status(self.job_id)
         if not job:
             raise ValueError(f"Job {self.job_id} not found")
 

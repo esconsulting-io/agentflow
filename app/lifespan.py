@@ -256,43 +256,50 @@ async def _run_batch_worker() -> None:
     sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
     warned_missing_tenants = False
 
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
+    try:
+        while True:
+            try:
+                tenant_names = _get_all_tenant_names()
 
-            if not tenant_names:
-                if not warned_missing_tenants:
-                    logger.warning("Background batch worker has no tenant databases to poll yet")
-                    warned_missing_tenants = True
-            else:
-                warned_missing_tenants = False
+                if not tenant_names:
+                    if not warned_missing_tenants:
+                        logger.warning("Background batch worker has no tenant databases to poll yet")
+                        warned_missing_tenants = True
+                else:
+                    warned_missing_tenants = False
 
-                # Each ``_poll_tenant`` runs in its own ``asyncio.Task`` (via
-                # ``gather``), which inherits a fresh copy of the caller's
-                # ``contextvars.Context`` at task creation. Sibling tasks
-                # cannot see each other's ``set_current_tenant`` calls, and
-                # the outer worker task never sets the contextvar — so the
-                # per-iteration leak assertion we'd otherwise add here would
-                # be dead code. ``tenant_context`` guarantees reset within
-                # the task even if ``worker.poll`` raises.
-                async def _poll_tenant(name: str) -> None:
-                    async with sem, tenant_context(name):
-                        try:
-                            worker = workers.get(name)
-                            if worker is None:
-                                worker = BatchJobWorker(tenant=name)
-                                workers[name] = worker
-                            await worker.poll()
-                        except Exception:
-                            logger.error(f"Batch worker poll failed for tenant {name}", exc_info=True)
+                    # Each ``_poll_tenant`` runs in its own ``asyncio.Task`` (via
+                    # ``gather``), which inherits a fresh copy of the caller's
+                    # ``contextvars.Context`` at task creation. Sibling tasks
+                    # cannot see each other's ``set_current_tenant`` calls, and
+                    # the outer worker task never sets the contextvar — so the
+                    # per-iteration leak assertion we'd otherwise add here would
+                    # be dead code. ``tenant_context`` guarantees reset within
+                    # the task even if ``worker.poll`` raises.
+                    async def _poll_tenant(name: str) -> None:
+                        async with sem, tenant_context(name):
+                            try:
+                                worker = workers.get(name)
+                                if worker is None:
+                                    worker = BatchJobWorker(tenant=name)
+                                    workers[name] = worker
+                                await worker.poll()
+                            except Exception:
+                                logger.error(f"Batch worker poll failed for tenant {name}", exc_info=True)
 
-                await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Batch worker poll error", exc_info=True)
+                    await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.error("Batch worker poll error", exc_info=True)
 
-        await asyncio.sleep(POLL_INTERVAL)
+            await asyncio.sleep(POLL_INTERVAL)
+    finally:
+        if workers:
+            await asyncio.gather(
+                *(worker.shutdown_background_tasks() for worker in workers.values()),
+                return_exceptions=True,
+            )
 
 
 async def _run_stale_calls_cleanup() -> None:

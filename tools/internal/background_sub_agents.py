@@ -17,6 +17,7 @@ from framework.batch.job_store import (
     get_status,
     is_running_async_job_status,
     is_terminal_async_job_status,
+    parse_metadata_dict,
     public_async_job_status,
     validate_async_job_access,
 )
@@ -73,6 +74,34 @@ def _elapsed_seconds_since(value: Any) -> int | None:
         return None
     started_at = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
     elapsed = (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds()
+    return int(max(elapsed, 0))
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    normalized = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _heartbeat_age_seconds(job: dict[str, Any]) -> int | None:
+    try:
+        metadata = parse_metadata_dict(job.get("metadata"))
+    except ValueError:
+        metadata = None
+    lease_at = metadata.get("processing_lease_at") if isinstance(metadata, dict) else None
+    parsed = _parse_datetime(lease_at)
+    if parsed is None:
+        parsed = _parse_datetime(job.get("started_at") or job.get("created_at"))
+    if parsed is None:
+        return None
+    elapsed = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
     return int(max(elapsed, 0))
 
 
@@ -219,10 +248,13 @@ async def get_background_sub_agent_result(
     }
     if is_running_async_job_status(raw_status):
         started_at = job.get("started_at") or job.get("created_at")
-        if started_at:
-            elapsed = (datetime.now(timezone.utc) - started_at).total_seconds()
-            response["running_for_seconds"] = int(max(elapsed, 0))
-            response["stale"] = elapsed > 900
+        elapsed = _elapsed_seconds_since(started_at)
+        if elapsed is not None:
+            response["running_for_seconds"] = elapsed
+        heartbeat_age = _heartbeat_age_seconds(job)
+        if heartbeat_age is not None:
+            response["heartbeat_age_seconds"] = heartbeat_age
+            response["stale"] = heartbeat_age > 900
 
     if include_output and is_terminal_async_job_status(raw_status):
         rows = await get_results(task_id, offset=0, limit=1)
@@ -288,7 +320,10 @@ async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **
         elapsed = _elapsed_seconds_since(started_at)
         if elapsed is not None:
             response["running_for_seconds"] = elapsed
-            response["stale"] = elapsed > 900
+        heartbeat_age = _heartbeat_age_seconds(job)
+        if heartbeat_age is not None:
+            response["heartbeat_age_seconds"] = heartbeat_age
+            response["stale"] = heartbeat_age > 900
     if raw_status == "queued":
         response["summary"] = "I have not started yet. The background sub-agent task is still queued."
         response["summary_mode"] = "status"
