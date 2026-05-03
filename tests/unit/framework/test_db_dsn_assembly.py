@@ -21,7 +21,9 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.engine.url import make_url
 
+from framework.database import connection as connection_module
 from framework.database.connection import (
+    _build_healthcheck_database_url,
     _build_tenant_database_url,
     parse_database_url,
 )
@@ -31,7 +33,15 @@ from framework.database.tenant_database import TenantDatabase
 @pytest.fixture(autouse=True)
 def _clear_aurora_env(monkeypatch):
     """Strip Aurora and DATABASE_URL env vars so each test sets exactly what it needs."""
-    for var in ("AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD", "AURORA_PORT", "DATABASE_URL"):
+    for var in (
+        "AURORA_ENDPOINT",
+        "AURORA_USERNAME",
+        "AURORA_PASSWORD",
+        "AURORA_PORT",
+        "DATABASE_URL",
+        "DB_HEALTHCHECK_DATABASE",
+        "TENANT",
+    ):
         monkeypatch.delenv(var, raising=False)
     yield
 
@@ -233,6 +243,87 @@ def test_build_tenant_url_routing_isolates_tenants(monkeypatch):
     assert url_a.username == url_b.username
     assert url_a.password == url_b.password
     assert url_a.drivername == url_b.drivername
+
+
+# ---------------------------------------------------------------------------
+# _build_healthcheck_database_url
+# ---------------------------------------------------------------------------
+
+
+def test_build_healthcheck_url_uses_database_url_when_present(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/template")
+
+    parsed = make_url(_build_healthcheck_database_url())
+
+    assert parsed.drivername == "postgresql+asyncpg"
+    assert parsed.database == "template"
+
+
+def test_build_healthcheck_url_uses_postgres_database_for_aurora_without_tenant(monkeypatch):
+    monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
+    monkeypatch.setenv("AURORA_USERNAME", "admin")
+    monkeypatch.setenv("AURORA_PASSWORD", "plain")
+
+    parsed = make_url(_build_healthcheck_database_url())
+
+    assert parsed.drivername == "postgresql+asyncpg"
+    assert parsed.host == "db.example.com"
+    assert parsed.username == "admin"
+    assert parsed.password == "plain"
+    assert parsed.database == "postgres"
+
+
+def test_build_healthcheck_url_allows_database_override(monkeypatch):
+    monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
+    monkeypatch.setenv("AURORA_USERNAME", "admin")
+    monkeypatch.setenv("AURORA_PASSWORD", "plain")
+    monkeypatch.setenv("DB_HEALTHCHECK_DATABASE", "syncly")
+
+    parsed = make_url(_build_healthcheck_database_url())
+
+    assert parsed.database == "syncly"
+
+
+@pytest.mark.asyncio
+async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bound(monkeypatch):
+    monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
+    monkeypatch.setenv("AURORA_USERNAME", "admin")
+    monkeypatch.setenv("AURORA_PASSWORD", "plain")
+    monkeypatch.setattr(connection_module, "_healthcheck_database_instance", None)
+    connection_module._tenant_database_instances.clear()
+    token = connection_module.set_current_tenant(None)
+    instances = []
+
+    class FakeDatabase:
+        def __init__(self, config):
+            self.config = config
+            self.initialized = False
+            self.health_checks = 0
+
+        async def initialize(self) -> None:
+            self.initialized = True
+
+        async def health_check(self) -> bool:
+            self.health_checks += 1
+            return True
+
+    def fake_create_database_instance(config):
+        instance = FakeDatabase(config)
+        instances.append(instance)
+        return instance
+
+    monkeypatch.setattr(connection_module, "create_database_instance", fake_create_database_instance)
+
+    try:
+        assert await connection_module.health_check_database() is True
+    finally:
+        connection_module._current_tenant.reset(token)
+        monkeypatch.setattr(connection_module, "_healthcheck_database_instance", None)
+
+    assert len(instances) == 1
+    assert instances[0].initialized is True
+    assert instances[0].health_checks == 1
+    assert make_url(instances[0].config.connection_string).database == "postgres"
 
 
 # ---------------------------------------------------------------------------

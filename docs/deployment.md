@@ -100,7 +100,9 @@ This keeps new code from rolling out against an old schema.
 
 | Variable | Required | Scope | Notes |
 |---|---:|---|---|
-| `DATABASE_URL` | Yes | API, migrations | Required for readiness and all tenant-backed routes. |
+| `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
+| `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
+| `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | No | API, scripts | Set `true` only for health/docs-only mode. |
 | `OPENAI_API_KEY` | Usually | API | Required for OpenAI-backed LLM calls unless tenant BYOK supplies a key. |
 | `REDIS_URL` | Recommended | API | Enables shared LLM/cache behavior. Compose default is `redis://redis:6379`. |

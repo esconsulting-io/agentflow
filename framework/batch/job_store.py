@@ -632,22 +632,28 @@ async def get_pending_jobs(
     Returns:
         List of pending job dicts
     """
+    clauses = ["status = 'queued'"]
+    params: dict[str, Any] = {"limit": limit}
+    if tenant_id is not None:
+        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
+        params["tenant_id"] = tenant_id
+    where_clause = " AND ".join(clauses)
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        started_at, completed_at, error, metadata
                 FROM batch_jobs
-                WHERE status = 'queued'
-                  AND (:tenant_id IS NULL OR metadata->>'tenant_id' = :tenant_id)
+                WHERE {where_clause}
                 ORDER BY created_at ASC
                 LIMIT :limit
                 """
             ),
-            {"tenant_id": tenant_id, "limit": limit},
+            params,
         )
 
         rows = result.fetchall()
