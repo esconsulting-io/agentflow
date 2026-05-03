@@ -93,6 +93,8 @@ async def _write_action_context_if_transitioned(
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
 _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
+_SCHEDULE_MEETING_LOCKS: dict[str, asyncio.Lock] = {}
+_SCHEDULE_MEETING_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
 
 # Upper bound on the serialized JSON body of an artifact-action summary.
@@ -195,6 +197,34 @@ class CreateTaskFromArtifactResponse(BaseModel):
     task_uuid: str | None = None
 
 
+class ScheduleMeetingFromArtifactRequest(BaseModel):
+    """Request body for scheduling a meeting from a draft_meeting_invite artifact.
+
+    Field names mirror the ``create_meeting`` tool signature so the endpoint
+    is a thin pass-through. Pydantic's ``populate_by_name`` lets the SPA
+    submit camelCase identifiers (``startDateTime``) directly.
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    name: str
+    start_date_time: str
+    end_date_time: str
+    timezone: str | None = None
+    description: str | None = None
+    attendee_emails: list[str] | None = None
+
+
+class ScheduleMeetingFromArtifactResponse(BaseModel):
+    """Response for scheduling a meeting from artifact content."""
+
+    success: bool
+    message: str | None = None
+    error: str | None = None
+    meeting_uuid: str | None = None
+    meeting_link: str | None = None
+
+
 class ArtifactResponse(BaseModel):
     """Response model for artifact data."""
 
@@ -284,6 +314,17 @@ async def _get_create_task_lock(artifact_id: str) -> asyncio.Lock:
             return existing_lock
         created_lock = asyncio.Lock()
         _CREATE_TASK_LOCKS[artifact_id] = created_lock
+        return created_lock
+
+
+async def _get_schedule_meeting_lock(artifact_id: str) -> asyncio.Lock:
+    """Get (or create) a process-local lock for meeting scheduling per artifact."""
+    async with _SCHEDULE_MEETING_LOCKS_GUARD:
+        existing_lock = _SCHEDULE_MEETING_LOCKS.get(artifact_id)
+        if existing_lock is not None:
+            return existing_lock
+        created_lock = asyncio.Lock()
+        _SCHEDULE_MEETING_LOCKS[artifact_id] = created_lock
         return created_lock
 
 
@@ -734,6 +775,200 @@ async def create_task_from_artifact(
             current = _CREATE_TASK_LOCKS.get(artifact_id)
             if current is creation_lock and not creation_lock.locked():
                 _CREATE_TASK_LOCKS.pop(artifact_id, None)
+
+
+@router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingFromArtifactResponse)
+async def schedule_meeting_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: ScheduleMeetingFromArtifactRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> ScheduleMeetingFromArtifactResponse:
+    """Schedule a calendar meeting from a draft_meeting_invite artifact.
+
+    Calls the ``create_meeting`` tool with the user-edited fields, then flips
+    the artifact's ``state.scheduled`` so the SPA renders the post-schedule
+    view (and the agent sees the action on the next turn).
+
+    Idempotent: if ``state.scheduled`` is already true the existing meeting
+    UUID/link are returned without a second calendar write. The whole
+    read-check-create-write flow is serialized per artifact via a
+    process-local ``asyncio.Lock`` (mirrors ``create_task_from_artifact``)
+    so two concurrent clicks cannot both observe ``scheduled=False`` and
+    each fire a calendar invite.
+    """
+    artifact_for_authz = await _require_artifact(artifact_id)
+
+    await require_conversation_access(
+        artifact_for_authz.conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    if artifact_for_authz.artifact_type != "draft_meeting_invite":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Artifact {artifact_id} is not a draft_meeting_invite artifact",
+        )
+
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Meeting name is required")
+
+    scheduling_lock = await _get_schedule_meeting_lock(artifact_id)
+    try:
+        async with scheduling_lock:
+            artifact = await _require_artifact(artifact_id)
+
+            artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
+            if artifact_state.get("scheduled"):
+                return ScheduleMeetingFromArtifactResponse(
+                    success=False,
+                    error="Meeting has already been scheduled from this draft",
+                    meeting_uuid=artifact_state.get("meeting_uuid"),
+                    meeting_link=artifact_state.get("meeting_link"),
+                )
+            if artifact_state.get("scheduling"):
+                scheduling_at = artifact_state.get("scheduling_at")
+                is_stale = True
+                if scheduling_at:
+                    try:
+                        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(scheduling_at)).total_seconds()
+                        is_stale = elapsed >= _CREATING_STALE_SECONDS
+                    except (ValueError, TypeError):
+                        pass
+                if not is_stale:
+                    return ScheduleMeetingFromArtifactResponse(
+                        success=False,
+                        error="Meeting scheduling is already in progress for this draft",
+                        meeting_uuid=artifact_state.get("meeting_uuid"),
+                        meeting_link=artifact_state.get("meeting_link"),
+                    )
+                logger.warning(
+                    f"Stale scheduling state for artifact_id={artifact_id} "
+                    f"(scheduling_at={scheduling_at}), allowing re-scheduling"
+                )
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            scheduling_state = await ArtifactService.update_artifact_state(
+                artifact_id,
+                {
+                    "scheduling": True,
+                    "scheduling_at": now_iso,
+                },
+            )
+            if scheduling_state is None:
+                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+            async def _clear_scheduling_flag() -> None:
+                try:
+                    await ArtifactService.update_artifact_state(
+                        artifact_id,
+                        {
+                            "scheduling": False,
+                            "schedule_failed_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+                except (RuntimeError, OSError):
+                    logger.warning(
+                        f"Failed to clear scheduling state for artifact_id={artifact_id}",
+                        exc_info=True,
+                    )
+
+            scheduled_meeting_uuid: str | None = None
+            try:
+                # Web-request entry points must seed the tool-context ContextVars
+                # (``framework.context.tool_context.current_tenant_id`` etc.) that
+                # ``execute_graphql`` reads. The auth middleware only sets the
+                # database-connection ContextVar, so without this call the downstream
+                # ``create_meeting`` GraphQL request would 500. Same regression PR #560
+                # fixed for the DOCX-export path.
+                _set_request_tool_context(current_user=current_user, credentials=credentials)
+
+                # Import lazily — the tools package pulls in heavy graph + LLM modules
+                # at import time; deferring keeps cold-start cost off the artifacts
+                # router for tenants that never schedule meetings.
+                from tools.meetings.meetings_tools import create_meeting
+
+                result = await create_meeting(
+                    name=name,
+                    startDateTime=body.start_date_time,
+                    endDateTime=body.end_date_time,
+                    timezone=body.timezone,
+                    description=body.description,
+                    attendeeEmails=body.attendee_emails,
+                )
+
+                meeting = result.get("meeting") if isinstance(result, dict) else None
+                if not isinstance(meeting, dict):
+                    await _clear_scheduling_flag()
+                    return ScheduleMeetingFromArtifactResponse(
+                        success=False,
+                        error="Meeting scheduling failed: invalid backend response",
+                    )
+
+                meeting_uuid_raw = meeting.get("uuid")
+                meeting_uuid = (
+                    meeting_uuid_raw.strip() if isinstance(meeting_uuid_raw, str) and meeting_uuid_raw.strip() else None
+                )
+                if meeting_uuid is None:
+                    await _clear_scheduling_flag()
+                    return ScheduleMeetingFromArtifactResponse(
+                        success=False,
+                        error="Meeting scheduling failed: missing meeting UUID",
+                    )
+                scheduled_meeting_uuid = meeting_uuid
+
+                meeting_link_raw = meeting.get("meeting_link")
+                meeting_link = (
+                    meeting_link_raw.strip() if isinstance(meeting_link_raw, str) and meeting_link_raw.strip() else None
+                )
+
+                scheduled_state: dict[str, Any] = {
+                    "scheduled": True,
+                    "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                    "meeting_uuid": meeting_uuid,
+                    "meeting_link": meeting_link,
+                    "scheduling": False,
+                }
+                updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+                    artifact_id,
+                    scheduled_state,
+                )
+                if updated_artifact is None:
+                    raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+                await _write_action_context_if_transitioned(
+                    updated_artifact,
+                    previous_state,
+                    updated_artifact.state,
+                )
+
+                return ScheduleMeetingFromArtifactResponse(
+                    success=True,
+                    message="Meeting scheduled successfully",
+                    meeting_uuid=meeting_uuid,
+                    meeting_link=meeting_link,
+                )
+            except HTTPException:
+                if scheduled_meeting_uuid is None:
+                    await _clear_scheduling_flag()
+                raise
+            except Exception:
+                if scheduled_meeting_uuid is None:
+                    await _clear_scheduling_flag()
+                logger.error(
+                    f"Failed to schedule meeting from artifact artifact_id={artifact_id} "
+                    f"user_id={current_user.auth0_user_id}",
+                    exc_info=True,
+                )
+                raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact") from None
+    finally:
+        # Cleanup stale lock entries after all code paths; only remove if this
+        # exact lock is currently stored and not held by another waiter/owner.
+        async with _SCHEDULE_MEETING_LOCKS_GUARD:
+            current = _SCHEDULE_MEETING_LOCKS.get(artifact_id)
+            if current is scheduling_lock and not scheduling_lock.locked():
+                _SCHEDULE_MEETING_LOCKS.pop(artifact_id, None)
 
 
 @router.post(

@@ -1322,3 +1322,473 @@ def test_record_artifact_action_accepts_event_only_action_names():
 
     assert response.status_code == 200
     write_mock.assert_awaited_once()
+
+
+def test_schedule_meeting_from_artifact_returns_404_when_artifact_missing():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.post(
+            "/artifacts/art_missing/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Artifact art_missing not found"
+
+
+def test_schedule_meeting_from_artifact_rejects_non_meeting_invite_artifact():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    wrong_type = _artifact(
+        artifact_id="art_wrong_type",
+        artifact_type="draft_email",
+        content={"subject": "Hi"},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=wrong_type),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_wrong_type/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 400
+    assert "draft_meeting_invite" in response.json()["detail"]
+
+
+def test_schedule_meeting_from_artifact_rejects_blank_name():
+    """Empty / whitespace-only meeting names must 400 before ``create_meeting`` runs.
+
+    Mirrors the sibling ``create_task_from_artifact`` rejection — without
+    this guard the SPA could accidentally create blank-titled calendar
+    invites if a user clears the name field before clicking schedule.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_blank",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(),
+        ) as create_meeting_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_blank/schedule-meeting",
+            json={
+                "name": "   ",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Meeting name is required"
+    create_meeting_mock.assert_not_awaited()
+
+
+def test_schedule_meeting_from_artifact_is_idempotent_when_already_scheduled():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    already_scheduled = _artifact(
+        artifact_id="art_meeting_done",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_existing",
+            "meeting_link": "https://meet.example.com/existing",
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=already_scheduled),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(),
+        ) as create_meeting_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_done/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error"] == "Meeting has already been scheduled from this draft"
+    assert payload["meeting_uuid"] == "meeting_existing"
+    assert payload["meeting_link"] == "https://meet.example.com/existing"
+    create_meeting_mock.assert_not_awaited()
+
+
+def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_new",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_new",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_abc123",
+            "meeting_link": "https://meet.example.com/xyz",
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(
+                return_value={
+                    "meeting": {
+                        "uuid": "meeting_abc123",
+                        "name": "Sync",
+                        "meeting_link": "https://meet.example.com/xyz",
+                    },
+                }
+            ),
+        ) as create_meeting_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ) as update_state_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(scheduled, {})),
+        ) as update_state_with_previous_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ) as write_action_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_new/schedule-meeting",
+            json={
+                "name": "Sync edited",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+                "timezone": "America/New_York",
+                "description": "Quarterly check-in",
+                "attendeeEmails": ["a@example.com", "b@example.com"],
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["meeting_uuid"] == "meeting_abc123"
+    assert payload["meeting_link"] == "https://meet.example.com/xyz"
+
+    create_meeting_mock.assert_awaited_once_with(
+        name="Sync edited",
+        startDateTime="2026-05-04T15:00:00Z",
+        endDateTime="2026-05-04T15:30:00Z",
+        timezone="America/New_York",
+        description="Quarterly check-in",
+        attendeeEmails=["a@example.com", "b@example.com"],
+    )
+
+    # ``scheduling=True`` mid-flight flag is what serializes concurrent
+    # clicks alongside the per-artifact ``asyncio.Lock``; even if the
+    # lock dropped (different worker process) the flag still short-circuits
+    # the second click.
+    state_updates = [call.args[1] for call in update_state_mock.await_args_list]
+    assert any(update.get("scheduling") is True for update in state_updates)
+
+    update_state_with_previous_mock.assert_awaited_once()
+    state_args = update_state_with_previous_mock.await_args.args
+    assert state_args[0] == "art_meeting_new"
+    state_delta = state_args[1]
+    assert state_delta["scheduled"] is True
+    assert state_delta["scheduling"] is False
+    assert state_delta["meeting_uuid"] == "meeting_abc123"
+    assert state_delta["meeting_link"] == "https://meet.example.com/xyz"
+    assert "scheduled_at" in state_delta
+
+    # ``state.scheduled`` flipping false→true is what the SPA's
+    # ``MeetingSchedulerTag.vue`` watcher uses to render the post-schedule
+    # view; the action-context write is what teaches the agent the user
+    # confirmed the invite. Both must fire.
+    write_action_mock.assert_awaited_once()
+
+
+def test_schedule_meeting_from_artifact_seeds_tool_context_for_create_meeting_under_web_request():
+    """Regression for the same ContextVar split PR #560 fixed.
+
+    ``execute_graphql`` (called by ``create_meeting``) reads
+    ``framework.context.tool_context.current_tenant_id``. The auth
+    middleware only sets ``framework.database.connection._current_tenant``,
+    so a web-request handler that forgets to seed the tool-context vars
+    would silently lose the tenant before the calendar mutation fires.
+
+    This test simulates the production split: clear the tool-context
+    tenant, set only the database-connection tenant, then assert the
+    handler reseeds ``current_tenant_id`` from ``Auth0User.tenant_name``
+    before ``create_meeting`` is invoked.
+    """
+    from framework.context.tool_context import (
+        clear_context,
+        current_tenant_id as _tool_tenant_var,
+    )
+    from framework.database.connection import set_current_tenant
+
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_ctx",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_ctx",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_ctx_1",
+            "meeting_link": None,
+        },
+    )
+
+    captured: dict[str, str | None] = {}
+
+    async def _capture_tenant(**kwargs):
+        captured["tenant_id"] = _tool_tenant_var.get()
+        return {"meeting": {"uuid": "meeting_ctx_1", "name": kwargs.get("name")}}
+
+    clear_context()
+    db_tenant_token = set_current_tenant("tenant-a")
+    try:
+        with (
+            patch.object(
+                artifacts.ArtifactService,
+                "get_artifact",
+                new=AsyncMock(return_value=draft),
+            ),
+            patch.object(
+                artifacts,
+                "require_conversation_access",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "tools.meetings.meetings_tools.create_meeting",
+                new=AsyncMock(side_effect=_capture_tenant),
+            ) as create_meeting_mock,
+            patch.object(
+                artifacts.ArtifactService,
+                "update_artifact_state",
+                new=AsyncMock(return_value=draft),
+            ),
+            patch.object(
+                artifacts.ArtifactService,
+                "update_artifact_state_with_previous",
+                new=AsyncMock(return_value=(scheduled, {})),
+            ),
+            patch.object(
+                artifacts,
+                "_write_action_context_if_transitioned",
+                new=AsyncMock(),
+            ),
+        ):
+            response = client.post(
+                "/artifacts/art_meeting_ctx/schedule-meeting",
+                json={
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00Z",
+                    "endDateTime": "2026-05-04T15:30:00Z",
+                },
+            )
+    finally:
+        from framework.database.connection import _current_tenant
+
+        _current_tenant.reset(db_tenant_token)
+        clear_context()
+
+    assert response.status_code == 200, response.json()
+    create_meeting_mock.assert_awaited_once()
+    assert captured["tenant_id"] == "tenant-a", (
+        "Endpoint must seed framework.context.tool_context.current_tenant_id "
+        "before invoking create_meeting; web-request middleware only sets the "
+        "database-connection ContextVar."
+    )
+
+
+def test_schedule_meeting_from_artifact_returns_error_on_missing_meeting_uuid():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_bad",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(return_value={"meeting": {"uuid": "   "}}),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ) as update_state_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(),
+        ) as update_state_with_previous_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_bad/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert "missing meeting UUID" in payload["error"]
+    # ``scheduled``-state write is gated on a valid meeting UUID; without one
+    # the action context (and the SPA's post-schedule view) must NOT flip.
+    update_state_with_previous_mock.assert_not_awaited()
+    # The mid-flight ``scheduling`` flag must be cleared so a retry with a
+    # fresh ``create_meeting`` response isn't blocked by a stale flag.
+    state_updates = [call.args[1] for call in update_state_mock.await_args_list]
+    assert any(update.get("scheduling") is True for update in state_updates)
+    assert any(update.get("scheduling") is False for update in state_updates)
+
+
+def test_schedule_meeting_from_artifact_returns_in_progress_when_scheduling():
+    """Mid-flight ``scheduling`` flag short-circuits a concurrent click.
+
+    Mirrors ``test_create_task_from_artifact_returns_in_progress_when_creating``
+    — even with the per-artifact lock, the persisted ``scheduling`` flag is
+    the cross-process guard against duplicate calendar invites if a second
+    request lands on a different worker after the first set the flag.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    in_progress = _artifact(
+        artifact_id="art_meeting_in_flight",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={"scheduling": True, "scheduling_at": datetime.now(timezone.utc).isoformat()},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=in_progress),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(),
+        ) as create_meeting_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_in_flight/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error"] == "Meeting scheduling is already in progress for this draft"
+    create_meeting_mock.assert_not_awaited()
