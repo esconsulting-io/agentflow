@@ -1,25 +1,29 @@
-"""Admin usage summary endpoint.
+"""Admin usage and cost endpoints.
 
-``GET /api/v1/admin/usage/summary`` powers the tenant-admin usage dashboard in
+``GET /api/v1/admin/usage/summary`` powers the tenant-admin Cost dashboard in
 the SPA. It reads from the append-only ``llm_usage_events`` table (schema in
 migration ``0029_llm_usage_events``), legacy ``execution_metrics`` rows for
 pre-recorder history, and from the live budget counter managed by
 :mod:`framework.llm.litellm_service`.
 
+``GET /api/v1/admin/usage/metrics`` powers the tenant-admin Usage dashboard.
+It adds operational metrics from ``conversations`` and ``conversation_parts``
+for request volume, latency, tool calls, feedback, users, agents, and hourly
+heatmap buckets.
+
 Contract with the frontend
 --------------------------
-The response shape (``UsageSummaryResponse``) is the source of truth — the
-``snc-spa`` usage-dashboard page is built against this exact shape. Add fields
-additively; do not rename or remove without a coordinated frontend change.
+The response shapes (``UsageSummaryResponse`` and ``UsageMetricsResponse``) are
+the source of truth. Add fields additively; do not rename or remove without a
+coordinated frontend change.
 
 Tenant scoping
 --------------
 Every query is issued through :func:`get_database` which reads the
-request-scoped tenant ContextVar (populated by the Auth0 dependency). Each
-aggregation also carries an explicit ``WHERE tenant_name = :tenant``
-predicate — defense in depth in case databases are ever consolidated into a
-shared schema. Budget data is read via :func:`get_tenant_spend` which is
-keyed by tenant.
+request-scoped tenant ContextVar (populated by the Auth0 dependency).
+Aggregations over ``llm_usage_events`` also carry an explicit
+``WHERE tenant_name = :tenant`` predicate. Budget data is read via
+:func:`get_tenant_spend` which is keyed by tenant.
 """
 
 from __future__ import annotations
@@ -76,6 +80,7 @@ usage_rows AS (
         cache_write_tokens,
         reasoning_tokens,
         total_cost_usd,
+        duration_ms,
         success
     FROM llm_usage_events
     WHERE tenant_name = :tenant
@@ -109,6 +114,7 @@ usage_rows AS (
         0 AS cache_write_tokens,
         0 AS reasoning_tokens,
         COALESCE(em.total_cost, 0)::numeric AS total_cost_usd,
+        em.duration_ms,
         COALESCE(em.success, TRUE) AS success
     FROM execution_metrics em
     JOIN conversations c ON c.id = em.conversation_id
@@ -219,6 +225,137 @@ class UsageSummaryResponse(BaseModel):
     by_agent: list[UsageByAgent]
 
 
+class UsageMetricsTotals(BaseModel):
+    requests: int = 0
+    failed_requests: int = 0
+    success_rate: float | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    active_users: int = 0
+    conversations: int = 0
+    tool_calls: int = 0
+    failed_tool_calls: int = 0
+    tool_success_rate: float | None = None
+    feedback_total: int = 0
+    feedback_thumbs_up: int = 0
+    feedback_thumbs_down: int = 0
+    feedback_positive_rate: float | None = None
+    feedback_coverage: float | None = None
+    assistant_messages: int = 0
+    avg_request_duration_ms: float | None = None
+    p50_request_duration_ms: float | None = None
+    p95_request_duration_ms: float | None = None
+    avg_tool_duration_ms: float | None = None
+    p50_tool_duration_ms: float | None = None
+    p95_tool_duration_ms: float | None = None
+    avg_tokens_per_request: float | None = None
+    requests_per_active_user: float | None = None
+
+
+class UsageMetricsByDay(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD in UTC")
+    requests: int = 0
+    failed_requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    active_users: int = 0
+    conversations: int = 0
+    tool_calls: int = 0
+    failed_tool_calls: int = 0
+    feedback_thumbs_up: int = 0
+    feedback_thumbs_down: int = 0
+    avg_request_duration_ms: float | None = None
+
+
+class UsageMetricsByModel(BaseModel):
+    provider: str
+    model: str
+    requests: int = 0
+    failed_requests: int = 0
+    success_rate: float | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    avg_duration_ms: float | None = None
+    p95_duration_ms: float | None = None
+
+
+class UsageMetricsByTool(BaseModel):
+    tool_name: str
+    calls: int = 0
+    failed_calls: int = 0
+    success_rate: float | None = None
+    avg_duration_ms: float | None = None
+    p95_duration_ms: float | None = None
+    last_called_at: str | None = None
+
+
+class UsageMetricsByUser(BaseModel):
+    user_id: str | None
+    principal_type: str
+    requests: int = 0
+    failed_requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    conversations: int = 0
+    tool_calls: int = 0
+    failed_tool_calls: int = 0
+    feedback_thumbs_up: int = 0
+    feedback_thumbs_down: int = 0
+    avg_request_duration_ms: float | None = None
+
+
+class UsageMetricsByAgent(BaseModel):
+    agent_id: str | None
+    agent_name: str | None
+    requests: int = 0
+    failed_requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    conversations: int = 0
+    tool_calls: int = 0
+    failed_tool_calls: int = 0
+    feedback_thumbs_up: int = 0
+    feedback_thumbs_down: int = 0
+    avg_request_duration_ms: float | None = None
+
+
+class UsageHeatmapBucket(BaseModel):
+    day_of_week: int = Field(..., ge=0, le=6, description="0=Sunday, 6=Saturday")
+    day_label: str
+    hour_utc: int = Field(..., ge=0, le=23)
+    requests: int = 0
+    active_users: int = 0
+    tool_calls: int = 0
+
+
+class UsageMetricsResponse(BaseModel):
+    range: RangeLiteral
+    since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
+    totals: UsageMetricsTotals
+    by_day: list[UsageMetricsByDay]
+    by_model: list[UsageMetricsByModel]
+    by_tool: list[UsageMetricsByTool]
+    by_user: list[UsageMetricsByUser]
+    by_agent: list[UsageMetricsByAgent]
+    heatmap: list[UsageHeatmapBucket]
+
+
+_DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+
+def _failed_tool_call_case(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') "
+        f"OR {prefix}error_info IS NOT NULL THEN 1 ELSE 0 END"
+    )
+
+
 def _resolve_since(range_: RangeLiteral, now: datetime) -> datetime:
     """Lower-bound timestamp for the window. ``all`` returns epoch-UTC.
 
@@ -257,6 +394,43 @@ def _empty_by_day(range_: RangeLiteral, now: datetime) -> list[UsageByDay]:
     days = _RANGE_DAYS[range_]
     today = now.astimezone(timezone.utc).date()
     return [UsageByDay(date=(today - timedelta(days=offset)).isoformat()) for offset in range(days - 1, -1, -1)]
+
+
+def _empty_metrics_by_day(range_: RangeLiteral, now: datetime) -> list[UsageMetricsByDay]:
+    if range_ == "all":
+        return []
+    days = _RANGE_DAYS[range_]
+    today = now.astimezone(timezone.utc).date()
+    return [UsageMetricsByDay(date=(today - timedelta(days=offset)).isoformat()) for offset in range(days - 1, -1, -1)]
+
+
+def _safe_percent(numerator: int | float, denominator: int | float) -> float | None:
+    if denominator <= 0:
+        return None
+    return float(numerator) / float(denominator) * 100.0
+
+
+def _optional_float(value: object) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _iso_z(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        stamped = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return stamped.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return str(value)
+
+
+def _heatmap_seed() -> dict[tuple[int, int], UsageHeatmapBucket]:
+    return {
+        (day, hour): UsageHeatmapBucket(day_of_week=day, day_label=_DAY_LABELS[day], hour_utc=hour)
+        for day in range(7)
+        for hour in range(24)
+    }
 
 
 @router.get("/summary", response_model=UsageSummaryResponse)
@@ -327,11 +501,15 @@ async def get_usage_summary(
         """
         SELECT
             user_id,
-            principal_type,
+            CASE
+                WHEN COUNT(DISTINCT COALESCE(principal_type, 'unknown')) = 1
+                    THEN MAX(COALESCE(principal_type, 'unknown'))
+                ELSE 'mixed'
+            END AS principal_type,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COUNT(*) AS requests
         FROM usage_rows
-        GROUP BY user_id, principal_type
+        GROUP BY COALESCE(user_id, principal_type), user_id
         ORDER BY cost_usd DESC
         """
     )
@@ -340,11 +518,11 @@ async def get_usage_summary(
         """
         SELECT
             agent_id,
-            agent_name,
+            MAX(agent_name) FILTER (WHERE agent_name IS NOT NULL) AS agent_name,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COUNT(*) AS requests
         FROM usage_rows
-        GROUP BY agent_id, agent_name
+        GROUP BY COALESCE(agent_id, agent_name), agent_id
         ORDER BY cost_usd DESC
         """
     )
@@ -491,4 +669,595 @@ async def get_usage_summary(
         by_model=by_model,
         by_user=by_user,
         by_agent=by_agent,
+    )
+
+
+@router.get("/metrics", response_model=UsageMetricsResponse)
+async def get_usage_metrics(
+    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> UsageMetricsResponse:
+    """Aggregate non-cost operational usage metrics for tenant admins."""
+    require_admin_principal(current_user, detail="AgentFlow admin scope required for usage metrics.")
+    tenant = current_user.tenant_name
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(range_, now)
+    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since)}
+
+    usage_totals_sql = _usage_query(
+        """
+        SELECT
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p50_request_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms
+        FROM usage_rows
+        """
+    )
+    active_users_sql = _usage_query(
+        """
+        SELECT COUNT(DISTINCT user_id) AS active_users
+        FROM (
+            SELECT user_id
+            FROM usage_rows
+            WHERE user_id IS NOT NULL
+              AND principal_type = 'human'
+
+            UNION
+
+            SELECT user_id
+            FROM conversations
+            WHERE user_id IS NOT NULL
+              AND created_at >= :legacy_since
+        ) active_user_rows
+        """
+    )
+    conversations_total_sql = sa.text(
+        """
+        SELECT COUNT(*) AS conversations
+        FROM conversations
+        WHERE created_at >= :legacy_since
+        """
+    )
+    tool_totals_sql = sa.text(
+        f"""
+        SELECT
+            COUNT(*) AS tool_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case()}),
+                0
+            ) AS failed_tool_calls,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_tool_duration_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p50_tool_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p95_tool_duration_ms
+        FROM conversation_parts
+        WHERE part_type = 'tool_request'
+          AND started_at >= :legacy_since
+        """
+    )
+    feedback_totals_sql = sa.text(
+        """
+        SELECT
+            COUNT(*) FILTER (
+                WHERE feedback IS NOT NULL
+                  AND feedback_updated_at >= :legacy_since
+            ) AS feedback_total,
+            COUNT(*) FILTER (
+                WHERE feedback = 'thumbs_up'
+                  AND feedback_updated_at >= :legacy_since
+            ) AS feedback_thumbs_up,
+            COUNT(*) FILTER (
+                WHERE feedback = 'thumbs_down'
+                  AND feedback_updated_at >= :legacy_since
+            ) AS feedback_thumbs_down,
+            COUNT(*) FILTER (WHERE started_at >= :legacy_since) AS assistant_messages,
+            COUNT(*) FILTER (
+                WHERE started_at >= :legacy_since
+                  AND feedback IS NOT NULL
+            ) AS assistant_messages_with_feedback
+        FROM conversation_parts
+        WHERE part_type = 'agent_text'
+          AND (
+              started_at >= :legacy_since
+              OR feedback_updated_at >= :legacy_since
+          )
+        """
+    )
+    usage_by_day_sql = _usage_query(
+        """
+        SELECT
+            to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COUNT(DISTINCT user_id) FILTER (
+                WHERE user_id IS NOT NULL
+                  AND principal_type = 'human'
+            ) AS active_users,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
+        FROM usage_rows
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """
+    )
+    conversations_by_day_sql = sa.text(
+        """
+        SELECT
+            to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS conversations,
+            COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL) AS active_users
+        FROM conversations
+        WHERE created_at >= :legacy_since
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """
+    )
+    tools_by_day_sql = sa.text(
+        f"""
+        SELECT
+            to_char(date_trunc('day', started_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS tool_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case()}),
+                0
+            ) AS failed_tool_calls
+        FROM conversation_parts
+        WHERE part_type = 'tool_request'
+          AND started_at >= :legacy_since
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """
+    )
+    feedback_by_day_sql = sa.text(
+        """
+        SELECT
+            to_char(date_trunc('day', feedback_updated_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) FILTER (WHERE feedback = 'thumbs_up') AS feedback_thumbs_up,
+            COUNT(*) FILTER (WHERE feedback = 'thumbs_down') AS feedback_thumbs_down
+        FROM conversation_parts
+        WHERE part_type = 'agent_text'
+          AND feedback IS NOT NULL
+          AND feedback_updated_at >= :legacy_since
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """
+    )
+    by_model_sql = _usage_query(
+        """
+        SELECT
+            provider,
+            model_name AS model,
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms
+        FROM usage_rows
+        GROUP BY provider, model_name
+        ORDER BY requests DESC, model_name ASC
+        """
+    )
+    by_tool_sql = sa.text(
+        f"""
+        SELECT
+            COALESCE(NULLIF(tool_name, ''), 'Unknown') AS tool_name,
+            COUNT(*) AS calls,
+            COALESCE(
+                SUM({_failed_tool_call_case()}),
+                0
+            ) AS failed_calls,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms,
+            MAX(started_at) AS last_called_at
+        FROM conversation_parts
+        WHERE part_type = 'tool_request'
+          AND started_at >= :legacy_since
+        GROUP BY 1
+        ORDER BY calls DESC, tool_name ASC
+        """
+    )
+    usage_by_user_sql = _usage_query(
+        """
+        SELECT
+            user_id,
+            CASE
+                WHEN COUNT(DISTINCT COALESCE(principal_type, 'unknown')) = 1
+                    THEN MAX(COALESCE(principal_type, 'unknown'))
+                ELSE 'mixed'
+            END AS principal_type,
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
+        FROM usage_rows
+        GROUP BY COALESCE(user_id, principal_type), user_id
+        ORDER BY requests DESC
+        """
+    )
+    conversations_by_user_sql = sa.text(
+        """
+        SELECT user_id, COUNT(*) AS conversations
+        FROM conversations
+        WHERE user_id IS NOT NULL
+          AND created_at >= :legacy_since
+        GROUP BY user_id
+        """
+    )
+    tools_by_user_sql = sa.text(
+        f"""
+        SELECT
+            c.user_id,
+            COUNT(*) AS tool_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("cp")}),
+                0
+            ) AS failed_tool_calls
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        WHERE cp.part_type = 'tool_request'
+          AND cp.started_at >= :legacy_since
+          AND c.user_id IS NOT NULL
+        GROUP BY c.user_id
+        """
+    )
+    feedback_by_user_sql = sa.text(
+        """
+        SELECT
+            c.user_id,
+            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS feedback_thumbs_up,
+            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS feedback_thumbs_down
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        WHERE cp.part_type = 'agent_text'
+          AND cp.feedback IS NOT NULL
+          AND cp.feedback_updated_at >= :legacy_since
+          AND c.user_id IS NOT NULL
+        GROUP BY c.user_id
+        """
+    )
+    usage_by_agent_sql = _usage_query(
+        """
+        SELECT
+            agent_id,
+            MAX(agent_name) FILTER (WHERE agent_name IS NOT NULL) AS agent_name,
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
+        FROM usage_rows
+        GROUP BY COALESCE(agent_id, agent_name), agent_id
+        ORDER BY requests DESC
+        """
+    )
+    conversations_by_agent_sql = sa.text(
+        """
+        SELECT c.agent_id, a.name AS agent_name, COUNT(*) AS conversations
+        FROM conversations c
+        LEFT JOIN agents a ON a.id = c.agent_id
+        WHERE c.created_at >= :legacy_since
+        GROUP BY c.agent_id, a.name
+        """
+    )
+    tools_by_agent_sql = sa.text(
+        f"""
+        SELECT
+            c.agent_id,
+            a.name AS agent_name,
+            COUNT(*) AS tool_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("cp")}),
+                0
+            ) AS failed_tool_calls
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        LEFT JOIN agents a ON a.id = c.agent_id
+        WHERE cp.part_type = 'tool_request'
+          AND cp.started_at >= :legacy_since
+        GROUP BY c.agent_id, a.name
+        """
+    )
+    feedback_by_agent_sql = sa.text(
+        """
+        SELECT
+            c.agent_id,
+            a.name AS agent_name,
+            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS feedback_thumbs_up,
+            COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS feedback_thumbs_down
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        LEFT JOIN agents a ON a.id = c.agent_id
+        WHERE cp.part_type = 'agent_text'
+          AND cp.feedback IS NOT NULL
+          AND cp.feedback_updated_at >= :legacy_since
+        GROUP BY c.agent_id, a.name
+        """
+    )
+    usage_heatmap_sql = _usage_query(
+        """
+        SELECT
+            EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
+            EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC')::int AS hour_utc,
+            COUNT(*) AS requests,
+            COUNT(DISTINCT user_id) FILTER (
+                WHERE user_id IS NOT NULL
+                  AND principal_type = 'human'
+            ) AS active_users
+        FROM usage_rows
+        GROUP BY 1, 2
+        """
+    )
+    tool_heatmap_sql = sa.text(
+        """
+        SELECT
+            EXTRACT(DOW FROM started_at)::int AS day_of_week,
+            EXTRACT(HOUR FROM started_at)::int AS hour_utc,
+            COUNT(*) AS tool_calls
+        FROM conversation_parts
+        WHERE part_type = 'tool_request'
+          AND started_at >= :legacy_since
+        GROUP BY 1, 2
+        """
+    )
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        usage_totals_row = (await session.execute(usage_totals_sql, params)).mappings().one()
+        active_users_row = (await session.execute(active_users_sql, params)).mappings().one()
+        conversations_total_row = (await session.execute(conversations_total_sql, params)).mappings().one()
+        tool_totals_row = (await session.execute(tool_totals_sql, params)).mappings().one()
+        feedback_totals_row = (await session.execute(feedback_totals_sql, params)).mappings().one()
+        usage_by_day_rows = (await session.execute(usage_by_day_sql, params)).mappings().all()
+        conversations_by_day_rows = (await session.execute(conversations_by_day_sql, params)).mappings().all()
+        tools_by_day_rows = (await session.execute(tools_by_day_sql, params)).mappings().all()
+        feedback_by_day_rows = (await session.execute(feedback_by_day_sql, params)).mappings().all()
+        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
+        by_tool_rows = (await session.execute(by_tool_sql, params)).mappings().all()
+        usage_by_user_rows = (await session.execute(usage_by_user_sql, params)).mappings().all()
+        conversations_by_user_rows = (await session.execute(conversations_by_user_sql, params)).mappings().all()
+        tools_by_user_rows = (await session.execute(tools_by_user_sql, params)).mappings().all()
+        feedback_by_user_rows = (await session.execute(feedback_by_user_sql, params)).mappings().all()
+        usage_by_agent_rows = (await session.execute(usage_by_agent_sql, params)).mappings().all()
+        conversations_by_agent_rows = (await session.execute(conversations_by_agent_sql, params)).mappings().all()
+        tools_by_agent_rows = (await session.execute(tools_by_agent_sql, params)).mappings().all()
+        feedback_by_agent_rows = (await session.execute(feedback_by_agent_sql, params)).mappings().all()
+        usage_heatmap_rows = (await session.execute(usage_heatmap_sql, params)).mappings().all()
+        tool_heatmap_rows = (await session.execute(tool_heatmap_sql, params)).mappings().all()
+
+    requests = int(usage_totals_row["requests"])
+    failed_requests = int(usage_totals_row["failed_requests"])
+    input_tokens = int(usage_totals_row["input_tokens"])
+    output_tokens = int(usage_totals_row["output_tokens"])
+    total_tokens = input_tokens + output_tokens
+    active_users = int(active_users_row["active_users"])
+    tool_calls = int(tool_totals_row["tool_calls"])
+    failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
+    feedback_total = int(feedback_totals_row["feedback_total"])
+    feedback_thumbs_up = int(feedback_totals_row["feedback_thumbs_up"])
+    feedback_thumbs_down = int(feedback_totals_row["feedback_thumbs_down"])
+    assistant_messages = int(feedback_totals_row["assistant_messages"])
+    assistant_messages_with_feedback = int(feedback_totals_row["assistant_messages_with_feedback"])
+    totals = UsageMetricsTotals(
+        requests=requests,
+        failed_requests=failed_requests,
+        success_rate=_safe_percent(requests - failed_requests, requests),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+        active_users=active_users,
+        conversations=int(conversations_total_row["conversations"]),
+        tool_calls=tool_calls,
+        failed_tool_calls=failed_tool_calls,
+        tool_success_rate=_safe_percent(tool_calls - failed_tool_calls, tool_calls),
+        feedback_total=feedback_total,
+        feedback_thumbs_up=feedback_thumbs_up,
+        feedback_thumbs_down=feedback_thumbs_down,
+        feedback_positive_rate=_safe_percent(feedback_thumbs_up, feedback_total),
+        feedback_coverage=_safe_percent(assistant_messages_with_feedback, assistant_messages),
+        assistant_messages=assistant_messages,
+        avg_request_duration_ms=_optional_float(usage_totals_row["avg_request_duration_ms"]),
+        p50_request_duration_ms=_optional_float(usage_totals_row["p50_request_duration_ms"]),
+        p95_request_duration_ms=_optional_float(usage_totals_row["p95_request_duration_ms"]),
+        avg_tool_duration_ms=_optional_float(tool_totals_row["avg_tool_duration_ms"]),
+        p50_tool_duration_ms=_optional_float(tool_totals_row["p50_tool_duration_ms"]),
+        p95_tool_duration_ms=_optional_float(tool_totals_row["p95_tool_duration_ms"]),
+        avg_tokens_per_request=(total_tokens / requests) if requests > 0 else None,
+        requests_per_active_user=(requests / active_users) if active_users > 0 else None,
+    )
+
+    by_day_index = {row.date: row for row in _empty_metrics_by_day(range_, now)}
+    for row in usage_by_day_rows:
+        day = row["day"]
+        by_day_index[day] = UsageMetricsByDay(
+            date=day,
+            requests=int(row["requests"]),
+            failed_requests=int(row["failed_requests"]),
+            input_tokens=int(row["input_tokens"]),
+            output_tokens=int(row["output_tokens"]),
+            total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
+            active_users=int(row["active_users"]),
+            avg_request_duration_ms=_optional_float(row["avg_request_duration_ms"]),
+        )
+    for row in conversations_by_day_rows:
+        day = row["day"]
+        item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
+        item.conversations = int(row["conversations"])
+        item.active_users = max(item.active_users, int(row["active_users"]))
+    for row in tools_by_day_rows:
+        day = row["day"]
+        item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
+        item.tool_calls = int(row["tool_calls"])
+        item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in feedback_by_day_rows:
+        day = row["day"]
+        item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
+        item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
+        item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
+    by_day = sorted(by_day_index.values(), key=lambda item: item.date)
+
+    by_model = [
+        UsageMetricsByModel(
+            provider=row["provider"],
+            model=row["model"],
+            requests=int(row["requests"]),
+            failed_requests=int(row["failed_requests"]),
+            success_rate=_safe_percent(int(row["requests"]) - int(row["failed_requests"]), int(row["requests"])),
+            input_tokens=int(row["input_tokens"]),
+            output_tokens=int(row["output_tokens"]),
+            total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
+            avg_duration_ms=_optional_float(row["avg_duration_ms"]),
+            p95_duration_ms=_optional_float(row["p95_duration_ms"]),
+        )
+        for row in by_model_rows
+    ]
+    by_tool = [
+        UsageMetricsByTool(
+            tool_name=row["tool_name"],
+            calls=int(row["calls"]),
+            failed_calls=int(row["failed_calls"]),
+            success_rate=_safe_percent(int(row["calls"]) - int(row["failed_calls"]), int(row["calls"])),
+            avg_duration_ms=_optional_float(row["avg_duration_ms"]),
+            p95_duration_ms=_optional_float(row["p95_duration_ms"]),
+            last_called_at=_iso_z(row["last_called_at"]),
+        )
+        for row in by_tool_rows
+    ]
+
+    by_user_index: dict[str, UsageMetricsByUser] = {}
+
+    def user_metrics_key(user_id: str | None, principal_type: str) -> str:
+        return f"user:{user_id}" if user_id else f"principal:{principal_type or 'unknown'}"
+
+    def get_user_metrics(user_id: str | None, principal_type: str = "human") -> UsageMetricsByUser:
+        key = user_metrics_key(user_id, principal_type)
+        item = by_user_index.get(key)
+        if item is None:
+            item = UsageMetricsByUser(user_id=user_id, principal_type=principal_type)
+            by_user_index[key] = item
+        return item
+
+    for row in usage_by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        principal_type = row["principal_type"] or "unknown"
+        by_user_index[user_metrics_key(user_id, principal_type)] = UsageMetricsByUser(
+            user_id=user_id,
+            principal_type=principal_type,
+            requests=int(row["requests"]),
+            failed_requests=int(row["failed_requests"]),
+            input_tokens=int(row["input_tokens"]),
+            output_tokens=int(row["output_tokens"]),
+            total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
+            avg_request_duration_ms=_optional_float(row["avg_request_duration_ms"]),
+        )
+    for row in conversations_by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        item = get_user_metrics(user_id)
+        item.conversations = int(row["conversations"])
+    for row in tools_by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        item = get_user_metrics(user_id)
+        item.tool_calls = int(row["tool_calls"])
+        item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in feedback_by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        item = get_user_metrics(user_id)
+        item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
+        item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
+    by_user = sorted(
+        by_user_index.values(),
+        key=lambda item: (-(item.requests + item.conversations + item.tool_calls), item.user_id or ""),
+    )
+
+    by_agent_index: dict[str, UsageMetricsByAgent] = {}
+
+    def agent_metrics_key(agent_id: object, agent_name: object) -> str:
+        if agent_id is not None:
+            return f"agent:{agent_id}"
+        return f"name:{agent_name or 'unattributed'}"
+
+    def get_agent_metrics(agent_id: object, agent_name: object) -> UsageMetricsByAgent:
+        key = agent_metrics_key(agent_id, agent_name)
+        item = by_agent_index.get(key)
+        if item is None:
+            item = UsageMetricsByAgent(
+                agent_id=str(agent_id) if agent_id is not None else None,
+                agent_name=str(agent_name) if agent_name is not None else None,
+            )
+            by_agent_index[key] = item
+        elif not item.agent_name and agent_name is not None:
+            item.agent_name = str(agent_name)
+        return item
+
+    for row in usage_by_agent_rows:
+        item = get_agent_metrics(row["agent_id"], row["agent_name"])
+        item.requests = int(row["requests"])
+        item.failed_requests = int(row["failed_requests"])
+        item.input_tokens = int(row["input_tokens"])
+        item.output_tokens = int(row["output_tokens"])
+        item.total_tokens = int(row["input_tokens"]) + int(row["output_tokens"])
+        item.avg_request_duration_ms = _optional_float(row["avg_request_duration_ms"])
+    for row in conversations_by_agent_rows:
+        item = get_agent_metrics(row["agent_id"], row["agent_name"])
+        item.conversations = int(row["conversations"])
+    for row in tools_by_agent_rows:
+        item = get_agent_metrics(row["agent_id"], row["agent_name"])
+        item.tool_calls = int(row["tool_calls"])
+        item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in feedback_by_agent_rows:
+        item = get_agent_metrics(row["agent_id"], row["agent_name"])
+        item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
+        item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
+    by_agent = sorted(
+        by_agent_index.values(),
+        key=lambda item: (
+            -(item.requests + item.conversations + item.tool_calls),
+            item.agent_name or item.agent_id or "",
+        ),
+    )
+
+    heatmap_index = _heatmap_seed()
+    for row in usage_heatmap_rows:
+        key = (int(row["day_of_week"]), int(row["hour_utc"]))
+        item = heatmap_index[key]
+        item.requests = int(row["requests"])
+        item.active_users = int(row["active_users"])
+    for row in tool_heatmap_rows:
+        key = (int(row["day_of_week"]), int(row["hour_utc"]))
+        heatmap_index[key].tool_calls = int(row["tool_calls"])
+    heatmap = [heatmap_index[(day, hour)] for day in range(7) for hour in range(24)]
+
+    logger.info(
+        f"Usage metrics served for tenant={tenant} range={range_}",
+        event="usage.metrics.served",
+        data={
+            "tenant": tenant,
+            "range": range_,
+            "requests": totals.requests,
+            "tool_calls": totals.tool_calls,
+            "feedback_total": totals.feedback_total,
+        },
+    )
+
+    return UsageMetricsResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        totals=totals,
+        by_day=by_day,
+        by_model=by_model,
+        by_tool=by_tool,
+        by_user=by_user,
+        by_agent=by_agent,
+        heatmap=heatmap,
     )
