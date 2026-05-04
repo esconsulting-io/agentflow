@@ -40,6 +40,66 @@ async def _optional_tenant_context(tenant: str | None):
         yield
 
 
+async def _upload_to_attachment_s3(
+    s3_service: Any,
+    local_file_path: str,
+    *,
+    file_id: str,
+    agent_id: str,
+    conversation_id: str | None,
+    original_filename: str,
+    extra_metadata: dict[str, str] | None = None,
+    content_type: str | None = None,
+) -> str:
+    """Upload a file to the attachment S3 prefix and return the S3 key.
+
+    Centralizes the per-(agent_id, conversation_id) path layout so
+    :func:`ingest_file` and :func:`ingest_bytes` agree on where attachments live.
+    """
+    s3_conv_id = conversation_id or "unassigned"
+    metadata: dict[str, str] = {
+        "file_id": file_id,
+        "agent_id": agent_id,
+        "conversation_id": conversation_id or "",
+        "original_name": original_filename,
+    }
+    if extra_metadata:
+        metadata.update(extra_metadata)
+
+    if agent_id == "universal":
+        path_parts = ("universal", s3_conv_id, f"{file_id}_{original_filename}")
+    else:
+        path_parts = (f"{agent_id}_{s3_conv_id}", f"{file_id}_{original_filename}")
+
+    return await s3_service.upload_file(
+        local_file_path,
+        "attachments",
+        *path_parts,
+        metadata=metadata,
+        content_type=content_type,
+    )
+
+
+async def _save_metadata_or_rollback_s3(
+    metadata: dict[str, Any],
+    *,
+    s3_service: Any,
+    s3_key: str,
+    tenant: str,
+) -> None:
+    """Persist attachment metadata; delete the S3 object if the DB write fails."""
+    try:
+        await save_attachment_metadata(metadata, tenant=tenant)
+    except Exception:
+        file_id = metadata.get("file_id")
+        logger.error(f"DB metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
+        try:
+            await s3_service.delete_file(s3_key)
+        except (ValueError, TypeError, RuntimeError):
+            logger.warning(f"Failed to clean up S3 object {s3_key} after DB failure", exc_info=True)
+        raise
+
+
 def estimate_tokens(text: str, model: str = "gpt-5.4") -> int:
     """
     Fast token estimation using LiteLLM.
@@ -126,38 +186,14 @@ async def ingest_file(
 
         # Upload to S3 (required for attachment retrieval)
         s3_service = get_s3_service(normalized_tenant)
-
-        # Use "unassigned" for S3 path when no conversation_id
-        s3_conv_id = conversation_id or "unassigned"
-
-        # Determine S3 path structure
-        if agent_id == "universal":
-            s3_key = await s3_service.upload_file(
-                file_path,
-                "attachments",
-                "universal",
-                s3_conv_id,
-                f"{file_id}_{original_filename}",
-                metadata={
-                    "file_id": file_id,
-                    "agent_id": agent_id,
-                    "conversation_id": conversation_id or "",
-                    "original_name": original_filename,
-                },
-            )
-        else:
-            s3_key = await s3_service.upload_file(
-                file_path,
-                "attachments",
-                f"{agent_id}_{s3_conv_id}",
-                f"{file_id}_{original_filename}",
-                metadata={
-                    "file_id": file_id,
-                    "agent_id": agent_id,
-                    "conversation_id": conversation_id or "",
-                    "original_name": original_filename,
-                },
-            )
+        s3_key = await _upload_to_attachment_s3(
+            s3_service,
+            file_path,
+            file_id=file_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            original_filename=original_filename,
+        )
 
         logger.info(f"Uploaded file to S3: {s3_key}")
 
@@ -178,16 +214,12 @@ async def ingest_file(
             "source": source,
         }
 
-        # Store metadata in database — roll back S3 upload on failure
-        try:
-            await save_attachment_metadata(metadata, tenant=normalized_tenant)
-        except Exception:
-            logger.error(f"DB metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
-            try:
-                await s3_service.delete_file(s3_key)
-            except (ValueError, TypeError, RuntimeError):
-                logger.warning(f"Failed to clean up S3 object {s3_key} after DB failure", exc_info=True)
-            raise
+        await _save_metadata_or_rollback_s3(
+            metadata,
+            s3_service=s3_service,
+            s3_key=s3_key,
+            tenant=normalized_tenant,
+        )
 
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
@@ -241,6 +273,122 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
 
         await db.create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
+
+
+async def ingest_bytes(
+    content_bytes: bytes,
+    filename: str,
+    content_type: str,
+    agent_id: str,
+    conversation_id: str | None,
+    tenant: str,
+    source: str,
+    uploaded_by_user_id: str | None = None,
+) -> dict[str, Any]:
+    """Persist already-formatted bytes as an attachment.
+
+    Sibling to :func:`ingest_file`. The file pipeline parses, summarizes, and
+    token-counts uploads so they can flow into LLM context. Materialized
+    attachments (DOCX reports, HTML magazines, CSV/XLSX query results) are the
+    inverse — the agent already has the source artifact, so re-parsing is
+    pointless. We just need the bytes in S3 and a row in the attachments table
+    so the standard email/Slack/meeting attach paths can resolve the file_id.
+
+    Args:
+        content_bytes: Raw bytes to persist.
+        filename: Filename to display and to use in the S3 key.
+        content_type: MIME type (e.g. ``application/vnd.openxmlformats-...``).
+        agent_id: Agent that produced the bytes.
+        conversation_id: Conversation that produced the bytes (None for universal).
+        tenant: Required — tenant name for S3 + DB scoping.
+        source: Provenance tag persisted in metadata (e.g. ``"report_docx"``).
+        uploaded_by_user_id: Optional user id for access-control.
+
+    Returns:
+        Dict with file_id, name, size, content_type — small enough for an agent
+        to drop directly into ``<draft_email attachments=[...]>``.
+    """
+    normalized_tenant = tenant.strip()
+    if not normalized_tenant:
+        raise ValueError("tenant is required for attachment ingestion")
+
+    cleaned_filename = filename.strip()
+    if not cleaned_filename:
+        raise ValueError("filename is required for attachment ingestion")
+
+    cleaned_source = source.strip()
+    if not cleaned_source:
+        raise ValueError("source is required for attachment ingestion")
+
+    file_size = len(content_bytes)
+    if file_size == 0:
+        raise ValueError("content_bytes is empty")
+    if file_size > MAX_FILE_SIZE:
+        raise ValueError(f"Bytes too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
+
+    file_id = str(uuid.uuid4())
+    ext = Path(cleaned_filename).suffix.lower()
+
+    import tempfile
+
+    temp_dir = tempfile.mkdtemp(prefix="agentflow_save_as_file_")
+    temp_path = os.path.join(temp_dir, f"{file_id}_{cleaned_filename}")
+    try:
+        with open(temp_path, "wb") as fh:
+            fh.write(content_bytes)
+
+        s3_service = get_s3_service(normalized_tenant)
+        s3_key = await _upload_to_attachment_s3(
+            s3_service,
+            temp_path,
+            file_id=file_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            original_filename=cleaned_filename,
+            extra_metadata={"source": cleaned_source},
+            content_type=content_type,
+        )
+
+        logger.info(
+            "Uploaded save_as_file bytes to S3",
+            event="attachment.save_as_file.s3_uploaded",
+            data={"s3_key": s3_key, "file_id": file_id, "source": cleaned_source, "size": file_size},
+        )
+
+        metadata = {
+            "file_id": file_id,
+            "original_name": cleaned_filename,
+            "file_type": ext,
+            "file_size": file_size,
+            "content_type": content_type,
+            "agent_id": agent_id,
+            "conversation_id": conversation_id,
+            "uploaded_by_user_id": uploaded_by_user_id,
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "estimated_tokens": 0,
+            "summary": f"Materialized {cleaned_source}",
+            "file_path": "",
+            "s3_key": s3_key,
+            "source": cleaned_source,
+        }
+
+        await _save_metadata_or_rollback_s3(
+            metadata,
+            s3_service=s3_service,
+            s3_key=s3_key,
+            tenant=normalized_tenant,
+        )
+
+        return {
+            "file_id": file_id,
+            "name": cleaned_filename,
+            "size": file_size,
+            "content_type": content_type,
+        }
+    finally:
+        import shutil
+
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:

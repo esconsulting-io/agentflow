@@ -49,6 +49,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     The HTML renders in an isolated iframe with full CSS support.
     Load the `account-magazine` skill for design instructions before composing.
     Do not use this for short inline answers or simple tables.
+    To attach the magazine to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
     To revise: add `id="art_xxx"` attribute.
     """
     html = content.get("html") or ""

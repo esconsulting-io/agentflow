@@ -441,8 +441,23 @@ universal_router = APIRouter(
 
 
 # Recognized provenance tags for ``source``. Anything else is rejected up-front
-# so attribution stays meaningful for downstream cleanup tooling.
-_ALLOWED_UPLOAD_SOURCES = frozenset({"chart_png"})
+# so attribution stays meaningful for downstream cleanup tooling. The
+# ``save_as_file`` tool writes the same tags via ``ingest_bytes``; keep this
+# set in sync with ``_source_tag()`` in ``tools/attachments/save_as_file.py``.
+# ``warehouse_*`` and ``cache_*`` are deliberately distinct: a warehouse query
+# *artifact* (``art_warehouse_query_result``) and a *cache entry* (``cr_*``)
+# can both materialize as CSV/XLSX, but they came from different surfaces.
+_ALLOWED_UPLOAD_SOURCES = frozenset(
+    {
+        "chart_png",  # browser-rendered chart screenshots — skips vision-LLM
+        "report_docx",  # report artifact materialized to DOCX
+        "magazine_html",  # magazine artifact materialized to HTML
+        "warehouse_csv",  # warehouse_query_result artifact → CSV
+        "warehouse_xlsx",  # warehouse_query_result artifact → XLSX
+        "cache_csv",  # cached query result materialized to CSV
+        "cache_xlsx",  # cached query result materialized to XLSX
+    }
+)
 
 
 # Universal attachment upload (no agent requirement)
@@ -453,8 +468,10 @@ async def upload_universal_attachment(
     source: str | None = Form(
         None,
         description=(
-            "Optional provenance tag persisted in attachment metadata. Currently recognized: "
-            "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing)."
+            "Optional provenance tag persisted in attachment metadata. Recognized values: "
+            "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
+            "'report_docx', 'magazine_html', 'warehouse_csv', 'warehouse_xlsx', "
+            "'cache_csv', 'cache_xlsx' (set by the save_as_file tool)."
         ),
     ),
     file: UploadFile = _FILE_UPLOAD,
@@ -467,10 +484,13 @@ async def upload_universal_attachment(
     """
     conversation_id = _normalize_optional_conversation_id(conversation_id)
 
+    # ``source`` arrives as ``None`` from real HTTP requests when the form field
+    # is omitted, but as a ``Form()`` ``FieldInfo`` sentinel when this function
+    # is called directly (unit tests bypass the FastAPI dependency machinery).
+    # Treat any non-string as "not provided" so direct callers don't have to
+    # thread a placeholder through.
     normalized_source: str | None = None
-    if source is not None:
-        if not isinstance(source, str):
-            raise HTTPException(status_code=400, detail="source must be a string")
+    if isinstance(source, str):
         normalized_source = source.strip()
         if not normalized_source:
             normalized_source = None

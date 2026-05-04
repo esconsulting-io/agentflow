@@ -36,6 +36,10 @@ _SAMPLE_ROW_COUNT = 5
     agent=["MainAgent", "SnowflakeAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """**Query Result:**
+    Tabular result returned by `execute_sql_query`. Reference by `art_xxx` (artifact id) or `cr_xxx` (cache id).
+    To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
+    """
     records = result.get("records") or []
     fields = result.get("fields") or (list(records[0].keys()) if records else [])
     total = result.get("total")

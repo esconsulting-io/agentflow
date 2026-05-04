@@ -1,0 +1,333 @@
+"""Save a self-generated artifact or cached query result as a file_id.
+
+Bridges the gap between the agent's own outputs (reports, magazines, cached
+warehouse query results) and the attachment-id contract that ``send_email``,
+``send_slack_message``, etc. consume. The agent calls this tool to convert an
+``art_xxx`` or ``cr_xxx`` reference into a real attachment row, then drops the
+returned ``file_id`` into ``<draft_email attachments=[{...}]>``.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from config.settings import MAIN_AGENT_NAME
+from framework.attachments import ingest_bytes
+from framework.context.tool_context import get_agent_id, get_tenant_id
+from framework.decorators import tool
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+_TOOL_NAME = "save_as_file"
+
+_DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_HTML_CONTENT_TYPE = "text/html"
+_CSV_CONTENT_TYPE = "text/csv"
+
+# Per-(artifact_type, format) routing. Keys are advertised in the ToolError
+# raised when an unsupported pair is requested, so the agent can self-correct.
+_ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
+    "report": frozenset({"docx"}),
+    "magazine": frozenset({"html"}),
+    "warehouse_query_result": frozenset({"csv", "xlsx"}),
+}
+
+_CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
+
+
+# Source tags differentiate provenance for downstream cleanup / auditing.
+# An ``art_warehouse_query_result + csv`` is structurally identical to a
+# ``cr_ + csv`` save, but they came from different places — keep the tag
+# distinct so cleanup tooling can pick which class to sweep.
+def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
+    if ref_prefix == "art_":
+        if artifact_type == "report":
+            return "report_docx"
+        if artifact_type == "magazine":
+            return "magazine_html"
+        if artifact_type == "warehouse_query_result":
+            return f"warehouse_{fmt}"
+        # Caller validated the (artifact_type, fmt) pair before reaching here.
+        raise ToolError(
+            f"No source tag wired for artifact_type '{artifact_type}'.",
+            tool_name=_TOOL_NAME,
+        )
+    if ref_prefix == "cr_":
+        return f"cache_{fmt}"
+    raise ToolError(f"Unrecognized ref prefix '{ref_prefix}'.", tool_name=_TOOL_NAME)
+
+
+class SavedFileResult(BaseModel):
+    """Compact return shape for the agent — drop straight into a draft attachment."""
+
+    file_id: str = Field(description="Attachment ID resolvable by the standard email/Slack send path.")
+    name: str = Field(description="Display filename, e.g. ``Quarterly Report.docx``.")
+    size: int = Field(description="Size of the saved bytes.")
+    content_type: str = Field(description="MIME type of the saved file.")
+
+
+@tool(
+    agent=MAIN_AGENT_NAME,
+    name=_TOOL_NAME,
+    label="Save As File",
+    description=(
+        "Convert a self-generated artifact (art_xxx for report/magazine) or a cached query result "
+        "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
+        "message when you want to attach your own report, magazine, or query result. The returned "
+        "{file_id, name} drops straight into <draft_email attachments=[...]>."
+    ),
+    tags=["attachment", "export"],
+    group="Agent Capabilities",
+    icon="paperclip",
+    show_in_timeline=False,
+)
+async def save_as_file(
+    ref: str,
+    format: Literal["docx", "html", "csv", "xlsx"],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Save an artifact/cache reference as an attachment file_id.
+
+    Args:
+        ref: ``art_xxx`` (artifact) or ``cr_xxx`` (cached query result).
+        format: Output format. Valid pairings:
+            - report + docx
+            - magazine + html
+            - warehouse_query_result + csv | xlsx (via art_ or cr_)
+
+    Returns:
+        ``{file_id, name, size, content_type}``.
+    """
+    cleaned_ref = (ref or "").strip()
+    if not cleaned_ref:
+        raise ToolError("ref is required (art_xxx or cr_xxx).", tool_name=_TOOL_NAME)
+
+    tenant = get_tenant_id()
+    if not tenant:
+        raise ToolError("Tenant context is required to save attachments.", tool_name=_TOOL_NAME)
+
+    conversation_id = kwargs.get("conversation_id")
+    if not conversation_id:
+        raise ToolError(f"{_TOOL_NAME} requires a conversation context.", tool_name=_TOOL_NAME)
+
+    if cleaned_ref.startswith("art_"):
+        content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
+            cleaned_ref, format, tenant=tenant
+        )
+        source = _source_tag("art_", artifact_type, format)
+    elif cleaned_ref.startswith("cr_"):
+        content_bytes, filename, content_type = await _build_from_cache(cleaned_ref, conversation_id, format)
+        source = _source_tag("cr_", None, format)
+    else:
+        raise ToolError(
+            f"Unrecognized ref '{cleaned_ref}'. Expected 'art_*' (artifact) or 'cr_*' (cached query result).",
+            tool_name=_TOOL_NAME,
+        )
+
+    agent_id = get_agent_id() or "universal"
+
+    result = await ingest_bytes(
+        content_bytes=content_bytes,
+        filename=filename,
+        content_type=content_type,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        tenant=tenant,
+        source=source,
+    )
+
+    logger.info(
+        "Saved attachment as file",
+        event="attachment.save_as_file.complete",
+        data={
+            "ref": cleaned_ref,
+            "format": format,
+            "source": source,
+            "file_id": result["file_id"],
+            "size": result["size"],
+        },
+    )
+    return SavedFileResult(**result).model_dump()
+
+
+async def _build_from_artifact(artifact_id: str, fmt: str, *, tenant: str) -> tuple[bytes, str, str, str]:
+    """Resolve an art_xxx ref. Returns (bytes, filename, content_type, artifact_type)."""
+    from framework.services.artifact_service import ArtifactService
+
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if not artifact:
+        raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
+
+    artifact_type = artifact.artifact_type
+    allowed = _ARTIFACT_FORMATS.get(artifact_type)
+    if allowed is None:
+        raise ToolError(
+            f"Artifact type '{artifact_type}' cannot be saved as a file. Supported types: {sorted(_ARTIFACT_FORMATS)}.",
+            tool_name=_TOOL_NAME,
+        )
+    if fmt not in allowed:
+        legal = ", ".join(f"{artifact_type}+{f}" for f in sorted(allowed))
+        raise ToolError(
+            f"Format '{fmt}' is not valid for artifact_type '{artifact_type}'. Legal pairs: {legal}.",
+            tool_name=_TOOL_NAME,
+        )
+
+    content = artifact.content if isinstance(artifact.content, dict) else {}
+
+    if artifact_type == "report":
+        bytes_, name, ctype = await _build_report_docx(content, tenant=tenant)
+    elif artifact_type == "magazine":
+        bytes_, name, ctype = _build_magazine_html(content)
+    elif artifact_type == "warehouse_query_result":
+        bytes_, name, ctype = _build_query_result(
+            content, fmt, fallback_title=str(content.get("title") or "Query Result")
+        )
+    else:
+        # Defensive — _ARTIFACT_FORMATS and the branches above must stay in sync.
+        raise ToolError(f"No file builder wired for artifact_type '{artifact_type}'.", tool_name=_TOOL_NAME)
+
+    return bytes_, name, ctype, artifact_type
+
+
+async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tuple[bytes, str, str]:
+    """Resolve a cr_xxx ref against the conversation-scoped result cache."""
+    if fmt not in _CACHE_FORMATS:
+        legal = ", ".join(sorted(_CACHE_FORMATS))
+        raise ToolError(
+            f"Format '{fmt}' is not valid for cached query results. Legal formats: {legal}.",
+            tool_name=_TOOL_NAME,
+        )
+
+    from framework.tools.result_cache import get_result_cache
+
+    cache = get_result_cache()
+    data = await cache.get(conversation_id, cache_id)
+    if data is None:
+        raise ToolError(
+            f"Cache entry '{cache_id}' not found or expired. Re-run the original query.",
+            tool_name=_TOOL_NAME,
+        )
+
+    return _build_query_result(data, fmt, fallback_title=cache_id)
+
+
+async def _build_report_docx(content: dict[str, Any], *, tenant: str) -> tuple[bytes, str, str]:
+    from framework.services.docx_export import markdown_to_docx
+
+    title = str(content.get("title") or "Report").strip() or "Report"
+    markdown = content.get("content")
+    if not isinstance(markdown, str) or not markdown.strip():
+        raise ToolError("Report artifact has no content to materialize.", tool_name=_TOOL_NAME)
+
+    # PR #560 made markdown_to_docx async + tenant-aware (chart PNG embedding
+    # fetches attachment bytes from S3 — needs the tenant for bucket scoping).
+    docx_bytes = await markdown_to_docx(markdown, title=title, tenant=tenant)
+    return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
+
+
+def _build_magazine_html(content: dict[str, Any]) -> tuple[bytes, str, str]:
+    html = content.get("html")
+    if not isinstance(html, str) or not html.strip():
+        raise ToolError("Magazine artifact has no html to materialize.", tool_name=_TOOL_NAME)
+
+    title = str(content.get("title") or "Magazine").strip() or "Magazine"
+    return html.encode("utf-8"), f"{_slugify(title)}.html", _HTML_CONTENT_TYPE
+
+
+def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) -> tuple[bytes, str, str]:
+    """Render warehouse query result data (records + fields) as CSV or XLSX."""
+    if not isinstance(data, dict):
+        raise ToolError(
+            "Cached value is not a query result (expected an object with 'records').",
+            tool_name=_TOOL_NAME,
+        )
+
+    records = data.get("records")
+    if not isinstance(records, list):
+        raise ToolError(
+            "Cached query result has no 'records' array — only tabular results can be materialized.",
+            tool_name=_TOOL_NAME,
+        )
+
+    raw_fields = data.get("fields")
+    if isinstance(raw_fields, list) and raw_fields:
+        fields = [str(f) for f in raw_fields]
+    elif records and isinstance(records[0], dict):
+        fields = [str(k) for k in records[0]]
+    else:
+        raise ToolError(
+            "Cached query result has no usable column names (need 'fields' or non-empty record dicts).",
+            tool_name=_TOOL_NAME,
+        )
+
+    rows = [_coerce_row(record, fields) for record in records]
+    title_slug = _slugify(fallback_title) or "query-result"
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(fields)
+        writer.writerows(rows)
+        return buf.getvalue().encode("utf-8"), f"{title_slug}.csv", _CSV_CONTENT_TYPE
+
+    if fmt == "xlsx":
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        if ws is None:
+            raise ToolError("Failed to create XLSX workbook.", tool_name=_TOOL_NAME)
+        ws.title = "Results"
+        ws.append(fields)
+        for row in rows:
+            ws.append(row)
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue(), f"{title_slug}.xlsx", _XLSX_CONTENT_TYPE
+
+    # Defensive — outer router only ever calls us with csv / xlsx.
+    raise ToolError(f"Unsupported tabular format '{fmt}'.", tool_name=_TOOL_NAME)
+
+
+def _coerce_row(record: Any, fields: list[str]) -> list[Any]:
+    """Project a single record into ``fields`` order. Non-scalars become JSON strings.
+
+    Records may be dicts (the typical execute_sql_query shape) or lists already
+    in column order. Nested values are stringified so CSV/XLSX writers don't
+    choke on them.
+    """
+    if isinstance(record, dict):
+        values = [record.get(f) for f in fields]
+    elif isinstance(record, (list, tuple)):
+        values = list(record)
+    else:
+        raise ToolError(
+            f"Cached record is neither a dict nor a list (got {type(record).__name__}); cannot tabulate.",
+            tool_name=_TOOL_NAME,
+        )
+
+    coerced: list[Any] = []
+    for value in values:
+        if value is None or isinstance(value, (str, int, float, bool)):
+            coerced.append(value)
+        else:
+            coerced.append(json.dumps(value, default=str))
+    return coerced
+
+
+_SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def _slugify(value: str) -> str:
+    """Reduce a title to a filesystem-safe slug. Always returns a non-empty string."""
+    cleaned = _SLUG_RE.sub("-", value).strip("-_.")
+    return cleaned or "attachment"

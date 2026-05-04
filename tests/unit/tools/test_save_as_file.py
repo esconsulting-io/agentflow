@@ -1,0 +1,486 @@
+"""Tests for the save_as_file tool.
+
+Verifies the end-to-end conversion pipeline for self-generated artifacts and
+cached query results into attachable file_ids, including:
+    - Round-trip: bytes written by ingest_bytes can be re-read via fetch_attachment_bytes.
+    - Format/type routing (legal pairs accepted, illegal pairs rejected).
+    - Tenant context plumbing (explicit tenant overrides ContextVar).
+    - Failure modes: missing artifact, missing cache entry, non-tabular cache.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import io
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+from openpyxl import load_workbook
+import pytest
+
+from framework.attachments import ingestion as ingestion_module
+from framework.database.base import ArtifactData
+from framework.exceptions import ToolError
+from framework.services.artifact_service import ArtifactService
+from framework.tools.result_cache import get_result_cache
+from tools.attachments import save_as_file as save_as_file_module
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+# ----- in-memory S3 / DB doubles ----------------------------------------------
+
+
+class _MemoryS3:
+    """Stand-in for the S3 service backing the attachments table.
+
+    Captures bytes uploaded via ``upload_file`` (which reads the temp file the
+    ingestion layer writes) so the round-trip test can verify bytes equality.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    async def upload_file(
+        self,
+        local_file_path: str,
+        file_type: str,
+        *path_parts: str,
+        metadata: dict[str, str] | None = None,  # noqa: ARG002 - matches real signature
+        content_type: str | None = None,  # noqa: ARG002 - matches real signature
+    ) -> str:
+        with open(local_file_path, "rb") as fh:
+            payload = fh.read()
+        s3_key = "/".join([file_type, *(p for p in path_parts if p)])
+        self.objects[s3_key] = payload
+        return s3_key
+
+    async def download_file(
+        self,
+        s3_key: str,
+        local_file_path: str | None = None,  # noqa: ARG002 - matches real signature
+        return_content: bool = False,
+    ) -> Any:
+        if not return_content:
+            raise NotImplementedError("test stub only supports return_content=True")
+        try:
+            return self.objects[s3_key]
+        except KeyError as exc:
+            raise FileNotFoundError(s3_key) from exc
+
+    async def delete_file(self, s3_key: str) -> bool:
+        self.deleted.append(s3_key)
+        return self.objects.pop(s3_key, None) is not None
+
+
+class _MemoryAttachmentDB:
+    """Captures AttachmentData rows and serves them back for fetch round-trips."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, Any] = {}
+
+    async def create_attachment(self, attachment_data: Any) -> Any:
+        self.rows[attachment_data.id] = attachment_data
+        return attachment_data
+
+    async def get_attachment(self, file_id: str) -> Any | None:
+        return self.rows.get(file_id)
+
+
+def _noop_async_ctx(_tenant: str):
+    """Replacement for ``tenant_context`` that does nothing (no DB pool needed)."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def _ctx():
+        yield
+
+    return _ctx()
+
+
+@pytest.fixture
+def memory_attachments(monkeypatch: pytest.MonkeyPatch) -> tuple[_MemoryS3, _MemoryAttachmentDB]:
+    """Wire ``ingest_bytes`` + ``fetch_attachment_bytes`` to in-memory doubles."""
+    s3 = _MemoryS3()
+    db = _MemoryAttachmentDB()
+
+    async def _fake_get_database():
+        return db
+
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: s3)
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    # ingest_bytes calls save_attachment_metadata, which imports get_database
+    # lazily; the patch above covers it. _optional_tenant_context calls
+    # framework.database.connection.tenant_context, which we want to remain a
+    # no-op so we don't touch real DB pools.
+    monkeypatch.setattr("framework.database.connection.tenant_context", _noop_async_ctx)
+    return s3, db
+
+
+# ----- test helpers -----------------------------------------------------------
+
+
+def _make_artifact(artifact_type: str, content: dict[str, Any]) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id=f"art_{artifact_type}_test",
+        conversation_id="conv-test",
+        artifact_type=artifact_type,
+        content=content,
+        state={},
+        created_by_part_id="part-test",
+        updated_by_part_id=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _patch_tool_context(monkeypatch: pytest.MonkeyPatch, *, tenant: str = "tenant-a") -> None:
+    monkeypatch.setattr(save_as_file_module, "get_tenant_id", lambda: tenant)
+    monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
+
+
+# ----- round-trip tests -------------------------------------------------------
+
+
+async def test_report_docx_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("report", {"title": "Quarterly Update", "content": "# Hello\n\nWorld."})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_report_test",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"] == "Quarterly-Update.docx"
+    assert result["content_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert result["size"] > 0
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    assert fetched.startswith(b"PK")  # DOCX is a zip
+    assert len(fetched) == result["size"]
+
+
+async def test_magazine_html_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    html = "<!DOCTYPE html><html><body>Hello</body></html>"
+    artifact = _make_artifact("magazine", {"html": html, "title": "Spring Magazine"})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_magazine_test",
+            format="html",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"] == "Spring-Magazine.html"
+    assert result["content_type"] == "text/html"
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    assert fetched == html.encode("utf-8")
+
+
+async def test_cached_query_result_csv_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    cache_payload = {
+        "records": [
+            {"name": "Acme", "arr": 1000, "tags": ["enterprise", "active"]},
+            {"name": "Globex", "arr": 500, "tags": ["pilot"]},
+        ],
+        "fields": ["name", "arr", "tags"],
+        "total": 2,
+    }
+    cache = get_result_cache()
+    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+        result = await save_as_file_module.save_as_file(
+            ref="cr_query_xyz",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"].endswith(".csv")
+    assert result["content_type"] == "text/csv"
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    text = fetched.decode("utf-8")
+    # csv module writes \r\n line terminators by default
+    lines = text.strip().splitlines()
+    assert lines[0] == "name,arr,tags"
+    assert lines[1] == 'Acme,1000,"[""enterprise"", ""active""]"'
+    assert lines[2] == 'Globex,500,"[""pilot""]"'
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "cache_csv"
+
+
+async def test_cached_query_result_xlsx_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    cache_payload = {
+        "records": [{"id": 1, "name": "Acme"}, {"id": 2, "name": "Globex"}],
+        "fields": ["id", "name"],
+        "total": 2,
+    }
+    cache = get_result_cache()
+    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+        result = await save_as_file_module.save_as_file(
+            ref="cr_query_xyz",
+            format="xlsx",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"].endswith(".xlsx")
+    assert result["content_type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    wb = load_workbook(io.BytesIO(fetched))
+    ws = wb.active
+    assert ws is not None
+    rows = [list(row) for row in ws.iter_rows(values_only=True)]
+    assert rows == [["id", "name"], [1, "Acme"], [2, "Globex"]]
+
+
+async def test_warehouse_artifact_csv_uses_warehouse_source_tag(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Warehouse artifacts and cache entries both serialize tabular data, but
+    they came from different surfaces — keep the source tags distinct so
+    downstream cleanup tooling can pick which class to sweep."""
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "warehouse_query_result",
+        {
+            "title": "Top Accounts",
+            "records": [{"name": "Acme", "arr": 1000}],
+            "fields": ["name", "arr"],
+            "total": 1,
+        },
+    )
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_warehouse_query_result_test",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "warehouse_csv"
+
+
+# ----- invalid combos ---------------------------------------------------------
+
+
+async def test_report_html_combo_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("report", {"title": "X", "content": "y"})
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        pytest.raises(ToolError, match="Format 'html' is not valid for artifact_type 'report'"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_report_test",
+            format="html",
+            conversation_id="conv-test",
+        )
+
+    s3, db = memory_attachments
+    assert s3.objects == {}
+    assert db.rows == {}
+
+
+async def test_magazine_docx_combo_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("magazine", {"html": "<html></html>"})
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        pytest.raises(ToolError, match="Format 'docx' is not valid for artifact_type 'magazine'"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_magazine_test",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+
+async def test_cache_id_html_combo_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+
+    with pytest.raises(ToolError, match="not valid for cached query results"):
+        await save_as_file_module.save_as_file(
+            ref="cr_query_xyz",
+            format="html",
+            conversation_id="conv-test",
+        )
+
+    s3, db = memory_attachments
+    assert s3.objects == {}
+    assert db.rows == {}
+
+
+# ----- missing references -----------------------------------------------------
+
+
+async def test_unknown_artifact_id_raises_no_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=None)),
+        pytest.raises(ToolError, match="Artifact 'art_missing' not found"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_missing",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+    s3, db = memory_attachments
+    assert s3.objects == {}
+    assert db.rows == {}
+
+
+async def test_unknown_cache_id_raises_no_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    cache = get_result_cache()
+    with (
+        patch.object(cache, "get", new=AsyncMock(return_value=None)),
+        pytest.raises(ToolError, match="Cache entry 'cr_missing' not found"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="cr_missing",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+    s3, db = memory_attachments
+    assert s3.objects == {}
+    assert db.rows == {}
+
+
+async def test_non_tabular_cache_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    cache = get_result_cache()
+    with (
+        patch.object(cache, "get", new=AsyncMock(return_value={"summary": "nope"})),
+        pytest.raises(ToolError, match="no 'records' array"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="cr_query_xyz",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+
+async def test_unknown_ref_prefix_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with pytest.raises(ToolError, match="Unrecognized ref"):
+        await save_as_file_module.save_as_file(
+            ref="bogus_xxx",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+
+# ----- tenant-context plumbing ------------------------------------------------
+
+
+async def test_explicit_tenant_flows_through_ingest_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Regression shape from PR #560: explicit ``tenant=`` must reach S3 + DB.
+
+    the save_as_file tool reads tenant from ``current_tenant_id`` (set by the
+    request middleware), not from the DB ``_current_tenant`` ContextVar.
+    Passing it explicitly to ``ingest_bytes`` guarantees it doesn't get
+    silently dropped.
+    """
+    _patch_tool_context(monkeypatch, tenant="tenant-explicit")
+    requested_tenants: list[str] = []
+
+    real_get_s3 = ingestion_module.get_s3_service
+    s3, _db = memory_attachments
+
+    def _spy_get_s3(tenant: str):
+        requested_tenants.append(tenant)
+        return real_get_s3(tenant)
+
+    monkeypatch.setattr(ingestion_module, "get_s3_service", _spy_get_s3)
+
+    artifact = _make_artifact("report", {"title": "T", "content": "body"})
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_report_test",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+    assert "tenant-explicit" in requested_tenants
+    # S3 key should be scoped to the agent dir (not "universal") since
+    # get_agent_id returned "agent-a" via the patched context. The file_id
+    # appears in the S3 path so callers can correlate.
+    assert any(key.startswith("attachments/agent-a_") and result["file_id"] in key for key in s3.objects)
+
+
+async def test_missing_tenant_context_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    monkeypatch.setattr(save_as_file_module, "get_tenant_id", lambda: None)
+    monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
+
+    with pytest.raises(ToolError, match="Tenant context is required"):
+        await save_as_file_module.save_as_file(
+            ref="art_anything",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+
+async def test_missing_conversation_id_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with pytest.raises(ToolError, match="requires a conversation context"):
+        await save_as_file_module.save_as_file(
+            ref="art_anything",
+            format="docx",
+        )
