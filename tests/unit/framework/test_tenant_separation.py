@@ -464,6 +464,44 @@ class TestTenantAgnosticStartup:
             assert app._startup_tenant is None
             assert app.registry is not None
 
+    @pytest.mark.asyncio
+    async def test_startup_without_database_fails_in_production(self):
+        """Production startup must fail fast when no database configuration exists."""
+        from framework.bootstrap.startup import Application
+
+        app = Application()
+
+        with (
+            patch.dict("os.environ", {"ENVIRONMENT": "prod"}, clear=True),
+            pytest.raises(RuntimeError, match="Database configuration is required"),
+        ):
+            await app.startup()
+
+    @pytest.mark.asyncio
+    async def test_startup_without_database_allows_explicit_docs_mode(self):
+        """Operators can intentionally boot docs/local mode without a database."""
+        from framework.bootstrap.startup import Application
+
+        app = Application()
+
+        with (
+            patch.dict(
+                "os.environ",
+                {"ENVIRONMENT": "prod", "AGENTFLOW_ALLOW_NO_DATABASE": "true"},
+                clear=True,
+            ),
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agents.register_agent_implementations"),
+            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
+            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+        ):
+            mock_factory.list_implementations.return_value = {}
+
+            await app.startup()
+
+            assert app.is_initialized()
+            assert app.registry is not None
+
 
 # ===========================================================================
 # Cross-cutting: Backward Compatibility

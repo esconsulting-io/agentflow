@@ -14,7 +14,7 @@ Startup is split into two phases:
 import os
 import re
 
-from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME, NON_PRODUCTION_ENVIRONMENTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, tenant_context
@@ -22,6 +22,40 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
 logger = get_logger()
+
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_FALSE_VALUES = {"0", "false", "no", "off"}
+
+
+def _env_flag(name: str) -> bool | None:
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if normalized in _TRUE_VALUES:
+        return True
+    if normalized in _FALSE_VALUES:
+        return False
+    raise RuntimeError(f"{name} must be one of: {', '.join(sorted(_TRUE_VALUES | _FALSE_VALUES))}")
+
+
+def _database_configured() -> bool:
+    if os.getenv("DATABASE_URL"):
+        return True
+    # Use truthiness for all three Aurora pieces so an explicit empty
+    # value (``AURORA_PASSWORD=""``) doesn't count as configured — the
+    # connection would fail anyway, and the empty-string-is-okay carve-out
+    # for AURORA_PASSWORD was just a typo in the original ``is not None``
+    # check (easy to misread / mis-extend).
+    return bool(os.getenv("AURORA_ENDPOINT") and os.getenv("AURORA_USERNAME") and os.getenv("AURORA_PASSWORD"))
+
+
+def _allow_start_without_database() -> bool:
+    explicit = _env_flag("AGENTFLOW_ALLOW_NO_DATABASE")
+    if explicit is not None:
+        return explicit
+    return os.getenv("ENVIRONMENT", "dev").strip().lower() in NON_PRODUCTION_ENVIRONMENTS
 
 
 class Application:
@@ -64,6 +98,8 @@ class Application:
         if self._initialized:
             logger.warning("Application already initialized, skipping startup")
             return
+
+        self._enforce_database_startup_policy()
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
@@ -127,6 +163,21 @@ class Application:
                 names.append(tenant_name)
                 seen.add(tenant_name)
         return names
+
+    @staticmethod
+    def _enforce_database_startup_policy() -> None:
+        if _database_configured():
+            return
+        if _allow_start_without_database():
+            logger.warning(
+                "Starting without database configuration because AGENTFLOW_ALLOW_NO_DATABASE is enabled "
+                "or ENVIRONMENT is non-production. Readiness will remain unhealthy until a database is configured."
+            )
+            return
+        raise RuntimeError(
+            "Database configuration is required for AgentFlow startup. Set DATABASE_URL or AURORA_ENDPOINT, "
+            "AURORA_USERNAME, and AURORA_PASSWORD. For local/docs-only startup, set AGENTFLOW_ALLOW_NO_DATABASE=true."
+        )
 
     async def _prewarm_tenant(self, tenant_name: str) -> None:
         """Pre-warm caches for a specific tenant. Non-fatal — failures are logged.

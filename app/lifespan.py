@@ -13,6 +13,24 @@ from framework.utils.async_tasks import drain_background_tasks
 logger = get_logger()
 
 
+def resolve_worker_mode() -> str:
+    """Return the validated process role for this replica.
+
+    Default is ``both`` to preserve the historical single-replica behavior
+    (HTTP serving + background workers in one process). Multi-replica
+    deployments should explicitly set ``WORKER_MODE=web`` on the extra API
+    replicas and ``WORKER_MODE=worker`` (or ``both``) on a single dedicated
+    worker process so background tasks aren't duplicated. Silently
+    defaulting to ``web`` would disable batch processing, outbox draining,
+    and scheduled jobs for any existing deployment that hadn't explicitly
+    set the variable on upgrade — surfacing only as data staleness.
+    """
+    worker_mode = os.getenv("WORKER_MODE", "both").strip().lower()
+    if worker_mode not in {"web", "worker", "both"}:
+        raise RuntimeError("WORKER_MODE must be one of: web, worker, both")
+    return worker_mode
+
+
 def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
     if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -55,10 +73,10 @@ async def lifespan(app: FastAPI):
         logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
 
     # WORKER_MODE controls which background tasks run in this process:
-    #   "both"   (default) — HTTP serving + background workers
     #   "web"    — HTTP only, no background workers
+    #   "both"   — HTTP serving + background workers
     #   "worker" — background workers only (still serves /health for probes)
-    worker_mode = os.getenv("WORKER_MODE", "both").lower()
+    worker_mode = resolve_worker_mode()
 
     app.state.worker_tasks = []
     if worker_mode in ("both", "worker"):

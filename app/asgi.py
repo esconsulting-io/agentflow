@@ -5,6 +5,8 @@ import os
 import re
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import psutil
@@ -53,9 +55,13 @@ from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
+from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
+from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
 from app.middleware.tracing_middleware import TracingMiddleware
+from app.schemas.errors import ApiError
+from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
-from framework.logging.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
 logger = get_logger()
@@ -87,6 +93,9 @@ app = FastAPI(
     title="AgentFlow API",
     description="AI agent orchestration framework with knowledge base integration and streaming support.",
     version="1.0.0",
+    docs_url="/docs" if public_api_docs_enabled() else None,
+    redoc_url="/redoc" if public_api_docs_enabled() else None,
+    openapi_url="/openapi.json" if public_api_docs_enabled() else None,
     servers=[
         {"url": "http://localhost:8000", "description": "Development server"},
     ],
@@ -105,6 +114,17 @@ _CORS_ORIGIN_REGEX = (
     r"|^http://(localhost|127\.0\.0\.1):\d+$"
 )
 
+# Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
+# events to compress adds latency for ~zero savings on tiny payloads.
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+
+app.add_middleware(TracingMiddleware)
+
+app.add_middleware(RequestSizeLimitMiddleware, max_body_bytes=get_max_request_body_bytes())
+
+# Add CORS last so Starlette wraps it around all other user middleware.
+# Browser clients then receive CORS headers even for middleware-generated
+# errors such as the request-size guard's 413 response.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -114,16 +134,107 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
-# events to compress adds latency for ~zero savings on tiny payloads.
-app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 
-app.add_middleware(TracingMiddleware)
+def _current_request_id(request: Request) -> str:
+    return request_id_var.get(None) or request.headers.get("X-Request-ID") or "unknown"
+
+
+def _message_from_detail(detail) -> str:
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, list):
+        return "Request validation failed"
+    if isinstance(detail, dict):
+        message = detail.get("message") or detail.get("error")
+        if isinstance(message, str):
+            return message
+    return str(detail)
+
+
+def _default_error_code(status_code: int) -> str:
+    if status_code == 400:
+        return "bad_request"
+    if status_code == 401:
+        return "authentication_required"
+    if status_code == 403:
+        return "permission_denied"
+    if status_code == 404:
+        return "not_found"
+    if status_code == 409:
+        return "conflict"
+    if status_code == 413:
+        return "request_too_large"
+    if status_code == 422:
+        return "validation_error"
+    if status_code == 429:
+        return "rate_limited"
+    if status_code >= 500:
+        return "server_error"
+    return f"http_{status_code}"
+
+
+def _structured_errors_enabled() -> bool:
+    raw = os.getenv("AGENTFLOW_STRUCTURED_ERRORS")
+    if raw is not None:
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return os.getenv("ENVIRONMENT", "dev").strip().lower() not in {"dev", "development", "test", "testing", "local"}
+
+
+def _api_error_content(
+    request: Request,
+    *,
+    status_code: int,
+    detail,
+    code: str | None = None,
+    message: str | None = None,
+    details=None,
+    retry_after_seconds: int | None = None,
+    extra: dict | None = None,
+) -> dict:
+    if not _structured_errors_enabled():
+        if extra:
+            return jsonable_encoder(extra)
+        return jsonable_encoder({"detail": detail})
+
+    resolved_message = message or _message_from_detail(detail)
+    resolved_code = code or _default_error_code(status_code)
+    api_error = ApiError(
+        code=resolved_code,
+        message=resolved_message,
+        request_id=_current_request_id(request),
+        details=details,
+        retry_after_seconds=retry_after_seconds,
+    )
+    content = dict(extra or {})
+    content.update(api_error.model_dump(exclude_none=True))
+    # Keep the historical FastAPI `detail` key while SDKs and clients migrate
+    # to the stable AgentFlow error fields above.
+    content.setdefault("detail", detail)
+    return jsonable_encoder(content)
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    response = JSONResponse(
+        status_code=exc.status_code,
+        content=_api_error_content(request, status_code=exc.status_code, detail=exc.detail),
+        headers=exc.headers,
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
+    response = JSONResponse(
+        status_code=422,
+        content=_api_error_content(
+            request,
+            status_code=422,
+            detail=exc.errors(),
+            details=exc.errors(),
+        ),
+    )
+    return _attach_cors_headers(request, response)
 
 
 _CORS_ORIGIN_REGEX_COMPILED = re.compile(_CORS_ORIGIN_REGEX)
@@ -183,17 +294,27 @@ async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExce
     )
     response = JSONResponse(
         status_code=429,
-        content={
-            "error": "tenant_budget_exceeded",
-            "message": (
+        content=_api_error_content(
+            request,
+            status_code=429,
+            detail=(
                 f"Monthly LLM budget reached. Contact your admin or wait until "
                 f"{exc.period_resets_at.date().isoformat()} for the next reset."
             ),
-            "current_spend_usd": exc.current_spend,
-            "limit_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-        },
+            code="tenant_budget_exceeded",
+            retry_after_seconds=retry_after_seconds,
+            extra={
+                "error": "tenant_budget_exceeded",
+                "message": (
+                    f"Monthly LLM budget reached. Contact your admin or wait until "
+                    f"{exc.period_resets_at.date().isoformat()} for the next reset."
+                ),
+                "current_spend_usd": exc.current_spend,
+                "limit_usd": exc.limit,
+                "period": exc.period,
+                "period_resets_at": reset_iso,
+            },
+        ),
         headers={"Retry-After": str(retry_after_seconds)},
     )
     return _attach_cors_headers(request, response)
@@ -221,19 +342,29 @@ async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded
     )
     response = JSONResponse(
         status_code=429,
-        content={
-            "error": "user_budget_exceeded",
-            "message": (
+        content=_api_error_content(
+            request,
+            status_code=429,
+            detail=(
                 f"Monthly LLM budget reached for this user. Contact your admin or wait until "
                 f"{reset_iso} for the cap to reset."
             ),
-            "tenant_id": exc.tenant_id,
-            "user_id": exc.user_id,
-            "current_spend_usd": exc.current_spend,
-            "limit_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-        },
+            code="user_budget_exceeded",
+            retry_after_seconds=retry_after_seconds,
+            extra={
+                "error": "user_budget_exceeded",
+                "message": (
+                    f"Monthly LLM budget reached for this user. Contact your admin or wait until "
+                    f"{reset_iso} for the cap to reset."
+                ),
+                "tenant_id": exc.tenant_id,
+                "user_id": exc.user_id,
+                "current_spend_usd": exc.current_spend,
+                "limit_usd": exc.limit,
+                "period": exc.period,
+                "period_resets_at": reset_iso,
+            },
+        ),
         headers={"Retry-After": str(retry_after_seconds)},
     )
     return _attach_cors_headers(request, response)
@@ -256,15 +387,22 @@ async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExc
     )
     response = JSONResponse(
         status_code=429,
-        content={
-            "error": "llm_rate_limit_exceeded",
-            "message": f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
-            "scope": exc.scope,
-            "tenant_id": exc.tenant_id,
-            "user_id": exc.user_id,
-            "limit_per_minute": exc.limit,
-            "retry_after_seconds": exc.retry_after_seconds,
-        },
+        content=_api_error_content(
+            request,
+            status_code=429,
+            detail=f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
+            code="llm_rate_limit_exceeded",
+            retry_after_seconds=exc.retry_after_seconds,
+            extra={
+                "error": "llm_rate_limit_exceeded",
+                "message": f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
+                "scope": exc.scope,
+                "tenant_id": exc.tenant_id,
+                "user_id": exc.user_id,
+                "limit_per_minute": exc.limit,
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+        ),
         headers={"Retry-After": str(exc.retry_after_seconds)},
     )
     return _attach_cors_headers(request, response)
@@ -280,7 +418,13 @@ async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPo
     )
     response = JSONResponse(
         status_code=403,
-        content={"error": "tenant_model_policy_violation", "message": str(exc)},
+        content=_api_error_content(
+            request,
+            status_code=403,
+            detail=str(exc),
+            code="tenant_model_policy_violation",
+            extra={"error": "tenant_model_policy_violation", "message": str(exc)},
+        ),
     )
     return _attach_cors_headers(request, response)
 
@@ -290,7 +434,11 @@ async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
     environment = os.getenv("ENVIRONMENT", "dev")
     detail = str(exc) if environment in {"dev", "development", "test", "local"} else "Internal server error"
-    return JSONResponse(status_code=500, content={"detail": detail})
+    response = JSONResponse(
+        status_code=500,
+        content=_api_error_content(request, status_code=500, detail=detail),
+    )
+    return _attach_cors_headers(request, response)
 
 
 # Customer-facing routers mount under /api/v1. The internal/webhook
@@ -355,18 +503,18 @@ def _mount_routers() -> None:
 _mount_routers()
 
 
-@app.get("/", tags=["system"], summary="Health Check")
+@app.get("/", response_model=RootResponse, tags=["system"], summary="Health Check")
 async def root():
     return {
         "status": "ok",
         "message": "AgentFlow API is running",
         "version": "1.0.0",
-        "docs_url": "/docs",
-        "redoc_url": "/redoc",
+        "docs_url": "/docs" if public_api_docs_enabled() else None,
+        "redoc_url": "/redoc" if public_api_docs_enabled() else None,
     }
 
 
-@app.get("/health", tags=["system"], summary="Health Check Endpoint")
+@app.get("/health", response_model=HealthResponse, tags=["system"], summary="Health Check Endpoint")
 async def health_check():
     health_status = {
         "status": "healthy",
@@ -387,7 +535,7 @@ async def health_check():
     return JSONResponse(content=health_status, status_code=status_code)
 
 
-@app.get("/ready", tags=["system"], summary="Readiness Probe for ALB Target Health")
+@app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")
 async def readiness_check():
     """200 when the replica can serve traffic (DB reachable). ALB target
     health uses this; /health stays as the liveness probe.

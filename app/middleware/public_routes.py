@@ -9,22 +9,38 @@ These routes are explicitly designated as public for:
 - System status endpoints
 """
 
+import os
+
+PUBLIC_DOCS_ENV = "AGENTFLOW_ENABLE_PUBLIC_DOCS"
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_DOCS_PUBLIC_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
+
 # Public routes that don't require authentication
-PUBLIC_ROUTES = [
+PUBLIC_ROUTES = (
     "/",  # Root health check
     "/health",  # Load balancer health checks
+    "/api/v1/settings/defaults",  # Base application defaults (no user data)
+    "/api/v1/knowledge-bases/search-defaults",  # KB search defaults (no user data)
+)
+
+PUBLIC_DOC_ROUTES = (
     "/docs",  # Swagger documentation
     "/redoc",  # ReDoc documentation
     "/openapi.json",  # OpenAPI schema
-    "/api/v1/settings/defaults",  # Base application defaults (no user data)
-    "/api/v1/knowledge-bases/search-defaults",  # KB search defaults (no user data)
-]
+)
 
 # Public route prefixes that don't require authentication
-PUBLIC_ROUTE_PREFIXES = [
+PUBLIC_ROUTE_PREFIXES = (
     "/docs",  # Documentation assets
     "/redoc",  # ReDoc assets
-]
+)
+
+
+def public_docs_enabled() -> bool:
+    explicit = os.getenv(PUBLIC_DOCS_ENV)
+    if explicit is not None:
+        return explicit.strip().lower() in _TRUE_VALUES
+    return os.getenv("ENVIRONMENT", "dev").strip().lower() in _DOCS_PUBLIC_ENVIRONMENTS
 
 
 def is_public_route(path: str) -> bool:
@@ -41,8 +57,11 @@ def is_public_route(path: str) -> bool:
     if path in PUBLIC_ROUTES:
         return True
 
+    if public_docs_enabled() and path in PUBLIC_DOC_ROUTES:
+        return True
+
     # Check prefix matches
-    return any(path.startswith(prefix) for prefix in PUBLIC_ROUTE_PREFIXES)
+    return public_docs_enabled() and any(path.startswith(prefix) for prefix in PUBLIC_ROUTE_PREFIXES)
 
 
 def is_protected_route(path: str) -> bool:
