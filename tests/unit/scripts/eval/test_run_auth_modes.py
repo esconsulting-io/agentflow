@@ -44,7 +44,7 @@ async def test_build_auth_context_user_mode_uses_agent_endpoint():
 @pytest.mark.asyncio
 async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypatch):
     mint_mock = AsyncMock(return_value="m2m-token")
-    monkeypatch.setattr(run_module, "_mint_m2m_bearer_token", mint_mock)
+    monkeypatch.setattr(run_module, "_mint_m2m_token", mint_mock)
 
     args = _make_args(
         auth_mode="m2m",
@@ -64,8 +64,10 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
     assert ctx.headers[run_module.SNC_TENANT_HEADER] == "syncly"
     assert ctx.headers[run_module.SNC_USERID_HEADER] == "auth0|runner"
     mint_mock.assert_awaited_once()
-    assert mint_mock.await_args.kwargs["tenant"] == "syncly"
-    assert mint_mock.await_args.kwargs["tenant_param_name"] == "tenant"
+    kwargs = mint_mock.await_args.kwargs
+    assert kwargs["token_url"] == "https://syncly-dev.us.auth0.com/oauth/token"
+    assert kwargs["extra_payload"] == {"tenant": "syncly"}
+    assert kwargs["encoding"] == "json"
 
 
 class _FakeStreamResponse:
@@ -352,25 +354,141 @@ class _FakeMintClient:
     def __init__(self) -> None:
         self.last_post: dict | None = None
 
-    async def post(self, url: str, json: dict, timeout: float):  # noqa: A002
-        self.last_post = {"url": url, "json": json, "timeout": timeout}
+    async def post(self, url: str, **kwargs):
+        # Accept either `json=` (json encoding) or `data=` (form encoding);
+        # whichever caller used, surface the body under the key actually sent
+        # so tests can assert wire-format choice.
+        body = kwargs.get("json") if "json" in kwargs else kwargs.get("data")
+        encoding = "json" if "json" in kwargs else "form"
+        self.last_post = {
+            "url": url,
+            "body": body,
+            "encoding": encoding,
+            "headers": kwargs.get("headers"),
+            "timeout": kwargs.get("timeout"),
+        }
         return _FakeMintResponse()
 
 
+_TOKEN_URL = "https://auth.syncly-dev.net/oauth/token"
+
+
 @pytest.mark.asyncio
-async def test_mint_m2m_bearer_token_includes_tenant_param():
+async def test_mint_m2m_token_form_encoded_omits_optional_fields():
     client = _FakeMintClient()
 
-    token = await run_module._mint_m2m_bearer_token(
-        client=client,
-        domain="auth.syncly-dev.net",
+    token = await run_module._mint_m2m_token(
+        client,
+        token_url=_TOKEN_URL,
         client_id="cid",
         client_secret="secret",
         audience="https://agent.next.syncly-dev.net",
-        tenant="syncly",
-        tenant_param_name="tenant",
     )
 
     assert token == "token-123"
     assert client.last_post is not None
-    assert client.last_post["json"]["tenant"] == "syncly"
+    assert client.last_post["encoding"] == "form"
+    body = client.last_post["body"]
+    assert body["grant_type"] == "client_credentials"
+    assert "scope" not in body
+    assert "tenant" not in body
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_token_form_encoded_forwards_scope():
+    client = _FakeMintClient()
+
+    await run_module._mint_m2m_token(
+        client,
+        token_url=_TOKEN_URL,
+        client_id="cid",
+        client_secret="secret",
+        audience="https://agent.next.syncly-dev.net",
+        scope="agentflow:evals:agents agentflow:evals:chat",
+    )
+
+    assert client.last_post is not None
+    assert client.last_post["body"]["scope"] == "agentflow:evals:agents agentflow:evals:chat"
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_token_json_encoding_includes_extra_payload():
+    client = _FakeMintClient()
+
+    await run_module._mint_m2m_token(
+        client,
+        token_url=_TOKEN_URL,
+        client_id="cid",
+        client_secret="secret",
+        audience="https://agent.next.syncly-dev.net",
+        extra_payload={"tenant": "syncly"},
+        encoding="json",
+    )
+
+    assert client.last_post is not None
+    assert client.last_post["encoding"] == "json"
+    assert client.last_post["body"]["tenant"] == "syncly"
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_token_raises_on_non_200():
+    class _ErrorResponse:
+        status_code = 401
+        text = "unauthorized"
+
+        @staticmethod
+        def json() -> dict:
+            return {}
+
+    class _ErrorClient:
+        async def post(self, url: str, **kwargs):
+            return _ErrorResponse()
+
+    with pytest.raises(ValueError, match="HTTP 401"):
+        await run_module._mint_m2m_token(
+            _ErrorClient(),
+            token_url=_TOKEN_URL,
+            client_id="cid",
+            client_secret="secret",
+            audience="aud",
+        )
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_token_raises_on_httpx_error():
+    class _RaisingClient:
+        async def post(self, url: str, **kwargs):
+            raise httpx.ConnectError("dns failure")
+
+    with pytest.raises(ValueError, match="dns failure"):
+        await run_module._mint_m2m_token(
+            _RaisingClient(),
+            token_url=_TOKEN_URL,
+            client_id="cid",
+            client_secret="secret",
+            audience="aud",
+        )
+
+
+@pytest.mark.asyncio
+async def test_mint_m2m_token_raises_when_access_token_missing():
+    class _NoTokenResponse:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json() -> dict:
+            return {"id_token": "irrelevant"}
+
+    class _NoTokenClient:
+        async def post(self, url: str, **kwargs):
+            return _NoTokenResponse()
+
+    with pytest.raises(ValueError, match="missing access_token"):
+        await run_module._mint_m2m_token(
+            _NoTokenClient(),
+            token_url=_TOKEN_URL,
+            client_id="cid",
+            client_secret="secret",
+            audience="aud",
+        )

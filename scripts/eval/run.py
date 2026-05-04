@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import time
+from typing import Literal, cast
 import uuid
 
 from dotenv import load_dotenv
@@ -229,46 +230,41 @@ def _resolve_requested_auth_mode(args: argparse.Namespace, m2m_config: dict[str,
     return "none"
 
 
-async def _mint_m2m_bearer_token(
+def _require_m2m_keys(
+    m2m_config: dict[str, str | None],
     *,
-    client: httpx.AsyncClient,
-    domain: str,
-    client_id: str,
-    client_secret: str,
-    audience: str,
-    tenant: str,
-    tenant_param_name: str = "tenant",
-) -> str:
-    token_url = f"{_normalize_auth0_domain(domain)}/oauth/token"
-    payload: dict[str, str] = {
-        "grant_type": "client_credentials",
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "audience": audience,
-        tenant_param_name: tenant,
-    }
-    resp = await client.post(token_url, json=payload, timeout=20.0)
-    if resp.status_code != 200:
-        raise ValueError(f"Auth0 token request failed: HTTP {resp.status_code} — {resp.text[:200]}")
-
-    payload = resp.json()
-    token = payload.get("access_token") if isinstance(payload, dict) else None
-    if not isinstance(token, str) or not token.strip():
-        raise ValueError("Auth0 token response missing access_token")
-    return token.strip()
+    keys: tuple[str, ...],
+    hint: str,
+) -> None:
+    """Raise a uniform error when required M2M config keys are unset."""
+    missing = [key for key in keys if not m2m_config.get(key)]
+    if missing:
+        raise ValueError(f"M2M auth mode requires: {', '.join(missing)}. {hint}")
 
 
-async def _mint_m2m_access_token(
+async def _mint_m2m_token(
     client: httpx.AsyncClient,
     *,
     token_url: str,
     client_id: str,
     client_secret: str,
     audience: str,
-    scope: str | None,
+    scope: str | None = None,
+    extra_payload: dict[str, str] | None = None,
+    encoding: Literal["form", "json"] = "form",
+    timeout: float = 30.0,
 ) -> str:
-    """Exchange client credentials for an Auth0 machine token."""
-    payload = {
+    """Exchange client credentials for an Auth0 machine token.
+
+    `encoding="form"` is the OAuth2 RFC default and what Auth0 documents.
+    `encoding="json"` exists for tenant-aware grants where the IdP-side
+    rule expects a JSON body.
+
+    `extra_payload` carries IdP-specific fields (e.g. Syncly's `tenant`
+    parameter on the tenant-scoped Auth0 grant); they're merged into the
+    request body next to the standard client-credentials fields.
+    """
+    payload: dict[str, str] = {
         "grant_type": "client_credentials",
         "client_id": client_id,
         "client_secret": client_secret,
@@ -276,14 +272,19 @@ async def _mint_m2m_access_token(
     }
     if scope:
         payload["scope"] = scope
+    if extra_payload:
+        payload.update(extra_payload)
 
     try:
-        resp = await client.post(
-            token_url,
-            data=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=30.0,
-        )
+        if encoding == "json":
+            resp = await client.post(token_url, json=payload, timeout=timeout)
+        else:
+            resp = await client.post(
+                token_url,
+                data=payload,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=timeout,
+            )
     except httpx.HTTPError as exc:
         raise ValueError(f"Failed to mint M2M token from {token_url}: {exc}") from exc
 
@@ -316,72 +317,64 @@ async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace
     if mode != "m2m":
         raise ValueError(f"Unsupported auth mode '{mode}'")
 
-    missing_identity = [key for key in ("tenant", "user_id") if not m2m_config.get(key)]
-    if missing_identity:
-        raise ValueError(
-            "M2M auth mode requires: "
-            + ", ".join(missing_identity)
-            + ". Set --m2m-tenant / --m2m-user-id or EVAL_M2M_TENANT / EVAL_M2M_USER_ID."
-        )
+    _require_m2m_keys(
+        m2m_config,
+        keys=("tenant", "user_id"),
+        hint="Set --m2m-tenant / --m2m-user-id or EVAL_M2M_TENANT / EVAL_M2M_USER_ID.",
+    )
+    tenant = cast(str, m2m_config["tenant"])
+    user_id = cast(str, m2m_config["user_id"])
+    scope = m2m_config.get("scope")
 
     provided_m2m_token = m2m_config.get("token")
     if provided_m2m_token:
         return EvalRequestAuth(
             mode="m2m",
             token=provided_m2m_token,
-            headers={
-                SNC_TENANT_HEADER: m2m_config["tenant"],  # type: ignore[dict-item]
-                SNC_USERID_HEADER: m2m_config["user_id"],  # type: ignore[dict-item]
-            },
-            tenant=m2m_config["tenant"],
-            user_id=m2m_config["user_id"],
+            headers={SNC_TENANT_HEADER: tenant, SNC_USERID_HEADER: user_id},
+            tenant=tenant,
+            user_id=user_id,
         )
 
-    token: str
     if m2m_config.get("domain"):
-        missing = [key for key in ("client_id", "client_secret", "audience") if not m2m_config.get(key)]
-        if missing:
-            raise ValueError(
-                "M2M auth mode requires: "
-                + ", ".join(missing)
-                + ". Set the Auth0 client credentials or provide EVAL_M2M_TOKEN."
-            )
-        token = await _mint_m2m_bearer_token(
-            client=client,
-            domain=m2m_config["domain"],  # type: ignore[arg-type]
-            client_id=m2m_config["client_id"],  # type: ignore[arg-type]
-            client_secret=m2m_config["client_secret"],  # type: ignore[arg-type]
-            audience=m2m_config["audience"],  # type: ignore[arg-type]
-            tenant=m2m_config["tenant"],  # type: ignore[arg-type]
-            tenant_param_name=m2m_config["tenant_param_name"] or "tenant",
+        _require_m2m_keys(
+            m2m_config,
+            keys=("client_id", "client_secret", "audience"),
+            hint="Set the Auth0 client credentials or provide EVAL_M2M_TOKEN.",
         )
+        token_url = f"{_normalize_auth0_domain(cast(str, m2m_config['domain']))}/oauth/token"
+        extra_payload = {(m2m_config["tenant_param_name"] or "tenant"): tenant}
+        encoding: Literal["form", "json"] = "json"
     else:
-        missing = [key for key in ("token_url", "client_id", "client_secret", "audience") if not m2m_config.get(key)]
-        if missing:
-            raise ValueError(
-                "M2M auth mode requires: "
-                + ", ".join(missing)
-                + ". Set EVAL_M2M_TOKEN for a pre-minted machine token, or provide client-credentials config via "
-                + "EVAL_M2M_CLIENT_ID / EVAL_M2M_CLIENT_SECRET / EVAL_M2M_AUDIENCE."
-            )
-        token = await _mint_m2m_access_token(
-            client,
-            token_url=m2m_config["token_url"],  # type: ignore[arg-type]
-            client_id=m2m_config["client_id"],  # type: ignore[arg-type]
-            client_secret=m2m_config["client_secret"],  # type: ignore[arg-type]
-            audience=m2m_config["audience"],  # type: ignore[arg-type]
-            scope=m2m_config["scope"],
+        _require_m2m_keys(
+            m2m_config,
+            keys=("token_url", "client_id", "client_secret", "audience"),
+            hint=(
+                "Set EVAL_M2M_TOKEN for a pre-minted machine token, or provide client-credentials "
+                "config via EVAL_M2M_CLIENT_ID / EVAL_M2M_CLIENT_SECRET / EVAL_M2M_AUDIENCE."
+            ),
         )
+        token_url = cast(str, m2m_config["token_url"])
+        extra_payload = None
+        encoding = "form"
+
+    token = await _mint_m2m_token(
+        client,
+        token_url=token_url,
+        client_id=cast(str, m2m_config["client_id"]),
+        client_secret=cast(str, m2m_config["client_secret"]),
+        audience=cast(str, m2m_config["audience"]),
+        scope=scope,
+        extra_payload=extra_payload,
+        encoding=encoding,
+    )
 
     return EvalRequestAuth(
         mode="m2m",
         token=token,
-        headers={
-            SNC_TENANT_HEADER: m2m_config["tenant"],  # type: ignore[dict-item]
-            SNC_USERID_HEADER: m2m_config["user_id"],  # type: ignore[dict-item]
-        },
-        tenant=m2m_config["tenant"],
-        user_id=m2m_config["user_id"],
+        headers={SNC_TENANT_HEADER: tenant, SNC_USERID_HEADER: user_id},
+        tenant=tenant,
+        user_id=user_id,
     )
 
 
