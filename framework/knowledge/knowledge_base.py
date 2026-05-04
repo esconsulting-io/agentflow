@@ -697,12 +697,17 @@ class KnowledgeBase:
                         # Distinct URLs can share a basename (e.g. /docs/index
                         # and /blog/index), so hash the full URL to keep
                         # document_ids unique-per-page.
-                        document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
+                        document_id = hashlib.md5(effective_source_file.encode(), usedforsecurity=False).hexdigest()[
+                            :16
+                        ]
                     else:
                         filename = os.path.basename(effective_source_file)
                         document_id = os.path.splitext(filename)[0]
                         if not document_id and effective_source_file:
-                            document_id = hashlib.md5(effective_source_file.encode()).hexdigest()[:16]
+                            document_id = hashlib.md5(
+                                effective_source_file.encode(),
+                                usedforsecurity=False,
+                            ).hexdigest()[:16]
                             logger.warning(f"Generated fallback document_id for: {effective_source_file}")
                     indexed_document_ids.add(document_id)
 

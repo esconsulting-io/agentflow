@@ -113,8 +113,8 @@ def test_get_max_request_body_bytes_accepts_zero_as_disabled(monkeypatch):
     assert get_max_request_body_bytes() == 0
 
 
-def test_default_body_limit_leaves_room_above_file_payload_limit(monkeypatch):
+def test_default_body_limit_is_production_safe(monkeypatch):
     monkeypatch.delenv("AGENTFLOW_MAX_REQUEST_BODY_BYTES", raising=False)
 
     assert get_max_request_body_bytes() == DEFAULT_MAX_REQUEST_BODY_BYTES
-    assert DEFAULT_MAX_REQUEST_BODY_BYTES > 100 * 1024 * 1024
+    assert DEFAULT_MAX_REQUEST_BODY_BYTES == 16 * 1024 * 1024

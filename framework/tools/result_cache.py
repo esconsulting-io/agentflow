@@ -8,6 +8,8 @@ for inline artifact expansion.
 """
 
 from datetime import datetime, timedelta, timezone
+import json
+import os
 from typing import Any
 import uuid
 
@@ -18,6 +20,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+MAX_RESULT_CACHE_BYTES = int(os.getenv("RESULT_CACHE_MAX_BYTES", str(2 * 1024 * 1024)))
 
 CACHED_RESULTS_TABLE = sa.Table(
     "cached_results",
@@ -45,11 +48,20 @@ class ResultCache:
         data: dict,
         *,
         items_key: str | None = None,
-        ttl_seconds: int | None = None,
+        ttl_seconds: int,
     ) -> str:
-        """Store result in Postgres, return cache_id (format: cr_<uuid12>)."""
+        """Store result in Postgres, return cache_id (format: cr_<uuid12>).
+
+        ``ttl_seconds`` is required: callers (``register_cached_tool`` /
+        ``_REGISTRY``) all pick a deliberate TTL bucket (``TTL_CRM`` /
+        ``TTL_COMMS`` / ``TTL_REALTIME`` / ``TTL_METADATA``). Values
+        ``<= 0`` skip expiry entirely.
+        """
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
+        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
+        if len(encoded.encode("utf-8")) > MAX_RESULT_CACHE_BYTES:
+            raise ValueError(f"Cached tool result exceeds {MAX_RESULT_CACHE_BYTES} bytes")
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(

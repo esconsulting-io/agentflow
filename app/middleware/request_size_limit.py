@@ -18,7 +18,7 @@ from framework.logging.enhanced_logger import request_id_var
 
 # Keep this above endpoint file-size caps so multipart metadata does not make a
 # valid max-size upload fail before the route-level file validator runs.
-DEFAULT_MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
+DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 MAX_REQUEST_BODY_BYTES_ENV = "AGENTFLOW_MAX_REQUEST_BODY_BYTES"
 
 

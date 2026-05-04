@@ -1330,18 +1330,19 @@ class TestCreateResponseLLMObs:
             mock_start_llmobs_span.assert_called_once()
             first_annotation = mock_llmobs_annotate.call_args_list[0].kwargs
             assert first_annotation["input_data"] == [
-                {"role": "system", "content": "Be helpful."},
-                {"role": "user", "content": "What is the weather in Paris?"},
+                {"role": "system", "content_redacted": True, "content_chars": 11},
+                {"role": "user", "content_redacted": True, "content_chars": 29},
             ]
             final_annotation = mock_llmobs_annotate.call_args_list[-1].kwargs
             assert final_annotation["output_data"] == [
                 {
                     "role": "assistant",
-                    "content": "Hello",
+                    "content_redacted": True,
+                    "content_chars": 5,
                     "tool_calls": [
                         {
                             "name": "get_weather",
-                            "arguments": '{"city":"Paris"}',
+                            "arguments_redacted": True,
                             "tool_id": "call_weather_1",
                             "type": "function",
                         }
@@ -1349,7 +1350,8 @@ class TestCreateResponseLLMObs:
                 },
                 {
                     "role": "assistant",
-                    "content": "Use the weather tool.",
+                    "content_redacted": True,
+                    "content_chars": 21,
                     "metadata": {"content_type": "reasoning"},
                 },
             ]

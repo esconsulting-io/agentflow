@@ -136,7 +136,7 @@ def test_deploy_migrations_are_pinned_to_registered_new_image_revision() -> None
     assert '--task-definition "$MIGRATION_TASK_DEF"' in run_task_script
 
 
-def test_deploy_render_steps_scrub_stale_secret_refs_before_env_rendering() -> None:
+def test_deploy_render_steps_prepare_ecs_secret_references() -> None:
     workflow = _workflow("deploy.yaml")
     jobs = workflow["jobs"]
 
@@ -150,10 +150,28 @@ def test_deploy_render_steps_scrub_stale_secret_refs_before_env_rendering() -> N
     )
 
     for script in (deploy_prepare_script, migration_prepare_script):
-        assert "ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)" in script
-        assert ".secrets = (" in script
-        assert "($envNames | index($name) | not)" in script
-        assert "mv task-definition-clean.json task-definition.json" in script
+        assert ".github/scripts/prepare_ecs_task_env.sh" in script
+        assert "ECS_SECRET_NAMES=" in script
+        assert "cat env-vars.txt" in script
+        assert "environment-variables:" not in script
 
-    assert '--arg container "${{ steps.meta.outputs.container }}"' in deploy_prepare_script
-    assert '--arg container "${{ needs.determine-context.outputs.migration_container }}"' in migration_prepare_script
+    assert 'ECS_CONTAINER_NAME="${{ steps.meta.outputs.container }}"' in deploy_prepare_script
+    assert 'ECS_CONTAINER_NAME="${{ needs.determine-context.outputs.migration_container }}"' in migration_prepare_script
+
+
+def test_ecs_env_prepare_keeps_secret_like_vars_out_of_plaintext_environment() -> None:
+    script = Path(".github/scripts/prepare_ecs_task_env.sh").read_text(encoding="utf-8")
+
+    assert "SECRET_NAME_PATTERN=" in script
+    assert "select(.key | test($secretPattern) | not)" in script
+    assert "jq -r 'to_entries" in script
+
+
+def test_ci_bandit_scan_excludes_virtualenv_and_uses_high_severity_gate() -> None:
+    workflow = _workflow("ci.yml")
+    security_steps = workflow["jobs"]["security"]["steps"]
+    bandit_script = next(step["run"] for step in security_steps if step.get("name") == "Static security scan")
+
+    assert "-x './tests,./migrations,./.venv'" in bandit_script
+    assert "--severity-level high" in bandit_script
+    assert "--confidence-level high" in bandit_script

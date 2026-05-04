@@ -2,6 +2,7 @@ from fastapi import HTTPException
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from tools.basic import file_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -137,3 +138,89 @@ async def test_search_attachments_tenant_admin_can_see_all_results_without_row_a
 
     assert "denied-conversation.pdf" in output
     assert "other-unlinked.pdf" in output
+
+
+async def test_read_file_direct_uuid_requires_attachment_access(monkeypatch):
+    file_id = "11111111-1111-4111-8111-111111111111"
+
+    async def _get_attachment_content(_file_id: str):
+        return {
+            "metadata": {
+                "original_name": "private.pdf",
+                "file_type": ".pdf",
+                "file_size": 128,
+                "uploaded_at": "2026-05-03T12:00:00+00:00",
+                "conversation_id": "conv-private",
+                "uploaded_by_user_id": "auth0|other",
+            },
+            "content": {"summary": "private", "text": "secret text"},
+        }
+
+    async def _require_conversation_access(conversation_id: str, user_id: str):
+        assert conversation_id == "conv-private"
+        assert user_id == "auth0|owner"
+        raise HTTPException(status_code=404, detail="not found")
+
+    monkeypatch.setattr(file_operations, "get_attachment_content", _get_attachment_content)
+    monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
+    clear_context()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|owner",
+        is_tenant_admin=False,
+    )
+
+    try:
+        with pytest.raises(ToolError):
+            await file_operations.read_file(file_id)
+    finally:
+        clear_context()
+
+
+async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
+    monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
+    clear_context()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|owner",
+        is_tenant_admin=False,
+    )
+
+    try:
+        write_result = await file_operations.write_file("notes.txt", "write", content="hello")
+        read_result = await file_operations.read_file("notes.txt")
+        with pytest.raises(ToolError):
+            await file_operations.read_file("/etc/passwd")
+        with pytest.raises(ToolError):
+            await file_operations.write_file(".env", "write", content="SECRET=value")
+    finally:
+        clear_context()
+
+    assert "Successfully wrote" in write_result
+    assert read_result == "hello"
+    workspace = tmp_path / "tenant-a" / "auth0_owner"
+    output_file = workspace / "notes.txt"
+    assert output_file.read_text() == "hello"
+    assert workspace.stat().st_mode & 0o777 == 0o700
+    assert output_file.stat().st_mode & 0o777 == 0o600
+
+
+async def test_list_directory_allows_workspace_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
+    clear_context()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|owner",
+        is_tenant_admin=False,
+    )
+
+    try:
+        await file_operations.write_file("notes.txt", "write", content="hello")
+        output = await file_operations.list_directory(".")
+    finally:
+        clear_context()
+
+    assert "notes.txt" in output

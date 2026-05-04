@@ -13,6 +13,8 @@ import copy
 from dataclasses import replace
 from functools import cached_property
 import inspect
+import json
+import os
 import time
 from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
 import uuid
@@ -39,6 +41,7 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
 )
+from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.clean_validation import (
     create_model_from_openai_schema,
@@ -97,6 +100,23 @@ _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
         EventType.QUESTION_TIMEOUT,
     }
 )
+MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
+
+
+def _bounded_tool_result_to_jsonable(value: Any) -> Any:
+    jsonable = tool_result_to_jsonable(value)
+    try:
+        encoded = json.dumps(jsonable, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        encoded = str(jsonable)
+    if len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS:
+        return jsonable
+    return {
+        "truncated": True,
+        "original_type": type(jsonable).__name__,
+        "preview": encoded[:MAX_TOOL_EVENT_CONTENT_CHARS],
+        "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
+    }
 
 
 @runtime_checkable
@@ -382,7 +402,7 @@ class Tool(Executable):
             raise ToolValidationError(
                 message=f"Tool '{self.name}' cannot validate parameters because it has no schema.",
                 tool_name=self.name,
-                details={"provided_args": args},
+                details={"provided_args": redact_value(args)},
             )
 
         try:
@@ -393,9 +413,9 @@ class Tool(Executable):
                 f"Parameter validation failed for tool '{self.name}'",
                 extra={
                     "tool_name": self.name,
-                    "provided_args": args,
+                    "provided_args": redact_value(args),
                     "error_type": type(validation_error).__name__,
-                    "error_message": str(validation_error),
+                    "error_message": redact_text(str(validation_error)),
                 },
             )
 
@@ -406,7 +426,7 @@ class Tool(Executable):
             enhanced_error = ToolValidationError(
                 message=str(validation_error),
                 tool_name=self.name,
-                details={"inputs": args},
+                details={"inputs": redact_value(args)},
                 execution_id=f"validate_{self.name}",
             )
             enhanced_error.__cause__ = validation_error
@@ -626,7 +646,7 @@ class Tool(Executable):
                 raise ToolExecutionError(
                     message=f"Tool execution timed out after {self.timeout} seconds",
                     tool_name=self.name,
-                    inputs=validated_args,
+                    inputs=redact_value(validated_args),
                     execution_id=f"execute_{self.name}",
                     is_retryable=False,
                     error_type="TIMEOUT",
@@ -645,9 +665,9 @@ class Tool(Executable):
                 if not isinstance(e, ToolExecutionError):
                     error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None
                     execution_error = ToolExecutionError(
-                        message=str(e),
+                        message=redact_text(str(e)),
                         tool_name=self.name,
-                        inputs=validated_args,
+                        inputs=redact_value(validated_args),
                         execution_id=f"execute_{self.name}",
                         is_retryable=False,
                         error_type=error_type,
@@ -664,7 +684,7 @@ class Tool(Executable):
                         "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
                         "retry_strategy": (self.retry_strategy.value if self.retry_strategy else "none"),
                         "error_type": type(e).__name__,
-                        "error_message": str(e),
+                        "error_message": redact_text(str(e)),
                         "secure_execution": self.secure_execution,
                     },
                 )
@@ -680,9 +700,9 @@ class Tool(Executable):
             except Exception as e:
                 error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else "EXECUTION_ERROR"
                 execution_error = ToolExecutionError(
-                    message=str(e),
+                    message=redact_text(str(e)),
                     tool_name=self.name,
-                    inputs=validated_args,
+                    inputs=redact_value(validated_args),
                     execution_id=f"execute_{self.name}",
                     is_retryable=False,
                     error_type=error_type,
@@ -725,9 +745,9 @@ class Tool(Executable):
 
             if not result.success:
                 raise ToolExecutionError(
-                    message=f"Secure execution failed: {result.error}",
+                    message=f"Secure execution failed: {redact_text(str(result.error))}",
                     tool_name=self.name,
-                    inputs=validated_args,
+                    inputs=redact_value(validated_args),
                     execution_id=f"secure_execute_{self.name}",
                     is_retryable=False,
                     error_type="SECURE_EXECUTION_ERROR",
@@ -740,7 +760,7 @@ class Tool(Executable):
             raise ToolExecutionError(
                 message=f"Tool execution timed out after {self.execution_timeout} seconds",
                 tool_name=self.name,
-                inputs=validated_args,
+                inputs=redact_value(validated_args),
                 execution_id=f"secure_execute_{self.name}",
                 is_retryable=False,
                 error_type="TIMEOUT",
@@ -936,9 +956,9 @@ class Tool(Executable):
             if denial_reason:
                 message = f"{message}: {denial_reason}"
             raise ToolExecutionError(
-                message=message,
+                message=redact_text(message),
                 tool_name=self.name,
-                inputs=validated_args,
+                inputs=redact_value(validated_args),
                 execution_id=context.call_id,
                 is_retryable=False,
                 error_type="APPROVAL_DENIED",
@@ -974,7 +994,7 @@ class Tool(Executable):
             raise ToolExecutionError(
                 message=f"Approval request timed out for tool '{self.name}'",
                 tool_name=self.name,
-                inputs=validated_args,
+                inputs=redact_value(validated_args),
                 execution_id=context.call_id,
                 is_retryable=False,
                 error_type="APPROVAL_TIMEOUT",
@@ -1096,6 +1116,7 @@ class Tool(Executable):
                         normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
                         normalized_event = replace(
                             chunk,
+                            content=_bounded_tool_result_to_jsonable(chunk.content),
                             parent_call_id=normalized_parent_call_id,
                             root_call_id=context.root_call_id,
                             metadata=normalized_metadata,
@@ -1112,7 +1133,7 @@ class Tool(Executable):
                             emitted_result_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
-                        normalized_chunk = tool_result_to_jsonable(chunk)
+                        normalized_chunk = _bounded_tool_result_to_jsonable(chunk)
                         if normalized_chunk is None:
                             continue
                         live_content_type = get_live_stream_content_type(chunk) or get_live_stream_content_type(
@@ -1154,7 +1175,7 @@ class Tool(Executable):
                 if not emitted_result_delta and terminal_result_from_events is not None:
                     event = Event.delta(
                         call_id=context.call_id,
-                        content=tool_result_to_jsonable(terminal_result_from_events),
+                        content=_bounded_tool_result_to_jsonable(terminal_result_from_events),
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
@@ -1180,7 +1201,7 @@ class Tool(Executable):
             # Single result - yield it as a single delta
             yield Event.delta(
                 call_id=context.call_id,
-                content=tool_result_to_jsonable(result),
+                content=_bounded_tool_result_to_jsonable(result),
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,

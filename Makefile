@@ -140,8 +140,9 @@ type-check: ## Run type checker (local)
 
 security: ## Run security tooling locally via uv
 	@echo -e "$(BLUE)Running security checks...$(NC)"
-	@$(UV_RUN) safety check --json || true
-	@$(UV_RUN) bandit -r . -f json -o bandit-report.json || true
+	@$(UV_RUN) safety check --json
+	@$(UV_RUN) bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high \
+		-f json -o bandit-report.json
 
 # Database commands
 db-setup: ## Set up local PostgreSQL database (non-Docker)

@@ -150,7 +150,8 @@ async def test_create_response_forwards_service_tier_and_store():
 
 
 @pytest.mark.asyncio
-async def test_create_response_omits_service_tier_and_store_when_none():
+async def test_create_response_omits_service_tier_and_store_when_none(monkeypatch):
+    monkeypatch.delenv("LLM_RESPONSES_STORE", raising=False)
     svc = _make_service()
 
     captured_params: dict = {}
@@ -177,14 +178,21 @@ async def test_create_response_omits_service_tier_and_store_when_none():
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
         await svc.create_response(
-            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+            messages=[
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "follow-up"},
+            ],
             model="openai/gpt-5.4",
             temperature=1.0,
             stream=True,
             context=context,
+            response_metadata={"previous_response_id": "resp_prev"},
         )
 
     assert "service_tier" not in captured_params
+    assert captured_params["previous_response_id"] == "resp_prev"
     assert "store" not in captured_params
 
 

@@ -62,6 +62,7 @@ from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_ma
 from app.middleware.tracing_middleware import TracingMiddleware
 from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
+from config.settings import local_development_features_enabled
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.services.tenant_llm_service import TenantModelPolicyError
@@ -434,8 +435,7 @@ async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPo
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=True)
-    environment = os.getenv("ENVIRONMENT", "dev")
-    detail = str(exc) if environment in {"dev", "development", "test", "local"} else "Internal server error"
+    detail = str(exc) if local_development_features_enabled() else "Internal server error"
     response = JSONResponse(
         status_code=500,
         content=_api_error_content(request, status_code=500, detail=detail),

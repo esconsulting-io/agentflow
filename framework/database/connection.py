@@ -14,6 +14,7 @@ import re
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
+from config.settings import local_development_features_enabled
 from framework.database.base import DatabaseConfig, DatabaseInterface
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.logging.enhanced_logger import get_logger
@@ -32,6 +33,7 @@ _tenant_init_locks: dict[str, asyncio.Lock] = {}
 _tenant_init_locks_guard = asyncio.Lock()
 _healthcheck_database_instance: DatabaseInterface | None = None
 _healthcheck_database_lock = asyncio.Lock()
+MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
 
 
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -210,7 +212,7 @@ async def get_database() -> DatabaseInterface:
         Initialized database instance.
     """
     tenant_name = get_current_tenant() or os.getenv("TENANT")
-    if not tenant_name:
+    if not tenant_name and local_development_features_enabled():
         # Local/dev convenience: if TENANT isn't explicitly set, default to the
         # database name embedded in DATABASE_URL.
         database_url = os.getenv("DATABASE_URL", "")
@@ -231,6 +233,8 @@ async def get_database() -> DatabaseInterface:
         existing = _tenant_database_instances.get(tenant_name)
         if existing is not None:
             return existing
+        if len(_tenant_database_instances) >= MAX_TENANT_DATABASE_INSTANCES:
+            raise RuntimeError("Tenant database instance cache is at capacity")
 
         tenant_url = _build_tenant_database_url(tenant_name)
         config = parse_database_url(tenant_url)

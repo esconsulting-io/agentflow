@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
 
@@ -21,6 +22,52 @@ logger = get_logger()
 # set to None" (write `NULL` to the column to clear it). `None` alone
 # can't carry that distinction.
 _UNSET: Any = object()
+_ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
+
+
+def _is_encrypted_tool_credentials(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_CREDENTIALS_MARKER
+
+
+def _encrypt_tool_credentials(credentials: dict[str, Any] | None) -> dict[str, Any] | None:
+    if credentials is None:
+        return None
+    if _is_encrypted_tool_credentials(credentials):
+        return credentials
+    plaintext = json.dumps(credentials, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    try:
+        encryption_service = get_encryption_service()
+    except ValueError as exc:
+        # ``EncryptionService`` raises ValueError when ``ENCRYPTION_KEY`` is
+        # missing or malformed. Translate to a clearer error so a developer
+        # registering a tool locally knows exactly what to set, rather than
+        # getting the raw "ENCRYPTION_KEY environment variable not set"
+        # message from the service constructor.
+        raise ValueError(
+            "Tool credentials cannot be persisted without encryption. "
+            "Set the ``ENCRYPTION_KEY`` environment variable to a 64-character "
+            'hex string (e.g. ``python -c "import secrets; print(secrets.token_hex(32))"``) '
+            "and restart the service. Original error: " + str(exc)
+        ) from exc
+    ciphertext = encryption_service.encrypt(plaintext)
+    return {"__type": _ENCRYPTED_CREDENTIALS_MARKER, "ciphertext": ciphertext}
+
+
+def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
+    credentials = config.get("credentials")
+    if credentials is None:
+        return None
+    if not _is_encrypted_tool_credentials(credentials):
+        # Backward-compatible read for legacy plaintext rows. New writes always encrypt.
+        return credentials if isinstance(credentials, dict) else None
+    ciphertext = credentials.get("ciphertext")
+    if not isinstance(ciphertext, str) or not ciphertext:
+        raise ValueError("Encrypted tool credentials are missing ciphertext")
+    decrypted = get_encryption_service().decrypt(ciphertext)
+    parsed = json.loads(decrypted)
+    if not isinstance(parsed, dict):
+        raise ValueError("Encrypted tool credentials must decrypt to an object")
+    return parsed
 
 
 @dataclass
@@ -83,7 +130,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "show_in_panel": config.get("show_in_panel", False),
         "secure_execution": config.get("secure_execution", True),
         "llm_usage": config.get("llm_usage"),
-        "credentials": config.get("credentials"),
+        "credentials": _decrypt_tool_credentials(config),
         "approval_config": approval_cfg,
         "args_schema": config.get("args_schema"),
         "param_descriptions": config.get("param_descriptions"),
@@ -149,7 +196,7 @@ class ToolService:
             "secure_execution": secure_execution,
             "execution_timeout": execution_timeout,
             "llm_usage": llm_usage,
-            "credentials": credentials,
+            "credentials": _encrypt_tool_credentials(credentials),
             "require_approval": require_approval,
             "parameters": parameters or {},
         }
@@ -293,7 +340,10 @@ class ToolService:
             raise RuntimeError(f"Tool version conflict: expected {expected_version}, found {current_version}")
 
         updated_metadata = {**current_metadata, **(metadata_patch or {}), "version": current_version + 1}
-        updated_configuration = {**(tool.configuration or {}), **(configuration_patch or {})}
+        sanitized_patch = dict(configuration_patch or {})
+        if "credentials" in sanitized_patch:
+            sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
+        updated_configuration = {**(tool.configuration or {}), **sanitized_patch}
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
             "extra_metadata = CAST(:metadata AS jsonb)",

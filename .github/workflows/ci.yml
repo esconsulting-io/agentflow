@@ -7,7 +7,6 @@ on:
       - "*.md"
       - "**/*.md"
       - "docs/**"
-      - ".github/**"
       - ".cursor/**"
   pull_request:
     branches: [ main, dev ]
@@ -15,7 +14,6 @@ on:
       - "*.md"
       - "**/*.md"
       - "docs/**"
-      - ".github/**"
       - ".cursor/**"
 
 permissions:
@@ -46,6 +44,63 @@ jobs:
 
       - name: Verify uv.lock is up to date
         run: uv lock --check
+
+  security:
+    needs: lockfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Secret scan
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          patterns = [
+              re.compile(r"sk-[A-Za-z0-9][A-Za-z0-9_-]{20,}"),
+              re.compile(r"AKIA[0-9A-Z]{16}"),
+              re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}"),
+              re.compile(r"-----BEGIN (?:RSA|OPENSSH|EC|PRIVATE) PRIVATE KEY-----"),
+          ]
+          skip_parts = {".git", ".venv", "__pycache__"}
+          findings = []
+          for path in Path(".").rglob("*"):
+              if not path.is_file() or skip_parts.intersection(path.parts):
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8", errors="ignore")
+              except OSError:
+                  continue
+              for index, line in enumerate(text.splitlines(), 1):
+                  if any(pattern.search(line) for pattern in patterns):
+                      findings.append(f"{path}:{index}")
+          if findings:
+              print("Potential committed secrets:")
+              print("\n".join(findings))
+              raise SystemExit(1)
+          PY
+
+      - name: Dependency vulnerability scan
+        run: uv run safety check --full-report
+
+      - name: Static security scan
+        run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
     needs: lockfiles
@@ -182,7 +237,7 @@ jobs:
     permissions:
       contents: read
     env:
-      OPENAI_API_KEY: sk-test-dummy-key-for-testing
+      OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
     services:
       postgres:

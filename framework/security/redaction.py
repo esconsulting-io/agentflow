@@ -1,0 +1,142 @@
+"""Best-effort redaction and bounding for externally visible diagnostics."""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from typing import Any
+
+# Word-boundary anchored so common LLM-metric keys ``input_tokens``,
+# ``output_tokens``, ``max_tokens``, ``token_count``, ``total_tokens``,
+# etc. don't match the bare ``token`` alternation. Without ``\b`` the
+# regex used substring semantics and silently redacted any of those
+# observability fields, which now flow through ``redact_value`` via tool
+# error ``details`` / ``inputs``.
+#
+# The token-prefixed alternations cover the common OAuth-style keys
+# (``access_token``, ``auth_token``, etc.) explicitly so the bare
+# ``\btoken\b`` only fires when the key is literally ``token``.
+SENSITIVE_KEY_RE = re.compile(
+    r"\b(?:"
+    r"(?:access|refresh|id|auth|bearer|api|csrf|session)[_-]?token|"
+    r"token|"
+    r"secret|"
+    r"password|"
+    r"passwd|"
+    r"api[_-]?key|"
+    r"authorization|"
+    r"bearer|"
+    r"cookie|"
+    r"credential|"
+    r"private[_-]?key"
+    r")\b",
+    re.IGNORECASE,
+)
+
+SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z0-9_-]{30,}\b"),
+    re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}\b", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+)
+
+
+def redact_text(value: str, *, max_chars: int = 4096) -> str:
+    """Redact obvious secret values and bound string size."""
+    text = value
+    for pattern in SENSITIVE_VALUE_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    if len(text) > max_chars:
+        return f"{text[:max_chars]}...<truncated {len(text) - max_chars} chars>"
+    return text
+
+
+def redact_value(
+    value: Any,
+    *,
+    max_depth: int = 4,
+    max_items: int = 25,
+    max_string: int = 4096,
+    _depth: int = 0,
+    _seen: set[int] | None = None,
+) -> Any:
+    """Redact secret-bearing keys and bound nested JSON-like values."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return redact_text(value, max_chars=max_string)
+    if isinstance(value, (bytes, bytearray)):
+        return redact_text(bytes(value).decode("utf-8", errors="replace"), max_chars=max_string)
+    if _depth >= max_depth:
+        return "<max_depth_exceeded>"
+    if _seen is None:
+        _seen = set()
+
+    object_id = id(value)
+    if object_id in _seen:
+        return "<recursive>"
+    _seen.add(object_id)
+    try:
+        if isinstance(value, dict):
+            result: dict[Any, Any] = {}
+            for index, (key, item) in enumerate(value.items()):
+                if index >= max_items:
+                    result["<truncated>"] = f"{len(value) - max_items} additional items omitted"
+                    break
+                key_text = str(key)
+                if SENSITIVE_KEY_RE.search(key_text):
+                    result[key] = "[REDACTED]"
+                else:
+                    result[key] = redact_value(
+                        item,
+                        max_depth=max_depth,
+                        max_items=max_items,
+                        max_string=max_string,
+                        _depth=_depth + 1,
+                        _seen=_seen,
+                    )
+            return result
+        if isinstance(value, (list, tuple, set, frozenset)):
+            items = list(value)
+            redacted = [
+                redact_value(
+                    item,
+                    max_depth=max_depth,
+                    max_items=max_items,
+                    max_string=max_string,
+                    _depth=_depth + 1,
+                    _seen=_seen,
+                )
+                for item in items[:max_items]
+            ]
+            if len(items) > max_items:
+                redacted.append(f"<truncated {len(items) - max_items} items>")
+            return redacted
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return redact_value(
+                dataclasses.asdict(value),
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            try:
+                dumped = model_dump(mode="json")
+            except TypeError:
+                dumped = model_dump()
+            return redact_value(
+                dumped,
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        return redact_text(str(value), max_chars=max_string)
+    finally:
+        _seen.discard(object_id)

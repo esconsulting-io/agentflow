@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from framework.security.redaction import redact_text
+
 # Avoid importing framework modules at import time to prevent circular imports.
 # Only import ErrorInfo for type checking; import at runtime inside methods.
 if TYPE_CHECKING:  # pragma: no cover
@@ -24,13 +26,28 @@ _TRUNCATE_LIMIT = 500
 
 
 def _truncate_for_error_context(data: dict[str, Any] | None, limit: int = _TRUNCATE_LIMIT) -> dict[str, Any] | None:
-    """Truncate large values in a dict to prevent context blowup in error messages."""
+    """Truncate large values in a dict to prevent context blowup in error messages.
+
+    Callers in ``framework/tools/tool.py`` already pre-redact ``details`` /
+    ``inputs`` via ``redact_value(args)`` before constructing the
+    ``ToolValidationError`` / ``ToolExecutionError`` — so secret-bearing
+    keys are already replaced with ``[REDACTED]`` by the time we land
+    here. This function's job is therefore to bound the size for the
+    error envelope (default 500 chars per value), not to re-run secret
+    redaction. Skipping the second ``redact_value`` pass also avoids the
+    nested-truncation-marker noise bugbot flagged when the inner pass's
+    ``max_string=4096`` and the outer's ``max_string=500`` disagreed on
+    the cutoff.
+    """
     if not data:
         return data
     truncated = {}
     for key, value in data.items():
-        if isinstance(value, str) and len(value) > limit:
-            truncated[key] = value[:limit] + f"... [truncated, {len(value)} chars total]"
+        if isinstance(value, str):
+            # ``redact_text`` is idempotent: its SENSITIVE_VALUE_PATTERNS
+            # pass has no effect on strings already redacted at the call
+            # site, and it gives us the truncation we want at this layer.
+            truncated[key] = redact_text(value, max_chars=limit)
         elif isinstance(value, (list, dict)):
             serialized = str(value)
             if len(serialized) > limit:
@@ -94,14 +111,14 @@ class ToolError(FrameworkError):
         return getattr(self, "_is_retryable", None)
 
     def __str__(self):
-        return f"{type(self).__name__}(Tool: {self.tool_name}): {self.message}"
+        return f"{type(self).__name__}(Tool: {self.tool_name}): {redact_text(self.message)}"
 
     def to_error_info(self) -> ErrorInfo:
         """Convert exception to ErrorInfo model."""
         from framework.models.core_models import ErrorInfo
 
         return ErrorInfo(
-            error_message=self.message,
+            error_message=redact_text(self.message),
             error_type=self.error_type,
             details=_truncate_for_error_context(self.details),
             retryable=self.is_retryable or False,

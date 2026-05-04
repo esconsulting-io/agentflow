@@ -3189,11 +3189,13 @@ class LiteLLMService:
             params["service_tier"] = service_tier
 
         # ``store`` controls whether OpenAI retains the response for
-        # ``previous_response_id`` chaining. The provider default is True.
-        # Expose it so deployments can force-disable for debugging or
-        # compliance without touching LiteLLM internals.
+        # ``previous_response_id`` chaining. Omit it by default so provider
+        # behavior remains compatible; set LLM_RESPONSES_STORE explicitly when
+        # a deployment needs to force retention on or off.
         if store is not None:
             params["store"] = store
+        elif (env_store := os.getenv("LLM_RESPONSES_STORE")) is not None and env_store.strip():
+            params["store"] = env_store.strip().lower() in {"1", "true", "yes", "on"}
 
         # Only send reasoning params when explicitly requested by the caller.
         # Each model has its own default

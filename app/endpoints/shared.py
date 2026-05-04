@@ -7,6 +7,12 @@ from typing import Any, Literal, cast
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.principal_guards import (
+    MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
+    is_tenant_admin_principal,
+    principal_has_scope,
+)
+from app.middleware.auth0_middleware import Auth0User
 from app.schemas.knowledge_bases import RetrievalOptions
 
 # Import framework components
@@ -29,6 +35,19 @@ SESSION_CONTEXT_MAX_DEPTH = 6
 SESSION_CONTEXT_MAX_ITEMS = 100
 SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
+MESSAGE_MAX_CHARS = 32_000
+PROMPT_BLOCK_MAX_ITEMS = 25
+PROMPT_BLOCK_BODY_MAX_CHARS = 8_000
+PROMPT_BLOCK_TOTAL_MAX_BYTES = 40_000
+PROMPT_BLOCK_NAME_MAX_CHARS = 128
+SOURCE_METADATA_MAX_BYTES = 20_000
+TOOL_ARGUMENTS_MAX_BYTES = 50_000
+TOOL_SCHEMA_MAX_BYTES = 50_000
+TOOL_FUNCTION_CODE_MAX_CHARS = 50_000
+TOOL_TEXT_MAX_CHARS = 4_000
+JSON_MAX_DEPTH = 6
+JSON_MAX_ITEMS = 200
+JSON_MAX_STRING_CHARS = 8_000
 
 
 def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -128,6 +147,66 @@ def _normalize_session_context(v: dict[str, Any] | None) -> dict[str, Any] | Non
         raise ValueError("'session_context' must be JSON-serializable") from exc
     if len(encoded.encode("utf-8")) > SESSION_CONTEXT_MAX_BYTES:
         raise ValueError(f"'session_context' cannot exceed {SESSION_CONTEXT_MAX_BYTES} bytes")
+    return v
+
+
+def _validate_json_payload_value(value: Any, *, path: str, depth: int = 0) -> None:
+    if depth > JSON_MAX_DEPTH:
+        raise ValueError(f"'{path}' cannot be nested deeper than {JSON_MAX_DEPTH} levels")
+    if isinstance(value, dict):
+        if len(value) > JSON_MAX_ITEMS:
+            raise ValueError(f"'{path}' cannot contain more than {JSON_MAX_ITEMS} keys")
+        for raw_key, child in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError(f"'{path}' keys must be strings")
+            key = raw_key.strip()
+            if not key:
+                raise ValueError(f"'{path}' cannot contain empty keys")
+            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+                raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
+            _validate_json_payload_value(child, path=f"{path}.{key}", depth=depth + 1)
+        return
+    if isinstance(value, list):
+        if len(value) > JSON_MAX_ITEMS:
+            raise ValueError(f"'{path}' cannot contain more than {JSON_MAX_ITEMS} items")
+        for index, child in enumerate(value):
+            _validate_json_payload_value(child, path=f"{path}[{index}]", depth=depth + 1)
+        return
+    if isinstance(value, str):
+        if len(value) > JSON_MAX_STRING_CHARS:
+            raise ValueError(f"'{path}' strings cannot exceed {JSON_MAX_STRING_CHARS} characters")
+        return
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
+
+
+def _normalize_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: int) -> dict[str, Any] | None:
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise ValueError(f"'{field_name}' must be an object")
+    return _normalize_json_payload(v, field_name, max_bytes)
+
+
+def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
+    if v is None:
+        return None
+    if len(v) > PROMPT_BLOCK_MAX_ITEMS:
+        raise ValueError(f"'prompt_blocks' cannot contain more than {PROMPT_BLOCK_MAX_ITEMS} entries")
+    encoded = json.dumps([block.model_dump() for block in v], ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > PROMPT_BLOCK_TOTAL_MAX_BYTES:
+        raise ValueError(f"'prompt_blocks' cannot exceed {PROMPT_BLOCK_TOTAL_MAX_BYTES} bytes")
+    return v
+
+
+def _normalize_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
+    if v is None:
+        return None
+    _validate_json_payload_value(v, path=field_name)
+    encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > max_bytes:
+        raise ValueError(f"'{field_name}' cannot exceed {max_bytes} bytes")
     return v
 
 
@@ -251,8 +330,8 @@ class InlinePromptBlock(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
-    description: str | None = None
+    name: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
+    description: str | None = Field(default=None, max_length=512)
     message: Literal["system", "user"] | None = None
     type: Literal["static"] = "static"
     mode: Literal["cached", "real_time"] | None = None
@@ -260,7 +339,7 @@ class InlinePromptBlock(BaseModel):
     tags: list[str] = Field(default_factory=list)
     order: int | None = None
     ttl: int | None = Field(default=None, ge=1, le=3600)
-    body: str
+    body: str = Field(..., max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
     enabled: bool = True
 
     @field_validator("name")
@@ -290,13 +369,52 @@ class InlinePromptBlock(BaseModel):
         return self
 
 
+async def _principal_can_submit_system_prompt_blocks(current_principal: Auth0User) -> bool:
+    if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
+        return True
+    # ``is_tenant_admin_principal`` swallows the 403 path internally, but
+    # any other ``HTTPException`` (e.g. a future auth-config change that
+    # raises 503 from the guard) would propagate out and 500 a request
+    # whose prompt blocks merely needed to be downgraded to user-role.
+    # Treat any auth failure as "not admin" — the safe downgrade is
+    # exactly the fallback the caller wants.
+    try:
+        return await is_tenant_admin_principal(
+            current_principal,
+            detail="Tenant admin scope required to submit system prompt blocks.",
+        )
+    except HTTPException:
+        return False
+
+
+async def prompt_block_payloads_for_principal(
+    blocks: list[InlinePromptBlock] | None,
+    *,
+    current_principal: Auth0User,
+) -> list[dict[str, Any]]:
+    """Render request-time prompt blocks with safe system-role downgrading."""
+    if not blocks:
+        return []
+    allow_system = await _principal_can_submit_system_prompt_blocks(current_principal)
+    payloads: list[dict[str, Any]] = []
+    for block in blocks:
+        payload = block.model_dump()
+        if not allow_system and payload.get("message") == "system":
+            tags = list(payload.get("tags") or [])
+            if "untrusted_request" not in tags:
+                tags.append("untrusted_request")
+            payload.update({"message": "user", "scope": "turn", "mode": "real_time", "tags": tags})
+        payloads.append(payload)
+    return payloads
+
+
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
 
     # Hard-breaking: reject unknown fields at the API boundary.
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
-    message: str
+    message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
     conversation_id: str
     message_id: str
     call_id: str | None = None
@@ -409,6 +527,11 @@ class BaseAgentRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
+    @field_validator("source_metadata")
+    @classmethod
+    def validate_source_metadata(cls, v: dict[str, Any] | None):
+        return _normalize_json_object(v, "source_metadata", SOURCE_METADATA_MAX_BYTES)
+
     @field_validator("attachment_ids", "knowledge_bases", "selected_tools", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
@@ -424,9 +547,7 @@ class BaseAgentRequest(BaseModel):
     @field_validator("prompt_blocks")
     @classmethod
     def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
-        if v is not None and len(v) > 25:
-            raise ValueError("'prompt_blocks' cannot contain more than 25 entries")
-        return v
+        return _validate_prompt_blocks_payload(v)
 
     @field_validator("session_context")
     @classmethod
@@ -476,6 +597,12 @@ class ToolCallRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
+    @field_validator("arguments")
+    @classmethod
+    def validate_arguments(cls, v: dict[str, Any]):
+        normalized = _normalize_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
+        return normalized or {}
+
 
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
@@ -521,19 +648,21 @@ class CapabilityRequest(BaseModel):
 class ToolRegistrationRequest(BaseModel):
     """Request model for registering tools."""
 
-    name: str
-    description: str
-    function_code: str  # Python code for the tool function
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., max_length=128)
+    description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
+    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)  # Python code for the tool function
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
-    group: str | None = None
+    group: str | None = Field(default=None, max_length=128)
     # UI/visual metadata
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_color: str | None = None
-    icon_variant: str | None = None
-    animation_type: str | None = None
-    source_type: str | None = None
+    icon: str | None = Field(default=None, max_length=128)
+    icon_type: str | None = Field(default=None, max_length=64)
+    icon_color: str | None = Field(default=None, max_length=64)
+    icon_variant: str | None = Field(default=None, max_length=64)
+    animation_type: str | None = Field(default=None, max_length=64)
+    source_type: str | None = Field(default=None, max_length=64)
     show_in_timeline: bool = True
     show_in_panel: bool = False
     require_approval: bool = False
@@ -542,7 +671,7 @@ class ToolRegistrationRequest(BaseModel):
     param_descriptions: dict[str, str] | None = None
     # Security/runtime
     secure_execution: bool = True
-    execution_timeout: float | None = None
+    execution_timeout: float | None = Field(default=None, ge=1, le=300)
     # Registration targets
     target_sub_agent_id: str | None = None
     target_agent_ids: list[str] | None = None
@@ -551,47 +680,57 @@ class ToolRegistrationRequest(BaseModel):
     # Optional client credentials toggles/config
     credentials: dict[str, Any] | None = None
 
+    @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
+    @classmethod
+    def validate_json_configs(cls, v: dict[str, Any] | None, info):
+        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
 
 class ToolUpdateRequest(BaseModel):
     """Request model for updating persistent user-created tools."""
 
     model_config = ConfigDict(extra="forbid")
 
-    description: str | None = None
-    function_code: str | None = None
+    description: str | None = Field(default=None, max_length=TOOL_TEXT_MAX_CHARS)
+    function_code: str | None = Field(default=None, max_length=TOOL_FUNCTION_CODE_MAX_CHARS)
     parameters: dict[str, Any] | None = None
     tags: list[str] | None = None
-    group: str | None = None
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_color: str | None = None
-    icon_variant: str | None = None
-    animation_type: str | None = None
+    group: str | None = Field(default=None, max_length=128)
+    icon: str | None = Field(default=None, max_length=128)
+    icon_type: str | None = Field(default=None, max_length=64)
+    icon_color: str | None = Field(default=None, max_length=64)
+    icon_variant: str | None = Field(default=None, max_length=64)
+    animation_type: str | None = Field(default=None, max_length=64)
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
     secure_execution: bool | None = None
-    execution_timeout: float | None = None
+    execution_timeout: float | None = Field(default=None, ge=1, le=300)
     require_approval: bool | None = None
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
     expected_revision: int | None = Field(default=None, ge=1)
 
+    @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
+    @classmethod
+    def validate_json_configs(cls, v: dict[str, Any] | None, info):
+        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
 
 class ToolGenerationRequest(BaseModel):
     """Request model to generate tool function code via LLM."""
 
-    model_config = {"protected_namespaces": ()}
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
-    specification: str
+    specification: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
     # Optional structured inputs definition from UI
     inputs: list[dict[str, Any]] | None = None  # [{name, type, required, description}]
     output_structure: dict[str, Any] | None = None
-    system_prompt: str | None = None
+    system_prompt: str | None = Field(default=None, max_length=TOOL_TEXT_MAX_CHARS)
     model: str | None = None
     temperature: float | None = None
     # Visual/behavior cues
-    name: str | None = None
-    description: str | None = None
+    name: str | None = Field(default=None, max_length=128)
+    description: str | None = Field(default=None, max_length=TOOL_TEXT_MAX_CHARS)
     require_approval: bool = False
     icon: str | None = None
     tags: list[str] | None = None
@@ -600,32 +739,58 @@ class ToolGenerationRequest(BaseModel):
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
 
+    @field_validator("inputs")
+    @classmethod
+    def validate_inputs(cls, v: list[dict[str, Any]] | None):
+        return _normalize_json_payload(v, "inputs", TOOL_SCHEMA_MAX_BYTES)
+
+    @field_validator("output_structure")
+    @classmethod
+    def validate_output_structure(cls, v: dict[str, Any] | None):
+        return _normalize_json_object(v, "output_structure", TOOL_SCHEMA_MAX_BYTES)
+
 
 class ToolDryRunRequest(BaseModel):
     """Request model to dry-run tool code in sandbox with mock/user inputs."""
 
-    function_code: str
+    model_config = ConfigDict(extra="forbid")
+
+    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)
     arguments: dict[str, Any] = Field(default_factory=dict)
     # Optional hints
     args_schema: dict[str, Any] | None = None
-    execution_timeout: float | None = None
+    execution_timeout: float | None = Field(default=None, ge=1, le=300)
     # Context
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     # Optional LLM usage in sandbox (Phase 2 for proxying; accepted now for forward-compat)
     llm_usage: dict[str, Any] | None = None
 
+    @field_validator("arguments")
+    @classmethod
+    def validate_arguments(cls, v: dict[str, Any] | None):
+        # Match ToolCallRequest.validate_arguments — direct-call and dry-run
+        # share the argument-payload semantic, so they must share the cap.
+        return _normalize_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES) or {}
+
+    @field_validator("args_schema", "llm_usage")
+    @classmethod
+    def validate_schema_configs(cls, v: dict[str, Any] | None, info):
+        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
 
 class ToolPersistenceRequest(BaseModel):
     """Request model to persist a tool as a decorated module for auto-discovery."""
 
-    name: str
-    description: str
-    function_code: str
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., max_length=128)
+    description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
+    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)
     tags: list[str] = Field(default_factory=list)
-    group: str | None = None
-    icon: str | None = None
-    icon_color: str | None = None
+    group: str | None = Field(default=None, max_length=128)
+    icon: str | None = Field(default=None, max_length=128)
+    icon_color: str | None = Field(default=None, max_length=64)
     require_approval: bool = False
     module_name: str | None = None  # optional preferred filename (without .py)
 
@@ -710,7 +875,7 @@ class PromptConfigurationResponse(BaseModel):
 class SystemPromptPreviewRequest(BaseModel):
     """Request model for previewing the full system prompt."""
 
-    message: str | None = ""
+    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     context_refs: list[dict[str, str]] | None = None
@@ -734,9 +899,7 @@ class SystemPromptPreviewRequest(BaseModel):
     @field_validator("prompt_blocks")
     @classmethod
     def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
-        if v is not None and len(v) > 25:
-            raise ValueError("'prompt_blocks' cannot contain more than 25 entries")
-        return v
+        return _validate_prompt_blocks_payload(v)
 
     @field_validator("session_context")
     @classmethod

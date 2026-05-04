@@ -22,9 +22,11 @@ from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
+    require_user_or_scoped_machine_principal,
 )
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -38,6 +40,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     get_agent_registry,
     logger,
+    prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
     require_sub_agent,
 )
@@ -1316,6 +1319,11 @@ async def chat_with_agent(
     _conversation_run_finalized = False
     _sse_slot_acquired = False
     try:
+        require_user_or_scoped_machine_principal(
+            current_user,
+            required_scope=MACHINE_AGENT_CHAT_SCOPE,
+            detail="Machine token is missing required scope for agent chat execution.",
+        )
         # Dedup lock first — reject duplicates before any expensive DB work.
         conversation_id, message_id = extract_client_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
@@ -1338,7 +1346,10 @@ async def chat_with_agent(
         _request_lock_key = (conversation_id, message_id)
 
         if request.stream:
-            if not await try_acquire_sse_slot():
+            if not await try_acquire_sse_slot(
+                tenant_id=current_user.tenant_name,
+                user_id=current_user.auth0_user_id,
+            ):
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _sse_slot_acquired = True
 
@@ -1637,7 +1648,9 @@ async def chat_with_agent(
 
         prompt_block_payloads = list(db_prompt_blocks or [])
         if request.prompt_blocks:
-            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+            prompt_block_payloads.extend(
+                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
+            )
         runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
         registered_prompt_groups = route_registered_prompt_blocks(
             context_blocks_snapshot,
@@ -2143,7 +2156,10 @@ async def run_tool_directly(
             )
 
             if request.stream:
-                if not await try_acquire_sse_slot():
+                if not await try_acquire_sse_slot(
+                    tenant_id=current_user.tenant_name,
+                    user_id=current_user.auth0_user_id,
+                ):
                     raise HTTPException(status_code=503, detail="Server at streaming capacity")
                 _sse_slot_acquired = True
 
@@ -2383,7 +2399,9 @@ async def run_sub_agent_directly(
         )
         prompt_block_payloads = list(db_prompt_blocks or [])
         if request.prompt_blocks:
-            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+            prompt_block_payloads.extend(
+                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
+            )
         runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
         registered_prompt_groups = route_registered_prompt_blocks(
             _context_blocks_snapshot,
@@ -2442,7 +2460,10 @@ async def run_sub_agent_directly(
         )
 
         if request.stream:
-            if not await try_acquire_sse_slot():
+            if not await try_acquire_sse_slot(
+                tenant_id=current_user.tenant_name,
+                user_id=current_user.auth0_user_id,
+            ):
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _sse_slot_acquired = True
             try:
@@ -2689,7 +2710,10 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-    if not await try_acquire_sse_slot():
+    if not await try_acquire_sse_slot(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    ):
         raise HTTPException(status_code=503, detail="Server at streaming capacity")
     try:
         return create_sse_response(compress_stream())

@@ -221,7 +221,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
         return 0
 
-    async def _fake_try_acquire_sse_slot():
+    async def _fake_try_acquire_sse_slot(**_kwargs):
         return True
 
     sse_kwargs: dict = {}

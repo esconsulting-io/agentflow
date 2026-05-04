@@ -263,7 +263,10 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     try:
         prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-        if not await try_acquire_sse_slot():
+        if not await try_acquire_sse_slot(
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        ):
             raise HTTPException(status_code=503, detail="Server at streaming capacity")
 
         # Slot ownership transfers to ``create_sse_response``'s generator on

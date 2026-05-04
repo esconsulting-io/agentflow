@@ -14,6 +14,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - LOCAL_DEVELOPMENT=${LOCAL_DEVELOPMENT:-true}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
@@ -34,6 +36,7 @@ services:
       - DD_SITE=${DD_SITE:-datadoghq.com}
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
+      - DD_LLMOBS_CAPTURE_CONTENT=${DD_LLMOBS_CAPTURE_CONTENT:-false}
       - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
       - DD_RUNTIME_METRICS_ENABLED=true
     volumes:
@@ -79,6 +82,8 @@ services:
     ports:
       - "8001:8000"
     environment:
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - LOCAL_DEVELOPMENT=${LOCAL_DEVELOPMENT:-true}
       - LOG_LEVEL=DEBUG
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - MAIN_AGENT_NAME=${MAIN_AGENT_NAME:-MainAgent}
@@ -99,6 +104,7 @@ services:
       - DD_SITE=${DD_SITE:-datadoghq.com}
       - DD_LLMOBS_ENABLED=${DD_LLMOBS_ENABLED:-false}
       - DD_LLMOBS_ML_APP=${DD_LLMOBS_ML_APP:-agentflow}
+      - DD_LLMOBS_CAPTURE_CONTENT=${DD_LLMOBS_CAPTURE_CONTENT:-false}
       - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
       - DD_RUNTIME_METRICS_ENABLED=true
     volumes:

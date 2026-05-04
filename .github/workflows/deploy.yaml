@@ -358,50 +358,15 @@ jobs:
         if: steps.target-check.outputs.exists == 'true'
         id: env-vars
         run: |
-          # Create files for secrets and vars
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          # Remove GitHub internal variables
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
-
-          # Convert to KEY=VALUE format
-          touch env-vars.txt
-
-          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
-          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
-
-          # Ensure DD_API_KEY is set alongside DATADOG_API_KEY for ddtrace
-          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
-          if [ -n "$DATADOG_KEY" ]; then
-            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
-          fi
-
-          # Add deployment-specific variables
-          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
-          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
-          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
-          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
-          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
-
-          ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)
-          jq \
-            --arg container "${{ steps.meta.outputs.container }}" \
-            --argjson envNames "$ENV_NAMES_JSON" \
-            '
-              .containerDefinitions |= map(
-                if .name == $container then
-                  .secrets = (
-                    (.secrets // [])
-                    | map(select(.name as $name | ($envNames | index($name) | not)))
-                  )
-                else
-                  .
-                end
-              )
-            ' task-definition.json > task-definition-clean.json
-          mv task-definition-clean.json task-definition.json
+          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
+          ECS_CONTAINER_NAME="${{ steps.meta.outputs.container }}" \
+          ECS_SECRET_NAMES="${{ vars.ECS_SECRET_NAMES }}" \
+          GITHUB_SHA="${{ github.sha }}" \
+          GITHUB_ACTOR="${{ github.actor }}" \
+          .github/scripts/prepare_ecs_task_env.sh
 
           # Create multiline output
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
@@ -410,6 +375,7 @@ jobs:
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
           echo "Total environment variables: $(wc -l < env-vars.txt)"
+          rm -f secrets.json vars.json env-vars.txt
 
       - name: Render ECS task definition
         if: steps.target-check.outputs.exists == 'true'
@@ -576,42 +542,12 @@ jobs:
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
-
-          touch env-vars.txt
-
-          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' secrets-filtered.json >> env-vars.txt
-          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json >> env-vars.txt
-
-          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
-          if [ -n "$DATADOG_KEY" ]; then
-            echo "DD_API_KEY=$DATADOG_KEY" >> env-vars.txt
-          fi
-
-          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
-          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
-          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
-          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
-          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
-
-          ENV_NAMES_JSON=$(cut -d= -f1 env-vars.txt | jq -R . | jq -s -c .)
-          jq \
-            --arg container "${{ needs.determine-context.outputs.migration_container }}" \
-            --argjson envNames "$ENV_NAMES_JSON" \
-            '
-              .containerDefinitions |= map(
-                if .name == $container then
-                  .secrets = (
-                    (.secrets // [])
-                    | map(select(.name as $name | ($envNames | index($name) | not)))
-                  )
-                else
-                  .
-                end
-              )
-            ' task-definition.json > task-definition-clean.json
-          mv task-definition-clean.json task-definition.json
+          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
+          ECS_CONTAINER_NAME="${{ needs.determine-context.outputs.migration_container }}" \
+          ECS_SECRET_NAMES="${{ vars.MIGRATION_SECRET_NAMES || vars.ECS_SECRET_NAMES }}" \
+          GITHUB_SHA="${{ github.sha }}" \
+          GITHUB_ACTOR="${{ github.actor }}" \
+          .github/scripts/prepare_ecs_task_env.sh
 
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
@@ -619,6 +555,7 @@ jobs:
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
           echo "Total environment variables: $(wc -l < env-vars.txt)"
+          rm -f secrets.json vars.json env-vars.txt
 
       - name: Render migration task definition
         id: render-task-def
@@ -681,15 +618,25 @@ jobs:
       - name: Prepare migration environment overrides
         id: migration-env
         run: |
+          # The migration task's *secrets* (DATABASE_URL, API keys, etc.)
+          # are delivered via Secrets Manager refs in the task definition's
+          # ``secrets[]`` array, materialised by ``prepare_ecs_task_env.sh``
+          # in the ``register-migration-task-def`` job — we do NOT inject
+          # them as plaintext containerOverrides here. Only non-secret
+          # vars + deployment metadata + the Datadog API-key alias ride
+          # along as overrides at run-task time.
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > merged-env.json
 
-          jq -s '.[0] * .[1]' secrets-filtered.json vars-filtered.json > merged-env.json
-
-          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets-filtered.json)
+          # Alias DATADOG_API_KEY → DD_API_KEY so ddtrace in the migration
+          # container picks up the credential. The upstream GitHub secret
+          # is named DATADOG_API_KEY for legacy reasons but ddtrace reads
+          # DD_API_KEY. Materialising this one alias inline is cheaper
+          # than maintaining a duplicate ``DD_API_KEY`` GitHub secret +
+          # adding it to ``ECS_SECRET_NAMES``.
+          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets.json)
           if [ -n "$DATADOG_KEY" ]; then
             jq --arg datadog_key "$DATADOG_KEY" '. + {DD_API_KEY: $datadog_key}' merged-env.json > merged-env-next.json
             mv merged-env-next.json merged-env.json
@@ -717,6 +664,7 @@ jobs:
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
           echo "Prepared $(jq 'length' migration-env.json) migration environment variables"
+          rm -f secrets.json vars.json merged-env.json migration-env.json
 
       - name: Run migration Fargate task
         id: run-task

@@ -215,6 +215,7 @@ class Settings(BaseSettings):
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
     DEV_AUTH_BYPASS: bool = False
+    LOCAL_DEVELOPMENT: bool = False
 
     # Environment (dev, staging, prod) - used for S3 bucket naming
     ENVIRONMENT: str = "dev"
@@ -236,6 +237,7 @@ class Settings(BaseSettings):
     DD_DOGSTATSD_PORT: int = 8125
     DD_LLMOBS_ENABLED: bool = False
     DD_LLMOBS_ML_APP: str | None = None
+    DD_LLMOBS_CAPTURE_CONTENT: bool = False
 
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None
@@ -286,7 +288,20 @@ class Settings(BaseSettings):
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
 
-NON_PRODUCTION_ENVIRONMENTS = {"dev", "dev-next", "development", "test", "testing", "local", "staging"}
+LOCAL_DEVELOPMENT_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
+NON_PRODUCTION_ENVIRONMENTS = {*LOCAL_DEVELOPMENT_ENVIRONMENTS, "dev-next"}
+PRODUCTION_LIKE_ENVIRONMENTS = {"prod", "production", "prod-next", "stage", "staging"}
+
+
+def local_development_features_enabled() -> bool:
+    """Return true only when local-only convenience features may be enabled."""
+    return bool(settings.LOCAL_DEVELOPMENT) or settings.ENVIRONMENT.strip().lower() in LOCAL_DEVELOPMENT_ENVIRONMENTS
+
+
+def production_like_environment() -> bool:
+    """Return true for environments that must fail closed for security controls."""
+    return settings.ENVIRONMENT.strip().lower() in PRODUCTION_LIKE_ENVIRONMENTS
+
 
 # Create settings instance. Non-production keeps the best-effort fallback so
 # local tooling can still import the app while a developer repairs env vars.
@@ -302,11 +317,31 @@ except (ValueError, TypeError, OSError) as e:
     settings = Settings.model_construct()  # type: ignore
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
-if settings.DEV_AUTH_BYPASS and settings.ENVIRONMENT not in NON_PRODUCTION_ENVIRONMENTS:
+if settings.DEV_AUTH_BYPASS and not local_development_features_enabled():
     raise RuntimeError(
         f"DEV_AUTH_BYPASS=true is not allowed in ENVIRONMENT={settings.ENVIRONMENT!r}. "
         "This setting bypasses authentication and must only be used in dev/test environments."
     )
+
+
+def _validate_production_security_config() -> None:
+    if not production_like_environment():
+        return
+    if settings.DEV_AUTH_BYPASS:
+        raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
+    required = {
+        "AUTH0_DOMAIN": settings.AUTH0_DOMAIN,
+        "AUTH0_AUDIENCE": settings.AUTH0_AUDIENCE,
+        "ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY"),
+    }
+    missing = [name for name, value in required.items() if not value]
+    if missing:
+        raise RuntimeError(
+            "Production-like environments require security configuration for: " + ", ".join(sorted(missing))
+        )
+
+
+_validate_production_security_config()
 
 # Export what's needed
 __all__ = [
@@ -378,6 +413,9 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Main agent name
     "MAIN_AGENT_NAME",
+    "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
+    "local_development_features_enabled",
+    "production_like_environment",
     "settings",
 ]

@@ -23,6 +23,7 @@ from app.endpoints.shared import (
     SystemPromptPreviewResponse,
     get_agent_by_id,
     logger,
+    prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
     require_sub_agent,
 )
@@ -414,7 +415,9 @@ async def preview_system_prompt(
             request_context["_prompt_block_overrides"] = prompt_block_overrides
         prompt_block_payloads = list(db_prompt_blocks or [])
         if request.prompt_blocks:
-            prompt_block_payloads.extend(block.model_dump() for block in request.prompt_blocks)
+            prompt_block_payloads.extend(
+                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
+            )
         runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
         add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
         add_user_blocks_to_request_context(

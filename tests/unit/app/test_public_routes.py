@@ -23,6 +23,7 @@ def test_public_docs_default_to_protected_in_production(monkeypatch):
 
 def test_public_docs_can_be_enabled_explicitly_in_production(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "prod")
+    monkeypatch.setenv("LOCAL_DEVELOPMENT", "false")
     monkeypatch.setenv("AGENTFLOW_ENABLE_PUBLIC_DOCS", "true")
 
     assert public_docs_enabled() is True

@@ -16,6 +16,10 @@ share it:
 Both go through ``fetch_text_with_safe_redirects`` — agent-supplied URLs
 get the same SSRF guard as service-supplied URLs because an agent's
 context can be poisoned by untrusted document content (skill/KB/web).
+``PublicNetworkResolver`` is layered on the connector so DNS resolution
+at TCP-connect time gets the same public-IP filter; without it a DNS
+rebinding race between ``assert_url_fetch_allowed`` and the actual
+connect could slip through.
 """
 
 import asyncio
@@ -29,6 +33,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.knowledge.sources.url_safety import (
+    PublicNetworkResolver,
     UnsafeUrlError,
     fetch_text_with_safe_redirects,
 )
@@ -38,6 +43,8 @@ logger = get_logger()
 
 DEFAULT_TIMEOUT = 10
 MAX_CONTENT_LENGTH = 15000
+MAX_URLS = 10
+MAX_CONCURRENT_FETCHES = 4
 
 # Many CDNs / origin servers block or rate-limit aiohttp's default
 # ``Python/aiohttp`` User-Agent. The legacy ``get_url_context`` set a
@@ -46,6 +53,20 @@ MAX_CONTENT_LENGTH = 15000
 _DEFAULT_HEADERS: dict[str, str] = {
     "User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)",
 }
+
+
+def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
+    """ClientSession with a connector that refuses non-public IPs at resolve time.
+
+    Pair with ``fetch_text_with_safe_redirects`` so URL- and DNS-level
+    SSRF checks both run on every request — the URL check guards the
+    literal target, the resolver guards what the kernel actually
+    connects to. ``limit`` caps the connection pool when set.
+    """
+    connector_kwargs: dict[str, Any] = {"resolver": PublicNetworkResolver()}
+    if limit is not None:
+        connector_kwargs["limit"] = limit
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(**connector_kwargs))
 
 
 async def _fetch_url_text_internal(
@@ -73,7 +94,7 @@ async def _fetch_url_text_internal(
 
     owns_session = session is None
     if owns_session:
-        session = aiohttp.ClientSession()
+        session = _make_safe_session()
     assert session is not None  # narrow for type-checkers
     try:
         try:
@@ -152,8 +173,16 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
             message="The 'urls' parameter cannot be empty.",
             tool_name="get_url_context",
         )
+    normalized_urls = [str(url or "").strip() for url in urls if str(url or "").strip()]
+    if not normalized_urls:
+        raise ToolError(message="The 'urls' parameter cannot be empty.", tool_name="get_url_context")
+    if len(normalized_urls) > MAX_URLS:
+        raise ToolError(
+            message=f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.",
+            tool_name="get_url_context",
+        )
 
-    async with aiohttp.ClientSession() as session:
+    async with _make_safe_session(limit=MAX_CONCURRENT_FETCHES) as session:
 
         async def fetch_one(url: str) -> tuple[str, str]:
             text, reason = await _fetch_url_text_internal(url, max_chars=MAX_CONTENT_LENGTH, session=session)
@@ -162,7 +191,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
             # collapse "no content" and "URL refused" to the same signal.
             return url, text if text else f"Error: {reason}"
 
-        tasks: list[Coroutine[Any, Any, tuple[str, str]]] = [fetch_one(url) for url in urls]
+        tasks: list[Coroutine[Any, Any, tuple[str, str]]] = [fetch_one(url) for url in normalized_urls]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         final_results: dict[str, str] = {}

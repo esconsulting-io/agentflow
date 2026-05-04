@@ -37,6 +37,22 @@ _DD_ML_APP_ENV = (os.environ.get("DD_LLMOBS_ML_APP") or "").strip() or None
 _DD_SERVICE_ENV = (os.environ.get("DD_SERVICE") or "").strip() or None
 
 
+# Read through ``settings`` so this stays in lockstep with the Pydantic
+# ``DD_LLMOBS_CAPTURE_CONTENT: bool`` field — Pydantic accepts a wider
+# truthy set (e.g. ``"t"``, ``"y"``, ``"on"``, ``"YES"``) than the local
+# in-set check did, and a divergence here meant operators could flip
+# ``DD_LLMOBS_CAPTURE_CONTENT=t`` only to find content capture silently
+# disabled while the rest of the app saw the flag as on. The import is
+# inline rather than top-level so the observability module stays
+# importable from settings.py without circularity risk. Re-evaluate on
+# every call so ``monkeypatch.setattr(settings, ...)`` in tests (and
+# any future runtime reconfiguration) takes effect.
+def _resolve_capture_content() -> bool:
+    from config.settings import settings
+
+    return bool(settings.DD_LLMOBS_CAPTURE_CONTENT)
+
+
 def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = True) -> str | None:
     """Return the ml_app name for LLMObs spans.
 
@@ -65,6 +81,11 @@ def _llmobs_enabled() -> bool:
     # LLMObs.enable() and per-call helpers would attempt spans against an
     # uninitialized backend.
     return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def llmobs_capture_content_enabled() -> bool:
+    """Return true when raw prompt/tool content may be sent to LLMObs."""
+    return _resolve_capture_content()
 
 
 def _load_llmobs() -> Any | None:
@@ -526,7 +547,10 @@ def build_prompt_metadata(
             continue
         content = message.get("content")
         if isinstance(content, str) and content.strip():
-            system_messages.append(content.strip())
+            if llmobs_capture_content_enabled():
+                system_messages.append(sanitize_llmobs_value(content.strip(), max_string=4096))
+            else:
+                system_messages.append(f"<redacted system message chars={len(content)}>")
 
     prompt_template = {
         "system_messages": system_messages,
@@ -556,6 +580,7 @@ def build_prompt_metadata(
 
 def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert chat messages into LLMObs input annotations."""
+    capture_content = llmobs_capture_content_enabled()
     input_data: list[dict[str, Any]] = []
     for message in messages:
         role = message.get("role")
@@ -564,11 +589,19 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
         content = message.get("content")
         if content is not None:
-            entry["content"] = content
+            if capture_content:
+                entry["content"] = sanitize_llmobs_value(content)
+            else:
+                entry["content_redacted"] = True
+                entry["content_chars"] = len(str(content))
 
         reasoning_content = message.get("reasoning_content")
         if isinstance(reasoning_content, str) and reasoning_content.strip():
-            entry["reasoning_content"] = reasoning_content
+            if capture_content:
+                entry["reasoning_content"] = sanitize_llmobs_value(reasoning_content)
+            else:
+                entry["reasoning_content_redacted"] = True
+                entry["reasoning_content_chars"] = len(reasoning_content)
 
         if role_value == "assistant":
             tool_calls = message.get("tool_calls")
@@ -576,7 +609,11 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 entry["tool_calls"] = [
                     {
                         "name": (tool_call.get("function") or {}).get("name"),
-                        "arguments": (tool_call.get("function") or {}).get("arguments"),
+                        **(
+                            {"arguments": sanitize_llmobs_value((tool_call.get("function") or {}).get("arguments"))}
+                            if capture_content
+                            else {"arguments_redacted": True}
+                        ),
                         "tool_id": tool_call.get("id"),
                         "type": tool_call.get("type"),
                     }
@@ -588,7 +625,11 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if isinstance(tool_call_id, str) and tool_call_id.strip():
                 entry["tool_results"] = [
                     {
-                        "result": content if content is not None else "",
+                        **(
+                            {"result": sanitize_llmobs_value(content if content is not None else "")}
+                            if capture_content
+                            else {"result_redacted": True, "result_chars": len(str(content or ""))}
+                        ),
                         "name": message.get("name"),
                         "tool_id": tool_call_id.strip(),
                         "type": "function",
@@ -605,18 +646,27 @@ def build_output_data(
     tool_calls: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
     """Convert the final assistant output into LLMObs output annotations."""
+    capture_content = llmobs_capture_content_enabled()
     output: list[dict[str, Any]] = []
 
     if content is not None or tool_calls:
         entry: dict[str, Any] = {
             "role": "assistant",
-            "content": content or "",
         }
+        if capture_content:
+            entry["content"] = sanitize_llmobs_value(content or "")
+        else:
+            entry["content_redacted"] = True
+            entry["content_chars"] = len(content or "")
         if tool_calls:
             entry["tool_calls"] = [
                 {
                     "name": (tool_call.get("function") or {}).get("name"),
-                    "arguments": (tool_call.get("function") or {}).get("arguments"),
+                    **(
+                        {"arguments": sanitize_llmobs_value((tool_call.get("function") or {}).get("arguments"))}
+                        if capture_content
+                        else {"arguments_redacted": True}
+                    ),
                     "tool_id": tool_call.get("id"),
                     "type": tool_call.get("type"),
                 }
@@ -626,13 +676,13 @@ def build_output_data(
         output.append(entry)
 
     if reasoning_summary:
-        output.append(
-            {
-                "role": "assistant",
-                "content": reasoning_summary,
-                "metadata": {"content_type": "reasoning"},
-            }
-        )
+        entry = {"role": "assistant", "metadata": {"content_type": "reasoning"}}
+        if capture_content:
+            entry["content"] = sanitize_llmobs_value(reasoning_summary)
+        else:
+            entry["content_redacted"] = True
+            entry["content_chars"] = len(reasoning_summary)
+        output.append(entry)
 
     return output
 

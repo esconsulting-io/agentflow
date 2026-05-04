@@ -20,7 +20,9 @@ import uuid
 
 from fastapi.responses import StreamingResponse
 
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -221,10 +223,15 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
     Returns:
         Standardized error event dictionary
     """
+    error_id = build_call_id("error")
     return {
         "type": "error",
-        "call_id": call_id or build_call_id("error"),
-        "content": {"error_message": str(error), "error_type": type(error).__name__},
+        "call_id": call_id or error_id,
+        "content": {
+            "error_id": error_id,
+            "error_message": redact_text(str(error), max_chars=500),
+            "error_type": type(error).__name__,
+        },
         # Keep ISO8601 as primary to match Event.timestamp; also include unix for debugging.
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "timestamp_unix": time.time(),
@@ -242,8 +249,12 @@ _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = int(
 # best-effort fleet-wide cap; the local semaphore remains the per-replica guard
 # and fallback when Redis is unavailable.
 _MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
+_MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
+_MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
-_current_sse_slot_lease_id: contextvars.ContextVar[tuple[str, ...] | None] = contextvars.ContextVar(
+_SSELeaseToken = tuple[str, str]
+_SSELeaseGroup = tuple[_SSELeaseToken, ...]
+_current_sse_slot_lease_id: contextvars.ContextVar[tuple[_SSELeaseGroup, ...] | None] = contextvars.ContextVar(
     "current_sse_slot_lease_id",
     default=None,
 )
@@ -332,7 +343,7 @@ return 1
 """
 
 
-async def _try_acquire_distributed_sse_slot() -> tuple[bool, str | None]:
+async def _try_acquire_distributed_sse_slot_for_key(key: str, limit: int) -> tuple[bool, _SSELeaseToken | None]:
     """Return (allowed, lease_id)."""
     redis = await _get_sse_redis()
     if redis is None:
@@ -344,52 +355,99 @@ async def _try_acquire_distributed_sse_slot() -> tuple[bool, str | None]:
         allowed = await redis.eval(
             _DISTRIBUTED_SSE_ACQUIRE_SCRIPT,
             1,
-            _DISTRIBUTED_SSE_SLOT_KEY,
+            key,
             now,
             stale_before,
-            _MAX_SSE_CONNECTIONS,
+            limit,
             lease_id,
             _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,
         )
     except asyncio.CancelledError:
-        await _release_distributed_sse_slot(lease_id)
+        await _release_distributed_sse_slot((key, lease_id))
         raise
     except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process capacity mirror
-        await _release_distributed_sse_slot(lease_id)
+        await _release_distributed_sse_slot((key, lease_id))
         logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
         return True, None
     if int(allowed or 0) == 1:
-        return True, lease_id
+        return True, (key, lease_id)
     return False, None
 
 
-async def _release_distributed_sse_slot(lease_id: str) -> bool:
+async def _try_acquire_distributed_sse_slot(
+    *,
+    tenant_id: str | None,
+    user_id: str | None,
+) -> tuple[bool, _SSELeaseGroup | None]:
+    """Acquire fleet-wide global and scoped SSE slots when Redis is configured.
+
+    ``tenant_id`` / ``user_id`` are passed in explicitly because endpoint
+    handlers acquire SSE slots BEFORE ``set_request_tool_context`` /
+    ``set_full_context`` populates the contextvars — looking them up
+    here via ``get_tenant_id()`` / ``get_user_id()`` quietly degrades
+    every production call site to the global limit only, defeating the
+    per-tenant and per-user caps. Pass explicit ``None`` to skip the
+    scoped key (e.g. an internal cron that doesn't have a principal).
+    """
+    keys_and_limits: list[tuple[str, int]] = [(_DISTRIBUTED_SSE_SLOT_KEY, _MAX_SSE_CONNECTIONS)]
+    if tenant_id:
+        keys_and_limits.append((f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}", _MAX_SSE_CONNECTIONS_PER_TENANT))
+    if tenant_id and user_id:
+        keys_and_limits.append(
+            (f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}:user:{user_id}", _MAX_SSE_CONNECTIONS_PER_USER)
+        )
+
+    lease_tokens: list[_SSELeaseToken] = []
+    for key, limit in keys_and_limits:
+        allowed, lease_token = await _try_acquire_distributed_sse_slot_for_key(key, limit)
+        if not allowed:
+            for token in lease_tokens:
+                await _release_distributed_sse_slot(token)
+            return False, None
+        if lease_token is not None:
+            lease_tokens.append(lease_token)
+    return True, tuple(lease_tokens) if lease_tokens else None
+
+
+async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
     redis = await _get_sse_redis()
     if redis is None:
         return True
+    key, lease_id = lease_token
     try:
-        await redis.zrem(_DISTRIBUTED_SSE_SLOT_KEY, lease_id)
+        await redis.zrem(key, lease_id)
     except Exception as exc:  # noqa: BLE001 — caller may need to fail closed
         logger.warning(f"Distributed SSE slot release failed: {exc}")
         return False
     try:
-        active_count = int(await redis.zcard(_DISTRIBUTED_SSE_SLOT_KEY))
+        active_count = int(await redis.zcard(key))
         if active_count <= 0:
-            await redis.delete(_DISTRIBUTED_SSE_SLOT_KEY)
+            await redis.delete(key)
         else:
-            await redis.expire(_DISTRIBUTED_SSE_SLOT_KEY, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS)
+            await redis.expire(key, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS)
     except Exception as exc:  # noqa: BLE001 — stale-lease cleanup is the backstop
         logger.warning(f"Distributed SSE slot cleanup failed after release: {exc}")
     return True
 
 
-async def try_acquire_sse_slot() -> bool:
+async def try_acquire_sse_slot(
+    *,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+) -> bool:
     """Non-blocking attempt to reserve an SSE connection slot.
 
     Returns True if a slot was acquired (caller MUST ensure the stream
     generator eventually releases it). Returns False when at capacity, or
     immediately if the process is shutting down so new requests get a 503
     instead of racing the drain window.
+
+    Endpoint handlers MUST pass ``tenant_id`` and ``user_id`` explicitly
+    — slot acquisition runs before ``set_request_tool_context`` /
+    ``set_full_context``, so the tool-context fallback below is only a
+    safety net for callers that genuinely run after context is set
+    (some test paths, internal cron). Without explicit IDs the per-
+    tenant and per-user caps silently degrade to global-only enforcement.
     """
     if _shutting_down:
         return False
@@ -397,44 +455,42 @@ async def try_acquire_sse_slot() -> bool:
         await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
     except asyncio.TimeoutError:
         return False
+    resolved_tenant = tenant_id if tenant_id is not None else get_tenant_id()
+    resolved_user = user_id if user_id is not None else get_user_id()
     try:
-        allowed, lease_id = await _try_acquire_distributed_sse_slot()
+        allowed, lease_ids = await _try_acquire_distributed_sse_slot(
+            tenant_id=resolved_tenant,
+            user_id=resolved_user,
+        )
     except BaseException:
         _sse_semaphore.release()
         raise
     if not allowed:
         _sse_semaphore.release()
         return False
-    if lease_id is not None:
-        current_lease_ids = _current_sse_slot_lease_id.get()
-        if isinstance(current_lease_ids, tuple):
-            _current_sse_slot_lease_id.set((*current_lease_ids, lease_id))
-        elif current_lease_ids is not None:
-            _current_sse_slot_lease_id.set((current_lease_ids, lease_id))
-        else:
-            _current_sse_slot_lease_id.set((lease_id,))
+    if lease_ids is not None:
+        current_lease_groups = _current_sse_slot_lease_id.get() or ()
+        _current_sse_slot_lease_id.set((*current_lease_groups, lease_ids))
     return True
 
 
 def release_sse_slot() -> None:
     _sse_semaphore.release()
-    current_lease_ids = _current_sse_slot_lease_id.get()
-    if current_lease_ids is None:
+    current_lease_groups = _current_sse_slot_lease_id.get()
+    if current_lease_groups is None:
         return
-    if isinstance(current_lease_ids, tuple):
-        if not current_lease_ids:
-            _current_sse_slot_lease_id.set(None)
-            return
-        lease_id = current_lease_ids[-1]
-        remaining_lease_ids = current_lease_ids[:-1]
-        _current_sse_slot_lease_id.set(remaining_lease_ids or None)
-    else:
-        lease_id = current_lease_ids
+    if not current_lease_groups:
         _current_sse_slot_lease_id.set(None)
+        return
+    lease_group = current_lease_groups[-1]
+    remaining_lease_groups = current_lease_groups[:-1]
+    _current_sse_slot_lease_id.set(remaining_lease_groups or None)
     # Process teardown without a running loop: stale leases are cleaned by the
     # next acquire after the lease age exceeds the configured TTL.
     with contextlib.suppress(RuntimeError):
-        asyncio.get_running_loop().create_task(_release_distributed_sse_slot(lease_id))
+        loop = asyncio.get_running_loop()
+        for lease_token in lease_group:
+            loop.create_task(_release_distributed_sse_slot(lease_token))
 
 
 def create_sse_response(

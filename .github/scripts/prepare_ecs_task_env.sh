@@ -3,6 +3,7 @@ set -euo pipefail
 
 : "${DEPLOY_ENVIRONMENT:?DEPLOY_ENVIRONMENT is required}"
 : "${ECS_CONTAINER_NAME:?ECS_CONTAINER_NAME is required}"
+: "${ECS_SECRET_NAMES:?ECS_SECRET_NAMES is required as a comma-separated allowlist}"
 : "${GITHUB_SHA:?GITHUB_SHA is required}"
 : "${GITHUB_ACTOR:?GITHUB_ACTOR is required}"
 
@@ -12,7 +13,13 @@ SANITIZED_TASK_DEFINITION_PATH="${SANITIZED_TASK_DEFINITION_PATH:-task-definitio
 SECRET_NAME_PATTERN="${SECRET_NAME_PATTERN:-(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)}"
 
 jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > vars-filtered.json
+jq --arg secretPattern "$SECRET_NAME_PATTERN" \
+  'to_entries
+   | map(
+       select(.key | test("^(github_|GITHUB_)") | not)
+       | select(.key | test($secretPattern) | not)
+     )
+   | from_entries' vars.json > vars-filtered.json
 
 jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json > "$ENV_VARS_PATH"
 
@@ -29,6 +36,10 @@ SECRET_PREFIX="agentflow/${DEPLOY_ENVIRONMENT}/${ECS_CONTAINER_NAME}"
 
 while IFS= read -r key; do
   [ -n "$key" ] || continue
+  if ! jq -e --arg key "$key" 'has($key)' secrets-filtered.json >/dev/null; then
+    echo "Required GitHub secret '$key' is not configured" >&2
+    exit 1
+  fi
 
   value="$(jq -r --arg key "$key" '.[$key] | tostring' secrets-filtered.json)"
   secret_name="${SECRET_PREFIX}/${key}"
@@ -51,7 +62,7 @@ while IFS= read -r key; do
   if [ "$key" = "DATADOG_API_KEY" ]; then
     jq -cn --arg name "DD_API_KEY" --arg valueFrom "$arn" '{name: $name, valueFrom: $valueFrom}' >> secret-refs.jsonl
   fi
-done < <(jq -r 'keys[]' secrets-filtered.json)
+done < <(printf '%s\n' "$ECS_SECRET_NAMES" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d')
 
 jq -s '.' secret-refs.jsonl > secret-refs.json
 

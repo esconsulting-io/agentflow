@@ -1,10 +1,13 @@
 """File operation tools for reading, writing, and listing files."""
 
+import contextlib
 import glob
 import logging
 import os
 from pathlib import Path
 import re
+import stat
+import tempfile
 from typing import Literal
 
 from fastapi import HTTPException
@@ -25,8 +28,51 @@ FileOperation = Literal["write", "edit"]
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-QUERY_RESULTS_DIR = Path("uploads/query_results")
-TOOL_WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+QUERY_RESULTS_DIR = Path("query_results")
+TOOL_WORKSPACE_BASE = Path(
+    os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
+).resolve()
+MAX_FILE_READ_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_READ_CHARS", "262144"))
+MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
+MAX_DIRECTORY_ENTRIES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_DIRECTORY_ENTRIES", "200"))
+ALLOWED_FILE_EXTENSIONS = frozenset(
+    ext.strip().lower()
+    for ext in os.getenv(
+        "AGENTFLOW_FILE_TOOL_ALLOWED_EXTENSIONS",
+        ".csv,.html,.json,.md,.txt,.xml,.yaml,.yml",
+    ).split(",")
+    if ext.strip()
+)
+DISALLOWED_PATH_PARTS = {"..", ".env", ".git", "__pycache__"}
+
+
+def _ensure_private_directory(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        path.chmod(stat.S_IRWXU)
+
+
+def _ensure_private_file(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def _safe_workspace_segment(value: str | None, label: str) -> str:
+    if not value or not value.strip():
+        raise ValueError(f"{label} context is required for file workspace access")
+    segment = re.sub(r"[^A-Za-z0-9_.-]+", "_", value.strip())[:128].strip(".")
+    if not segment:
+        raise ValueError(f"{label} context is invalid for file workspace access")
+    return segment
+
+
+def _workspace_root() -> Path:
+    """Return the current tenant/user isolated file-tool workspace."""
+    tenant = _safe_workspace_segment(get_tenant_id(), "Tenant")
+    user = _safe_workspace_segment(get_user_id(), "User")
+    root = (TOOL_WORKSPACE_BASE / tenant / user).resolve()
+    _ensure_private_directory(root)
+    return root
 
 
 async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
@@ -63,21 +109,79 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     return visible
 
 
-def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
-    """Resolve a path and ensure it stays inside the tool workspace root."""
+async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
+    """Authorize attachment reads using request-scoped tenant/user context."""
+    if get_is_tenant_admin():
+        return
+
+    user_id = get_user_id()
+    conversation_id = str(metadata.get("conversation_id") or "").strip()
+    if conversation_id:
+        if not user_id:
+            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+        try:
+            await require_conversation_access(conversation_id, user_id)
+        except HTTPException as exc:
+            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'") from exc
+        return
+
+    if user_id and metadata.get("uploaded_by_user_id") == user_id:
+        return
+
+    raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+
+
+def _validate_workspace_file_path(candidate: Path, *, original_path: str, require_extension: bool) -> None:
+    if any(part != "." and (part in DISALLOWED_PATH_PARTS or part.startswith(".")) for part in candidate.parts):
+        raise ValueError("Hidden, environment, and internal paths are not allowed")
+    suffix = candidate.suffix
+    if require_extension:
+        # File operations (``read_file``, ``write_file``) require a known
+        # extension so extensionless filenames like ``Makefile``,
+        # ``credentials``, or ``script`` can't slip past the allowlist.
+        # Directory operations (``list_directory(".")``) opt out via the
+        # ``require_extension=False`` path below.
+        if not suffix or suffix.lower() not in ALLOWED_FILE_EXTENSIONS:
+            allowed = ", ".join(sorted(ALLOWED_FILE_EXTENSIONS))
+            label = suffix or "<none>"
+            raise ValueError(f"File extension '{label}' is not allowed. Allowed extensions: {allowed}")
+    elif suffix and suffix.lower() not in ALLOWED_FILE_EXTENSIONS:
+        # Directory paths can be extensionless, but if a suffix IS present
+        # we still enforce the allowlist to keep ``list_directory("a.exe")``
+        # from passing pre-resolution.
+        allowed = ", ".join(sorted(ALLOWED_FILE_EXTENSIONS))
+        raise ValueError(f"File extension '{suffix}' is not allowed. Allowed extensions: {allowed}")
+    if len(original_path.encode("utf-8")) > 512:
+        raise ValueError("Path is too long")
+
+
+def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:
+    """Resolve a path and ensure it stays inside the tool workspace root.
+
+    ``expect_file=True`` (the default, used by ``read_file`` / ``write_file``)
+    requires the path to carry one of ``ALLOWED_FILE_EXTENSIONS``. Set
+    ``expect_file=False`` for directory operations like ``list_directory``
+    where the input may be ``.`` or another extensionless segment.
+    """
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Path is required")
 
-    candidate = Path(path.strip()).expanduser()
-    resolved = (TOOL_WORKSPACE_ROOT / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+    raw_path = path.strip()
+    candidate = Path(raw_path)
+    if candidate.is_absolute() or "~" in candidate.parts:
+        raise ValueError("File tool paths must be relative to the tenant workspace")
 
+    root = _workspace_root()
+    resolved = (root / candidate).resolve()
     try:
-        resolved.relative_to(TOOL_WORKSPACE_ROOT)
+        resolved.relative_to(root)
     except ValueError as exc:
-        raise ValueError(f"Path '{path}' is outside the allowed workspace root '{TOOL_WORKSPACE_ROOT}'") from exc
+        raise ValueError("Path is outside the tenant workspace") from exc
+
+    _validate_workspace_file_path(candidate, original_path=raw_path, require_extension=expect_file)
 
     if not allow_missing and not resolved.exists():
-        raise FileNotFoundError(f"Path not found: {resolved}")
+        raise FileNotFoundError(f"Path not found: {path}")
 
     return resolved
 
@@ -122,7 +226,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):
             # First resolve query result UUIDs deterministically.
-            query_results_path = TOOL_WORKSPACE_ROOT / QUERY_RESULTS_DIR
+            query_results_path = _workspace_root() / QUERY_RESULTS_DIR
             json_file = query_results_path / f"{path}.json"
             csv_file = query_results_path / f"{path}.csv"
 
@@ -146,7 +250,12 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                     raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
 
                 metadata = file_content["metadata"]
+                await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
                 content = file_content["content"]
+                content_text = str(content.get("text") or "")
+                truncated = len(content_text) > MAX_FILE_READ_CHARS
+                if truncated:
+                    content_text = content_text[:MAX_FILE_READ_CHARS]
 
                 result_parts = [
                     f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
@@ -155,8 +264,10 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                     f"**Summary:** {content['summary']}",
                     "",
                     "**Content:**",
-                    content["text"],
+                    content_text,
                 ]
+                if truncated:
+                    result_parts.append(f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ...")
 
                 full_content = "\n".join(result_parts)
 
@@ -198,11 +309,14 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                             "Cannot read such large files. Consider processing the file in chunks."
                         )
                     # Always cap limited reads to a reasonable size to ensure it's shorter
-                    if len(content) > 10000:
-                        content = content[:10000]
+                    if len(content) > MAX_FILE_READ_CHARS:
+                        content = content[:MAX_FILE_READ_CHARS]
                     return content
                 else:
-                    content = f.read()
+                    content = f.read(MAX_FILE_READ_CHARS + 1)
+                    if len(content) > MAX_FILE_READ_CHARS:
+                        content = content[:MAX_FILE_READ_CHARS]
+                        content += f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ..."
                     return content
 
         content = await run_with_timeout(
@@ -216,7 +330,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         # character cap. This satisfies integration tests expecting limited reads to be shorter
         # even for single-line files.
         if max_lines > 0 and isinstance(content, str) and "\n" not in content:
-            char_cap = 10000
+            char_cap = min(MAX_FILE_READ_CHARS, 10000)
             if len(content) > char_cap:
                 content = content[:char_cap] + f"... [truncated to first {char_cap} chars due to single-line file] ..."
 
@@ -226,7 +340,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
             header = f"**Query Result File ({file_type})**\n"
             header += f"**UUID:** {path}\n"
             header += f"**Size:** {file_size:,} bytes\n"
-            header += f"**Path:** {file_path}\n\n"
+            header += f"**Path:** {path}\n\n"
             header += "**Content:**\n"
             content = header + content
 
@@ -281,28 +395,13 @@ async def list_directory(
     try:
         # Check if directory parameter is a UUID (attachment ID)
         if UUID_PATTERN.match(directory):
-            tenant_id = get_tenant_id()
-            if not tenant_id:
-                raise ToolError(
-                    tool_name="list_directory",
-                    message=f"Tenant context is required to resolve attachment UUID '{directory}'",
-                )
+            raise ToolError(
+                tool_name="list_directory",
+                message="Directory listing is not supported for attachment UUIDs. Use search_attachments or read_file.",
+            )
 
-            file_content = await get_attachment_content(directory)
-            if not file_content:
-                raise ToolError(tool_name="list_directory", message=f"Attachment not found for UUID '{directory}'")
-
-            # Found attachment - get its file path and list that directory
-            metadata = file_content["metadata"]
-            attachment_file_path = metadata.get("file_path", "")
-            if attachment_file_path:
-                # Get the directory containing the attachment
-                directory = str(_resolve_workspace_path(str(Path(attachment_file_path).parent)))
-                logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
-            else:
-                raise ToolError(tool_name="list_directory", message=f"No file path found for attachment {directory}")
-
-        dir_path = _resolve_workspace_path(directory)
+        workspace_root = _workspace_root()
+        dir_path = _resolve_workspace_path(directory, expect_file=False)
 
         if not dir_path.exists():
             raise ToolError(tool_name="list_directory", message=f"Directory not found at {directory}")
@@ -314,13 +413,13 @@ async def list_directory(
             files = glob.glob(search_pattern)
 
             if not files:
-                return f"No files found matching {dir_path}/{pattern}"
+                return f"No files found matching {directory}/{pattern}"
 
             file_list = []
             for file_path in sorted(files):
                 path_obj = Path(file_path)
                 try:
-                    path_obj.resolve().relative_to(TOOL_WORKSPACE_ROOT)
+                    path_obj.resolve().relative_to(workspace_root)
                 except ValueError:
                     continue
                 rel_path = os.path.relpath(file_path, str(dir_path))
@@ -371,6 +470,10 @@ async def list_directory(
                     else:
                         file_list.append(f"📄 {rel_path}")
 
+            if len(file_list) > MAX_DIRECTORY_ENTRIES:
+                omitted = len(file_list) - MAX_DIRECTORY_ENTRIES
+                file_list = file_list[:MAX_DIRECTORY_ENTRIES]
+                file_list.append(f"... [truncated, {omitted} additional entries omitted] ...")
             return "\n".join(file_list)
 
         result = await run_with_timeout(
@@ -539,12 +642,18 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
 
 async def _write_file(path: str, content: str) -> str:
     """Write content to a file."""
+    if len(content) > MAX_FILE_WRITE_CHARS:
+        raise ToolError(
+            tool_name="write_file",
+            message=f"content exceeds the maximum allowed size of {MAX_FILE_WRITE_CHARS} characters",
+        )
     file_path = _resolve_workspace_path(path, allow_missing=True)
-    os.makedirs(file_path.parent, exist_ok=True)
+    _ensure_private_directory(file_path.parent)
 
     def write_sync():
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
+        _ensure_private_file(file_path)
         return f"Successfully wrote {len(content)} characters to {path}"
 
     result = await run_with_timeout(
@@ -558,6 +667,8 @@ async def _write_file(path: str, content: str) -> str:
 
 async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     """Make targeted changes to a file."""
+    if len(old_text) > MAX_FILE_WRITE_CHARS or len(new_text) > MAX_FILE_WRITE_CHARS:
+        raise ToolError(tool_name="write_file", message="edit text exceeds the maximum allowed size")
     file_path = _resolve_workspace_path(path, allow_missing=True)
 
     if not file_path.exists():
@@ -574,9 +685,15 @@ async def _edit_file(path: str, old_text: str, new_text: str) -> str:
 
         count = content.count(old_text)
         new_content = content.replace(old_text, new_text)
+        if len(new_content) > MAX_FILE_WRITE_CHARS:
+            raise ToolError(
+                tool_name="write_file",
+                message=f"edited file would exceed the maximum allowed size of {MAX_FILE_WRITE_CHARS} characters",
+            )
 
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(new_content)
+        _ensure_private_file(file_path)
 
         if count > 1:
             return f"Warning: Found {count} occurrences. All were replaced in {path}"

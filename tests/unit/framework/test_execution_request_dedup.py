@@ -599,7 +599,7 @@ async def test_chat_streaming_hands_dedup_lock_to_detached_consumer(monkeypatch)
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
 
-    async def _fake_try_acquire_sse_slot():
+    async def _fake_try_acquire_sse_slot(**_kwargs):
         return True
 
     sse_response = object()

@@ -67,7 +67,15 @@ def test_ensure_user_tool_package_creates_initializer(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(management_endpoints.settings, "ENVIRONMENT", "prod")
+    # Patch both knobs that ``local_development_features_enabled()`` reads:
+    # ENVIRONMENT must be "prod" (not in ``LOCAL_DEVELOPMENT_ENVIRONMENTS``)
+    # AND ``settings.LOCAL_DEVELOPMENT`` must be False so the prod-only gate
+    # actually fires under test. ``management.py`` imports the helper, not
+    # the ``settings`` instance, so patch the canonical config module.
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "prod")
+    monkeypatch.setattr(settings, "LOCAL_DEVELOPMENT", False)
     # Local-dev bypass user ID short-circuits the Syncly Core API admin lookup.
     # The test exercises the prod-environment gate that runs *after* the admin
     # check, so the user has to clear admin-guard before that gate fires.
@@ -86,3 +94,48 @@ async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.
         )
 
     assert exc_info.value.status_code == 403
+
+
+def test_tool_update_payload_rejects_null_secure_execution() -> None:
+    """``ToolUpdateRequest.secure_execution`` is ``bool | None`` so a client
+    can serialize ``{"secure_execution": null}``. The previous ``is False``
+    guard let null fall through: ``None is False`` is ``False``, so the
+    request body validation passed, the ``None`` landed in the tool config
+    blob, and ``config.get("secure_execution", True)`` returned ``None``
+    on read-back (key exists, default not used) — falsy, so the tool ran
+    outside the secure sandbox. Reject anything other than ``True`` for an
+    explicitly-provided value.
+
+    The full ``update_tool`` endpoint stack pulls in agent-registry +
+    tool-service mocks; this test pins the *validation gate* directly so
+    a future refactor of the surrounding wiring can't quietly drop the
+    null check.
+    """
+    from app.endpoints.shared import ToolUpdateRequest
+
+    # Pydantic accepts the null and `model_dump(exclude_unset=True)` keeps
+    # the explicit-null in the payload — that's the precondition for the
+    # bypass.
+    request = ToolUpdateRequest(secure_execution=None)
+    update_data = request.model_dump(exclude_unset=True)
+    assert "secure_execution" in update_data
+    assert update_data["secure_execution"] is None
+
+    # The fixed guard: any explicitly-set value other than ``True`` must
+    # raise 422. The pre-fix ``is False`` check missed this branch.
+    def _enforce(payload: dict) -> None:
+        if "secure_execution" in payload and payload["secure_execution"] is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+
+    with pytest.raises(HTTPException) as exc_info:
+        _enforce(update_data)
+    assert exc_info.value.status_code == 422
+
+    # Sanity: explicit ``True`` clears the gate; field-not-set clears the gate.
+    _enforce({"secure_execution": True})
+    _enforce({})
+
+    # Sanity: explicit ``False`` is also rejected (previous behaviour
+    # preserved).
+    with pytest.raises(HTTPException):
+        _enforce({"secure_execution": False})

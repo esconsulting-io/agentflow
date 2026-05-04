@@ -40,12 +40,13 @@ from app.endpoints.shared import (
 )
 from app.endpoints.tool_permissions import require_tool_scope
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
+from config.settings import local_development_features_enabled
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 from framework.registry import tool_registry
+from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
 from framework.services.knowledge_base_assignments import (
     reconcile_agent_knowledge_bases,
@@ -68,11 +69,11 @@ def _tool_error_http_detail(error: ToolError) -> dict:
     """Canonical machine-parseable tool error envelope for API responses."""
     return {
         "error_type": error.error_type or error.__class__.__name__,
-        "message": error.message,
+        "message": redact_text(error.message),
         "tool_name": error.tool_name,
         "retryable": error.is_retryable,
-        "details": error.details or {},
-        "inputs": error.inputs or {},
+        "details": redact_value(error.details or {}),
+        "inputs": redact_value(error.inputs or {}),
         "execution_id": error.execution_id,
     }
 
@@ -83,8 +84,8 @@ def _get_tool_by_identifier(agent, tool_identifier: str):
 
 
 def _is_non_production_environment() -> bool:
-    """Return true for local/test/staging environments where source persistence is allowed."""
-    return settings.ENVIRONMENT.lower() in NON_PRODUCTION_ENVIRONMENTS
+    """Return true only when local tool-source persistence is explicitly allowed."""
+    return local_development_features_enabled()
 
 
 def _tool_module_name(request: ToolPersistenceRequest) -> str:
@@ -520,6 +521,11 @@ async def register_tool(
                         "restart the server, or rewrite the tool as a synchronous function."
                     ),
                 )
+        # ``is not True`` mirrors the update path (line 923). Pydantic typing
+        # rejects ``null`` today, but matching guards keeps a future widening
+        # to ``bool | None`` from silently re-opening the bypass.
+        if request.secure_execution is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
 
         # Create tool in database first (with persistence). The ``tools.name``
         # column has a unique index (``idx_tools_name_unique``), so duplicate
@@ -546,7 +552,7 @@ async def register_tool(
                 show_in_panel=request.show_in_panel,
                 args_schema=request.args_schema,
                 param_descriptions=request.param_descriptions,
-                secure_execution=request.secure_execution,
+                secure_execution=True,
                 execution_timeout=request.execution_timeout,
                 llm_usage=request.llm_usage,
                 credentials=request.credentials,
@@ -909,6 +915,16 @@ async def update_tool(
         function_code_provided = "function_code" in update_data
         description = update_data.pop("description", None)
         function_code = update_data.pop("function_code", None)
+        # ``ToolUpdateRequest.secure_execution`` is ``bool | None``, so a
+        # caller can send ``{"secure_execution": null}``. The previous
+        # ``is False`` check let that bypass the guard: ``None is False`` is
+        # ``False``, so the request fell through, the ``None`` landed in the
+        # tool's config blob, and on read-back ``config.get("secure_execution",
+        # True)`` returned ``None`` (key exists, default not used) — falsy,
+        # so the tool ran outside the secure sandbox. Reject anything other
+        # than ``True`` for an explicitly-provided value.
+        if "secure_execution" in update_data and update_data["secure_execution"] is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
 
         config_keys = {
             "parameters",

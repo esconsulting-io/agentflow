@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import settings
+from config.settings import local_development_features_enabled, settings
 from framework.logging.enhanced_logger import get_logger
 from tools.calls.call_state import (
     VapiCallState,
@@ -36,7 +36,7 @@ _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS = frozenset({"dev", "development", "test", "t
 
 def _can_skip_vapi_secret() -> bool:
     environment = os.getenv("ENVIRONMENT", "dev").strip().lower()
-    return environment in _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS
+    return environment in _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS and local_development_features_enabled()
 
 
 async def _is_tenant_admin(current_user: Auth0User) -> bool:

@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_full_context
 from framework.models.executable import Event
 from framework.utils import sse as sse_utils
 
@@ -13,8 +14,10 @@ pytestmark = [pytest.mark.unit]
 @pytest.fixture(autouse=True)
 def reset_sse_slot_context():
     sse_utils._current_sse_slot_lease_id.set(None)
+    clear_context()
     yield
     sse_utils._current_sse_slot_lease_id.set(None)
+    clear_context()
 
 
 class _FakeRedis:
@@ -97,6 +100,80 @@ async def test_try_acquire_sse_slot_respects_distributed_capacity(monkeypatch):
     assert await sse_utils.try_acquire_sse_slot() is True
     sse_utils.release_sse_slot()
     await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset(monkeypatch):
+    """Endpoint handlers acquire SSE slots BEFORE
+    ``set_request_tool_context`` populates the contextvars; the function
+    must therefore accept explicit ``tenant_id`` / ``user_id`` and
+    create the per-tenant + per-user Redis keys from those, not from
+    ``get_tenant_id()`` / ``get_user_id()`` (which would return ``None``
+    and silently degrade to global-only enforcement).
+    """
+    redis = _FakeRedis()
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 5)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
+    # Deliberately NOT calling ``set_full_context`` — the regression
+    # this test pins is exactly that the contextvars aren't populated
+    # at the SSE-acquire moment.
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert (
+        await sse_utils.try_acquire_sse_slot(
+            tenant_id="tenant-a",
+            user_id="auth0|owner",
+        )
+        is True
+    )
+
+    expected_keys = {
+        sse_utils._DISTRIBUTED_SSE_SLOT_KEY,
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:auth0|owner",
+    }
+    assert set(redis.zsets) == expected_keys
+
+    sse_utils.release_sse_slot()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_release_sse_slot_releases_all_scoped_distributed_leases(monkeypatch):
+    redis = _FakeRedis()
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 5)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
+    monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|owner")
+
+    async def _get_sse_redis():
+        return redis
+
+    monkeypatch.setattr(sse_utils, "_get_sse_redis", _get_sse_redis)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    expected_keys = {
+        sse_utils._DISTRIBUTED_SSE_SLOT_KEY,
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:auth0|owner",
+    }
+    assert set(redis.zsets) == expected_keys
+    active_counts = [await redis.zcard(key) for key in expected_keys]
+    assert active_counts == [1, 1, 1]
+
+    sse_utils.release_sse_slot()
+    await asyncio.sleep(0)
+
+    assert not any(redis.zsets.get(key) for key in expected_keys)
 
 
 @pytest.mark.asyncio
@@ -210,7 +287,7 @@ async def test_try_acquire_sse_slot_releases_local_slot_on_cancelled_distributed
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
 
-    async def _cancelled_distributed_acquire():
+    async def _cancelled_distributed_acquire(**_kwargs):
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(sse_utils, "_try_acquire_distributed_sse_slot", _cancelled_distributed_acquire)
