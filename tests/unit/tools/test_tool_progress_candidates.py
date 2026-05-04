@@ -86,7 +86,7 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
     )
     monkeypatch.setattr(
         deep_research_module,
-        "_search_web_impl",
+        "search_web_text",
         AsyncMock(
             return_value={
                 "results": [

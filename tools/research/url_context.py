@@ -1,21 +1,37 @@
 """
-Fetch and extract main textual content from a list of URLs.
+Fetch and extract main textual content from URLs.
 
-Uses Trafilatura for content extraction — strips boilerplate, ads, navigation,
-hidden SEO spam, and other non-article content. favor_precision mode aggressively
-filters low-quality text to keep the LLM context clean.
+Single SSRF-safe fetch + Trafilatura-extract path. Two public surfaces
+share it:
+
+- :func:`fetch_url_text` — coroutine returning the extracted text (or
+  ``""`` on any failure). Used by non-tool callers that want graceful
+  degradation, e.g. brand autofill grounding on URLs surfaced by a
+  Perplexity search response.
+- :func:`get_url_context` — ``@tool`` wrapper exposing the same fetch as
+  a parallel-list API for agents. On per-URL failure it surfaces a
+  descriptive ``"Error: ..."`` string in the dict value so the LLM can
+  decide whether to retry or pick a different source.
+
+Both go through ``fetch_text_with_safe_redirects`` — agent-supplied URLs
+get the same SSRF guard as service-supplied URLs because an agent's
+context can be poisoned by untrusted document content (skill/KB/web).
 """
 
 import asyncio
 from collections.abc import Coroutine
 from typing import Any
 
-import httpx
+import aiohttp
 import trafilatura
 
 from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.knowledge.sources.url_safety import (
+    UnsafeUrlError,
+    fetch_text_with_safe_redirects,
+)
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -23,27 +39,96 @@ logger = get_logger()
 DEFAULT_TIMEOUT = 10
 MAX_CONTENT_LENGTH = 15000
 
+# Many CDNs / origin servers block or rate-limit aiohttp's default
+# ``Python/aiohttp`` User-Agent. The legacy ``get_url_context`` set a
+# Mozilla-compatible UA on its httpx client; preserve that intent here so
+# the SSRF-safe collapse doesn't quietly degrade fetch success rates.
+_DEFAULT_HEADERS: dict[str, str] = {
+    "User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)",
+}
 
-async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
-    """Fetch a URL and extract main article content via Trafilatura."""
+
+async def _fetch_url_text_internal(
+    url: str,
+    *,
+    max_chars: int,
+    session: aiohttp.ClientSession | None = None,
+) -> tuple[str, str | None]:
+    """SSRF-safe fetch + Trafilatura extract.
+
+    Returns ``(text, None)`` on success or ``("", reason)`` on any
+    failure mode — including malformed HTML that crashes Trafilatura.
+    Callers either drop the reason for graceful degradation
+    (``fetch_url_text``) or surface it as a descriptive error string in
+    the tool response (``get_url_context``).
+
+    ``session`` is optional — a parent caller fetching N URLs in
+    parallel passes a shared session so the connection pool, DNS cache,
+    and TLS handshake state amortise across the batch instead of paying
+    the setup cost N times. ``fetch_url_text`` (single URL) opens its
+    own throwaway session.
+    """
+    if not url:
+        return "", "blank url"
+
+    owns_session = session is None
+    if owns_session:
+        session = aiohttp.ClientSession()
+    assert session is not None  # narrow for type-checkers
     try:
-        response = await client.get(url, follow_redirects=True, timeout=DEFAULT_TIMEOUT)
-        response.raise_for_status()
+        try:
+            response = await fetch_text_with_safe_redirects(
+                session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS
+            )
+        except UnsafeUrlError as exc:
+            return "", f"URL refused: {exc}"
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            return "", f"fetch failed ({type(exc).__name__})"
 
-        html = response.text
-        text = await asyncio.to_thread(trafilatura.extract, html, include_tables=True, include_links=True)
+        if response.status != 200:
+            return "", f"HTTP {response.status}"
+        if not response.text:
+            return "", "empty body"
 
-        if not text:
-            return f"Error: Could not extract meaningful content from {url}"
+        try:
+            extracted = await asyncio.to_thread(
+                trafilatura.extract, response.text, include_tables=True, include_links=True
+            )
+        except (ValueError, TypeError, RuntimeError) as exc:
+            # Mirrors the old ``_fetch_and_parse`` error boundary —
+            # malformed HTML can crash Trafilatura's parser internals,
+            # and a graceful "" beats taking down the autofill pipeline.
+            return "", f"extract failed ({type(exc).__name__})"
+        if not extracted:
+            return "", "no extractable content"
+        return extracted[:max_chars], None
+    finally:
+        if owns_session:
+            await session.close()
 
-        return text[:MAX_CONTENT_LENGTH]
 
-    except httpx.HTTPStatusError as e:
-        return f"Error: HTTP error {e.response.status_code} for {url}: {e.response.reason_phrase}"
-    except httpx.RequestError as e:
-        return f"Error: Failed to retrieve content from {url}: {e}"
-    except (ValueError, TypeError, RuntimeError) as e:
-        return f"Error: An unexpected error occurred while processing {url}: {e}"
+async def fetch_url_text(
+    url: str,
+    *,
+    max_chars: int = MAX_CONTENT_LENGTH,
+    session: aiohttp.ClientSession | None = None,
+) -> str:
+    """SSRF-safe fetch + extract for non-tool callers.
+
+    Returns ``""`` on any failure — callers treat web grounding as
+    best-effort and shouldn't crash on a bad URL. The failure reason is
+    logged at warning level for debuggability. ``session`` is optional;
+    pass a shared one when fanning out concurrent fetches to amortise
+    connection setup.
+    """
+    text, reason = await _fetch_url_text_internal(url, max_chars=max_chars, session=session)
+    if reason:
+        logger.warning(
+            f"fetch_url_text skipped {url}: {reason}",
+            event="url_context.fetch_url_text.skipped",
+            data={"url": url, "reason": reason},
+        )
+    return text
 
 
 @tool(
@@ -68,21 +153,21 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
             tool_name="get_url_context",
         )
 
-    async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)"}) as client:
-        tasks: list[Coroutine[Any, Any, tuple[str, str]]] = []
+    async with aiohttp.ClientSession() as session:
 
-        async def task_wrapper(url: str) -> tuple[str, str]:
-            result = await _fetch_and_parse(client, url)
-            return url, result
+        async def fetch_one(url: str) -> tuple[str, str]:
+            text, reason = await _fetch_url_text_internal(url, max_chars=MAX_CONTENT_LENGTH, session=session)
+            # Surface the failure reason in the dict value so the LLM can
+            # decide whether to retry / pick a different source. ``""`` would
+            # collapse "no content" and "URL refused" to the same signal.
+            return url, text if text else f"Error: {reason}"
 
-        for url in urls:
-            tasks.append(task_wrapper(url))
-
+        tasks: list[Coroutine[Any, Any, tuple[str, str]]] = [fetch_one(url) for url in urls]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         final_results: dict[str, str] = {}
         for res in results:
-            if isinstance(res, Exception):
+            if isinstance(res, BaseException):
                 logger.warning(f"Unexpected exception in asyncio.gather for get_url_context: {res}")
             else:
                 url, content = res

@@ -58,6 +58,7 @@ from framework.cancellation import is_call_active
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
+    set_agent_name,
     set_artifacts,
     set_knowledge_bases,
     set_memory_policy,
@@ -1277,6 +1278,7 @@ async def preload_context(
         raise HTTPException(status_code=503, detail="MainAgent not available")
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
+        set_agent_name(agent.name)
 
     await _with_timeout(
         build_registered_prompt_blocks(MAIN_AGENT_NAME, registry=prompt_block_registry, preload_only=True),
@@ -1359,9 +1361,14 @@ async def chat_with_agent(
 
         # Required for the available_<r>s prompt blocks to resolve their
         # junction-grant query during the pre-LLM gather; without it the
-        # LLM never sees the agent's skill/artifact/KB catalog.
+        # LLM never sees the agent's skill/artifact/KB catalog. Pair with
+        # ``set_agent_name`` so any LLM call made during the gather (e.g.
+        # a prompt block that runs an LLM completion) attributes to this
+        # agent — Agent.run will overwrite both at turn entry, but the
+        # gather happens first.
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
+            set_agent_name(agent.name)
 
         allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
@@ -1983,6 +1990,7 @@ async def run_tool_directly(
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
+            set_agent_name(tool_owner.name)
 
         # Try to look up tool by ID (UUID) first, then by name
         tool = None
@@ -2021,8 +2029,11 @@ async def run_tool_directly(
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
-        # leak into the tool's execution context.
+        # leak into the tool's execution context. Same applies to the
+        # name — without the paired clear, a tool routed to a sub-agent
+        # would still attribute LLM calls to the parent.
         set_agent_id(tool_owner._db_agent_id)
+        set_agent_name(tool_owner.name)
 
         idempotency_key = request.idempotency_key or (
             idempotency_key_header.strip() if idempotency_key_header else None
@@ -2260,6 +2271,7 @@ async def run_sub_agent_directly(
         sub_agent = await require_sub_agent(agent, subagent_id)
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
+            set_agent_name(sub_agent.name)
 
         conversation_id, message_id = extract_client_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30

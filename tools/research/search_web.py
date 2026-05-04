@@ -46,7 +46,7 @@ async def search_web(
         engine="perplexity",
         status="Searching the web",
     )
-    result = await _search_web_impl(query=query, num_results=num_results, include_metadata=include_metadata)
+    result = await search_web_text(query=query, num_results=num_results, include_metadata=include_metadata)
     search_metadata = result.get("search_metadata") if isinstance(result, dict) else None
     if isinstance(search_metadata, dict):
         yield ToolProgress(
@@ -61,7 +61,16 @@ async def search_web(
     yield {"type": "search_web_result", **result}
 
 
-async def _search_web_impl(query: str, num_results: int = 3, include_metadata: bool = True) -> dict[str, Any]:
+async def search_web_text(query: str, num_results: int = 3, include_metadata: bool = True) -> dict[str, Any]:
+    """Public coroutine helper that returns the search payload directly.
+
+    The ``@tool``-decorated ``search_web`` is an async generator (it yields
+    ToolProgress + the final result), which is awkward to consume from
+    non-tool call sites. Other framework services (the brand autofill
+    web-context grounding step in particular) need just the result dict
+    — they call this helper instead of synthesizing the generator
+    consumption boilerplate around the tool entrypoint.
+    """
     api_key = os.getenv("PERPLEXITY_API_KEY")
     if not api_key:
         raise ValueError("PERPLEXITY_API_KEY not found in environment variables")

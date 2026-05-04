@@ -32,7 +32,7 @@ from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
-from tools.research.search_web import _search_web_impl
+from tools.research.search_web import search_web_text
 
 logger = get_logger()
 
@@ -345,7 +345,7 @@ async def deep_research(
 
             for _i, search_query in enumerate(limited_queries):
                 logger.info(f"Preparing search task for: {search_query}")
-                task = _search_web_impl(
+                task = search_web_text(
                     query=search_query,
                     num_results=sources_per_iteration,
                     include_metadata=True,
