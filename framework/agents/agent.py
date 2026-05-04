@@ -36,7 +36,13 @@ from framework.agents.response_chain import ResponseChainManager, _resolve_provi
 from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import get_agent_id, get_tenant_id, set_agent_id
+from framework.context.tool_context import (
+    get_agent_id,
+    get_agent_name,
+    get_tenant_id,
+    set_agent_id,
+    set_agent_name,
+)
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
@@ -668,11 +674,14 @@ class Agent(PromptMixin, Executable):
                 )
                 conversation_history = []
 
-        # Save the parent's agent_id contextvar so we can restore it after the
-        # sub-agent's _do() overwrites it. Without this, the parent's tools
-        # called AFTER this sub-agent returns see the sub-agent's id and resolve
-        # the wrong KB / skill / artifact junctions.
+        # Save the parent's agent_id + agent_name contextvars so we can
+        # restore them after the sub-agent's _do() overwrites both. Without
+        # the id restore, the parent's tools called AFTER this sub-agent
+        # returns see the sub-agent's id and resolve the wrong KB / skill /
+        # artifact junctions. Without the name restore, post-sub-agent LLM
+        # calls in the parent are mis-attributed in the cost dashboard.
         parent_agent_id = get_agent_id()
+        parent_agent_name = get_agent_name()
         max_child_seq = context.seq_counter - 1
         try:
             async for event in sub_agent.execute_as_tool(
@@ -695,6 +704,8 @@ class Agent(PromptMixin, Executable):
                 yield event
         finally:
             context.seq_counter = max(context.seq_counter, max_child_seq + 1)
+            if parent_agent_name is not None:
+                set_agent_name(parent_agent_name)
             if parent_agent_id is not None:
                 set_agent_id(parent_agent_id)
 
@@ -1437,6 +1448,7 @@ class Agent(PromptMixin, Executable):
         execution_start = time.perf_counter()
 
         set_agent_id(self.config.id)
+        set_agent_name(self.name)
 
         try:
             _ = self.llm_service

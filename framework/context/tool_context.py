@@ -15,6 +15,7 @@ current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token"
 current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
+current_agent_name: ContextVar[str | None] = ContextVar("current_agent_name", default=None)
 current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
@@ -154,6 +155,23 @@ def get_agent_id() -> str | None:
     return current_agent_id.get()
 
 
+def set_agent_name(agent_name: str | None) -> None:
+    """Set the human-readable agent name for the current execution context.
+
+    Mirrors ``set_agent_id`` but stores the agent's display name (e.g.
+    ``MainAgent``, ``RecordsTable``, ``SnowflakeAgent``) so the LLM-usage
+    recorder can attribute cost rows to a specific sub-agent. The contextvar
+    is set every time an Agent's ``run`` enters its turn loop and restored
+    on sub-agent return.
+    """
+    current_agent_name.set(_normalize_optional_context_value(agent_name, "agent_name"))
+
+
+def get_agent_name() -> str | None:
+    """Return the agent name currently bound to the execution context."""
+    return current_agent_name.get()
+
+
 def ensure_request_cache() -> dict[str, Any]:
     """
     Get the mutable request cache for the current execution context.
@@ -256,6 +274,7 @@ def clear_context() -> None:
     current_tenant_id.set(None)
     current_user_id.set(None)
     current_agent_id.set(None)
+    current_agent_name.set(None)
     current_is_tenant_admin.set(False)
     current_request_cache.set(None)
     current_personalization.set(None)

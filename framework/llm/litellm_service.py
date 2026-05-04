@@ -59,7 +59,12 @@ from config.settings import (
 )
 from framework.billing.pricing import PRICING_VERSION, compute_cost
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
+from framework.context.tool_context import (
+    get_agent_id,
+    get_agent_name,
+    get_tenant_id,
+    get_user_id,
+)
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import (
@@ -931,7 +936,12 @@ def _resolve_usage_agent_name(context: Any | None = None) -> str | None:
         agent_name = additional_data.get("agent_name")
         if isinstance(agent_name, str) and agent_name.strip():
             return agent_name.strip()
-    return None
+    # Mirrors ``_resolve_usage_agent_id`` — when the LLM call's context
+    # doesn't carry the name (which is the common path for Agent.run loops
+    # whose ExecutionContext has no agent_name field), fall back to the
+    # contextvar Agent.run sets at turn entry. Without this fallback every
+    # sub-agent call ends up labeled "Unattributed" in the cost dashboard.
+    return get_agent_name()
 
 
 _record_llm_usage_event = record_llm_usage_event

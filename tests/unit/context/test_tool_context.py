@@ -7,10 +7,12 @@ import pytest
 from framework.context.tool_context import (
     clear_context,
     get_agent_id,
+    get_agent_name,
     get_bearer_token,
     get_is_tenant_admin,
     get_tenant_context,
     set_agent_id,
+    set_agent_name,
     set_bearer_token,
     set_full_context,
     set_tenant_context,
@@ -79,6 +81,25 @@ def test_set_tenant_context_rejects_blank_tenant():
 def test_set_agent_id_rejects_blank_agent():
     with pytest.raises(ValueError, match="agent_id cannot be empty"):
         set_agent_id("   ")
+
+
+def test_set_agent_name_round_trip():
+    assert get_agent_name() is None
+    set_agent_name("RecordsTable")
+    assert get_agent_name() == "RecordsTable"
+    set_agent_name(None)
+    assert get_agent_name() is None
+
+
+def test_set_agent_name_rejects_blank():
+    with pytest.raises(ValueError, match="agent_name cannot be empty"):
+        set_agent_name("   ")
+
+
+def test_clear_context_resets_agent_name():
+    set_agent_name("MainAgent")
+    clear_context()
+    assert get_agent_name() is None
 
 
 def test_set_full_context_requires_tenant_id():
