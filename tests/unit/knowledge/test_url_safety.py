@@ -10,6 +10,7 @@ from framework.knowledge.sources.url_safety import (
     UnsafeUrlError,
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
+    normalize_user_url,
     parse_http_url,
 )
 
@@ -30,6 +31,46 @@ pytestmark = pytest.mark.unit
 def test_parse_http_url_rejects_unsafe_shapes(url: str) -> None:
     with pytest.raises(UnsafeUrlError):
         parse_http_url(url)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Bare hosts get auto-https'd.
+        ("syncly.us", "https://syncly.us"),
+        ("  syncly.us  ", "https://syncly.us"),
+        ("example.com/path?q=1", "https://example.com/path?q=1"),
+        # Already-schemed inputs pass through unchanged.
+        ("http://example.com", "http://example.com"),
+        ("https://example.com", "https://example.com"),
+        # Schemeless-colon inputs (e.g. ``ftp:foo``, ``mailto:x@y``) must NOT
+        # be wrapped to ``https://ftp:foo`` — the previous ``"://" in s``
+        # heuristic missed them. Pass through so parse_http_url rejects
+        # cleanly with a "must use http(s)" error rather than an
+        # "invalid port" error from the mangled prefix.
+        ("ftp:foo", "ftp:foo"),
+        ("mailto:user@example.com", "mailto:user@example.com"),
+        ("ftp://example.com/file", "ftp://example.com/file"),
+        ("tel:+15555550123", "tel:+15555550123"),
+        # Bare ``host:port`` (and host:port/path) MUST NOT be misread as
+        # scheme-prefixed — that's the regression from the first fix.
+        # ``example.com:8080`` looks like a scheme to a permissive regex,
+        # but it's a host:port and the user expects auto-https.
+        ("example.com:8080", "https://example.com:8080"),
+        ("mysite.co:3000", "https://mysite.co:3000"),
+        ("example.com:8080/path", "https://example.com:8080/path"),
+        ("localhost:3000", "https://localhost:3000"),
+        ("localhost:3000/api?x=1", "https://localhost:3000/api?x=1"),
+        # Protocol-relative passes through.
+        ("//example.com/path", "//example.com/path"),
+        # Blank → None (callers treat as unset).
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_normalize_user_url_handles_user_input(raw: str | None, expected: str | None) -> None:
+    assert normalize_user_url(raw) == expected
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Container, Mapping
 from dataclasses import dataclass
 import ipaddress
+import re
 import socket
 from urllib.parse import ParseResult, urljoin, urlparse
 
@@ -27,6 +28,55 @@ URL_DNS_RESOLUTION_TIMEOUT_SECONDS = 5.0
 URL_MAX_REDIRECTS = 3
 URL_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+# Recognises an RFC-3986 scheme prefix while distinguishing it from a bare
+# ``host:port`` input that the user expects auto-https'd.
+#
+# Two deliberate departures from the RFC's ``ALPHA *( ALPHA / DIGIT / "+" /
+# "-" / "." )`` grammar:
+#
+#   1. Dot is dropped from the scheme char class. RFC allows it, but no
+#      registered IANA scheme uses one, and including it makes
+#      ``example.com:8080`` false-match as a scheme prefix and skip the
+#      ``https://`` prepend.
+#
+#   2. The colon must NOT be followed by an all-digit port-shape
+#      (``\d+`` then end-of-string or ``/?#``). Without this guard
+#      ``localhost:3000`` looks like ``scheme=localhost, path=3000`` and
+#      passes through unchanged. The lookahead lets ``host:port`` fall
+#      through to the ``https://`` branch while still keeping ``ftp:foo``,
+#      ``mailto:x@y``, ``tel:+1…`` schemed.
+_SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-]*:(?!\d+(?:$|[/?#]))")
+
+
+def normalize_user_url(value: str | None) -> str | None:
+    """Auto-prepend ``https://`` for schemeless input like ``syncly.us``.
+
+    Pydantic's ``HttpUrl`` and our ``parse_http_url`` reject schemeless
+    strings with confusing errors; users routinely paste bare hostnames
+    into brand-asset and auto-fill forms. Normalize here so downstream
+    SSRF/scheme validation sees a well-formed URL it can accept or reject
+    cleanly.
+
+    - ``None`` / blank → ``None`` (callers treat as "unset").
+    - Any RFC-3986 scheme prefix (``http:``, ``https:``, ``ftp:``, …) is
+      preserved as-is. Non-http(s) schemes are rejected by
+      ``parse_http_url`` rather than silently double-schemed.
+    - Protocol-relative ``//host/path`` is preserved as-is for the same
+      reason.
+    - Everything else is treated as a bare host/path and prefixed with
+      ``https://``.
+    """
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if trimmed.startswith("//"):
+        return trimmed
+    if _SCHEME_PREFIX_RE.match(trimmed):
+        return trimmed
+    return f"https://{trimmed}"
 
 
 @dataclass(frozen=True)

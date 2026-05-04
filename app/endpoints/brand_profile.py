@@ -8,11 +8,11 @@ router is the only writer to the rendered brand-skill body.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.knowledge.sources.url_safety import UnsafeUrlError
+from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_profile_service import (
     get_brand_profile,
@@ -62,7 +62,20 @@ class BrandProfileBase(BaseModel):
 
 
 class AutoFillRequest(BaseModel):
-    url: HttpUrl
+    url: str = Field(min_length=1)
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _coerce_url(cls, value: object) -> object:
+        # Accept bare hostnames (``syncly.us``) by auto-prefixing ``https://``
+        # before downstream SSRF / scheme validation runs in
+        # ``assert_url_fetch_allowed``. Pydantic's ``min_length=1`` runs after
+        # this coercion, so a normalized ``None`` (blank input) still fails
+        # validation cleanly rather than reaching the endpoint as an empty
+        # string.
+        if not isinstance(value, str):
+            return value
+        return normalize_user_url(value)
 
 
 class AutoFillResponse(BaseModel):
