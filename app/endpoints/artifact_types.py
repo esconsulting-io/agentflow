@@ -4,17 +4,18 @@ Artifact Type API Endpoints (catalog, not instances).
 Distinct from ``app/endpoints/artifacts.py`` which exposes operations on
 artifact INSTANCES (state, content, actions). This module exposes the
 artifact TYPE catalog (the ``artifacts`` table), tenant CRUD, and per-agent
-attach/detach via the ``agent_artifacts`` junction.
-
-Mirrors ``app/endpoints/skills.py`` exactly.
+attach/detach via the ``agent_artifacts`` junction. Layout parallels
+``app/endpoints/skills.py`` (admin guard, CRUD, agent junction helpers).
 """
 
 from __future__ import annotations
 
 import re
+import uuid as _uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
+from sqlalchemy import text as sa_text
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
@@ -86,7 +87,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
     summarizer_name: str | None = None
 
 
-def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
+def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = False) -> dict:
     runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
     result = {
         "id": spec.id,
@@ -105,10 +106,45 @@ def _spec_to_dict(spec: Artifact, *, include_body: bool = False) -> dict:
         "stream_progress": runtime_config["stream_progress"],
         "stream_result": runtime_config["stream_result"],
         "summarizer_name": spec.summarizer_name,
+        "agents": agents,
     }
     if include_body:
         result["body"] = spec.body
     return result
+
+
+async def _agents_by_artifact_type(db, artifact_type_ids: list[str]) -> dict[str, list[str]]:
+    """``{artifact_type_id: [agent_name, ...]}`` from ``agent_artifacts`` joined to ``agents``.
+
+    Every input id is keyed in the result (empty list when no active bindings)
+    so callers can index without checks. Mirrors the equivalent helpers in
+    ``app/endpoints/skills.py`` and ``app/endpoints/knowledge_bases/list_get.py``.
+    """
+    mapping: dict[str, list[str]] = {tid: [] for tid in artifact_type_ids}
+    if not artifact_type_ids:
+        return mapping
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text(
+                "SELECT j.artifact_id::text, a.name "
+                "FROM agent_artifacts j JOIN agents a ON a.id = j.agent_id "
+                "WHERE j.is_active = true AND a.is_active = true "
+                "AND j.artifact_id = ANY(:ids) "
+                "ORDER BY j.artifact_id, a.name"
+            ),
+            {"ids": [_uuid.UUID(tid) for tid in artifact_type_ids]},
+        )
+        for artifact_type_id, agent_name in result.all():
+            mapping[artifact_type_id].append(agent_name)
+    return mapping
+
+
+async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -> dict:
+    """Single-spec variant of ``_spec_to_dict`` that fetches the agent
+    bindings inline. Detail/create/update endpoints all need this exact
+    shape; pulling it into a helper keeps the inline call sites short."""
+    agents_map = await _agents_by_artifact_type(db, [spec.id])
+    return _spec_to_dict(spec, agents=agents_map[spec.id], include_body=include_body)
 
 
 def _validate_review_metadata(
@@ -150,7 +186,9 @@ def _validate_review_metadata(
 @router.get("/artifact-types", summary="List All Artifact Types", dependencies=[Depends(get_current_user)])
 async def get_artifact_types():
     db = await get_database()
-    return [_spec_to_dict(s) for s in await list_artifacts(db=db)]
+    specs = await list_artifacts(db=db)
+    agents_map = await _agents_by_artifact_type(db, [s.id for s in specs])
+    return [_spec_to_dict(s, agents=agents_map[s.id]) for s in specs]
 
 
 @router.get(
@@ -194,7 +232,7 @@ async def get_artifact_type_details(
     spec = await get_artifact(db, id_or_name)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found")
-    return _spec_to_dict(spec, include_body=True)
+    return await _spec_with_agents(db, spec, include_body=True)
 
 
 @router.post("/artifact-types", summary="Create Tenant Artifact Type")
@@ -232,7 +270,7 @@ async def create_artifact_type(
     if spec is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    return _spec_to_dict(spec, include_body=True)
+    return await _spec_with_agents(db, spec, include_body=True)
 
 
 @router.put("/artifact-types/{id_or_name}", summary="Update Tenant Artifact Type")
@@ -273,7 +311,7 @@ async def update_artifact_type(
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     fresh = await get_artifact(db, spec.id)
-    return _spec_to_dict(fresh, include_body=True) if fresh else _spec_to_dict(spec, include_body=True)
+    return await _spec_with_agents(db, fresh or spec, include_body=True)
 
 
 @router.delete(
@@ -302,7 +340,10 @@ async def delete_artifact_type(
 )
 async def get_agent_artifacts(id: str = Path(..., description="The agent ID")):
     agent = await get_agent_by_id(id)
-    return [_spec_to_dict(s) for s in await agent.list_artifacts()]
+    specs = await agent.list_artifacts()
+    db = await get_database()
+    agents_map = await _agents_by_artifact_type(db, [s.id for s in specs])
+    return [_spec_to_dict(s, agents=agents_map[s.id]) for s in specs]
 
 
 @router.post(
