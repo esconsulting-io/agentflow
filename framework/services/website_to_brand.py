@@ -20,6 +20,8 @@ linked-stylesheet CSS hexes that surface brand colors.
 
 from __future__ import annotations
 
+import asyncio
+from itertools import chain
 import json
 import re
 from typing import Any, Literal
@@ -61,9 +63,28 @@ _FETCH_TIMEOUT_SECONDS = 12.0
 # when surfaced.
 _HEX_RE = re.compile(r"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})\b")
 
+# ``rgb(...)`` / ``rgba(...)`` matcher. Modern sites overwhelmingly write
+# colors as ``rgb(81 251 165)`` / ``rgba(81, 251, 165, 0.4)`` instead of
+# hex; without parsing these we'd see a near-empty palette on most real
+# pages. Captures the three RGB integers; alpha (if present) is dropped
+# since the brand-color contract is opaque hex.
+_RGB_RE = re.compile(
+    r"rgba?\(\s*([0-9]{1,3})\s*[,\s]\s*([0-9]{1,3})\s*[,\s]\s*([0-9]{1,3})"
+    r"(?:\s*[,/]\s*[0-9.]+)?\s*\)"
+)
+
 # Strict 7-char ``#RRGGBB`` matching the wire-format Pydantic enforces on
 # every ``hex`` field. Used to drop malformed LLM responses post-call.
 _STRICT_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+# Cap on linked stylesheets fetched per page. Most sites bundle into 1-3
+# CSS files; allow a few more for sites that ship per-route splits.
+_STYLESHEET_FETCH_CAP = 5
+
+# Per-stylesheet response cap. CSS files can be large (Tailwind output is
+# routinely >300KB) but we only want to scan for color literals; the LLM
+# pipeline doesn't need the full payload.
+_STYLESHEET_MAX_BYTES = 1_500_000
 
 
 _COLOR_ROLES: tuple[str, ...] = ("key", "base", "accent")
@@ -267,7 +288,10 @@ invent colors, fonts, or sizes that aren't supported by the input.
   does, who they serve, what makes them distinctive, and the value they
   deliver. Third-person profile suitable for use as agent context — no
   marketing fluff, no rhetorical questions.
-- colors: 3-8 brand colors drawn from the supplied hex sample, each tagged
+- colors: 3-8 brand colors drawn from the supplied hex sample (which
+  now includes hexes parsed from inline styles AND linked stylesheets'
+  ``rgb(...)`` / ``rgba(...)`` declarations — modern sites overwhelmingly
+  use those, so don't assume the sample is hex-only). Each entry tagged
   with a role:
     * "key" — the single dominant brand color (1 entry).
     * "base" — neutrals used for backgrounds and body text (typically
@@ -277,8 +301,10 @@ invent colors, fonts, or sizes that aren't supported by the input.
   Each entry needs a short human-readable name ("Brand Green", "Off-White")
   and a 6-digit hex starting with "#". Use ``description`` for an optional
   one-sentence usage note ("Use sparingly for callouts") or null when the
-  name is enough. Skip the whole field if the sample is dominated by greys
-  or generic bootstrap defaults.
+  name is enough. Lean toward returning at least one ``key`` color when
+  the sample contains any clearly non-neutral hue — the user can refine
+  the selection. Only return an empty array when the sample is genuinely
+  dominated by greys / generic defaults with no brand signal.
 - color_blends: 0-2 named gradients the brand uses (e.g. "Brand Gradient",
   "Sunset Fade"). Each blend has 2+ ordered stops (start → end), each stop
   giving the stop's hex and a short name. Empty array when the site shows
@@ -331,6 +357,20 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
     assets = _extract_assets(html, final_url)
     text = _extract_main_text(html)
     color_hexes = _extract_color_hexes(html)
+
+    # Real-world pages rarely inline brand colors in HTML — they're
+    # bundled into linked stylesheets. Fetch a few of those and merge
+    # their colors into the sample so the LLM has actual brand palette
+    # signal to pick from.
+    if len(color_hexes) < _COLOR_HEX_CAP:
+        stylesheet_hexes = await _extract_stylesheet_hexes(
+            html=html,
+            base_url=final_url,
+            existing=set(color_hexes),
+            remaining=_COLOR_HEX_CAP - len(color_hexes),
+        )
+        color_hexes.extend(stylesheet_hexes)
+
     profile = await _extract_profile_with_llm(text, color_hexes)
 
     suggestion = WebsiteSuggestion(profile=profile, assets=assets, source_url=final_url)
@@ -368,20 +408,141 @@ def _extract_main_text(html: str) -> str:
 
 
 def _extract_color_hexes(html: str) -> list[str]:
-    """Pull every distinct ``#RRGGBB`` / ``#RGB`` from the raw HTML.
+    """Pull every distinct color from the raw HTML / CSS text.
 
-    Inline ``style="..."`` and ``<style>`` blocks both surface here. Returns
-    a deduplicated list of normalised 6-digit hexes preserving first-seen
-    order so the LLM can use frequency / position cues.
+    Picks up both ``#RRGGBB`` / ``#RGB`` literals and ``rgb()`` /
+    ``rgba()`` functional notation. Inline ``style="..."`` and ``<style>``
+    blocks both surface here. Returns a deduplicated list of normalised
+    6-digit hexes preserving first-seen source order so the LLM can use
+    position cues. Running each regex to completion separately would put
+    every hex before every rgb() regardless of source position — a modern
+    ``rgb()`` brand color preceding a stray hex reset would be reordered
+    behind the reset, breaking the prompt's "first-seen order" contract.
     """
     seen: dict[str, None] = {}
-    for match in _HEX_RE.findall(html):
-        normalised = f"#{match[0] * 2}{match[1] * 2}{match[2] * 2}".lower() if len(match) == 3 else f"#{match}".lower()
-        if normalised not in seen:
-            seen[normalised] = None
+    matches = sorted(
+        chain(_HEX_RE.finditer(html), _RGB_RE.finditer(html)),
+        key=lambda m: m.start(),
+    )
+    for match in matches:
+        if match.re is _HEX_RE:
+            value = match.group(1)
+            if len(value) == 3:
+                normalised = f"#{value[0] * 2}{value[1] * 2}{value[2] * 2}".lower()
+            else:
+                normalised = f"#{value}".lower()
+        else:
+            try:
+                ri, gi, bi = int(match.group(1)), int(match.group(2)), int(match.group(3))
+            except ValueError:
+                continue
+            if not (0 <= ri <= 255 and 0 <= gi <= 255 and 0 <= bi <= 255):
+                continue
+            normalised = f"#{ri:02x}{gi:02x}{bi:02x}"
+        if normalised in seen:
+            continue
+        seen[normalised] = None
         if len(seen) >= _COLOR_HEX_CAP:
             break
     return list(seen.keys())
+
+
+async def _extract_stylesheet_hexes(
+    *,
+    html: str,
+    base_url: str,
+    existing: set[str],
+    remaining: int,
+) -> list[str]:
+    """Fetch linked stylesheets and pull color literals out of them.
+
+    Caps both the number of stylesheets fetched and the bytes consumed
+    per stylesheet so a CSS-heavy site can't blow the LLM context window
+    or stretch the autofill latency budget. Stylesheets are fetched
+    through the SSRF-safe path; failures (404, redirect-loop, transport)
+    log + skip rather than aborting the brand-suggestion build.
+    """
+    if remaining <= 0:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    stylesheet_urls: list[str] = []
+    for link in soup.find_all("link"):
+        rel = link.get("rel") or []
+        if isinstance(rel, str):
+            rel = [rel]
+        if not any(value.lower() == "stylesheet" for value in rel):
+            continue
+        href = link.get("href")
+        if not isinstance(href, str) or not href.strip():
+            continue
+        absolute = urljoin(base_url, href.strip())
+        if absolute not in stylesheet_urls:
+            stylesheet_urls.append(absolute)
+        if len(stylesheet_urls) >= _STYLESHEET_FETCH_CAP:
+            break
+
+    if not stylesheet_urls:
+        return []
+
+    # Concurrent fetch via ``asyncio.gather``: sequential per-url awaits
+    # multiplied the worst-case latency by ``_STYLESHEET_FETCH_CAP``
+    # (5 × 12s = 60s when CDNs hang to the timeout), blowing the
+    # autofill UX budget. Concurrent fetches keep the wall-clock cost
+    # close to the single-request timeout regardless of how many
+    # stylesheets the page links. Per-fetch ``asyncio.TimeoutError`` and
+    # ``UnsafeUrlError`` / ``aiohttp.ClientError`` are caught locally so
+    # one slow / blocked stylesheet doesn't strand the rest.
+    timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        results = await asyncio.gather(
+            *(_fetch_stylesheet_text(session, url) for url in stylesheet_urls),
+            return_exceptions=False,
+        )
+
+    # Hex de-dup runs against the already-collected hexes (preserved
+    # first-seen order across stylesheets matches the deterministic
+    # palette ordering the LLM prompt expects).
+    collected: list[str] = []
+    for fetched_text in results:
+        if not fetched_text:
+            continue
+        for hex_value in _extract_color_hexes(fetched_text):
+            if hex_value in existing or hex_value in collected:
+                continue
+            collected.append(hex_value)
+            if len(collected) >= remaining:
+                return collected
+    return collected
+
+
+async def _fetch_stylesheet_text(
+    session: aiohttp.ClientSession,
+    url: str,
+) -> str | None:
+    """SSRF-safe stylesheet fetch returning ``None`` on any failure.
+
+    Returns ``None`` (not an exception) for the four expected failure
+    shapes — disallowed target, transport error, response timeout,
+    upstream-redirect-bound exhaustion — so ``asyncio.gather`` can
+    aggregate without ``return_exceptions=True`` (which would mask real
+    bugs). Anything else still propagates.
+    """
+    try:
+        response = await fetch_text_with_safe_redirects(
+            session,
+            url,
+            max_redirects=URL_MAX_REDIRECTS,
+            max_response_bytes=_STYLESHEET_MAX_BYTES,
+        )
+    except (UnsafeUrlError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        logger.info(
+            f"Stylesheet skipped during brand autofill: {exc}",
+            event="website_to_brand.stylesheet_skipped",
+            data={"url": url, "error_type": type(exc).__name__},
+        )
+        return None
+    return response.text
 
 
 def _extract_assets(html: str, base_url: str) -> BrandAssetSuggestion:

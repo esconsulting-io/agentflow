@@ -9,12 +9,15 @@ shape (role-classified colors, blends, usage rules, typography, hierarchy).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 
+from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.services.website_to_brand import (
     _BRAND_SUGGESTION_SCHEMA,
     _COLOR_BLEND_SCHEMA,
@@ -23,7 +26,9 @@ from framework.services.website_to_brand import (
     _HIERARCHY_LEVEL_SCHEMA,
     _TYPOGRAPHY_STYLE_SCHEMA,
     BrandSuggestion,
+    _extract_color_hexes,
     _extract_profile_with_llm,
+    _extract_stylesheet_hexes,
 )
 
 pytestmark = pytest.mark.unit
@@ -271,3 +276,192 @@ async def test_extract_profile_returns_empty_on_non_json_body() -> None:
         suggestion = await _extract_profile_with_llm("Acme is a company.", [])
 
     assert suggestion == BrandSuggestion()
+
+
+# ---------------------------------------------------------------------------
+# _extract_color_hexes — hex + rgb()/rgba() coverage
+# ---------------------------------------------------------------------------
+
+
+def test_extract_color_hexes_picks_up_long_and_short_hex() -> None:
+    """Both ``#RRGGBB`` and ``#RGB`` shorthand surface, normalised to 7 chars."""
+    html = "<style>a{color:#FF00AA}b{color:#abc}</style>"
+    result = _extract_color_hexes(html)
+    assert "#ff00aa" in result
+    # ``#abc`` expands to ``#aabbcc``
+    assert "#aabbcc" in result
+
+
+def test_extract_color_hexes_picks_up_rgb_and_rgba() -> None:
+    """Modern CSS often uses ``rgb()`` / ``rgba()`` instead of hex.
+
+    Without this the LLM gets nothing on sites that style via Tailwind
+    or any post-2023 design system whose output is RGB.
+    """
+    html = """
+    <style>
+      .a { color: rgb(81, 251, 165); }
+      .b { background: rgba(255, 0, 170, 0.4); }
+      .c { border-color: rgb(0 128 255); }
+    </style>
+    """
+    result = _extract_color_hexes(html)
+    assert "#51fba5" in result
+    assert "#ff00aa" in result
+    assert "#0080ff" in result
+
+
+def test_extract_color_hexes_drops_invalid_rgb_values() -> None:
+    """Out-of-range channel values (``rgb(300, 0, 0)``) are skipped, not clamped."""
+    html = "<style>a{color:rgb(300, 0, 0)}b{color:rgb(10, 20, 30)}</style>"
+    result = _extract_color_hexes(html)
+    assert "#0a141e" in result
+    # 300 isn't a valid channel value — clamping to 255 would silently
+    # change the intended color, so we drop the entry.
+    assert not any(value.startswith("#ff") and value != "#ffffff" for value in result if "ff00" in value)
+
+
+def test_extract_color_hexes_dedupes_and_preserves_first_seen_order() -> None:
+    """Same color via hex + rgb() collapses to one entry; order is stable."""
+    html = "<style>a{color:#51FBA5}b{color:rgb(81, 251, 165)}c{color:#000000}</style>"
+    result = _extract_color_hexes(html)
+    assert result.index("#51fba5") < result.index("#000000")
+    assert result.count("#51fba5") == 1
+
+
+def test_extract_color_hexes_keeps_source_order_when_rgb_precedes_hex() -> None:
+    """rgb() value preceding hex literal must keep its earlier position.
+
+    Walking each regex to completion in turn would put every hex before
+    every rgb() regardless of source position, breaking the LLM's
+    "first-seen order" prioritisation when modern Tailwind / CSS-in-JS
+    sites style with rgb() and only contain hex from third-party resets.
+    """
+    html = "<style>.brand{color:rgb(81, 251, 165)}.reset{color:#000000}</style>"
+    result = _extract_color_hexes(html)
+    assert result.index("#51fba5") < result.index("#000000")
+
+
+# ---------------------------------------------------------------------------
+# _extract_stylesheet_hexes — fetch fan-out, dedupe, cap, error paths
+# ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, text: str, url: str = "") -> None:
+        self.text = text
+        self.url = url
+
+
+@pytest.mark.asyncio
+async def test_extract_stylesheet_hexes_resolves_relative_urls_and_extracts_colors() -> None:
+    """Linked ``<link rel=stylesheet>`` URLs are resolved against ``base_url``.
+
+    A site can ship per-route splits at ``/static/x.css``; without
+    ``urljoin`` resolution the SSRF-safe fetcher would 400 on the bare
+    relative path.
+    """
+    html = (
+        "<html><head>"
+        '<link rel="stylesheet" href="/static/main.css">'
+        '<link rel="stylesheet" href="https://cdn.example.com/theme.css">'
+        "</head></html>"
+    )
+    fetched: list[str] = []
+
+    async def fake_fetch(_session: Any, url: str, **_kwargs: Any) -> _FakeResponse:
+        fetched.append(url)
+        if url.endswith("main.css"):
+            return _FakeResponse(".a{color:rgb(81,251,165)}")
+        return _FakeResponse(".b{color:#ff00aa}")
+
+    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+        result = await _extract_stylesheet_hexes(
+            html=html,
+            base_url="https://example.com/",
+            existing=set(),
+            remaining=10,
+        )
+
+    assert sorted(fetched) == [
+        "https://cdn.example.com/theme.css",
+        "https://example.com/static/main.css",
+    ]
+    assert "#51fba5" in result
+    assert "#ff00aa" in result
+
+
+@pytest.mark.asyncio
+async def test_extract_stylesheet_hexes_dedupes_against_existing_and_caps_remaining() -> None:
+    """Hexes already collected from inline CSS aren't surfaced twice; the
+    ``remaining`` budget caps the returned list."""
+    html = '<link rel="stylesheet" href="https://example.com/a.css">'
+
+    async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
+        return _FakeResponse("a{color:#111111}b{color:#222222}c{color:#333333}d{color:#444444}")
+
+    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+        result = await _extract_stylesheet_hexes(
+            html=html,
+            base_url="https://example.com/",
+            existing={"#111111"},
+            remaining=2,
+        )
+
+    # ``#111111`` is in ``existing`` so it's filtered; the remaining budget
+    # of 2 then caps the result to the next two distinct hexes in source order.
+    assert result == ["#222222", "#333333"]
+
+
+@pytest.mark.asyncio
+async def test_extract_stylesheet_hexes_skips_failures_without_aborting() -> None:
+    """``UnsafeUrlError`` / ``aiohttp.ClientError`` / ``asyncio.TimeoutError``
+    on one stylesheet must not strand colors from the others.
+
+    Each fetch returns ``None`` on those four expected failure shapes so
+    the gather aggregate keeps the survivors.
+    """
+    html = (
+        '<link rel="stylesheet" href="https://blocked.internal/admin.css">'
+        '<link rel="stylesheet" href="https://slow.example.com/big.css">'
+        '<link rel="stylesheet" href="https://example.com/ok.css">'
+    )
+
+    async def fake_fetch(_session: Any, url: str, **_kwargs: Any) -> _FakeResponse:
+        if "blocked" in url:
+            raise UnsafeUrlError("loopback target")
+        if "slow" in url:
+            raise asyncio.TimeoutError
+        if "ok" in url:
+            return _FakeResponse(".a{color:#abcdef}")
+        raise aiohttp.ClientError("unexpected url")
+
+    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+        result = await _extract_stylesheet_hexes(
+            html=html,
+            base_url="https://example.com/",
+            existing=set(),
+            remaining=10,
+        )
+
+    assert result == ["#abcdef"]
+
+
+@pytest.mark.asyncio
+async def test_extract_stylesheet_hexes_returns_empty_when_no_links() -> None:
+    """Pages without ``<link rel=stylesheet>`` short-circuit without fetching."""
+    html = "<html><head><style>.x{color:#f0f0f0}</style></head></html>"
+
+    with patch(
+        "framework.services.website_to_brand.fetch_text_with_safe_redirects",
+        new_callable=AsyncMock,
+    ) as mock_fetch:
+        result = await _extract_stylesheet_hexes(
+            html=html,
+            base_url="https://example.com/",
+            existing=set(),
+            remaining=10,
+        )
+
+    mock_fetch.assert_not_called()
+    assert result == []
