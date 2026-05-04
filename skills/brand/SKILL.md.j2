@@ -8,6 +8,9 @@ tags:
   - context
 ---
 
+{% set key_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'key') | list %}
+{% set base_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'base') | list %}
+{% set accent_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'accent') | list %}
 # {{ profile.company_name | default("Company") }} Brand
 
 This skill is the single source of truth for what {{ profile.company_name | default("the tenant") }} does and how their branded deliverables should look. Read it whenever you need to ground output in the tenant's identity or apply their visual style.
@@ -20,32 +23,98 @@ This skill is the single source of truth for what {{ profile.company_name | defa
 The tenant hasn't generated their company overview yet. Ask the user to set their website URL in Settings → Brand — the system will scrape the site and populate this section automatically.
 {%- endif %}
 
-## Brand Colors
+## Brand Key Color
 
-{% if profile.primary_colors or profile.accent_colors -%}
-{% if profile.primary_colors -%}
-**Primary palette** (use as the dominant brand accent):
+{% if key_colors -%}
+The brand key color is the dominant accent that anchors every branded surface. Feature it prominently and use it sparingly enough to retain impact.
 
-| Name | Hex |
-|------|-----|
-{% for color in profile.primary_colors -%}
-| {{ color.name }} | `{{ color.hex }}` |
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in key_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Dominant brand accent — use prominently.") }} |
 {% endfor %}
-{% endif -%}
-{% if profile.accent_colors -%}
-**Accent palette** (use sparingly for highlights, callouts, chart series):
-
-| Name | Hex |
-|------|-----|
-{% for color in profile.accent_colors -%}
-| {{ color.name }} | `{{ color.hex }}` |
-{% endfor %}
-{% endif -%}
-
-See `references/visual-identity.md` for the full palette guidance, color proportions, and chart-color order.
 {%- else -%}
-No brand colors configured. Set the tenant's website URL in Settings → Brand to extract colors from the live site, or edit them manually under the brand profile.
+No brand key color configured. Set the tenant's website URL in Settings → Brand to extract one from the live site, or edit the brand profile manually.
 {%- endif %}
+
+## Base Colors
+
+{% if base_colors -%}
+Base colors carry the bulk of the layout — backgrounds, body text, and structural elements.
+
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in base_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Base / neutral surface.") }} |
+{% endfor %}
+{%- else -%}
+No base colors configured. Default to black for body text and white for backgrounds until the brand profile is populated.
+{%- endif %}
+
+## Accent Colors
+
+{% if accent_colors -%}
+Accent colors highlight callouts, illustrations, and chart series. Use selectively — never as the dominant tone.
+
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in accent_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Accent — use selectively for highlights.") }} |
+{% endfor %}
+{%- else -%}
+No accent colors configured.
+{%- endif %}
+
+## Color Blends
+
+{% if profile.color_blends -%}
+Use these named gradients only where the brand explicitly applies blends — never as default backgrounds.
+
+{% for blend in profile.color_blends -%}
+**{{ blend.name }}** — {% for stop in blend.stops %}{{ stop.name }} (`{{ stop.hex }}`){% if not loop.last %} → {% endif %}{% endfor %}
+{% endfor %}
+{%- else -%}
+No color blends configured. Avoid gradients unless the brand profile explicitly defines one.
+{%- endif %}
+
+## Color Proportions
+
+{% if profile.color_usage_rules -%}
+{% for rule in profile.color_usage_rules -%}
+- {{ rule }}
+{% endfor %}
+{%- else -%}
+- Lead with the brand key color as the dominant accent.
+- Use base colors for backgrounds and body text.
+- Reserve accents for callouts, illustrations, and chart series.
+- Stay within the configured palette — no off-palette colors.
+{%- endif %}
+
+## Typography
+
+{% if profile.typography -%}
+| Role | Family | Weights | Casing |
+|------|--------|---------|--------|
+{% for style in profile.typography -%}
+| {{ style.role | capitalize }} | {{ style.family }} | {{ style.weights | join(", ") }} | {{ style.casing | default("normal") }} |
+{% endfor %}
+{%- else -%}
+No typography configured. Default to a clean sans-serif (system UI) until the brand profile is populated.
+{%- endif %}
+
+## Hierarchy for Presentations
+
+{% if profile.hierarchy -%}
+| Level | Family | Weight | Size | Casing |
+|-------|--------|--------|------|--------|
+{% for level in profile.hierarchy -%}
+| {{ level.level | upper }} | {{ level.family }} | {{ level.weight }} | {% if level.size_px %}{{ level.size_px }}px{% else %}default{% endif %} | {{ level.casing | default("normal") }} |
+{% endfor %}
+{%- else -%}
+No hierarchy configured. Default to standard sizes (h1 ≈ 48px, h2 ≈ 32px, body ≈ 16px) until the brand profile is populated.
+{%- endif %}
+
+See `references/visual-identity.md` for extended palette guidance, chart-color order, and applied-brand examples.
 
 ## Brand Assets
 
@@ -73,8 +142,10 @@ Tenant brand assets aren't set yet. Set the website URL in Settings → Brand an
 
 When creating any branded deliverable:
 
-1. Use the brand colors only — no off-palette accents, no gradients, no glow effects.
-2. Use the primary color as the dominant accent; reserve accents for callouts.
-3. Keep layouts clean: minimal text, high-quality visuals, generous whitespace.
-4. When referring to the company, use the overview above for grounding rather than inventing.
-5. Embed brand assets (logo / icon) by URL when the deliverable supports it.
+1. Use only colors from the configured palette — no off-palette accents.
+2. Lead with the brand key color; reserve accents for callouts.
+3. Honour the typography roles — primary for body / headlines, label for monospace / captions.
+4. Match the hierarchy sizes when laying out slides and documents.
+5. Keep layouts clean: minimal text, high-quality visuals, generous whitespace.
+6. Use the company overview above for grounding rather than inventing.
+7. Embed brand assets (logo / icon) by URL when the deliverable supports it.

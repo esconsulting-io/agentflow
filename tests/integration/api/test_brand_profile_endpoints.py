@@ -38,7 +38,7 @@ from framework.services.tenant_config_service import (
 from framework.services.website_to_brand import (
     BrandAssetSuggestion,
     BrandSuggestion,
-    ColorTokenSuggestion,
+    ColorRoleSuggestion,
     WebsiteSuggestion,
 )
 
@@ -76,8 +76,9 @@ async def _wipe_state() -> None:
             sa.text(
                 "UPDATE brand_profile SET "
                 "company_name = NULL, overview = NULL, "
-                "primary_colors = '[]'::jsonb, accent_colors = '[]'::jsonb, "
-                "updated_by_user_id = NULL "
+                "colors = '[]'::jsonb, color_blends = '[]'::jsonb, "
+                "color_usage_rules = '[]'::jsonb, typography = '[]'::jsonb, "
+                "hierarchy = '[]'::jsonb, updated_by_user_id = NULL "
                 "WHERE id = CAST(:id AS UUID)"
             ),
             {"id": PROFILE_SINGLETON},
@@ -124,15 +125,21 @@ async def test_get_returns_empty_singleton(admin_client):
     body = resp.json()
     assert body["company_name"] is None
     assert body["overview"] is None
-    assert body["primary_colors"] == []
-    assert body["accent_colors"] == []
+    assert body["colors"] == []
+    assert body["color_blends"] == []
+    assert body["color_usage_rules"] == []
+    assert body["typography"] == []
+    assert body["hierarchy"] == []
 
 
 async def test_put_partial_update_persists_and_renders(admin_client):
     payload = {
         "company_name": "Acme Corp",
         "overview": "Acme builds delightful things for delighted humans.",
-        "primary_colors": [{"name": "Brand Green", "hex": "#81FBA5"}],
+        "colors": [
+            {"role": "key", "name": "Brand Green", "hex": "#81FBA5", "description": None},
+        ],
+        "color_usage_rules": ["Use brand key as the dominant accent (60%)."],
     }
     async with admin_client as client:
         put_resp = await client.put("/api/v1/brand-profile", json=payload)
@@ -140,9 +147,14 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     body = put_resp.json()
     assert body["company_name"] == "Acme Corp"
     assert body["overview"] == "Acme builds delightful things for delighted humans."
-    assert body["primary_colors"] == [{"name": "Brand Green", "hex": "#81FBA5"}]
+    assert body["colors"] == [
+        {"role": "key", "name": "Brand Green", "hex": "#81FBA5", "description": None},
+    ]
+    assert body["color_usage_rules"] == ["Use brand key as the dominant accent (60%)."]
     # Untouched fields should still be empty.
-    assert body["accent_colors"] == []
+    assert body["color_blends"] == []
+    assert body["typography"] == []
+    assert body["hierarchy"] == []
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -262,8 +274,7 @@ async def test_regenerate_overwrites_profile(admin_client):
         profile=BrandSuggestion(
             company_name="Acme",
             overview="Acme builds delightful things for delighted humans.",
-            primary_colors=[ColorTokenSuggestion(name="Brand Blue", hex="#1F2AFF")],
-            accent_colors=[],
+            colors=[ColorRoleSuggestion(role="key", name="Brand Blue", hex="#1F2AFF")],
         ),
         assets=BrandAssetSuggestion(
             favicon_url="https://example.com/favicon.ico",
@@ -291,7 +302,9 @@ async def test_regenerate_overwrites_profile(admin_client):
     body = resp.json()
     assert body["company_name"] == "Acme"
     assert body["overview"].startswith("Acme builds delightful")
-    assert body["primary_colors"] == [{"name": "Brand Blue", "hex": "#1F2AFF"}]
+    assert body["colors"] == [
+        {"role": "key", "name": "Brand Blue", "hex": "#1F2AFF", "description": None},
+    ]
 
     db = await get_database()
     async with db.async_session_factory() as session:

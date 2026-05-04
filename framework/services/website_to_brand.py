@@ -12,17 +12,17 @@ The fetch path reuses ``framework.knowledge.sources.url_safety`` for SSRF
 guards (loopback / link-local / private IPs are blocked), redirect bounds,
 and response-size cap. Asset extraction (``favicon_url`` / ``logo_url`` /
 ``icon_url``) is best-effort HTML parsing with BeautifulSoup. Profile
-extraction (company name, overview, colors) is a single structured-output
-LLM call against the page's main text and any inline CSS that surfaces
-brand colors. Fonts and other visual fields are out of scope — accurately
-detecting them needs a headless browser to read computed styles.
+extraction (company name, overview, role-classified colors, color blends,
+color usage rules, typography roles, presentation hierarchy) is a single
+structured-output LLM call against the page's main text and the inline /
+linked-stylesheet CSS hexes that surface brand colors.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -61,16 +61,50 @@ _FETCH_TIMEOUT_SECONDS = 12.0
 # when surfaced.
 _HEX_RE = re.compile(r"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})\b")
 
-# Strict 7-char ``#RRGGBB`` matching the wire-format we accept on
-# ColorTokenSuggestion.hex. Used to drop malformed LLM responses post-call.
+# Strict 7-char ``#RRGGBB`` matching the wire-format Pydantic enforces on
+# every ``hex`` field. Used to drop malformed LLM responses post-call.
 _STRICT_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
-class ColorTokenSuggestion(BaseModel):
-    """Suggested brand color (name + hex) inferred from the site."""
+_COLOR_ROLES: tuple[str, ...] = ("key", "base", "accent")
+_TYPOGRAPHY_ROLES: tuple[str, ...] = ("primary", "label")
+_HIERARCHY_LEVELS: tuple[str, ...] = ("h1", "h2", "h3", "body", "caption")
+_TYPOGRAPHY_CASINGS: tuple[str, ...] = ("normal", "uppercase", "lowercase", "title")
+_HIERARCHY_CASINGS: tuple[str, ...] = ("normal", "uppercase", "lowercase")
 
+
+class ColorRoleSuggestion(BaseModel):
+    """Role-classified brand color (key / base / accent)."""
+
+    role: Literal["key", "base", "accent"]
     name: str = Field(min_length=1, max_length=60)
     hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
+    description: str | None = Field(default=None, max_length=500)
+
+
+class ColorBlendStopSuggestion(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class ColorBlendSuggestion(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    stops: list[ColorBlendStopSuggestion] = Field(min_length=2, max_length=6)
+
+
+class TypographyStyleSuggestion(BaseModel):
+    role: Literal["primary", "label"]
+    family: str = Field(min_length=1, max_length=120)
+    weights: list[str] = Field(min_length=1, max_length=12)
+    casing: Literal["normal", "uppercase", "lowercase", "title"] | None = None
+
+
+class HierarchyLevelSuggestion(BaseModel):
+    level: Literal["h1", "h2", "h3", "body", "caption"]
+    family: str = Field(min_length=1, max_length=120)
+    weight: str = Field(min_length=1, max_length=20)
+    size_px: int | None = Field(default=None, ge=1, le=400)
+    casing: Literal["normal", "uppercase", "lowercase"] | None = None
 
 
 class BrandSuggestion(BaseModel):
@@ -82,8 +116,11 @@ class BrandSuggestion(BaseModel):
 
     company_name: str | None = Field(default=None, max_length=255)
     overview: str | None = Field(default=None, max_length=8000)
-    primary_colors: list[ColorTokenSuggestion] = Field(default_factory=list, max_length=8)
-    accent_colors: list[ColorTokenSuggestion] = Field(default_factory=list, max_length=8)
+    colors: list[ColorRoleSuggestion] = Field(default_factory=list, max_length=16)
+    color_blends: list[ColorBlendSuggestion] = Field(default_factory=list, max_length=4)
+    color_usage_rules: list[str] = Field(default_factory=list, max_length=8)
+    typography: list[TypographyStyleSuggestion] = Field(default_factory=list, max_length=4)
+    hierarchy: list[HierarchyLevelSuggestion] = Field(default_factory=list, max_length=8)
 
 
 class BrandAssetSuggestion(BaseModel):
@@ -100,14 +137,30 @@ class WebsiteSuggestion(BaseModel):
     source_url: str
 
 
-# NOTE: ``pattern`` is intentionally absent on ``hex``. OpenAI's strict
-# structured-output mode rejects the JSON-Schema ``pattern`` keyword, so
-# leaving it here would 400 the request and break both the regenerate
-# endpoint and background autofill. Hex format is still enforced after
-# the call by the Pydantic validator on ``ColorTokenSuggestion.hex``;
-# malformed colors are dropped from the suggestion in the post-pass
-# instead of preventing the entire response.
-_COLOR_TOKEN_SCHEMA: dict[str, Any] = {
+# NOTE: ``pattern`` / ``format`` / ``default`` are intentionally absent across
+# every schema below. OpenAI's strict structured-output mode rejects all three
+# keywords; embedding any of them 400s the request and breaks both the
+# regenerate endpoint and the background autofill. Hex format and other
+# string-shape constraints are enforced after the call by the Pydantic
+# validators above; malformed entries are dropped from the suggestion in the
+# post-pass instead of failing the whole response.
+#
+# Strict mode also requires every key declared in ``properties`` to appear in
+# ``required`` and ``additionalProperties: false`` on every object. Optional
+# fields are expressed as nullable union types (``["string", "null"]``).
+_COLOR_ROLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "role": {"type": "string", "enum": list(_COLOR_ROLES)},
+        "name": {"type": "string", "maxLength": 60},
+        "hex": {"type": "string"},
+        "description": {"type": ["string", "null"], "maxLength": 500},
+    },
+    "required": ["role", "name", "hex", "description"],
+    "additionalProperties": False,
+}
+
+_COLOR_BLEND_STOP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "name": {"type": "string", "maxLength": 60},
@@ -117,37 +170,142 @@ _COLOR_TOKEN_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_COLOR_BLEND_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "maxLength": 60},
+        "stops": {
+            "type": "array",
+            "items": _COLOR_BLEND_STOP_SCHEMA,
+            "minItems": 2,
+            "maxItems": 6,
+        },
+    },
+    "required": ["name", "stops"],
+    "additionalProperties": False,
+}
+
+_TYPOGRAPHY_STYLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "role": {"type": "string", "enum": list(_TYPOGRAPHY_ROLES)},
+        "family": {"type": "string", "maxLength": 120},
+        "weights": {
+            "type": "array",
+            "items": {"type": "string", "maxLength": 20},
+            "minItems": 1,
+            "maxItems": 12,
+        },
+        # Casing is optional. ``null`` is allowed by the union type; the
+        # ``enum`` only lists the string values the LLM may emit when it
+        # decides to set one. The post-pass filter drops malformed entries.
+        "casing": {
+            "type": ["string", "null"],
+            "enum": [*_TYPOGRAPHY_CASINGS, None],
+        },
+    },
+    "required": ["role", "family", "weights", "casing"],
+    "additionalProperties": False,
+}
+
+_HIERARCHY_LEVEL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "level": {"type": "string", "enum": list(_HIERARCHY_LEVELS)},
+        "family": {"type": "string", "maxLength": 120},
+        "weight": {"type": "string", "maxLength": 20},
+        "size_px": {"type": ["integer", "null"], "minimum": 1, "maximum": 400},
+        "casing": {
+            "type": ["string", "null"],
+            "enum": [*_HIERARCHY_CASINGS, None],
+        },
+    },
+    "required": ["level", "family", "weight", "size_px", "casing"],
+    "additionalProperties": False,
+}
+
 _BRAND_SUGGESTION_SCHEMA: dict[str, Any] = {
     "company_name": {"type": ["string", "null"], "maxLength": 255},
     "overview": {"type": ["string", "null"], "maxLength": 8000},
-    "primary_colors": {"type": "array", "items": _COLOR_TOKEN_SCHEMA, "maxItems": 8},
-    "accent_colors": {"type": "array", "items": _COLOR_TOKEN_SCHEMA, "maxItems": 8},
+    "colors": {
+        "type": "array",
+        "items": _COLOR_ROLE_SCHEMA,
+        "maxItems": 16,
+    },
+    "color_blends": {
+        "type": "array",
+        "items": _COLOR_BLEND_SCHEMA,
+        "maxItems": 4,
+    },
+    "color_usage_rules": {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 240},
+        "maxItems": 8,
+    },
+    "typography": {
+        "type": "array",
+        "items": _TYPOGRAPHY_STYLE_SCHEMA,
+        "maxItems": 4,
+    },
+    "hierarchy": {
+        "type": "array",
+        "items": _HIERARCHY_LEVEL_SCHEMA,
+        "maxItems": 8,
+    },
 }
 
 _BRAND_SUGGESTION_REQUIRED = list(_BRAND_SUGGESTION_SCHEMA.keys())
 
-_SYSTEM_PROMPT = """You extract structured brand information from a company's
+_SYSTEM_PROMPT = """You extract a structured brand style guide from a company's
 public website. You receive the page text plus a sample of color hex codes
-that appear in the site's inline CSS. Use them to populate ONLY the fields
-you can infer with confidence — never invent.
+collected from the site's inline CSS and linked stylesheets. Populate ONLY
+the fields you can infer with confidence from the supplied content — never
+invent colors, fonts, or sizes that aren't supported by the input.
 
 - company_name: the company's name as displayed on the site.
 - overview: 2-3 paragraphs (~150-300 words) describing what the company
   does, who they serve, what makes them distinctive, and the value they
-  deliver. Write it as a third-person profile suitable for use as agent
-  context — comprehensive enough that a downstream agent can answer
-  basic "what does this company do" questions without re-fetching the
-  site. Do NOT include marketing fluff or rhetorical questions.
-- primary_colors: 1-3 dominant brand colors that anchor the visual
-  identity, drawn from the supplied hex sample. Each entry MUST include a
-  short human-readable name (e.g. "Brand Blue") and a 6-digit hex
-  starting with ``#``. Only include colors you're confident represent
-  the brand — skip if the sample is dominated by greys / generic
-  bootstrap defaults.
-- accent_colors: 1-5 supporting colors used for highlights, callouts,
-  and chart series. Same name + hex shape. Skip if not clear.
+  deliver. Third-person profile suitable for use as agent context — no
+  marketing fluff, no rhetorical questions.
+- colors: 3-8 brand colors drawn from the supplied hex sample, each tagged
+  with a role:
+    * "key" — the single dominant brand color (1 entry).
+    * "base" — neutrals used for backgrounds and body text (typically
+      black, dark grey, white). 1-3 entries.
+    * "accent" — supporting colors for callouts, illustrations, and chart
+      series. 1-5 entries.
+  Each entry needs a short human-readable name ("Brand Green", "Off-White")
+  and a 6-digit hex starting with "#". Use ``description`` for an optional
+  one-sentence usage note ("Use sparingly for callouts") or null when the
+  name is enough. Skip the whole field if the sample is dominated by greys
+  or generic bootstrap defaults.
+- color_blends: 0-2 named gradients the brand uses (e.g. "Brand Gradient",
+  "Sunset Fade"). Each blend has 2+ ordered stops (start → end), each stop
+  giving the stop's hex and a short name. Empty array when the site shows
+  no gradient treatments.
+- color_usage_rules: 2-4 short proportion / surface guidance bullets, e.g.
+  "Use brand key as the dominant accent (60%).", "Reserve accents for
+  callouts and chart series — never as page backgrounds.". Plain text,
+  one rule per entry, under 200 characters each.
+- typography: detect fonts from <link href="https://fonts.googleapis.com/...">
+  tags, ``font-family`` declarations, or `<meta name="font-family">` hints.
+  Up to 2 entries:
+    * role="primary" — body / headline font (e.g. "DM Sans").
+    * role="label" — monospace / label / caption font when distinct
+      (e.g. "Fragment Mono"). Omit if the site only uses one family.
+  ``weights`` is a list of weight strings ("400", "500", "700",
+  "300italic"); use whatever weights the page actually loads. ``casing``
+  is one of "normal", "uppercase", "lowercase", "title" or null.
+- hierarchy: 3-5 entries describing how text scales for h1, h2, h3, body,
+  and caption. Each entry pairs a level with a font ``family``, ``weight``
+  string, optional ``size_px`` (integer pixels, null when the site uses
+  fluid sizing), and optional ``casing``. Use the typography entries as
+  the source of fonts; pick reasonable sizes from the CSS if visible
+  (h1 ≈ 40-64px, body ≈ 16px, caption ≈ 12-14px) or set size_px to null
+  when uncertain.
 
-Return null / empty array for any field you can't determine.
+For every nullable field, return null when you cannot determine it. For
+every list, return an empty array when no high-confidence entries exist.
 """
 
 
@@ -183,8 +341,11 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
             "url": final_url,
             "has_company_name": profile.company_name is not None,
             "has_overview": profile.overview is not None,
-            "primary_color_count": len(profile.primary_colors),
-            "accent_color_count": len(profile.accent_colors),
+            "color_count": len(profile.colors),
+            "color_blend_count": len(profile.color_blends),
+            "color_usage_rule_count": len(profile.color_usage_rules),
+            "typography_count": len(profile.typography),
+            "hierarchy_count": len(profile.hierarchy),
             "has_logo": assets.logo_url is not None,
             "has_favicon": assets.favicon_url is not None,
         },
@@ -351,21 +512,8 @@ async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandS
         )
         return BrandSuggestion()
 
-    # Drop color entries whose hex doesn't satisfy the Pydantic
-    # ``hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")`` constraint before
-    # validation. The LLM schema can't enforce ``pattern`` (OpenAI strict
-    # mode rejects it — bugbot Medium), so we filter post-hoc here. Keeps
-    # the well-formed colors instead of failing the whole suggestion when
-    # one row is malformed.
     if isinstance(payload, dict):
-        for key in ("primary_colors", "accent_colors"):
-            colors = payload.get(key)
-            if isinstance(colors, list):
-                payload[key] = [
-                    c
-                    for c in colors
-                    if isinstance(c, dict) and isinstance(c.get("hex"), str) and _STRICT_HEX_RE.match(c["hex"])
-                ]
+        _sanitize_brand_payload(payload)
 
     try:
         return BrandSuggestion.model_validate(payload)
@@ -376,6 +524,76 @@ async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandS
             data={"error": str(exc)},
         )
         return BrandSuggestion()
+
+
+def _is_well_formed_hex(value: Any) -> bool:
+    return isinstance(value, str) and bool(_STRICT_HEX_RE.match(value))
+
+
+def _sanitize_brand_payload(payload: dict[str, Any]) -> None:
+    """Drop malformed entries before Pydantic validation.
+
+    OpenAI strict mode rejects the JSON-Schema keywords (``pattern``,
+    ``format``, etc.) that would let us enforce hex format / role enums at
+    the LLM boundary, so we recover here. The Pydantic models still
+    validate roles and hex shape — but a single bad row shouldn't nuke an
+    otherwise-good suggestion.
+    """
+    colors = payload.get("colors")
+    if isinstance(colors, list):
+        payload["colors"] = [
+            c
+            for c in colors
+            if isinstance(c, dict)
+            and c.get("role") in _COLOR_ROLES
+            and isinstance(c.get("name"), str)
+            and _is_well_formed_hex(c.get("hex"))
+        ]
+
+    blends = payload.get("color_blends")
+    if isinstance(blends, list):
+        cleaned_blends: list[dict[str, Any]] = []
+        for blend in blends:
+            if not isinstance(blend, dict):
+                continue
+            stops = blend.get("stops")
+            if not isinstance(stops, list):
+                continue
+            cleaned_stops = [
+                s
+                for s in stops
+                if isinstance(s, dict) and isinstance(s.get("name"), str) and _is_well_formed_hex(s.get("hex"))
+            ]
+            if len(cleaned_stops) >= 2 and isinstance(blend.get("name"), str):
+                cleaned_blends.append({"name": blend["name"], "stops": cleaned_stops})
+        payload["color_blends"] = cleaned_blends
+
+    rules = payload.get("color_usage_rules")
+    if isinstance(rules, list):
+        payload["color_usage_rules"] = [r for r in rules if isinstance(r, str) and r.strip()]
+
+    typography = payload.get("typography")
+    if isinstance(typography, list):
+        payload["typography"] = [
+            t
+            for t in typography
+            if isinstance(t, dict)
+            and t.get("role") in _TYPOGRAPHY_ROLES
+            and isinstance(t.get("family"), str)
+            and isinstance(t.get("weights"), list)
+            and t["weights"]
+        ]
+
+    hierarchy = payload.get("hierarchy")
+    if isinstance(hierarchy, list):
+        payload["hierarchy"] = [
+            h
+            for h in hierarchy
+            if isinstance(h, dict)
+            and h.get("level") in _HIERARCHY_LEVELS
+            and isinstance(h.get("family"), str)
+            and isinstance(h.get("weight"), str)
+        ]
 
 
 def _extract_response_text(response: Any) -> str:
@@ -393,7 +611,11 @@ def _extract_response_text(response: Any) -> str:
 __all__ = [
     "BrandAssetSuggestion",
     "BrandSuggestion",
-    "ColorTokenSuggestion",
+    "ColorBlendStopSuggestion",
+    "ColorBlendSuggestion",
+    "ColorRoleSuggestion",
+    "HierarchyLevelSuggestion",
+    "TypographyStyleSuggestion",
     "UnsafeUrlError",
     "WebsiteSuggestion",
     "suggest_brand_profile_from_url",

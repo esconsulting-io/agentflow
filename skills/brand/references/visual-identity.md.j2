@@ -1,61 +1,118 @@
+{% set key_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'key') | list %}
+{% set base_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'base') | list %}
+{% set accent_colors = profile.colors | default([]) | selectattr('role', 'equalto', 'accent') | list %}
 # {{ profile.company_name | default("Brand") }} Visual Identity
 
-Detailed palette guidance for {{ profile.company_name | default("the tenant's") }} branded materials. The top-level skill covers the basics; this reference is the place to look when you need exact color roles, proportions, or chart ordering.
+Detailed palette guidance for {{ profile.company_name | default("the tenant's") }} branded materials. The top-level skill covers the basics; this reference is the place to look when you need exact color roles, gradient definitions, typography roles, or chart ordering.
 
 ## Color System
 
-{% if profile.primary_colors -%}
-### Primary Colors
+{% if key_colors -%}
+### Brand Key Color
 
-The primary palette anchors every branded surface. Use the first color as the dominant brand accent.
+The brand key color is the most prominent accent across every surface.
 
-| Name | Hex | Role |
-|------|-----|------|
-{% for color in profile.primary_colors -%}
-| {{ color.name }} | `{{ color.hex }}` | {{ "Brand key — feature prominently" if loop.first else "Supporting primary" }} |
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in key_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Dominant brand accent.") }} |
 {% endfor %}
 {%- else -%}
-No primary colors configured. Set the tenant's website URL in Settings → Brand to extract them from the live site, or edit them manually.
+### Brand Key Color
+
+No brand key color configured. Set the tenant's website URL in Settings → Brand to extract one from the live site, or edit the brand profile manually.
 {%- endif %}
 
-{% if profile.accent_colors -%}
+{% if base_colors -%}
+### Base Colors
+
+Neutrals that carry backgrounds, body text, and structural elements.
+
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in base_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Base / neutral surface.") }} |
+{% endfor %}
+{%- endif %}
+
+{% if accent_colors -%}
 ### Accent Colors
 
-Use accent colors selectively to highlight callouts, illustrations, or chart series — never to dominate.
+Use selectively to highlight callouts, illustrations, or chart series — never to dominate.
 
-| Name | Hex |
-|------|-----|
-{% for color in profile.accent_colors -%}
-| {{ color.name }} | `{{ color.hex }}` |
+| Name | Hex | Usage |
+|------|-----|-------|
+{% for color in accent_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ color.description | default("Accent — use selectively.") }} |
+{% endfor %}
+{%- endif %}
+
+{% if profile.color_blends -%}
+### Color Blends
+
+Named gradients the brand uses. Apply only where the brand explicitly calls for a blend.
+
+{% for blend in profile.color_blends -%}
+- **{{ blend.name }}** — {% for stop in blend.stops %}{{ stop.name }} (`{{ stop.hex }}`){% if not loop.last %} → {% endif %}{% endfor %}
 {% endfor %}
 {%- endif %}
 
 ### Color Proportions
 
-- The brand key color (the first primary) should be the most prominent accent.
-- Black and white serve as primary background and text colors.
+{% if profile.color_usage_rules -%}
+{% for rule in profile.color_usage_rules -%}
+- {{ rule }}
+{% endfor %}
+{%- else -%}
+- The brand key color should be the most prominent accent.
+- Base colors serve as primary backgrounds and body text.
 - Accent colors are used selectively to highlight, not dominate.
-- Stick to 2–3 colors per slide or page.
+- Stick to 2-3 colors per slide or page.
+{%- endif %}
 
 ### Off-Limits
 
-- No gradients on slide backgrounds.
-- No glow effects.
 - No colors outside the configured palette.
+- No glow effects.
+- No gradients on slide backgrounds unless explicitly defined under Color Blends above.
+
+## Typography
+
+{% if profile.typography -%}
+| Role | Family | Weights | Casing |
+|------|--------|---------|--------|
+{% for style in profile.typography -%}
+| {{ style.role | capitalize }} | {{ style.family }} | {{ style.weights | join(", ") }} | {{ style.casing | default("normal") }} |
+{% endfor %}
+{%- else -%}
+No typography configured. Default to a clean sans-serif until the brand profile is populated.
+{%- endif %}
+
+## Hierarchy for Presentations
+
+{% if profile.hierarchy -%}
+| Level | Family | Weight | Size | Casing |
+|-------|--------|--------|------|--------|
+{% for level in profile.hierarchy -%}
+| {{ level.level | upper }} | {{ level.family }} | {{ level.weight }} | {% if level.size_px %}{{ level.size_px }}px{% else %}default{% endif %} | {{ level.casing | default("normal") }} |
+{% endfor %}
+{%- else -%}
+No hierarchy configured. Default to standard sizes (h1 ≈ 48px, h2 ≈ 32px, h3 ≈ 24px, body ≈ 16px, caption ≈ 12px) until the brand profile is populated.
+{%- endif %}
 
 ## Charts & Data Visualization
 
 - Use the brand color palette for all chart elements.
 - Recommended chart-color order:
-{% if profile.primary_colors -%}
-{% for color in profile.primary_colors -%}
+{% if key_colors -%}
+{% for color in key_colors -%}
   {{ loop.index }}. {{ color.name }} (`{{ color.hex }}`)
 {% endfor -%}
 {% endif -%}
-{% if profile.accent_colors -%}
-{% set primary_offset = (profile.primary_colors | default([]) | length) -%}
-{% for color in profile.accent_colors -%}
-  {{ loop.index + primary_offset }}. {{ color.name }} (`{{ color.hex }}`)
+{% if accent_colors -%}
+{% set key_offset = key_colors | length -%}
+{% for color in accent_colors -%}
+  {{ loop.index + key_offset }}. {{ color.name }} (`{{ color.hex }}`)
 {% endfor -%}
 {% endif %}
 - Keep charts clean and readable; descriptive titles and labels.

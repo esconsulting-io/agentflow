@@ -7,6 +7,8 @@ router is the only writer to the rendered brand-skill body.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -26,12 +28,42 @@ logger = get_logger()
 router = APIRouter(tags=["brand"])
 
 
-class ColorToken(BaseModel):
+# Strict 7-char ``#RRGGBB``. The frontend's BrandHexColorField normalises
+# unprefixed hex to leading-``#`` on emit, so the wire format always has
+# the hash; rejecting unprefixed input keeps direct API callers honest.
+_HEX_PATTERN = r"^#[0-9A-Fa-f]{6}$"
+
+
+class ColorRole(BaseModel):
+    role: Literal["key", "base", "accent"]
     name: str = Field(min_length=1, max_length=60)
-    # Strict 7-char ``#RRGGBB``. The frontend's BrandHexColorField normalises
-    # unprefixed hex to leading-``#`` on emit, so the wire format always has
-    # the hash; rejecting unprefixed input keeps direct API callers honest.
-    hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
+    hex: str = Field(pattern=_HEX_PATTERN)
+    description: str | None = Field(default=None, max_length=500)
+
+
+class ColorBlendStop(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    hex: str = Field(pattern=_HEX_PATTERN)
+
+
+class ColorBlend(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    stops: list[ColorBlendStop] = Field(min_length=2, max_length=6)
+
+
+class TypographyStyle(BaseModel):
+    role: Literal["primary", "label"]
+    family: str = Field(min_length=1, max_length=120)
+    weights: list[str] = Field(min_length=1, max_length=12)
+    casing: Literal["normal", "uppercase", "lowercase", "title"] | None = None
+
+
+class HierarchyLevel(BaseModel):
+    level: Literal["h1", "h2", "h3", "body", "caption"]
+    family: str = Field(min_length=1, max_length=120)
+    weight: str = Field(min_length=1, max_length=20)
+    size_px: int | None = Field(default=None, ge=1, le=400)
+    casing: Literal["normal", "uppercase", "lowercase"] | None = None
 
 
 class BrandProfileBase(BaseModel):
@@ -39,8 +71,11 @@ class BrandProfileBase(BaseModel):
 
     company_name: str | None = Field(default=None, max_length=255)
     overview: str | None = Field(default=None, max_length=8000)
-    primary_colors: list[ColorToken] | None = Field(default=None, max_length=8)
-    accent_colors: list[ColorToken] | None = Field(default=None, max_length=8)
+    colors: list[ColorRole] | None = Field(default=None, max_length=16)
+    color_blends: list[ColorBlend] | None = Field(default=None, max_length=4)
+    color_usage_rules: list[str] | None = Field(default=None, max_length=8)
+    typography: list[TypographyStyle] | None = Field(default=None, max_length=4)
+    hierarchy: list[HierarchyLevel] | None = Field(default=None, max_length=8)
 
 
 @router.get("/brand-profile", summary="Get brand profile", dependencies=[Depends(get_current_user)])
@@ -56,7 +91,8 @@ async def put_brand_profile_endpoint(
     current_user: Auth0User = Depends(get_current_user),
 ) -> dict:
     await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand profile changes.")
-    # ``model_dump`` collapses nested ColorToken instances into dicts for SQL bind vars.
+    # ``model_dump`` collapses nested ColorRole / ColorBlend / TypographyStyle /
+    # HierarchyLevel instances into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
     return await update_brand_profile(fields, updated_by=current_user.auth0_user_id)
 

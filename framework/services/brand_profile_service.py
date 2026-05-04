@@ -1,11 +1,12 @@
 """Tenant brand profile accessors.
 
-The ``brand_profile`` table holds the four structured facts that drive the
-templated ``brand`` skill: company name, a generated overview paragraph, and
-two color palettes. Singleton per tenant DB — exactly one row, fixed UUID,
-seeded by migration 0055 (slimmed by 0056). Updates re-render the brand
-skill body + its reference files immediately so the next agent prompt sees
-the new content.
+The ``brand_profile`` table holds the structured facts that drive the
+templated ``brand`` skill: company name, a generated overview paragraph,
+role-classified colors, color blends, color usage rules, typography roles,
+and the presentation type hierarchy. Singleton per tenant DB — exactly
+one row, fixed UUID, seeded by migration 0055 and reshaped by 0057.
+Updates re-render the brand skill body + its reference files immediately
+so the next agent prompt sees the new content.
 
 This module is the sole writer to ``brand_profile`` and the canonical
 read path. Callers reach the brand skill rendering through
@@ -37,11 +38,20 @@ _SINGLETON_ID = "00000000-0000-0000-0000-000000000002"
 _PROFILE_FIELDS = (
     "company_name",
     "overview",
-    "primary_colors",
-    "accent_colors",
+    "colors",
+    "color_blends",
+    "color_usage_rules",
+    "typography",
+    "hierarchy",
 )
 
-_JSONB_FIELDS = {"primary_colors", "accent_colors"}
+_JSONB_FIELDS = {
+    "colors",
+    "color_blends",
+    "color_usage_rules",
+    "typography",
+    "hierarchy",
+}
 
 
 def _row_to_profile(row: Any) -> dict[str, Any]:
