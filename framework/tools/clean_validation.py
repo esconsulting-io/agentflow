@@ -185,7 +185,10 @@ def parse_tool_input_to_args(*, tool_name: str, raw_input: Any) -> dict[str, Any
 
 
 def create_model_from_signature(
-    func: Any, func_name: str, param_descriptions: dict[str, str] | None = None
+    func: Any,
+    func_name: str,
+    param_descriptions: dict[str, str] | None = None,
+    exclude_parameters: set[str] | frozenset[str] | None = None,
 ) -> type[BaseModel] | None:
     """
     Create a simple Pydantic model from function signature.
@@ -216,12 +219,15 @@ def create_model_from_signature(
         type_hints = {}
 
     param_descriptions = param_descriptions or {}
+    excluded = exclude_parameters or set()
 
     fields: dict[str, tuple[Any, FieldInfo]] = {}
 
     for param_name, param in sig.parameters.items():
         # Skip self, cls, *args, **kwargs
         if param_name in ("self", "cls"):
+            continue
+        if param_name in excluded:
             continue
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue

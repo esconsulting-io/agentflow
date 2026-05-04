@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 from typing import Literal
 
+from fastapi import HTTPException
+
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.services.access_control_service import require_conversation_access
 from framework.utils.timeout_utils import run_with_timeout
 
 # Setup logger for this module
@@ -24,6 +27,40 @@ FileOperation = Literal["write", "edit"]
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 QUERY_RESULTS_DIR = Path("uploads/query_results")
 TOOL_WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+
+
+async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
+    """Apply request-scoped attachment visibility for tool results."""
+    if get_is_tenant_admin():
+        return results
+
+    user_id = get_user_id()
+    if not user_id:
+        raise ToolError(tool_name="search_attachments", message="User context is required to search attachments")
+
+    visible: list[dict] = []
+    conversation_visibility: dict[str, bool] = {}
+    for file_info in results:
+        conversation_id = str(file_info.get("conversation_id") or "").strip()
+        if conversation_id:
+            allowed = conversation_visibility.get(conversation_id)
+            if allowed is None:
+                try:
+                    await require_conversation_access(conversation_id, user_id)
+                    allowed = True
+                except HTTPException as exc:
+                    logger.debug(f"Hiding unauthorized attachment from search results: {exc}")
+                    allowed = False
+                conversation_visibility[conversation_id] = allowed
+            if not allowed:
+                continue
+            visible.append(file_info)
+            continue
+
+        if file_info.get("uploaded_by_user_id") == user_id:
+            visible.append(file_info)
+
+    return visible
 
 
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False) -> Path:
@@ -449,6 +486,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
             limit=limit,
             tenant=tenant_id,
         )
+        results = await _filter_authorized_attachment_results(results)
 
         if not results:
             if query or file_type or conversation_id:
@@ -466,6 +504,8 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
         for i, file_info in enumerate(results, 1):
             # Format file size
             size = file_info["file_size"]
+            estimated_tokens = file_info.get("estimated_tokens")
+            tokens_display = f"{estimated_tokens:,}" if isinstance(estimated_tokens, int) else "unknown"
             if size < 1024:
                 size_str = f"{size}B"
             elif size < 1024 * 1024:
@@ -481,7 +521,7 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
             result_lines.append(
                 f"{i}. **{file_info['original_name']}** ({file_info['file_type']})\n"
                 f"   📄 File ID: `{file_info['file_id']}`\n"
-                f"   📊 Size: {size_str} (~{file_info['estimated_tokens']:,} tokens)\n"
+                f"   📊 Size: {size_str} (~{tokens_display} tokens)\n"
                 f"   📝 Summary: {file_info['summary']}\n"
                 f"   📅 Uploaded: {upload_date}\n"
             )

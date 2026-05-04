@@ -250,6 +250,8 @@ def get_memory_policy() -> dict[str, Any] | None:
 
 def clear_context() -> None:
     """Clear all context variables (useful for testing)."""
+    from framework.database.connection import set_current_tenant
+
     current_bearer_token.set(None)
     current_tenant_id.set(None)
     current_user_id.set(None)
@@ -258,6 +260,7 @@ def clear_context() -> None:
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)
+    set_current_tenant(None)
 
 
 def set_full_context(

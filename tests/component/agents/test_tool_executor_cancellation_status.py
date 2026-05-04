@@ -1,10 +1,11 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from framework.agents.tool_executor import ToolExecutor
-from framework.models.enums import ExecutionType
+from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 
@@ -181,6 +182,49 @@ async def test_tool_executor_rejects_tools_outside_selected_scope():
     assert any(event.type == EventType.ERROR for event in events)
     assert context.conversation_history[-1]["tool_call_id"] == "tool_call_1"
     assert "not available in this execution scope" in context.conversation_history[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_tool_completion_persistence_failure_replaces_llm_visible_result():
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager(),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(
+        call_id="agent_root_persist",
+        root_call_id="agent_root_persist",
+        conversation_id="conv_persist",
+        message_id="msg_persist",
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_persist",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+
+    with (
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(side_effect=RuntimeError("database write failed")),
+        ),
+    ):
+        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    assert any(
+        event.type == EventType.ERROR and event.content.get("error_type") == "ToolPersistenceError" for event in events
+    )
+    tool_messages = [msg for msg in context.conversation_history if msg.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    tool_payload = json.loads(tool_messages[0]["content"])
+    assert tool_payload["error_type"] == "ToolPersistenceError"
+    assert "could not be durably recorded" in tool_payload["error_message"]
 
 
 @pytest.mark.parametrize("tool_call_id", ["", "   "])

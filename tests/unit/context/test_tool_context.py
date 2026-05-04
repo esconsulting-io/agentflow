@@ -15,6 +15,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
+from framework.database.connection import get_current_tenant, set_current_tenant
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -55,6 +56,14 @@ def test_set_full_context_tracks_tenant_admin_flag():
     clear_context()
 
     assert get_is_tenant_admin() is False
+
+
+def test_clear_context_resets_database_tenant_context():
+    set_current_tenant("tenant-a")
+
+    clear_context()
+
+    assert get_current_tenant() is None
 
 
 def test_set_bearer_token_rejects_blank_string():

@@ -573,7 +573,6 @@ async def search_attachment_files(
                     "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,
                     "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
                     "summary": att.metadata.get("summary") if att.metadata else None,
-                    "s3_key": att.metadata.get("s3_key") if att.metadata else None,
                 }
             )
 

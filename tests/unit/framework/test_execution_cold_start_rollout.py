@@ -282,3 +282,147 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     assert release_calls == [
         ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
     ]
+
+
+def test_derive_run_status_treats_root_end_error_result_as_failed():
+    from app.endpoints import execution as exec_mod
+
+    status, error_info = exec_mod._derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {
+                    "result": {
+                        "error_message": "tool failed before producing output",
+                        "error_type": "ToolError",
+                    }
+                },
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info["error_type"] == "ToolError"
+
+
+def test_derive_run_status_does_not_treat_business_error_message_field_as_failure():
+    from app.endpoints import execution as exec_mod
+
+    status, error_info = exec_mod._derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": {"error_message": "stored CRM field value"}},
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "completed"
+    assert error_info is None
+
+
+def test_derive_run_status_ignores_child_end_error_when_root_completes():
+    from app.endpoints import execution as exec_mod
+
+    status, error_info = exec_mod._derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "parent_call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": {"error_message": "child failed"}},
+            },
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": "handled"},
+            },
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "completed"
+    assert error_info is None
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.models.executable import Event
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        yield Event.end(
+            call_id="tool_1",
+            root_call_id="tool_1",
+            result={"error_message": "malformed output", "error_type": "ToolError"},
+            seq=7,
+        )
+
+    monkeypatch.setattr(exec_mod, "enqueue_outbox", _fake_enqueue)
+
+    events = [
+        event
+        async for event in exec_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        )
+    ]
+
+    assert len(events) == 1
+    assert payloads == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": {"error_message": "malformed output", "error_type": "ToolError"},
+                "error_info": {"error_type": "ToolError", "error_message": "malformed output"},
+                "status": "failed",
+                "seq": 7,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_does_not_yield_terminal_event_when_completion_is_not_durable(
+    monkeypatch,
+):
+    from app.endpoints import execution as exec_mod
+    from framework.models.executable import Event
+
+    async def _failing_enqueue(_handler_name, _payload):
+        raise RuntimeError("database unavailable")
+
+    async def _events():
+        yield Event.end(call_id="tool_1", root_call_id="tool_1", result={"ok": True}, seq=7)
+
+    monkeypatch.setattr(exec_mod, "enqueue_outbox", _failing_enqueue)
+
+    events = []
+    with pytest.raises(RuntimeError, match="durably complete direct tool execution"):
+        async for event in exec_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        ):
+            events.append(event)
+
+    assert events == []

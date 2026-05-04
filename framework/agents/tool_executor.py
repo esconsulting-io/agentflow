@@ -1235,9 +1235,37 @@ class ToolExecutor:
                     # enqueue_outbox does a synchronous INSERT; letting a
                     # SQLAlchemy/asyncpg error escape would skip the
                     # completed_count + sentinel below and wedge execute()
-                    # until its outer timeout. Record and continue — losing
-                    # this completion's persistence is better than stalling.
+                    # until its outer timeout. Record and continue, but do
+                    # not let the LLM consume a result that cannot be replayed.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
+                    if tool_call_id:
+                        persistence_error = {
+                            "error_message": (
+                                "Tool result persistence failed; the tool output was not made available "
+                                "to the agent because it could not be durably recorded."
+                            ),
+                            "error_type": "ToolPersistenceError",
+                            "persistence_op": "ExecutionService.complete_execution_part",
+                            "original_error_type": type(e).__name__,
+                            "original_error_message": str(e),
+                        }
+                        batch.tool_results[tool_call_id] = {
+                            "tool_name": tool_name or "<unknown>",
+                            "result": persistence_error,
+                            "success": False,
+                        }
+                        with contextlib.suppress(asyncio.QueueFull):
+                            batch.event_queue.put_nowait(
+                                Event.error(
+                                    call_id=tool_call_id,
+                                    error_message=persistence_error["error_message"],
+                                    error_type=persistence_error["error_type"],
+                                    parent_call_id=context.call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=context.next_seq(),
+                                )
+                            )
 
             batch.completed_count += 1
             if batch.completed_count == batch.expected_tools:

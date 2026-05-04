@@ -6,6 +6,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime, timezone
 import re
@@ -97,7 +98,10 @@ from framework.prompts.system_context import conversation_summary_event, named_c
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
-from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_service import enqueue_outbox
+from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.utils.async_tasks import fire_and_forget
 
 # Import execution utilities directly
@@ -721,6 +725,38 @@ def _is_root_error_event(event: Any, root_call_id: str | None) -> bool:
     return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
 
 
+def _error_info_from_end_result(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict) or "error_message" not in result:
+        return None
+    if "error_type" not in result and result.get("success") is not False:
+        return None
+    return {
+        "error_type": str(result.get("error_type") or "ToolError"),
+        "error_message": str(result["error_message"]),
+    }
+
+
+def _root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    if _event_type_value(event) != EventType.END.value:
+        return None
+    call_id, _, event_root_call_id = _event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    content = _event_content(event)
+    if not isinstance(content, dict):
+        return None
+    result = content.get("result")
+    error_info = _error_info_from_end_result(result)
+    if error_info is None:
+        return None
+    return {
+        **error_info,
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
 def _derive_run_status_from_events(
     events: list[dict[str, Any]],
     *,
@@ -732,6 +768,8 @@ def _derive_run_status_from_events(
             if error_info.get("error_type") == "OperationCancelled":
                 return "cancelled", error_info
             return "failed", error_info
+        if end_error_info := _root_end_error_info(event, root_call_id):
+            return "failed", end_error_info
     return "completed", None
 
 
@@ -988,6 +1026,143 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
     }
 
 
+def _execution_output_data(result: Any) -> dict[str, Any] | None:
+    serialized = tool_result_to_jsonable(result)
+    if isinstance(serialized, dict):
+        return serialized
+    if isinstance(serialized, str):
+        return {"result": serialized, "type": "string"}
+    if serialized is None:
+        return None
+    return {"result": serialized, "type": type(serialized).__name__}
+
+
+async def _complete_direct_tool_execution_part(
+    *,
+    conversation_id: str,
+    call_id: str,
+    result: Any,
+    error_info: dict[str, Any] | None,
+    status: str,
+    seq: int | None,
+) -> None:
+    output_data = _execution_output_data(result)
+    if status == "cancelled":
+        if output_data is None:
+            output_data = {"cancelled": True}
+        else:
+            output_data["cancelled"] = True
+
+    try:
+        await enqueue_outbox(
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": call_id,
+                "output_data": output_data,
+                "error_info": error_info if status == "failed" else None,
+                "status": status,
+                "seq": seq,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            f"Failed to durably complete direct tool execution conversation_id={conversation_id} call_id={call_id}"
+        ) from exc
+
+
+async def _direct_tool_persisting_stream(
+    *,
+    event_generator: Any,
+    conversation_id: str,
+    call_id: str,
+    execution_part_started: bool,
+) -> AsyncIterator[Any]:
+    """Forward direct-tool events only after the terminal row is durable."""
+    completion_recorded = False
+    completion_attempted = False
+
+    async def record_completion(
+        *,
+        result: Any,
+        error_info: dict[str, Any] | None,
+        status: str,
+        seq: int | None,
+    ) -> None:
+        nonlocal completion_attempted, completion_recorded
+        if completion_recorded or not execution_part_started:
+            return
+        completion_attempted = True
+        await _complete_direct_tool_execution_part(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            result=result,
+            error_info=error_info,
+            status=status,
+            seq=seq,
+        )
+        completion_recorded = True
+
+    try:
+        async for event in event_generator:
+            if isinstance(event, Event) and event.call_id == call_id:
+                if event.type == EventType.END and isinstance(event.content, dict):
+                    final_result = event.content.get("result")
+                    error_info = _error_info_from_end_result(final_result)
+                    await record_completion(
+                        result=final_result,
+                        error_info=error_info,
+                        status="failed" if error_info else "completed",
+                        seq=event.seq,
+                    )
+                elif event.type == EventType.ERROR:
+                    error_info = _error_info_from_event(event)
+                    await record_completion(
+                        result=event.content,
+                        error_info=error_info,
+                        status="cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed",
+                        seq=event.seq,
+                    )
+            yield event
+    except asyncio.CancelledError:
+        # Guard the completion write so an outbox failure inside
+        # ``record_completion`` (which can raise ``RuntimeError`` from
+        # ``_complete_direct_tool_execution_part``) doesn't shadow the
+        # original cancellation. The bare ``raise`` below must always
+        # propagate the CancelledError — that's the asyncio cancellation
+        # contract and downstream cleanup depends on it.
+        if not completion_recorded and not completion_attempted:
+            try:
+                await record_completion(
+                    result=None,
+                    error_info={
+                        "error_type": "OperationCancelled",
+                        "error_message": "Direct tool execution was cancelled.",
+                    },
+                    status="cancelled",
+                    seq=None,
+                )
+            except Exception as record_exc:  # noqa: BLE001
+                logger.warning(f"record_completion failed during cancellation: {record_exc}")
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # Same guard: preserve the original exception's identity even if
+        # the completion write fails.
+        if not completion_recorded and not completion_attempted:
+            try:
+                await record_completion(
+                    result=None,
+                    error_info={"error_type": type(exc).__name__, "error_message": str(exc)},
+                    status="failed",
+                    seq=None,
+                )
+            except Exception as record_exc:  # noqa: BLE001
+                logger.warning(f"record_completion failed during error handling: {record_exc}")
+        raise
+    else:
+        if not completion_recorded and not completion_attempted:
+            await record_completion(result=None, error_info=None, status="completed", seq=None)
+
+
 async def _consume_detached_chat_stream(
     *,
     event_generator: Any,
@@ -1001,6 +1176,7 @@ async def _consume_detached_chat_stream(
     request_lock_key: tuple[str, str] | None,
     conversation_run_id: str | None,
     in_progress_marker_id: str | None,
+    schedule_memory: bool = True,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection."""
     final_status = "completed"
@@ -1016,6 +1192,9 @@ async def _consume_detached_chat_stream(
             if _is_root_error_event(event, root_call_id):
                 error_info = _error_info_from_event(event)
                 final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
+            elif end_error_info := _root_end_error_info(event, root_call_id):
+                error_info = end_error_info
+                final_status = "failed"
             await relay.publish(event)
     except asyncio.CancelledError:
         final_status = "cancelled"
@@ -1059,7 +1238,7 @@ async def _consume_detached_chat_stream(
                         )
                     except Exception as e:  # noqa: BLE001 — background cleanup should not mask finalization
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
-                if final_status == "completed" and user_id:
+                if schedule_memory and final_status == "completed" and user_id:
                     schedule_memory_creation(
                         conversation_id,
                         user_id,
@@ -1205,10 +1384,7 @@ async def chat_with_agent(
 
         # Prime per-tenant artifact-type cache so streaming middleware
         # buffers tenant-created XML tags. Defaults stay available on failure.
-        try:
-            await refresh_tenant_artifact_types(current_user.tenant_name)
-        except (RuntimeError, OSError) as e:
-            logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {e}")
+        await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
         # Parallel pre-LLM setup — conversation, history, attachments,
         # entities, KB search, and context blocks are all independent.
@@ -1555,11 +1731,11 @@ async def chat_with_agent(
                     )
                     _conversation_run_finalized = True
 
+                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
                 fire_and_forget(
                     _consume_detached_stream(),
                     description=f"detached chat execution {conversation_id}",
                 )
-                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
                 _execution_handed_off = True
                 return response
             except asyncio.CancelledError:
@@ -1787,12 +1963,16 @@ async def run_tool_directly(
 ):
     """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
     # Defense-in-depth: if anything between ``try_acquire_sse_slot`` and the
-    # successful hand-off to ``create_sse_response`` raises, we must release
-    # the SSE slot in the outer except clauses. The SSE layer itself releases
-    # on stream end / client disconnect, but it can only do that once the
-    # generator has been wrapped in a ``StreamingResponse``.
+    # successful hand-off to the SSE response raises, we must release the SSE
+    # slot in the outer except clauses. The SSE layer itself releases on stream
+    # end / client disconnect, but it can only do that once the generator has
+    # been wrapped in a ``StreamingResponse`` and returned to the client.
     _sse_slot_acquired = False
     _sse_slot_handed_off = False
+    _conversation_run_id: str | None = None
+    _in_progress_marker_id: str | None = None
+    _conversation_run_finalized = False
+    _direct_tool_conversation_id: str | None = None
     try:
         _set_request_tool_context(
             current_user=current_user,
@@ -1854,6 +2034,7 @@ async def run_tool_directly(
             conversation_id = f"direct_tool:{id}:{tool_id}"
         else:
             conversation_id = f"direct_tool:{uuid.uuid4().hex}"
+        _direct_tool_conversation_id = conversation_id
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
 
         # Idempotency lock is conditional: only client-supplied
@@ -1884,8 +2065,58 @@ async def run_tool_directly(
         # client disconnect) doesn't double-release.
         release_handled_by_stream = False
         try:
+            conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+                request,
+                default_source="direct_tool",
+                extra_metadata={
+                    "direct_tool": True,
+                    "tool_id": tool_id,
+                    "tool_name": tool.name,
+                },
+            )
+            await _ensure_conversation_exists(
+                conversation_id=conversation_id,
+                current_user=current_user,
+                agent_id=id,
+                metadata=conv_metadata,
+                source=source,
+                source_id=source_id,
+                source_metadata=source_metadata,
+            )
+
+            runtime_call_id = build_call_id("tool")
+            await _ensure_runtime_call_id_available(runtime_call_id)
+
+            _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=getattr(tool_owner, "_db_agent_id", None) or id,
+                stream=request.stream,
+                source="direct_tool",
+            )
+
+            tool_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+            execution_part_started = False
+            await ExecutionService.start_execution_part(
+                call_id=runtime_call_id,
+                conversation_id=conversation_id,
+                tool_name=tool.name,
+                part_type="tool_request",
+                input_data=request.arguments,
+                parent_call_id=None,
+                root_call_id=runtime_call_id,
+                display_metadata=tool.get_display_metadata() if hasattr(tool, "get_display_metadata") else None,
+                seq=tool_seq,
+                status="running",
+            )
+            execution_part_started = True
+
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,
+                "call_id": runtime_call_id,
+                "root_call_id": runtime_call_id,
                 "conversation_id": conversation_id,
                 "message_id": message_id,
                 "stream": request.stream,
@@ -1893,34 +2124,68 @@ async def run_tool_directly(
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
 
-            event_generator = tool.run(**run_kwargs)
+            event_generator = _direct_tool_persisting_stream(
+                event_generator=tool.run(**run_kwargs),
+                conversation_id=conversation_id,
+                call_id=runtime_call_id,
+                execution_part_started=execution_part_started,
+            )
 
             if request.stream:
                 if not await try_acquire_sse_slot():
                     raise HTTPException(status_code=503, detail="Server at streaming capacity")
                 _sse_slot_acquired = True
 
-                async def _release_after_stream():
-                    try:
-                        async for event in event_generator:
-                            yield event
-                    finally:
-                        try:
-                            release_sse_slot()
-                        finally:
-                            if lock_acquired and lock_id:
-                                with contextlib.suppress(Exception):
-                                    await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
+                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
 
-                response = create_sse_response(_release_after_stream(), release_sse_slot_on_close=False)
-                # Slot ownership now belongs to this generator's finally;
-                # ``_sse_slot_handed_off`` suppresses the outer except's
-                # release so we don't double-release.
+                async def _consume_detached_stream():
+                    nonlocal _conversation_run_finalized
+
+                    await _consume_detached_chat_stream(
+                        event_generator=event_generator,
+                        relay=relay,
+                        conversation_id=conversation_id,
+                        user_id=current_user.auth0_user_id,
+                        tenant_name=current_user.tenant_name,
+                        agent_id=getattr(tool_owner, "_db_agent_id", None),
+                        root_call_id=runtime_call_id,
+                        request_lock_acquired=lock_acquired,
+                        request_lock_key=(conversation_id, lock_id) if lock_acquired and lock_id else None,
+                        conversation_run_id=_conversation_run_id,
+                        in_progress_marker_id=_in_progress_marker_id,
+                        schedule_memory=False,
+                    )
+                    _conversation_run_finalized = True
+
+                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+                fire_and_forget(
+                    _consume_detached_stream(),
+                    description=f"detached direct tool execution {conversation_id}",
+                )
+                # Slot ownership now belongs to the SSE response; the
+                # detached background consumer owns the idempotency lock.
                 _sse_slot_handed_off = True
                 release_handled_by_stream = True
                 return response
 
             events = await collect_events_to_json(event_generator)
+            for event in events:
+                await _record_conversation_run_event_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    run_id=_conversation_run_id,
+                )
+            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
+                status=final_status,
+                error_info=error_info,
+            )
+            _conversation_run_finalized = True
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
         finally:
             if not release_handled_by_stream and lock_acquired and lock_id:
@@ -1929,14 +2194,41 @@ async def run_tool_directly(
     except asyncio.CancelledError:
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_direct_tool_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="cancelled",
+                error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
+            )
         raise
     except HTTPException:
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_direct_tool_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={"error_type": "HTTPException", "error_message": "Direct tool request failed."},
+            )
         raise
     except Exception as e:
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_direct_tool_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={"error_type": type(e).__name__, "error_message": str(e)},
+            )
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
@@ -1952,6 +2244,12 @@ async def run_sub_agent_directly(
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
     _execution_handed_off = False
+    _request_lock_acquired = False
+    _request_lock_key: tuple[str, str] | None = None
+    _conversation_run_id: str | None = None
+    _in_progress_marker_id: str | None = None
+    _conversation_run_finalized = False
+    _sse_slot_acquired = False
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -1964,6 +2262,23 @@ async def run_sub_agent_directly(
             set_agent_id(sub_agent._db_agent_id)
 
         conversation_id, message_id = extract_client_ids(request)
+        request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
+        _request_lock_acquired = await try_acquire_request_lock(
+            tenant_id=current_user.tenant_name,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            ttl_sec=request_lock_ttl_sec,
+        )
+        if not _request_lock_acquired:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Duplicate request: a previous direct sub-agent submission with this "
+                    "conversation_id and message_id is still processing. Wait for it to complete "
+                    "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
+                ),
+            )
+        _request_lock_key = (conversation_id, message_id)
 
         # Ensure conversation exists (race-safe under concurrent first writes).
         conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
@@ -2012,10 +2327,7 @@ async def run_sub_agent_directly(
                 set_knowledge_bases(allowed_kb_ids)
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
-        try:
-            await refresh_tenant_artifact_types(current_user.tenant_name)
-        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
-            logger.warning(f"Failed to prime artifact-type cache for tenant {current_user.tenant_name!r}: {exc}")
+        await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
         archival_recall_results, user_profile, prompt_configs, prompt_block_sources = await asyncio.gather(
             recall_archival_for_memory_policy(
@@ -2093,6 +2405,16 @@ async def run_sub_agent_directly(
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
+        _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=runtime_call_id,
+            user_id=current_user.auth0_user_id,
+            agent_id=getattr(sub_agent, "_db_agent_id", None) or id,
+            stream=request.stream,
+            source="direct_sub_agent",
+            client_call_id=request.call_id,
+        )
         event_generator = sub_agent.execute_as_tool(
             message=sub_agent_input,
             stream=request.stream,
@@ -2110,21 +2432,101 @@ async def run_sub_agent_directly(
         if request.stream:
             if not await try_acquire_sse_slot():
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
+            _sse_slot_acquired = True
             try:
-                response = create_sse_response(event_generator)
+                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
+
+                async def _consume_detached_stream():
+                    nonlocal _conversation_run_finalized
+
+                    await _consume_detached_chat_stream(
+                        event_generator=event_generator,
+                        relay=relay,
+                        conversation_id=conversation_id,
+                        user_id=current_user.auth0_user_id,
+                        tenant_name=current_user.tenant_name,
+                        agent_id=getattr(sub_agent, "_db_agent_id", None),
+                        root_call_id=runtime_call_id,
+                        request_lock_acquired=_request_lock_acquired,
+                        request_lock_key=_request_lock_key,
+                        conversation_run_id=_conversation_run_id,
+                        in_progress_marker_id=_in_progress_marker_id,
+                    )
+                    _conversation_run_finalized = True
+
+                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+                fire_and_forget(
+                    _consume_detached_stream(),
+                    description=f"detached direct sub-agent execution {conversation_id}",
+                )
                 _execution_handed_off = True
                 return response
             except asyncio.CancelledError:
-                release_sse_slot()
+                if _sse_slot_acquired:
+                    release_sse_slot()
+                    _sse_slot_acquired = False
                 raise
             except Exception:
-                release_sse_slot()
+                if _sse_slot_acquired:
+                    release_sse_slot()
+                    _sse_slot_acquired = False
                 raise
         else:
             events = await collect_events_to_json(event_generator)
+            for event in events:
+                await _record_conversation_run_event_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    run_id=_conversation_run_id,
+                )
+            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
+                status=final_status,
+                error_info=error_info,
+            )
+            _conversation_run_finalized = True
+            if _request_lock_acquired and _request_lock_key is not None:
+                await release_request_lock(current_user.tenant_name, _request_lock_key[0], _request_lock_key[1])
+                _request_lock_acquired = False
             _execution_handed_off = True
-            return {"events": events}
+            return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+    except asyncio.CancelledError:
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="cancelled",
+                error_info={
+                    "error_type": "CancelledError",
+                    "error_message": "Direct sub-agent request was cancelled.",
+                },
+            )
+            _conversation_run_finalized = True
+        raise
     except HTTPException as http_exc:
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={"error_type": type(http_exc).__name__, "error_message": str(http_exc.detail)},
+            )
+            _conversation_run_finalized = True
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -2133,7 +2535,20 @@ async def run_sub_agent_directly(
             )
         raise
     except Exception as e:
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
         logger.exception("Error running sub-agent")
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or "",
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={"error_type": type(e).__name__, "error_message": str(e)},
+            )
+            _conversation_run_finalized = True
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -2141,6 +2556,10 @@ async def run_sub_agent_directly(
                 error_message=str(e),
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
+    finally:
+        if not _execution_handed_off and _request_lock_acquired and _request_lock_key is not None:
+            with contextlib.suppress(Exception):
+                await release_request_lock(current_user.tenant_name, _request_lock_key[0], _request_lock_key[1])
 
 
 @router.post("/{id}/conversations/{conversation_id}/compress")

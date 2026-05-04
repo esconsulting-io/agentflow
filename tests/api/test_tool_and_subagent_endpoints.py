@@ -1,6 +1,6 @@
 import asyncio
 import types
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -63,18 +63,34 @@ def test_registry(monkeypatch):
     async def _mock_get_max_seq(_conversation_id: str):
         return 0
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_seq_block(_conversation_id: str, block_size: int | None = None):
+        _ = block_size
         return 0
 
     async def _mock_load_prompt_configs(_user_id: str):
         return {}
 
+    async def _mock_get_conversation(conversation_id: str):
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0)
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+        return None
+
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr(
+        execution_endpoints,
+        "prime_tenant_artifact_types_best_effort",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
+    monkeypatch.setattr(execution_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     try:
         yield registry
     finally:
@@ -573,6 +589,145 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
 
 
 @pytest.mark.asyncio
+async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent cancellation")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return {"conversation_id": conversation_id}
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**_kwargs):
+        return None
+
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+        return 10
+
+    start_run = AsyncMock(return_value=("run-sub-cancel", "marker-sub-cancel"))
+    finish_run = AsyncMock(return_value=None)
+    release_lock = AsyncMock(return_value=None)
+    persist_error = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(
+        execution_endpoints,
+        "collect_events_to_json",
+        AsyncMock(side_effect=asyncio.CancelledError()),
+    )
+
+    transport = ASGITransport(app=app)
+    with pytest.raises(RuntimeError, match="No response returned"):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            await ac.post(
+                f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+                json={
+                    "message": "cancel me",
+                    "conversation_id": "c_sub_cancel",
+                    "message_id": "m_sub_cancel",
+                    "stream": False,
+                },
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+    finish_run.assert_awaited_once_with(
+        run_id="run-sub-cancel",
+        in_progress_marker_id="marker-sub-cancel",
+        conversation_id="c_sub_cancel",
+        user_id="auth0|test-user",
+        status="cancelled",
+        error_info={
+            "error_type": "CancelledError",
+            "error_message": "Direct sub-agent request was cancelled.",
+        },
+    )
+    release_lock.assert_awaited_once_with("test-tenant", "c_sub_cancel", "m_sub_cancel")
+    persist_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_stream_response_failure_does_not_schedule_detached_consumer(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent stream response failure")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+    master.register_sub_agent_id(sub.id)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    start_run = AsyncMock(return_value=("run-sub-stream-fail", "marker-sub-stream-fail"))
+    finish_run = AsyncMock(return_value=None)
+    fire_and_forget = Mock()
+    release_sse_slot = Mock()
+    persist_error = AsyncMock(return_value=None)
+
+    def _raise_create_sse_response(_event_generator, **_kwargs):
+        raise RuntimeError("sse construction failed")
+
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
+    monkeypatch.setattr(execution_endpoints, "create_sse_response", _raise_create_sse_response)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            json={
+                "message": "stream please",
+                "conversation_id": "c_sub_stream_fail",
+                "message_id": "m_sub_stream_fail",
+                "stream": True,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 500
+    fire_and_forget.assert_not_called()
+    release_sse_slot.assert_called_once_with()
+    finish_run.assert_awaited_once_with(
+        run_id="run-sub-stream-fail",
+        in_progress_marker_id="marker-sub-stream-fail",
+        conversation_id="c_sub_stream_fail",
+        user_id="auth0|test-user",
+        status="failed",
+        error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
+    )
+    persist_error.assert_awaited_once_with(
+        "c_sub_stream_fail",
+        error_type="RuntimeError",
+        error_message="sse construction failed",
+    )
+
+
+@pytest.mark.asyncio
 async def test_subagent_run_direct_forwards_reasoning_effort_override(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent forwards llm overrides")
     sub = OverrideCapturingSubAgent()
@@ -761,6 +916,8 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     agent_id = test_registry.register(master)
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=False))
+    ensure_conversation = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", ensure_conversation)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -771,6 +928,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
         )
 
     assert resp.status_code == 409
+    ensure_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -868,6 +1026,58 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
             pass
 
     assert release_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_run_stream_response_failure_does_not_schedule_detached_consumer(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    def streaming_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct stream response failure")
+    master.register_tool(Tool(name="streaming_response_fail_tool", description="d", func=streaming_tool))
+    agent_id = test_registry.register(master)
+
+    start_run = AsyncMock(return_value=("run-tool-stream-fail", "marker-tool-stream-fail"))
+    finish_run = AsyncMock(return_value=None)
+    fire_and_forget = Mock()
+    release_sse_slot = Mock()
+
+    def _raise_create_sse_response(_event_generator, **_kwargs):
+        raise RuntimeError("sse construction failed")
+
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
+    monkeypatch.setattr(execution_endpoints, "create_sse_response", _raise_create_sse_response)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/streaming_response_fail_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "c_tool_stream_fail",
+                "message_id": "m_tool_stream_fail",
+                "stream": True,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 500
+    fire_and_forget.assert_not_called()
+    release_sse_slot.assert_called_once_with()
+    finish_run.assert_awaited_once_with(
+        run_id="run-tool-stream-fail",
+        in_progress_marker_id="marker-tool-stream-fail",
+        conversation_id="c_tool_stream_fail",
+        user_id="auth0|test-user",
+        status="failed",
+        error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
+    )
 
 
 @pytest.mark.asyncio

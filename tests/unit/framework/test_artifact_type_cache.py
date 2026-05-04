@@ -13,9 +13,11 @@ old overlay behavior.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 
 import pytest
+import sqlalchemy as sa
 
 from framework.streaming import artifact_parsers
 
@@ -92,3 +94,44 @@ def test_invalidate_tenant_drops_entry_next_call_returns_defaults(isolated_cache
     # Tenant override gone → default's True resurfaces; tenant-only vanishes.
     assert artifact_parsers.get_artifact_types() == {"draft_email"}
     assert artifact_parsers.get_streaming_artifact_types() == {"draft_email"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("database not configured"),
+        OSError("connection dropped"),
+        sa.exc.SQLAlchemyError("query failed"),
+    ],
+)
+async def test_prime_tenant_artifact_types_best_effort_suppresses_operational_failures(monkeypatch, exc: Exception):
+    async def _fail_refresh(_tenant_id: str) -> None:
+        raise exc
+
+    monkeypatch.setattr(artifact_parsers, "refresh_tenant_artifact_types", _fail_refresh)
+
+    await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc", [TypeError("bug"), ImportError("missing symbol")])
+async def test_prime_tenant_artifact_types_best_effort_propagates_programming_errors(monkeypatch, exc: Exception):
+    async def _fail_refresh(_tenant_id: str) -> None:
+        raise exc
+
+    monkeypatch.setattr(artifact_parsers, "refresh_tenant_artifact_types", _fail_refresh)
+
+    with pytest.raises(type(exc), match=str(exc)):
+        await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_prime_tenant_artifact_types_best_effort_propagates_cancellation(monkeypatch):
+    async def _fail_refresh(_tenant_id: str) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(artifact_parsers, "refresh_tenant_artifact_types", _fail_refresh)
+
+    with pytest.raises(asyncio.CancelledError):
+        await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")

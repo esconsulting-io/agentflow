@@ -1,3 +1,6 @@
+from datetime import datetime, timezone
+
+from pydantic import BaseModel
 import pytest
 
 from framework.models.executable import Event
@@ -25,3 +28,14 @@ def test_event_content_serialization():
     assert serialized_content == content
     # Ensure nested dict preserved
     assert serialized_content["result"]["foo"] == "bar"
+
+
+def test_safe_json_serialize_pydantic_model_dump_is_json_safe():
+    class ToolPayload(BaseModel):
+        created_at: datetime
+        tags: set[str]
+
+    serialized = safe_json_serialize(ToolPayload(created_at=datetime(2026, 5, 3, tzinfo=timezone.utc), tags={"b", "a"}))
+
+    assert serialized["created_at"] == "2026-05-03T00:00:00Z"
+    assert sorted(serialized["tags"]) == ["a", "b"]

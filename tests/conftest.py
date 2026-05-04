@@ -177,9 +177,13 @@ def clean_test_environment():
     This fixture runs automatically for every test and ensures complete
     isolation by cleaning up any services or registries.
     """
+    from framework.context.tool_context import clear_context
+
+    clear_context()
     yield
 
     # Clean up after test
+    clear_context()
     if TestServiceFactory is not None:
         TestServiceFactory.cleanup_test_environment()
 

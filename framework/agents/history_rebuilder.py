@@ -384,12 +384,27 @@ class _HistoryRebuilder:
                 for p in root_parts
                 if getattr(p, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES and p.call_id
             }
+            execution_anchor_call_ids = set(root_agent_call_ids)
+            for p in all_parts:
+                if (
+                    p.parent_call_id
+                    and p.root_call_id == p.parent_call_id
+                    and (is_execution_request_part_type(p.part_type) or is_execution_response_part_type(p.part_type))
+                ):
+                    execution_anchor_call_ids.add(p.parent_call_id)
+
             scoped = list(root_parts)
-            for call_id in root_agent_call_ids:
+            seen_part_ids = {part_id for p in scoped if (part_id := getattr(p, "id", None)) is not None}
+            for call_id in execution_anchor_call_ids:
                 for child in children_by_parent.get(call_id, []):
                     if is_execution_request_part_type(child.part_type) or is_execution_response_part_type(
                         child.part_type
                     ):
+                        child_id = getattr(child, "id", None)
+                        if child_id is not None and child_id in seen_part_ids:
+                            continue
+                        if child_id is not None:
+                            seen_part_ids.add(child_id)
                         scoped.append(child)
             scoped.sort(key=lambda p: p.seq if p.seq is not None else 0)
         else:

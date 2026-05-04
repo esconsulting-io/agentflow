@@ -338,6 +338,52 @@ def _realistic_parts_sequence() -> list:
 
 
 @pytest.mark.asyncio
+async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypatch):
+    from framework.database.base import ConversationPartData
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        ConversationPartData(id="u1", conversation_id="conv-1", part_type="user", seq=1, content="look this up"),
+        ConversationPartData(
+            id="tr1",
+            conversation_id="conv-1",
+            part_type="tool_request",
+            seq=2,
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            input_data={"query": "x"},
+            status="running",
+        ),
+        ConversationPartData(
+            id="tr1__response",
+            conversation_id="conv-1",
+            part_type="tool_response",
+            seq=3,
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            output_data={"answer": "ok"},
+            status="completed",
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=AsyncMock(return_value=parts),
+    ):
+        history = await history_rebuilder.rebuild("conv-1")
+
+    assert [message.get("role") for message in history] == [MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL]
+    assert history[1]["tool_calls"][0]["id"] == "tool_1"
+    assert history[1]["tool_calls"][0]["function"]["name"] == "lookup"
+    assert json.loads(history[2]["content"]) == {"answer": "ok"}
+
+
+@pytest.mark.asyncio
 async def test_merge_path_output_matches_full_rebuild(monkeypatch):
     """CORRECTNESS INVARIANT: the merged (cached + delta) rebuild must
     produce byte-identical history and seq_map to a fresh full rebuild

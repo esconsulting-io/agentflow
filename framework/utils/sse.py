@@ -161,10 +161,14 @@ def safe_json_serialize(
         try:
             # Pydantic v2
             if hasattr(obj, "model_dump") and callable(obj.model_dump):
-                return obj.model_dump()
+                try:
+                    dumped = obj.model_dump(mode="json")
+                except TypeError:
+                    dumped = obj.model_dump()
+                return safe_json_serialize(dumped, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
             # Pydantic v1
             if hasattr(obj, "dict") and callable(obj.dict):
-                return obj.dict()
+                return safe_json_serialize(obj.dict(), _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
         except (json.JSONDecodeError, KeyError, TypeError):
             # Fall through to generic handling below
             pass

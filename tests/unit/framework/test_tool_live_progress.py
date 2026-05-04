@@ -158,6 +158,38 @@ async def test_live_stream_deltas_do_not_hide_terminal_event_result(
     assert [event.type for event in events].count(EventType.END) == 1
 
 
+async def test_live_progress_requires_terminal_non_live_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def streaming_tool() -> AsyncIterator[Any]:
+        yield ToolProgress(phase="running", status="Still working")
+
+    update_progress = AsyncMock(return_value=object())
+    monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
+
+    tool = Tool(
+        name="streaming_tool",
+        description="Streams progress without a final result",
+        func=streaming_tool,
+        show_in_panel=False,
+    )
+
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            call_id="tool_call_1",
+            conversation_id="conv_1",
+            stream=True,
+        )
+    ]
+
+    assert update_progress.await_count == 1
+    assert [event.type for event in events].count(EventType.END) == 0
+    error_event = events[-1]
+    assert error_event.type == EventType.ERROR
+    assert error_event.content["error_type"] == "ToolExecutionError"
+    assert error_event.content["error_info"]["error_type"] == "MISSING_TERMINAL_RESULT"
+
+
 async def test_tool_progress_detection_is_exact() -> None:
     assert is_tool_progress_payload({"type": "tool_progress", "phase": "running"}) is True
     assert is_tool_progress_payload({"type": "search_web_progress", "phase": "running"}) is False

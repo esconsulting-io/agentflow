@@ -98,6 +98,19 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
         _invalidate_middleware_tag_caches_for(tenant_id)
 
 
+async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
+    """Warm tenant artifact tags without making request execution depend on it.
+
+    This is intentionally narrow: expected DB/config/connectivity failures
+    degrade to code defaults, while cancellation and programming errors still
+    propagate to the request lifecycle.
+    """
+    try:
+        await refresh_tenant_artifact_types(tenant_id)
+    except (RuntimeError, OSError, sa.exc.SQLAlchemyError) as exc:
+        logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
+
+
 def invalidate_tenant_artifact_type_cache(tenant_id: str) -> None:
     """Drop a tenant's cache. Call from /artifact-types CRUD so the next
     request re-primes from DB."""

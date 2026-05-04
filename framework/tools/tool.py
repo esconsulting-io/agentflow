@@ -65,6 +65,18 @@ class _Sentinel:
 
 _UNSET = _Sentinel()
 
+FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
+    {
+        "conversation_history",
+        "call_id",
+        "parent_call_id",
+        "root_call_id",
+        "user_id",
+        "verbose",
+        "cancellation_token",
+    }
+)
+
 # Events that suspend the tool async-generator timeout while the tool waits for a user
 # interaction (approval / question). Allocated once at module scope to avoid re-creating
 # the frozenset on every _emit_result_events invocation.
@@ -294,6 +306,7 @@ class Tool(Executable):
                 func=self.func,
                 func_name=self.func.__name__,
                 param_descriptions=self.param_descriptions,
+                exclude_parameters=FRAMEWORK_INJECTED_PARAM_NAMES,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
@@ -1009,6 +1022,7 @@ class Tool(Executable):
             interaction_timeout_pause_started_at: float | None = None
             emitted_result_delta = False
             terminal_result_from_events: Any | None = None
+            saw_live_output = False
             try:
                 while True:
                     try:
@@ -1064,6 +1078,7 @@ class Tool(Executable):
                         normalized_metadata = chunk.metadata or context.metadata
                         live_content_type = get_live_stream_content_type(chunk.content)
                         if chunk_type == EventType.DELTA and live_content_type:
+                            saw_live_output = True
                             normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(
                                 live_content_type
                             )
@@ -1092,6 +1107,8 @@ class Tool(Executable):
                         live_content_type = get_live_stream_content_type(chunk) or get_live_stream_content_type(
                             normalized_chunk
                         )
+                        if live_content_type:
+                            saw_live_output = True
                         event_metadata = (
                             (context.metadata or EventMetadata()).with_live_output(live_content_type)
                             if live_content_type
@@ -1109,6 +1126,19 @@ class Tool(Executable):
                         )
                         await self._maybe_persist_live_stream(event, context)
                         yield event
+
+                if saw_live_output and not emitted_result_delta and terminal_result_from_events is None:
+                    raise ToolExecutionError(
+                        message=(
+                            f"Tool '{self.name}' streamed live progress/result deltas but did not produce "
+                            "a terminal result. Yield a final non-live value or Event.end(..., result=...)."
+                        ),
+                        tool_name=self.name,
+                        inputs={},
+                        execution_id=context.call_id,
+                        is_retryable=False,
+                        error_type="MISSING_TERMINAL_RESULT",
+                    )
 
                 if not emitted_result_delta and terminal_result_from_events is not None:
                     event = Event.delta(

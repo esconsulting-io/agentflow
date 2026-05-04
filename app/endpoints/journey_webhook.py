@@ -29,7 +29,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.streaming.artifact_parsers import refresh_tenant_artifact_types
+from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 
 logger = get_logger()
 router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
@@ -504,10 +504,7 @@ async def execute_journey_agentflow_chat(
         # Prime the streaming middleware's per-tenant artifact-type cache so
         # tenant-created artifact XML tags get buffered. Defaults stay
         # available even if this fails.
-        try:
-            await refresh_tenant_artifact_types(tenant_name)
-        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
-            logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_name!r}: {exc}")
+        await prime_tenant_artifact_types_best_effort(tenant_name)
 
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(
@@ -711,10 +708,7 @@ async def execute_scheduled_task(
         )
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
-        try:
-            await refresh_tenant_artifact_types(tenant_name)
-        except Exception as exc:  # noqa: BLE001 — degradation, not a request failure
-            logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_name!r}: {exc}")
+        await prime_tenant_artifact_types_best_effort(tenant_name)
 
         timeout = int(os.getenv("JOURNEY_AGENT_TIMEOUT_SECONDS", "300"))
         events = await asyncio.wait_for(

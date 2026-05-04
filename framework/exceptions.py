@@ -102,7 +102,7 @@ class ToolError(FrameworkError):
 
         return ErrorInfo(
             error_message=self.message,
-            error_type=self.__class__.__name__,
+            error_type=self.error_type,
             details=_truncate_for_error_context(self.details),
             retryable=self.is_retryable or False,
             tool_name=self.tool_name,

@@ -82,6 +82,19 @@ def _build_request(
     return exec_mod.BaseAgentRequest(**request_data)
 
 
+def test_end_result_error_info_preserves_explicit_falsy_error_message():
+    from app.endpoints import execution as exec_mod
+
+    assert exec_mod._error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
+        "error_type": "ToolError",
+        "error_message": "",
+    }
+    assert exec_mod._error_info_from_end_result({"success": False, "error_message": 0}) == {
+        "error_type": "ToolError",
+        "error_message": "0",
+    }
+
+
 def _patch_common_chat_dependencies(
     monkeypatch,
     exec_mod,
