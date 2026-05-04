@@ -295,7 +295,7 @@ async def upsert_scheduled_task(
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
     try:
-        _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
         input_payload = _build_scheduled_task_input(artifact=artifact, body=body)
         result = await execute_graphql(
             "UpsertAgentScheduledTask",
@@ -353,7 +353,7 @@ async def toggle_scheduled_task(
         )
 
     try:
-        _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
         result = await execute_graphql(
             "ToggleAgentScheduledTaskActive",
             TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
@@ -414,7 +414,7 @@ async def delete_scheduled_task(
         )
 
     try:
-        _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
         result = await execute_graphql(
             "DeleteAgentScheduledTask",
             DELETE_AGENT_SCHEDULED_TASK_MUTATION,

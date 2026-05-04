@@ -51,7 +51,7 @@ async def list_knowledge_bases(
         async with db.async_session_factory() as session:
             where_clause = "WHERE k.is_active = true"
             params: dict[str, object] = {"limit": limit, "offset": offset}
-            access_clause, access_params = knowledge_base_access_predicate(current_user)
+            access_clause, access_params = await knowledge_base_access_predicate(current_user)
             where_clause += access_clause
             params.update(access_params)
             if search:

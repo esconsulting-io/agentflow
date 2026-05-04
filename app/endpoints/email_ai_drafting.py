@@ -777,7 +777,7 @@ async def draft_reply_with_ai(
 ) -> DraftReplyResponse:
     from app.endpoints.request_context import set_request_tool_context
 
-    set_request_tool_context(current_user=user, credentials=credentials)
+    await set_request_tool_context(current_user=user, credentials=credentials)
     request.validate_has_thread_reference()
 
     thread_emails, (user_settings, user_profile) = await asyncio.gather(
@@ -1001,7 +1001,7 @@ async def draft_email_with_ai(
 ) -> DraftEmailResponse:
     from app.endpoints.request_context import set_request_tool_context
 
-    set_request_tool_context(current_user=user, credentials=credentials)
+    await set_request_tool_context(current_user=user, credentials=credentials)
 
     recipient_context_coro = _gather_recipient_context(request.recipient_email, credentials)
     user_context_coro = _load_user_context(user)

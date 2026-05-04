@@ -125,18 +125,6 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
 
-# Scopes/permissions accepted for tenant-wide admin usage and budget routes.
-AGENTFLOW_ADMIN_SCOPES = tuple(
-    scope
-    for raw in os.getenv(
-        "AGENTFLOW_ADMIN_SCOPES",
-        "agentflow:admin admin:agentflow admin:usage usage:admin admin:budget budget:admin",
-    )
-    .replace(",", " ")
-    .split()
-    if (scope := raw.strip())
-)
-
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_RERANKER_MODEL = None
@@ -390,7 +378,6 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Main agent name
     "MAIN_AGENT_NAME",
-    "AGENTFLOW_ADMIN_SCOPES",
     # Settings instance
     "settings",
 ]

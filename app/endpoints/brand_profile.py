@@ -55,7 +55,7 @@ async def put_brand_profile_endpoint(
     request: BrandProfileBase,
     current_user: Auth0User = Depends(get_current_user),
 ) -> dict:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand profile changes.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand profile changes.")
     # ``model_dump`` collapses nested ColorToken instances into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
     return await update_brand_profile(fields, updated_by=current_user.auth0_user_id)
@@ -74,7 +74,7 @@ async def regenerate_brand_profile_endpoint(
     Returns the updated profile. ``409`` when no website URL is set, ``400``
     if the URL fails SSRF validation, ``502`` on fetch failure.
     """
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand regenerate.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand regenerate.")
     try:
         return await regenerate_brand_profile_from_website(updated_by=current_user.auth0_user_id)
     except UnsafeUrlError as exc:
@@ -92,5 +92,5 @@ async def regenerate_brand_profile_endpoint(
 
 @router.post("/brand-profile/reset", summary="Reset brand profile to defaults")
 async def reset_brand_profile_endpoint(current_user: Auth0User = Depends(get_current_user)) -> dict:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand reset.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand reset.")
     return await reset_brand_profile(updated_by=current_user.auth0_user_id)

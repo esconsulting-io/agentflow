@@ -459,7 +459,7 @@ def prompt_api_harness(monkeypatch):
     async def _load_user_settings(user_id: str) -> dict[str, Any]:
         return await settings_service.get_settings(user_id)
 
-    def _set_request_tool_context(**_kwargs) -> None:
+    async def _set_request_tool_context(**_kwargs) -> None:
         return None
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)

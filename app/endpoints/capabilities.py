@@ -45,7 +45,7 @@ def _build_capability_call_id(request_call_id: str | None, prefix: str, agent_id
     return request_call_id or f"{prefix}_{agent_id}"
 
 
-def _bind_capability_context(
+async def _bind_capability_context(
     *,
     agent: Any,
     current_user: Auth0User,
@@ -53,7 +53,7 @@ def _bind_capability_context(
     knowledge_bases: list[str] | None = None,
 ) -> None:
     """Bind request and agent scope before invoking capability tools."""
-    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
     agent_id = getattr(agent, "_db_agent_id", None) or getattr(agent.config, "id", None)
     if agent_id:
         set_agent_id(agent_id)
@@ -114,7 +114,7 @@ async def call_planning_capability(
 ):
     """Call the planning capability of an agent."""
     agent = await get_agent_by_id(id)
-    _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
+    await _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,
@@ -157,7 +157,7 @@ async def call_retrieval_capability(
             requested_kb_ids=request.knowledge_bases,
             current_user=current_user,
         )
-    _bind_capability_context(
+    await _bind_capability_context(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
@@ -193,7 +193,7 @@ async def call_reflection_capability(
 ):
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(id)
-    _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
+    await _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,

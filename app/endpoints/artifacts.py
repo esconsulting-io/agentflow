@@ -678,7 +678,7 @@ async def create_task_from_artifact(
 
             created_task_uuid: str | None = None
             try:
-                _set_request_tool_context(
+                await _set_request_tool_context(
                     current_user=current_user,
                     credentials=credentials,
                 )
@@ -883,7 +883,7 @@ async def schedule_meeting_from_artifact(
                 # database-connection ContextVar, so without this call the downstream
                 # ``create_meeting`` GraphQL request would 500. Same regression PR #560
                 # fixed for the DOCX-export path.
-                _set_request_tool_context(current_user=current_user, credentials=credentials)
+                await _set_request_tool_context(current_user=current_user, credentials=credentials)
 
                 # Import lazily — the tools package pulls in heavy graph + LLM modules
                 # at import time; deferring keeps cold-start cost off the artifacts

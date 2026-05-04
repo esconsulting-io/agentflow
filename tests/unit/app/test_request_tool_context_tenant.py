@@ -7,16 +7,19 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 pytestmark = pytest.mark.unit
 
 
-def test_set_request_tool_context_binds_database_tenant_context():
+async def test_set_request_tool_context_binds_database_tenant_context():
     set_current_tenant(None)
     user = Auth0User(
-        auth0_user_id="auth0|tester",
+        # ``dev|local-dev-user`` skips the Syncly Core API lookup so this
+        # test stays hermetic — the dev-bypass branch in
+        # ``require_tenant_admin_principal`` short-circuits to admin.
+        auth0_user_id="dev|local-dev-user",
         email="tester@example.com",
         tenant_name="syncly",
     )
 
     try:
-        set_request_tool_context(current_user=user, credentials=None)
+        await set_request_tool_context(current_user=user, credentials=None)
         assert get_current_tenant() == "syncly"
     finally:
         set_current_tenant(None)

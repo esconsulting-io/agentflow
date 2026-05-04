@@ -26,6 +26,15 @@ load_dotenv()
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
+# Enable the dev-auth bypass for the test process. Admin-gated tests use
+# the ``dev|local-dev-user`` short-circuit in
+# ``require_tenant_admin_principal`` so they don't need a live Syncly Core
+# API mock. The principal_guards gate makes that short-circuit conditional
+# on this env var being truthy in production. Individual tests covering
+# the production-gated behaviour monkey-patch
+# ``settings.DEV_AUTH_BYPASS`` back to False locally.
+os.environ.setdefault("DEV_AUTH_BYPASS", "true")
+
 # Fix __spec__ issue for packages that have problems with Python 3.13
 try:
     # List of packages that might have __spec__ issues

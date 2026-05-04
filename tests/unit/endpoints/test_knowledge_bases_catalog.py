@@ -10,11 +10,13 @@ pytestmark = pytest.mark.unit
 
 
 def _user(*, admin: bool = False) -> Auth0User:
+    """Admin path uses the dev-bypass user ID so the guard skips the Core API."""
     return Auth0User(
-        auth0_user_id="auth0|kb-user",
+        auth0_user_id="dev|local-dev-user" if admin else "auth0|kb-user",
         email="kb-user@example.com",
         tenant_name="test-tenant",
-        token_scopes=["agentflow:admin"] if admin else [],
+        token_scopes=[],
+        raw_token=None,
     )
 
 

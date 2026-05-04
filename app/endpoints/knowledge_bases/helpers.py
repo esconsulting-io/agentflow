@@ -22,27 +22,27 @@ from framework.services.conversation_service import ConversationService
 logger = get_logger()
 
 
-def _is_tenant_admin(current_user: Auth0User) -> bool:
-    return is_tenant_admin_user_principal(
+async def _is_tenant_admin(current_user: Auth0User) -> bool:
+    return await is_tenant_admin_user_principal(
         current_user,
         detail="Tenant admin scope required for this knowledge base operation.",
     )
 
 
-def can_read_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+async def can_read_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
     """Return whether the principal may read this KB within the current tenant DB."""
     return _can_read_knowledge_base(
         kb,
         user_id=current_user.auth0_user_id,
-        is_tenant_admin=_is_tenant_admin(current_user),
+        is_tenant_admin=await _is_tenant_admin(current_user),
     )
 
 
-def can_write_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+async def can_write_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
     """Return whether the principal may mutate this KB within the current tenant DB."""
-    return _is_tenant_admin(current_user) or (
-        kb.created_by_user_id is not None and kb.created_by_user_id == current_user.auth0_user_id
-    )
+    if kb.created_by_user_id is not None and kb.created_by_user_id == current_user.auth0_user_id:
+        return True
+    return await _is_tenant_admin(current_user)
 
 
 async def get_authorized_kb_from_database(
@@ -53,15 +53,20 @@ async def get_authorized_kb_from_database(
 ) -> KnowledgeBase:
     """Load a KB and enforce same-tenant owner/public/admin access."""
     kb = await get_kb_from_database(kb_id)
-    allowed = can_write_knowledge_base(kb, current_user) if write else can_read_knowledge_base(kb, current_user)
+    if write:
+        allowed = await can_write_knowledge_base(kb, current_user)
+    else:
+        allowed = await can_read_knowledge_base(kb, current_user)
     if not allowed:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb
 
 
-def knowledge_base_access_predicate(current_user: Auth0User, *, table_alias: str = "k") -> tuple[str, dict[str, str]]:
+async def knowledge_base_access_predicate(
+    current_user: Auth0User, *, table_alias: str = "k"
+) -> tuple[str, dict[str, str]]:
     """SQL predicate fragment for catalog/list queries using the same read policy."""
-    if _is_tenant_admin(current_user):
+    if await _is_tenant_admin(current_user):
         return "", {}
     return (
         f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :current_user_id)",

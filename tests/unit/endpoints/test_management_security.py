@@ -68,10 +68,14 @@ def test_ensure_user_tool_package_creates_initializer(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(management_endpoints.settings, "ENVIRONMENT", "prod")
+    # Local-dev bypass user ID short-circuits the Syncly Core API admin lookup.
+    # The test exercises the prod-environment gate that runs *after* the admin
+    # check, so the user has to clear admin-guard before that gate fires.
     current_user = SimpleNamespace(
-        auth0_user_id="auth0|admin",
+        auth0_user_id="dev|local-dev-user",
         principal_type="user",
-        token_scopes=["tenant:admin", "tools:write"],
+        token_scopes=["tools:write"],
+        raw_token=None,
     )
 
     with pytest.raises(HTTPException) as exc_info:

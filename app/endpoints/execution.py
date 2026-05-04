@@ -167,7 +167,7 @@ async def _init_authenticated_request(
 
     Returns (user_settings, agent).
     """
-    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings, agent = await asyncio.gather(
         _load_user_settings(current_user.auth0_user_id),
         get_agent_by_id(agent_id),
@@ -1262,7 +1262,7 @@ async def preload_context(
     Frontend calls this when the chat page opens so CRM profile, tasks,
     and knowledge-base context data are cached before the first message.
     """
-    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.auth0_user_id)
 
     personalization_data = _extract_personalization(user_settings)
@@ -1974,7 +1974,7 @@ async def run_tool_directly(
     _conversation_run_finalized = False
     _direct_tool_conversation_id: str | None = None
     try:
-        _set_request_tool_context(
+        await _set_request_tool_context(
             current_user=current_user,
             credentials=credentials,
         )

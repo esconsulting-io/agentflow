@@ -39,14 +39,18 @@ def _can_skip_vapi_secret() -> bool:
     return environment in _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS
 
 
-def _is_tenant_admin(current_user: Auth0User) -> bool:
-    return is_tenant_admin_user_principal(current_user, detail="Tenant admin scope required for this call lookup.")
+async def _is_tenant_admin(current_user: Auth0User) -> bool:
+    return await is_tenant_admin_user_principal(
+        current_user, detail="Tenant admin scope required for this call lookup."
+    )
 
 
-def _caller_can_access_call(state: VapiCallState, current_user: Auth0User) -> bool:
+async def _caller_can_access_call(state: VapiCallState, current_user: Auth0User) -> bool:
     if state.tenant_id != current_user.tenant_name:
         return False
-    return _is_tenant_admin(current_user) or state.user_id == current_user.auth0_user_id
+    if state.user_id == current_user.auth0_user_id:
+        return True
+    return await _is_tenant_admin(current_user)
 
 
 def _verify_vapi_secret(request: Request) -> bool:
@@ -168,6 +172,6 @@ async def get_call_status(
 ) -> JSONResponse:
     """Return current call state for frontend polling."""
     state = await get_call(vapi_call_id)
-    if not state or not _caller_can_access_call(state, current_user):
+    if not state or not await _caller_can_access_call(state, current_user):
         return JSONResponse(status_code=404, content={"error": "Call not found"})
     return JSONResponse(status_code=200, content=state.to_dict())

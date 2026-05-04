@@ -43,8 +43,8 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
 router = APIRouter(tags=["artifact-types"])
 
 
-def _require_artifact_type_admin(current_user: Auth0User) -> None:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for artifact type changes.")
+async def _require_artifact_type_admin(current_user: Auth0User) -> None:
+    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for artifact type changes.")
 
 
 # Snake-case (not kebab like skills): artifact names double as XML tag
@@ -202,7 +202,7 @@ async def create_artifact_type(
     request: ArtifactTypeCreateRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_artifact_type_admin(current_user)
+    await _require_artifact_type_admin(current_user)
     db = await get_database()
     if await get_artifact(db, request.name) is not None:
         raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")
@@ -241,7 +241,7 @@ async def update_artifact_type(
     id_or_name: str = Path(..., description="Artifact id or name"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_artifact_type_admin(current_user)
+    await _require_artifact_type_admin(current_user)
     db = await get_database()
     spec = await get_artifact(db, id_or_name)
     if spec is None:
@@ -285,7 +285,7 @@ async def delete_artifact_type(
     id_or_name: str = Path(..., description="Artifact id or name"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_artifact_type_admin(current_user)
+    await _require_artifact_type_admin(current_user)
     db = await get_database()
     spec = await get_artifact(db, id_or_name)
     if spec is None:
@@ -315,7 +315,7 @@ async def attach_artifact_to_agent(
     artifact_id: str = Path(..., description="Artifact type ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_artifact_type_admin(current_user)
+    await _require_artifact_type_admin(current_user)
     await get_agent_by_id(id)
     db = await get_database()
     if await get_artifact(db, artifact_id) is None:
@@ -335,7 +335,7 @@ async def detach_artifact_from_agent(
     artifact_id: str = Path(..., description="Artifact type ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_artifact_type_admin(current_user)
+    await _require_artifact_type_admin(current_user)
     await get_agent_by_id(id)
     db = await get_database()
     removed = await db.unassign_artifact(id, artifact_id)

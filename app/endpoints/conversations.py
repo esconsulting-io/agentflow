@@ -88,20 +88,20 @@ def _require_conversation_api_access(current_principal: Auth0User) -> None:
     )
 
 
-def _require_all_users_conversation_access(current_user: Auth0User) -> None:
+async def _require_all_users_conversation_access(current_user: Auth0User) -> None:
     detail = f"Listing conversations across users requires {MACHINE_CONVERSATIONS_ALL_SCOPE} or tenant admin scope."
     if principal_has_scope(current_user, MACHINE_CONVERSATIONS_ALL_SCOPE):
         return
-    if is_tenant_admin_principal(current_user, detail=detail):
+    if await is_tenant_admin_principal(current_user, detail=detail):
         return
     raise HTTPException(status_code=403, detail=detail)
 
 
-def _require_conversation_debug_access(current_user: Auth0User) -> None:
+async def _require_conversation_debug_access(current_user: Auth0User) -> None:
     detail = f"Conversation LLM debug output requires {MACHINE_CONVERSATIONS_DEBUG_SCOPE} or tenant admin scope."
     if principal_has_scope(current_user, MACHINE_CONVERSATIONS_DEBUG_SCOPE):
         return
-    if is_tenant_admin_principal(current_user, detail=detail):
+    if await is_tenant_admin_principal(current_user, detail=detail):
         return
     raise HTTPException(status_code=403, detail=detail)
 
@@ -1056,7 +1056,7 @@ async def list_all_conversations(
     """
     try:
         if all_users:
-            _require_all_users_conversation_access(current_user)
+            await _require_all_users_conversation_access(current_user)
         else:
             _require_conversation_api_access(current_user)
         if all_users and not source_ref_id:
@@ -1582,7 +1582,7 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
-        _require_conversation_debug_access(current_user)
+        await _require_conversation_debug_access(current_user)
         await require_conversation_access(
             conversation_id,
             current_user.auth0_user_id,

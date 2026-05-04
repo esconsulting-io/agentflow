@@ -729,7 +729,7 @@ async def save_llm_configuration(
     Returns:
         LLMConfigResponse with configuration details
     """
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
@@ -788,7 +788,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
     Returns:
         List of LLM configurations (API keys are not returned, only metadata)
     """
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
@@ -810,7 +810,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
 async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User = Depends(get_current_principal)):
     """Switch the tenant between platform keys and encrypted BYO keys."""
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         mode = await get_tenant_llm_service().set_llm_key_mode(
             current_user.tenant_name,
@@ -825,7 +825,7 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
 @router.get("/config/model-options", response_model=BYOModelOptionsResponse)
 async def get_llm_model_options(current_user: Auth0User = Depends(get_current_principal)):
     """Return model ids admins can include in the tenant BYO policy."""
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     from framework.services.tenant_llm_service import DEFAULT_MODELS_BY_USE_CASE
 
     options: list[BYOModelOption] = []
@@ -862,7 +862,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     Returns:
         {"valid": bool, "error": str | None}
     """
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
     # Map provider to a test model
@@ -909,7 +909,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     Returns:
         {"success": bool}
     """
-    require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:

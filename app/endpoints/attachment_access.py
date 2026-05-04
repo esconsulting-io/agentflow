@@ -34,7 +34,7 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     - conversation access for linked attachments
     - uploading user for pre-conversation/unassigned attachments
     """
-    if is_tenant_admin_principal(current_user, detail="Tenant admin required."):
+    if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         return
 
     conversation_id = _metadata_value(metadata, "conversation_id")
@@ -63,7 +63,7 @@ async def filter_authorized_attachments(
     current_user: Auth0User,
 ) -> list[dict[str, Any]]:
     """Filter attachment metadata to rows visible to the caller."""
-    if is_tenant_admin_principal(current_user, detail="Tenant admin required."):
+    if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         return attachments
 
     visible: list[dict[str, Any]] = []

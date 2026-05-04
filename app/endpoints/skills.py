@@ -25,8 +25,8 @@ from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
 router = APIRouter(tags=["skills"])
 
 
-def _require_skill_admin(current_user: Auth0User) -> None:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for skill changes.")
+async def _require_skill_admin(current_user: Auth0User) -> None:
+    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for skill changes.")
 
 
 # Kebab-case, matching the Anthropic Claude Skills convention. Skill names
@@ -167,7 +167,7 @@ async def get_skill_content(
 
 @router.post("/skills", summary="Create Skill")
 async def create_skill(request: SkillCreateRequest, current_user: Auth0User = Depends(get_current_user)):
-    _require_skill_admin(current_user)
+    await _require_skill_admin(current_user)
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:
         # Block POST'ing a managed name even if the bootstrapped row was deleted
@@ -202,7 +202,7 @@ async def update_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_skill_admin(current_user)
+    await _require_skill_admin(current_user)
     db = await get_database()
     skill = await get_skill(db, id_or_name)
     if skill is None:
@@ -225,7 +225,7 @@ async def delete_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_skill_admin(current_user)
+    await _require_skill_admin(current_user)
     db = await get_database()
     skill = await get_skill(db, id_or_name)
     if skill is None:
@@ -256,7 +256,7 @@ async def attach_skill_to_agent(
     skill_id: str = Path(..., description="Skill ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_skill_admin(current_user)
+    await _require_skill_admin(current_user)
     await get_agent_by_id(id)
     db = await get_database()
     if await get_skill(db, skill_id) is None:
@@ -276,7 +276,7 @@ async def detach_skill_from_agent(
     skill_id: str = Path(..., description="Skill ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_skill_admin(current_user)
+    await _require_skill_admin(current_user)
     await get_agent_by_id(id)
     db = await get_database()
     removed = await db.unassign_skill(id, skill_id)

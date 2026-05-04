@@ -229,8 +229,10 @@ def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> No
         raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
 
 
-def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for agent control-plane changes.")
+async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin scope required for agent control-plane changes."
+    )
 
 
 async def _get_persisted_tool_for_runtime_tool(runtime_tool):
@@ -315,7 +317,7 @@ async def remove_agent(
     and cannot be deleted.
     """
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         db = await get_database()
         agent = await db.get_agent(id)
         if not agent:
@@ -372,7 +374,7 @@ async def patch_agent_config(
     Requires authentication.
     """
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         return await _apply_agent_config_updates(id, config_update)
     except HTTPException:
         raise
@@ -439,7 +441,7 @@ async def update_tool_approval(
     current_user: Auth0User = Depends(get_current_user),
 ):
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:approve-config")
         agent = await get_agent_by_id(id)
         tool = _get_tool_by_identifier(agent, tool_identifier)
@@ -497,7 +499,7 @@ async def register_tool(
     Tool will be saved to database and survive server restarts.
     """
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         from framework.services.tool_service import ToolService, tool_runtime_from_data
         from framework.tools.secure_executor import SecureExecutor
@@ -689,7 +691,7 @@ async def generate_tool_code(
 ):
     """Generate Python function code for a tool using the configured LLM service."""
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
 
         # Access LLM service via ServiceRegistry to align with existing design
@@ -837,7 +839,7 @@ async def dry_run_tool(
 ):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         # Build a temporary Tool instance with secure execution enabled
         from framework.tools.tool import Tool
@@ -882,7 +884,7 @@ async def update_tool(
 ):
     """Update a persistent user-created tool and increment its revision."""
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
 
         from framework.services.tool_service import ToolService, tool_runtime_from_data
@@ -979,7 +981,7 @@ async def persist_tool(
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         if not _is_non_production_environment():
             raise HTTPException(
@@ -1023,7 +1025,7 @@ async def unregister_tool(
 ):
     """Unregister a tool from an agent."""
     try:
-        _require_agent_control_plane_admin(current_user)
+        await _require_agent_control_plane_admin(current_user)
         require_tool_scope(current_user, "tools:write")
         agent = await get_agent_by_id(id)
 

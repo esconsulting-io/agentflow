@@ -249,6 +249,11 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
           REDIS_URL: redis://localhost:6379/0
+          # Enable the dev-auth bypass so admin-gated test fixtures using
+          # ``auth0_user_id="dev|local-dev-user"`` clear the new
+          # ``require_tenant_admin_principal`` short-circuit. Production
+          # gates this same flag — see app/endpoints/principal_guards.py.
+          DEV_AUTH_BYPASS: "true"
         run: uv run bash scripts/run_ci_tests.sh
 
       - name: Publish test summary

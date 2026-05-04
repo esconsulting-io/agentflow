@@ -37,15 +37,15 @@ def _kb_to_dict(kb: KnowledgeBase) -> dict:
     return {"id": kb.id, "name": kb.name, "description": kb.description}
 
 
-def _require_agent_kb_admin(current_user: Auth0User) -> None:
-    require_tenant_admin_principal(
+async def _require_agent_kb_admin(current_user: Auth0User) -> None:
+    await require_tenant_admin_principal(
         current_user,
         detail=_AGENT_KB_ADMIN_DETAIL,
     )
 
 
-def _is_agent_kb_admin(current_user: Auth0User) -> bool:
-    return is_tenant_admin_user_principal(current_user, detail=_AGENT_KB_ADMIN_DETAIL)
+async def _is_agent_kb_admin(current_user: Auth0User) -> bool:
+    return await is_tenant_admin_user_principal(current_user, detail=_AGENT_KB_ADMIN_DETAIL)
 
 
 def _require_agent_db_id(agent, agent_label: str) -> str:
@@ -70,7 +70,7 @@ async def get_agent_knowledge_bases(
         db=db,
         agent_id=agent_db_id,
         user_id=current_user.auth0_user_id,
-        include_private=_is_agent_kb_admin(current_user),
+        include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
     return [_kb_to_dict(kb) for kb in kbs]
@@ -86,7 +86,7 @@ async def attach_knowledge_base_to_agent(
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_agent_kb_admin(current_user)
+    await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
@@ -107,7 +107,7 @@ async def detach_knowledge_base_from_agent(
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    _require_agent_kb_admin(current_user)
+    await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()

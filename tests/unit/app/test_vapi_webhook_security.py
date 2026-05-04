@@ -48,11 +48,11 @@ def test_vapi_missing_secret_accepts_unset_environment_webhooks(monkeypatch):
     assert vapi_webhook._verify_vapi_secret(RequestStub()) is True
 
 
-def test_vapi_machine_principal_is_not_tenant_admin_for_call_lookup():
-    assert vapi_webhook._is_tenant_admin(_principal(principal_type="machine")) is False
+async def test_vapi_machine_principal_is_not_tenant_admin_for_call_lookup():
+    assert await vapi_webhook._is_tenant_admin(_principal(principal_type="machine")) is False
 
 
-def test_vapi_machine_principal_can_only_read_delegated_user_calls():
+async def test_vapi_machine_principal_can_only_read_delegated_user_calls():
     state = VapiCallState(
         vapi_call_id="call_123",
         status="in-progress",
@@ -63,8 +63,10 @@ def test_vapi_machine_principal_can_only_read_delegated_user_calls():
         objective="Follow up",
     )
 
-    assert vapi_webhook._caller_can_access_call(state, _principal(user_id="auth0|owner", principal_type="machine"))
-    assert not vapi_webhook._caller_can_access_call(
+    assert await vapi_webhook._caller_can_access_call(
+        state, _principal(user_id="auth0|owner", principal_type="machine")
+    )
+    assert not await vapi_webhook._caller_can_access_call(
         state,
         _principal(user_id="auth0|other", principal_type="machine"),
     )

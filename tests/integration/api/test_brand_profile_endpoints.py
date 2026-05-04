@@ -95,12 +95,16 @@ async def _wipe_state() -> None:
 
 @pytest.fixture
 def admin_client():
+    # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
+    # to admin without hitting the Syncly Core API. CI doesn't run Core, so a
+    # real lookup would fail closed and break every admin-gated assertion.
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|admin",
+        auth0_user_id="dev|local-dev-user",
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
-        token_scopes=["agentflow:admin"],
+        token_scopes=[],
+        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

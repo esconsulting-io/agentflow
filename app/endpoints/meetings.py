@@ -43,7 +43,7 @@ async def summarize_transcript_endpoint(
     from app.endpoints.request_context import set_request_tool_context
 
     require_user_principal(user, detail="This endpoint requires a user principal.")
-    set_request_tool_context(current_user=user, credentials=credentials)
+    await set_request_tool_context(current_user=user, credentials=credentials)
 
     try:
         result = await summarize_transcript(

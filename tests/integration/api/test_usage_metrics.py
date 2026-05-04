@@ -67,11 +67,13 @@ async def _cleanup_usage_metric_sources():
 
 @pytest.fixture
 def authed_client():
+    # See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|admin",
+        auth0_user_id="dev|local-dev-user",
         email="admin@example.com",
         tenant_name=TENANT,
-        token_scopes=["agentflow:admin"],
+        token_scopes=[],
+        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

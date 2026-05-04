@@ -275,9 +275,10 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
         request=request,
         id="primary-agent",
         current_user=SimpleNamespace(
-            auth0_user_id="auth0|tester",
+            auth0_user_id="dev|local-dev-user",
             principal_type="user",
-            token_scopes=["tenant:admin", "tools:write"],
+            token_scopes=["tools:write"],
+            raw_token=None,
         ),
     )
 
@@ -481,6 +482,8 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
                 auth0_user_id="auth0|user",
                 tenant_name="tenant-a",
                 principal_type="user",
+                token_scopes=[],
+                raw_token=None,
             ),
             credentials=SimpleNamespace(credentials="token"),
         )

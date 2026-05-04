@@ -136,13 +136,20 @@ async def _clear_budget_state() -> None:
 
 @pytest.fixture
 def authed_client():
-    """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``."""
+    """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``.
+
+    Uses the ``dev|local-dev-user`` ID so ``require_tenant_admin_principal``
+    short-circuits to admin without hitting the Syncly Core API. CI doesn't
+    run the Core API, so a real lookup would fail closed (403) and break
+    every admin-gated assertion below.
+    """
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|admin",
+        auth0_user_id="dev|local-dev-user",
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
-        token_scopes=["agentflow:admin"],
+        token_scopes=[],
+        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

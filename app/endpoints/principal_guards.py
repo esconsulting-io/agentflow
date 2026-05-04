@@ -1,9 +1,21 @@
-"""Reusable principal guard helpers for endpoint modules."""
+"""Reusable principal guard helpers for endpoint modules.
+
+Tenant-admin identity is the Syncly Core API's responsibility — the product
+``users`` table (Sequelize ``User`` model) carries ``permissionType`` and
+that field is the source of truth. AgentFlow's user-principal admin guards
+forward the verified Auth0 JWT to Core API's ``{ me { permissionType } }``
+GraphQL query and gate on the result. Machine principals (M2M client-
+credentials tokens — there's no User row for service accounts) keep the
+explicit ``agentflow:admin`` scope check.
+
+See ``framework/services/syncly_user_service.py`` for the lookup + cache.
+"""
 
 from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import Auth0User
-from config.settings import AGENTFLOW_ADMIN_SCOPES
+from config.settings import settings
+from framework.services.syncly_user_service import get_user_permission_type
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
 MACHINE_CONVERSATIONS_ALL_SCOPE = "agentflow:conversations:all"
@@ -14,15 +26,15 @@ MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
 MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
 
-_TENANT_ADMIN_SCOPES = frozenset(
-    {
-        "admin",
-        "tenant:admin",
-        "llm:admin",
-        "llm:config:write",
-        "agentflow:admin",
-    }
-)
+# Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
+# token, so we can't call the Core API on its behalf. Treat it as admin so
+# admin-gated routes work in dev / integration tests without spinning up
+# the full Auth0 + Core API stack. **Only honored when DEV_AUTH_BYPASS is
+# explicitly enabled** — otherwise an Auth0-issued token whose ``sub`` is
+# coincidentally ``dev|local-dev-user`` (e.g. via a custom database
+# connection) would bypass the Core API lookup and inherit tenant-admin in
+# production.
+_DEV_BYPASS_USER_ID = "dev|local-dev-user"
 
 
 def principal_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
@@ -100,44 +112,50 @@ def require_user_principal(current_principal: Auth0User, *, detail: str) -> None
         )
 
 
-def require_admin_principal(current_principal: Auth0User, *, detail: str = "AgentFlow admin scope required.") -> None:
-    """Fail closed unless the user token carries one of the configured admin scopes."""
-    require_user_principal(current_principal, detail=detail)
-    token_scopes = set(getattr(current_principal, "token_scopes", None) or [])
-    if not token_scopes.intersection(AGENTFLOW_ADMIN_SCOPES):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
-
-
-def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
+async def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
-    AgentFlow does not own the product user table, so tenant-admin identity is
-    conveyed through token scopes/permissions from the upstream auth service for
-    direct user calls. The Syncly API facade may call with a machine principal,
-    but it still needs an explicit AgentFlow admin scope on that token.
+    User principals: looked up against the Syncly product ``users`` table
+    via the Core API (``permissionType == "admin"``). Machine principals
+    (M2M): keep the explicit ``agentflow:admin`` scope check, since service
+    accounts don't have a User row.
+
+    Local-dev bypass: the ``dev|local-dev-user`` mock principal is treated
+    as admin so integration tests don't need a Core API mock for every
+    admin-gated endpoint.
     """
     principal_type = getattr(current_principal, "principal_type", None)
-    if principal_type == "machine" and _machine_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE):
-        return
+
+    if principal_type == "machine":
+        if _machine_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE):
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
     if principal_type != "user":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
-    if not (_TENANT_ADMIN_SCOPES & set(getattr(current_principal, "token_scopes", None) or [])):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    if current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS:
+        return
+
+    raw_token = current_principal.raw_token
+    if not raw_token:
+        # User principal with no JWT to forward — should not happen on real
+        # Auth0 traffic. Fail closed rather than silently degrade.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    permission_type = await get_user_permission_type(
+        auth0_user_id=current_principal.auth0_user_id,
+        tenant_name=current_principal.tenant_name,
+        raw_token=raw_token,
+    )
+    if permission_type != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> bool:
+async def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> bool:
     """Return true for user or machine principals with tenant-admin scope."""
     try:
-        require_tenant_admin_principal(current_principal, detail=detail)
+        await require_tenant_admin_principal(current_principal, detail=detail)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_403_FORBIDDEN:
             return False
@@ -145,7 +163,7 @@ def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> b
     return True
 
 
-def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str) -> bool:
+async def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str) -> bool:
     """Return true only for user principals with tenant-admin scope.
 
     ``require_tenant_admin_principal`` deliberately accepts scoped machine
@@ -155,4 +173,4 @@ def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str)
     """
     if getattr(current_principal, "principal_type", None) != "user":
         return False
-    return is_tenant_admin_principal(current_principal, detail=detail)
+    return await is_tenant_admin_principal(current_principal, detail=detail)

@@ -125,22 +125,35 @@ def fake_db(monkeypatch):
         return db
 
     monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", lambda **_kwargs: None)
+
+    async def _noop(**_kwargs):
+        return None
+
+    monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", _noop)
     return db
 
 
 def _user(*, admin: bool = True):
+    """Build a stand-in principal.
+
+    Admin path uses the local-dev bypass user ID so ``require_tenant_admin_principal``
+    short-circuits without hitting the Syncly Core API. Non-admin path uses a
+    regular Auth0 ID with no ``raw_token``, which the guard rejects up front
+    (no JWT to forward).
+    """
     return SimpleNamespace(
-        auth0_user_id="user-1",
+        auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
         tenant_name="tenant-a",
         principal_type="user",
-        token_scopes=["agentflow:admin"] if admin else [],
+        token_scopes=[],
+        raw_token=None,
     )
 
 
-def test_prompt_block_admin_guard_rejects_non_admin_user():
+@pytest.mark.asyncio
+async def test_prompt_block_admin_guard_rejects_non_admin_user():
     with pytest.raises(HTTPException) as exc:
-        _require_prompt_block_admin(_user(admin=False))
+        await _require_prompt_block_admin(_user(admin=False))
 
     assert exc.value.status_code == 403
     assert exc.value.detail == "This endpoint requires a tenant admin principal."

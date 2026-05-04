@@ -23,11 +23,11 @@ def _principal(
     )
 
 
-def test_machine_principal_is_not_tenant_admin_for_kb_read_policy():
+async def test_machine_principal_is_not_tenant_admin_for_kb_read_policy():
     private_kb = SimpleNamespace(is_public=False, created_by_user_id="auth0|owner")
 
     assert (
-        can_read_knowledge_base(
+        await can_read_knowledge_base(
             private_kb,
             _principal(user_id="auth0|reader", principal_type="machine"),
         )
@@ -35,17 +35,17 @@ def test_machine_principal_is_not_tenant_admin_for_kb_read_policy():
     )
 
 
-def test_machine_principal_can_only_read_delegated_user_or_public_kbs():
+async def test_machine_principal_can_only_read_delegated_user_or_public_kbs():
     owner_private_kb = SimpleNamespace(is_public=False, created_by_user_id="auth0|owner")
     public_kb = SimpleNamespace(is_public=True, created_by_user_id="auth0|someone-else")
     principal = _principal(user_id="auth0|owner", principal_type="machine")
 
-    assert can_read_knowledge_base(owner_private_kb, principal) is True
-    assert can_read_knowledge_base(public_kb, principal) is True
+    assert await can_read_knowledge_base(owner_private_kb, principal) is True
+    assert await can_read_knowledge_base(public_kb, principal) is True
 
 
-def test_machine_principal_catalog_predicate_is_owner_or_public_not_admin():
-    predicate, params = knowledge_base_access_predicate(
+async def test_machine_principal_catalog_predicate_is_owner_or_public_not_admin():
+    predicate, params = await knowledge_base_access_predicate(
         _principal(user_id="auth0|delegated", principal_type="machine"),
         table_alias="kb",
     )

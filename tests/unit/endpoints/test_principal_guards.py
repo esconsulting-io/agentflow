@@ -1,3 +1,15 @@
+"""Tests for the principal guards.
+
+Tenant-admin identity for user principals now flows through the Syncly
+Core API's ``permissionType`` field rather than Auth0 token scopes — the
+tests below mock ``framework.services.syncly_user_service`` so they
+remain hermetic.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
 from fastapi import HTTPException
 import pytest
 
@@ -5,77 +17,197 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     is_tenant_admin_user_principal,
     principal_has_scope,
-    require_admin_principal,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from app.middleware.auth0_middleware import AUTH0_CLAIM_KEY, Auth0User, _extract_agentflow_role_scopes
+from app.middleware.auth0_middleware import Auth0User
+from framework.services.syncly_user_service import invalidate_permission_cache
 
 
-def _principal(*, principal_type: str = "user", scopes: list[str] | None = None) -> Auth0User:
+def _principal(
+    *,
+    principal_type: str = "user",
+    scopes: list[str] | None = None,
+    auth0_user_id: str = "auth0|test",
+    raw_token: str | None = "fake-jwt",
+) -> Auth0User:
     return Auth0User(
-        auth0_user_id="auth0|test",
+        auth0_user_id=auth0_user_id,
         email="test@example.com",
         tenant_name="test-tenant",
         principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
+        raw_token=raw_token,
     )
 
 
-def test_require_admin_principal_accepts_configured_admin_scope():
-    require_admin_principal(_principal(scopes=["agentflow:admin"]))
+@pytest.fixture(autouse=True)
+def _clear_permission_cache():
+    """Drop the in-process cache between tests to avoid cross-test bleed."""
+    invalidate_permission_cache()
+    yield
+    invalidate_permission_cache()
 
 
-def test_require_admin_principal_rejects_non_admin_user():
-    with pytest.raises(HTTPException) as exc_info:
-        require_admin_principal(_principal(scopes=["profile:read"]))
+# ---------------------------------------------------------------------------
+# User principals — Syncly users-table lookup
+# ---------------------------------------------------------------------------
 
+
+@pytest.mark.asyncio
+async def test_admin_user_via_core_api_permission_type():
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ):
+        await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
+
+
+@pytest.mark.asyncio
+async def test_default_user_rejected():
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
 
 
-def test_require_admin_principal_rejects_machine_principal():
-    with pytest.raises(HTTPException) as exc_info:
-        require_admin_principal(_principal(principal_type="machine", scopes=["agentflow:admin"]))
-
+@pytest.mark.asyncio
+async def test_lookup_failure_fails_closed():
+    """Network / 5xx / malformed Core API response → not admin."""
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value=None),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
 
 
-def test_require_tenant_admin_principal_accepts_scoped_machine_principal():
-    require_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"]),
-        detail="Tenant admin required.",
-    )
-
-
-def test_require_tenant_admin_principal_rejects_unscoped_machine_principal():
+@pytest.mark.asyncio
+async def test_user_without_raw_token_rejected():
+    """A user principal without a raw JWT can't be looked up — fail closed."""
     with pytest.raises(HTTPException) as exc_info:
-        require_tenant_admin_principal(
-            _principal(principal_type="machine", scopes=["agentflow:conversations"]),
+        await require_tenant_admin_principal(
+            _principal(raw_token=None),
             detail="Tenant admin required.",
         )
-
     assert exc_info.value.status_code == 403
 
 
-def test_require_tenant_admin_principal_accepts_machine_namespace_wildcard():
-    require_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:*"]),
+@pytest.mark.asyncio
+async def test_dev_bypass_user_treated_as_admin(monkeypatch):
+    """``DEV_AUTH_BYPASS`` users get admin without a Core API call."""
+    monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
+    mock = AsyncMock()
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=mock,
+    ):
+        await require_tenant_admin_principal(
+            _principal(auth0_user_id="dev|local-dev-user", raw_token=None),
+            detail="Tenant admin required.",
+        )
+    mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
+    """``dev|local-dev-user`` ID alone doesn't grant admin in production.
+
+    Bugbot called this out as a prod escalation risk: an Auth0 user whose
+    ``sub`` is coincidentally ``dev|local-dev-user`` (e.g. via a custom DB
+    connection) would skip the Core API lookup and inherit tenant-admin.
+    Gate the short-circuit on ``DEV_AUTH_BYPASS`` so it only fires in
+    explicitly-flagged dev / test environments.
+    """
+    monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", False)
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(
+            _principal(auth0_user_id="dev|local-dev-user", raw_token="real-jwt"),
+            detail="Tenant admin required.",
+        )
+    assert exc_info.value.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Machine principals — explicit ``agentflow:admin`` scope
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_machine_with_admin_scope_accepted():
+    await require_tenant_admin_principal(
+        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
         detail="Tenant admin required.",
     )
 
 
-def test_is_tenant_admin_principal_accepts_scoped_machine_principal():
-    assert is_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"]),
+@pytest.mark.asyncio
+async def test_machine_without_admin_scope_rejected():
+    with pytest.raises(HTTPException) as exc_info:
+        await require_tenant_admin_principal(
+            _principal(principal_type="machine", scopes=["agentflow:conversations"], raw_token=None),
+            detail="Tenant admin required.",
+        )
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_machine_with_namespace_wildcard_accepted():
+    """``agentflow:*`` covers ``agentflow:admin`` via hierarchical match."""
+    await require_tenant_admin_principal(
+        _principal(principal_type="machine", scopes=["agentflow:*"], raw_token=None),
         detail="Tenant admin required.",
     )
 
 
-def test_is_tenant_admin_user_principal_rejects_scoped_machine_principal():
-    assert not is_tenant_admin_user_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"]),
+# ---------------------------------------------------------------------------
+# is_tenant_admin_principal / is_tenant_admin_user_principal
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_is_tenant_admin_principal_accepts_admin_user():
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ):
+        assert await is_tenant_admin_principal(_principal(), detail="Tenant admin required.")
+
+
+@pytest.mark.asyncio
+async def test_is_tenant_admin_principal_accepts_admin_machine():
+    assert await is_tenant_admin_principal(
+        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
         detail="Tenant admin required.",
     )
+
+
+@pytest.mark.asyncio
+async def test_is_tenant_admin_user_principal_rejects_machines():
+    """Machine tokens, even with admin scope, aren't ``user`` principals."""
+    assert not await is_tenant_admin_user_principal(
+        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
+        detail="Tenant admin required.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Other guard utilities (unchanged behaviour, smoke-checked)
+# ---------------------------------------------------------------------------
 
 
 def test_require_scoped_machine_principal_rejects_user_principal():
@@ -93,7 +225,7 @@ def test_require_scoped_machine_principal_rejects_user_principal():
 def test_require_scoped_machine_principal_rejects_missing_scope():
     with pytest.raises(HTTPException) as exc_info:
         require_scoped_machine_principal(
-            _principal(principal_type="machine", scopes=["agentflow:conversations"]),
+            _principal(principal_type="machine", scopes=["agentflow:conversations"], raw_token=None),
             required_scope="agentflow:llm-key:resolve",
             detail="Machine required.",
         )
@@ -104,43 +236,21 @@ def test_require_scoped_machine_principal_rejects_missing_scope():
 
 def test_require_scoped_machine_principal_accepts_exact_and_wildcard_scopes():
     require_scoped_machine_principal(
-        _principal(principal_type="machine", scopes=["agentflow:llm-key:resolve"]),
+        _principal(principal_type="machine", scopes=["agentflow:llm-key:resolve"], raw_token=None),
         required_scope="agentflow:llm-key:resolve",
         detail="Machine required.",
     )
     require_scoped_machine_principal(
-        _principal(principal_type="machine", scopes=["agentflow:*"]),
+        _principal(principal_type="machine", scopes=["agentflow:*"], raw_token=None),
         required_scope="agentflow:llm-key:resolve",
         detail="Machine required.",
     )
 
 
 def test_principal_has_scope_accepts_hierarchical_wildcards():
-    principal = _principal(principal_type="machine", scopes=["agentflow:conversations:*"])
+    principal = _principal(principal_type="machine", scopes=["agentflow:conversations:*"], raw_token=None)
 
     assert principal_has_scope(principal, "agentflow:conversations")
     assert principal_has_scope(principal, "agentflow:conversations:all")
     assert principal_has_scope(principal, "agentflow:conversations:debug")
     assert not principal_has_scope(principal, "agentflow:llm-key:resolve")
-
-
-def test_agent_kb_admin_rejects_unscoped_machine_principal():
-    from app.endpoints.knowledge_bases_catalog import _is_agent_kb_admin
-
-    assert not _is_agent_kb_admin(_principal(principal_type="machine", scopes=["agentflow:conversations"]))
-
-
-def test_agent_kb_admin_list_flag_rejects_scoped_machine_principal():
-    from app.endpoints.knowledge_bases_catalog import _is_agent_kb_admin
-
-    assert not _is_agent_kb_admin(_principal(principal_type="machine", scopes=["agentflow:admin"]))
-
-
-def test_agent_kb_admin_list_flag_accepts_scoped_user_principal():
-    from app.endpoints.knowledge_bases_catalog import _is_agent_kb_admin
-
-    assert _is_agent_kb_admin(_principal(scopes=["agentflow:admin"]))
-
-
-def test_extract_agentflow_role_scopes_accepts_custom_role_lists():
-    assert _extract_agentflow_role_scopes({AUTH0_CLAIM_KEY: {"roles": ["member", "admin"]}}) == ["agentflow:admin"]

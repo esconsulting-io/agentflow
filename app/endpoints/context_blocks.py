@@ -239,7 +239,7 @@ async def _bind_context_block_runtime(
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
 ) -> None:
-    set_request_tool_context(current_user=current_user, credentials=credentials)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.auth0_user_id)
     personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:

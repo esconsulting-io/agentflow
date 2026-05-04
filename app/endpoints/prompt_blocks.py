@@ -201,8 +201,8 @@ async def _db_prompt_block(name: str):
     return await db.get_prompt_block(name)
 
 
-def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
-    require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
+async def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
+    await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
     return current_principal
 
 
@@ -369,7 +369,7 @@ async def preview_prompt_block(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Preview one static or local dynamic prompt block."""
-    _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
     block_name = validate_prompt_block_name(name)
     preview_request = request or PromptBlockPreviewRequest()
     db_row = await _db_prompt_block(block_name)

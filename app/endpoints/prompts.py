@@ -274,7 +274,7 @@ async def preview_system_prompt(
     Preview the outbound LLM messages for an agent request.
     """
     try:
-        _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
         user_settings, agent = await asyncio.gather(
             _load_user_settings(current_user.auth0_user_id),
             get_agent_by_id(id),
