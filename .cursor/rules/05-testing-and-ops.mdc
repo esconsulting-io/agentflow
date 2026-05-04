@@ -50,6 +50,17 @@ uv run python tests/runners/unified_test_runner.py --profile quick
 **Speed**: `fast`, `medium`, `slow`, `very_slow`
 **Features/Environment**: `streaming`, `sub_agents`, `smoke`, `critical`, `mock_only`, `flaky`, `requires_llm`, `security`, `performance`, `regression`, `experimental`
 
+### GitHub CI Behavior
+`.github/workflows/ci.yml` ignores docs/workflow/rules-only changes (`*.md`, `docs/**`, `.github/**`,
+`.cursor/**`). The lint job runs ruff only on changed Python files, while type checking is a Pyright regression gate
+with `BASELINE=0`. The test job starts Postgres with PGVector plus Redis, runs `alembic upgrade head`, verifies
+`main` imports, then delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true`.
+
+`scripts/run_ci_tests.sh` is the blocking CI pytest selector. By default it runs `tests/` with
+`not real_api and not flaky and not slow and not very_slow and not live and not component`, emits JUnit and coverage
+XML under `test-reports/`, and keeps `--cov-fail-under=0`. The workflow uploads those files as `ci-test-reports` and,
+for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
+
 ## Test Quality Standards
 
 ### NEVER Write These Tests
@@ -177,6 +188,14 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
 - `0052_batch_job_scale_indexes.py` uses PostgreSQL `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` inside
   Alembic autocommit blocks for large `batch_jobs` and `batch_job_items` tables; preserve that pattern for
   deploy-safe indexes on hot tenant tables.
+- `0053_replay_version_and_run_idempotency.py` adds `conversations.replay_version` and uses the same concurrent-index
+  autocommit pattern for `uq_conversation_runs_open_message`, enforcing one active
+  `queued` / `running` / `waiting_for_user` run per non-null `(conversation_id, message_id)`.
+- `0054_skill_tags.py` adds `skills.tags` JSONB plus a GIN index for skill filtering; keep skill tag shape aligned with
+  the kebab-case validation in `framework/skills/defaults.py` and `app/endpoints/skills.py`.
+- `0055_add_brand_profile_and_tenant_assets.py` and `0056_simplify_brand_profile.py` create the singleton
+  `brand_profile` table and tenant brand asset URL columns. The current brand profile shape is `company_name`,
+  `overview`, `primary_colors`, and `accent_colors`.
 
 ### Retrieval Surfaces
 Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.

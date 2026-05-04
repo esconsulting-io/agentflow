@@ -6,7 +6,7 @@ database-per-tenant isolation, and cooperative cancellation.
 
 ## Quick start (health/docs only)
 
-The fastest way to get a server up. Requires Python 3.11 and
+The fastest way to get a server up. Requires Python 3.11 or 3.12 and
 [`uv`](https://docs.astral.sh/uv/). This boots the API process and is useful
 for import, health, and OpenAPI checks; real agent chat needs the local stack
 in the next section.
@@ -21,12 +21,14 @@ Smoke-test the running server:
 
 ```bash
 curl http://localhost:8000/health  # liveness: {"status": "healthy", ...}
+curl http://localhost:8000/ready   # readiness: 503 without a reachable DB
 open http://localhost:8000/docs    # OpenAPI explorer
 ```
 
 Leaving `DATABASE_URL` unset is only for explicit health/docs-only mode.
 Tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
 PostgreSQL, migrations, and authentication or explicit local dev bypass.
+`DEV_AUTH_BYPASS=true` is guarded to non-production environments.
 
 ## Quick start (full — PostgreSQL + Redis via Docker)
 
@@ -76,7 +78,9 @@ High-level pointers:
 ## Common commands
 
 The CI path runs through `scripts/run_ci_tests.sh`, which first enforces unconditional skip policy via
-`scripts/check_unconditional_test_skips.py` before running pytest.
+`scripts/check_unconditional_test_skips.py` before running pytest. GitHub Actions runs ruff only on changed Python
+files, gates pyright as a zero-error regression check, and publishes JUnit/coverage summaries under
+`test-reports/`.
 
 ```bash
 # Format & lint
@@ -117,7 +121,7 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
 | Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` |
-| Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + playbook) |
+| Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` (YAML frontmatter + playbook) |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |
 
 Customer-specific content lives under any path in `ADDITIONAL_CONTENT_PATHS`

@@ -28,11 +28,12 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
+- **uv**: CI and Docker pin `uv==0.11.7`; keep local uv aligned before regenerating `uv.lock`.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=3.17.0` for `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`), so format messages inline and use `event=` / `data=` fields instead of `%`-style positional args.
-- **Python**: 3.11 in CI/Docker. 3.11+ minimum local.
+- **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `parents=` (names of parent agent(s) that can invoke this sub-agent). Base class is `SubAgent`, not `Agent`.
@@ -61,11 +62,11 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 | Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
 | Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func, folder name used by default) | Auto at startup |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` | Auto-discovered, then synced per tenant at bootstrap |
-| Skill | `skills/<name>/` | `SKILL.md` (YAML frontmatter + markdown playbook) | Auto at startup |
+| Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` | Auto at startup |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
 | Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
 
-Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery.
+Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery. Skills support optional kebab-case `tags`; `skills/brand/SKILL.md.j2` is rendered per tenant from the structured brand profile and tenant brand assets.
 
 **Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
 
@@ -103,6 +104,8 @@ make db-shell     # psql shell
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `app/endpoints/prompt_blocks.py` | Tenant-admin prompt block CRUD, preview, and cache invalidation |
 | `app/endpoints/context_blocks.py` | Runtime context block listing, build, and preload |
+| `app/endpoints/brand_profile.py` | Tenant brand profile CRUD/regeneration that renders the managed `brand` skill |
+| `app/endpoints/tenant_settings.py` | Tenant-level brand asset URLs consumed by the brand skill and KB templates |
 | `app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
@@ -151,4 +154,4 @@ concerns into sibling modules — avoid cross-cutting abstractions without
 - `.python-version` — canonical Python version
 - `uv.lock` — canonical dependency lockfile
 - `pyrightconfig.json` — type checking (basic mode)
-- Database: set `DATABASE_URL` for PostgreSQL or leave unset for in-memory mode
+- Database: set `DATABASE_URL` for PostgreSQL; `AGENTFLOW_ALLOW_NO_DATABASE=true` is only for explicit health/docs-only startup.

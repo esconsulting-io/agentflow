@@ -80,7 +80,7 @@ skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0052_batch_job_scale_indexes)
+migrations/versions/       # Alembic migrations (currently through 0056_simplify_brand_profile)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)
@@ -105,6 +105,10 @@ knowledge_bases/           # Top-level KB data files
 - **AWS ECS** — two services: API + Scheduled Wake Worker
 - **Fargate migration task** — deploy workflow registers a migration task revision and runs tenant-aware migrations
   before ECS services deploy
+- **Startup DB policy** — production requires `DATABASE_URL` or the complete `AURORA_*` set; non-production or
+  `AGENTFLOW_ALLOW_NO_DATABASE=true` can boot in health/docs-only mode with readiness reporting unhealthy.
+- **Tenant pre-warm** — `PREWARM_TENANTS` (comma/whitespace separated) or `TENANT` controls optional startup tenant
+  pre-warming without leaking tenant `ContextVar` state into background tasks.
 - **Aurora PostgreSQL** with PGVector extension
 - **Redis** — caching and pub/sub
 - **DataDog** — APM tracing and metrics (`framework/observability/`)

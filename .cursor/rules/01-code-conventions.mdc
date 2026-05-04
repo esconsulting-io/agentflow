@@ -46,14 +46,15 @@ ruff check . --fix && ruff format .  # Both
 **Configuration** (from pyproject.toml):
 - Line length: **120** characters
 - Target: Python 3.11+ syntax (`target-version = "py311"`)
-- Lint rules: E, W, F, I, UP, B, C4, SIM, TID, ARG
+- Lint rules: E, W, F, I, UP, B, BLE, C4, SIM, TID, ARG
 - `B008` ignored (FastAPI `Depends()` in defaults)
 - `ARG001` ignored in `app/endpoints/` (FastAPI auth injection)
 
 ## Python Version
-- **Runtime**: Python 3.11 (CI/CD and Docker)
+- **Runtime**: Python 3.11 in CI/CD and Docker; packaging allows Python `>=3.11,<3.13`
 - **Syntax target**: Python 3.11+ (ruff `target-version = "py311"`)
 - **Minimum**: Python 3.11+ for local development
+- **uv**: CI and Docker pin `uv==0.11.7`; keep `uv.lock` generated with the pinned uv version.
 
 ## Data Architecture
 - **Pydantic models**: Request/response validation, API contracts

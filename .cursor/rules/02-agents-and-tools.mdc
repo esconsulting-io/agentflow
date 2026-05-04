@@ -123,6 +123,15 @@ Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approva
 
 For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
 
+Tools that need live inline progress can yield structured payloads from `framework.tools.progress`:
+`ToolProgress`, `ToolResultDelta`, `ArtifactProgress`, or `ArtifactResultDelta`. Async-generator tools can return an
+`AwaitableToolStream` from `framework.tools.streaming` so the runtime streams live chunks while direct callers can
+`await` the wrapper and receive the final non-live result.
+
+`tools/attachments/save_as_file.py` provides the MainAgent `save_as_file` tool. It converts self-generated artifact
+refs (`art_*` for reports, magazines, and warehouse query results) or cached query refs (`cr_*`) into attachment
+`file_id`s for outbound email/Slack attachment contracts.
+
 ## @prompt_block Decorator
 
 Registers a lazy async prompt-block builder that expands into the system prompt at build time:
@@ -219,9 +228,40 @@ async def render() -> str:
 
 **Complete extension guide**: see `docs/extending.md`.
 
+## Skills System
+Prompt-based playbooks in `skills/` directory:
+```
+skills/brand/
+skills/email-composition/
+skills/emails-agent-playbook/
+skills/meetings-agent-playbook/
+skills/records-agent-playbook/
+skills/research-agent-playbook/
+skills/snowflake-tenant-data-model/
+skills/snowflake-agent-playbook/
+skills/tasks-agent-playbook/
+skills/syncly-application-context/
+skills/customer-communications-playbook/
+skills/email-reply-drafting/
+skills/_template/
+```
+Registry: `framework/skills/`
+
+Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
+and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
+sets `is_templated=True`, and allows only `description`, `agents`, and `tags` frontmatter. Tags are kebab-case labels
+stored in the `skills.tags` JSONB column for catalog filtering/grouping.
+
+The built-in `skills/brand/` skill is templated per tenant from the singleton `brand_profile` row plus tenant brand
+assets (`website_url`, `favicon_url`, `logo_url`, `icon_url`). `framework/bootstrap/tenant_bootstrap.py` renders it
+during tenant convergence, and `framework/services/brand_profile_service.py` re-renders it after profile or asset
+changes. The `brand` skill is managed content: direct skill API create/update/delete attempts for `brand` return
+`409`; use `/api/v1/brand-profile` and `/api/v1/tenant/brand-assets` instead.
+
 ## Tool Organization
 Tools live in `tools/` organized by domain:
 ```
+tools/attachments/   # Save generated artifacts/cached results as attachment file_ids
 tools/basic/         # Common utilities
 tools/calls/         # Call management
 tools/conversations/ # Conversation tools
@@ -256,24 +296,6 @@ Multi-provider abstraction via LiteLLM in `framework/llm/`:
 
 **Critical**: litellm is exact-pinned in `pyproject.toml`. Skip 1.82.7 and 1.82.8 — both were compromised in a supply chain attack (2026-03-24). Verify any bump target on PyPI / GitHub advisories before upgrading.
 
-## Skills System
-Prompt-based playbooks in `skills/` directory:
-```
-skills/email-composition/
-skills/emails-agent-playbook/
-skills/meetings-agent-playbook/
-skills/records-agent-playbook/
-skills/research-agent-playbook/
-skills/snowflake-tenant-data-model/
-skills/snowflake-agent-playbook/
-skills/tasks-agent-playbook/
-skills/syncly-application-context/
-skills/customer-communications-playbook/
-skills/email-reply-drafting/
-skills/_template/
-```
-Registry: `framework/skills/`
-
 ## Prompt Engineering
 `framework/prompts/` — structured prompt system:
 - `blocks/` — startup discovery side effects for repo-root and customer prompt folders
@@ -302,7 +324,7 @@ Service modules include:
 - `s3_service.py` — S3 storage operations
 - `secrets_manager.py` — credential management
 - `settings_service.py` — settings management
-- `tenant_config_service.py` / `user_budget_service.py` — tenant and per-user LLM budget configuration
+- `tenant_config_service.py` / `user_budget_service.py` — tenant and per-user LLM budget plus tenant brand assets
 - `access_control_service.py` — access control
 - `slack_context_service.py` — Slack context integration
 - `tenant_llm_service.py` — per-tenant LLM configuration
@@ -310,6 +332,8 @@ Service modules include:
 - `artifact_service.py` — artifact management
 - `bypass_manager.py` — bypass management
 - `snowflake_service.py` / `snowflake_sql_validator.py` — tenant Snowflake connections and SQL validation
+- `brand_profile_service.py`, `brand_template_renderer.py`, `website_to_brand.py` — tenant brand profile extraction,
+  templated brand-skill rendering, and SSRF-safe website-to-brand suggestions
 
 ## Cancellation
 - `framework/cancellation.py` — central cancellation manager
