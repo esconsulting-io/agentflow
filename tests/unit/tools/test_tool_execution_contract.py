@@ -2,13 +2,18 @@ import asyncio
 import json
 import time
 import uuid
+import warnings
 
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
-from framework.tools.clean_validation import _inline_local_refs, parse_tool_input_to_args
+from framework.tools.clean_validation import (
+    _inline_local_refs,
+    create_model_from_signature,
+    parse_tool_input_to_args,
+)
 from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
 from framework.tools.tool import Tool
 
@@ -701,3 +706,21 @@ async def test_async_generator_uses_remaining_timeout_after_execution_phase():
     assert isinstance(content, dict)
     assert content.get("error_type") == "ToolExecutionError"
     assert "timed out" in str(content.get("error_message", "")).lower()
+
+
+def test_create_model_from_signature_silences_basemodel_field_shadow_warning():
+    """Tools whose parameter names collide with BaseModel attributes
+    (e.g. `schema`) should not emit the cosmetic Pydantic UserWarning."""
+
+    def fetch_table(schema: str, table: str) -> dict:
+        return {"schema": schema, "table": table}
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = create_model_from_signature(fetch_table, "fetch_table")
+
+    assert model is not None
+    shadow_warnings = [w for w in caught if 'shadows an attribute in parent "BaseModel"' in str(w.message)]
+    assert shadow_warnings == [], (
+        f"Expected no BaseModel shadow warnings, got: {[str(w.message) for w in shadow_warnings]}"
+    )

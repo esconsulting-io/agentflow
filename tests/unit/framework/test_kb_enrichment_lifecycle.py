@@ -194,6 +194,32 @@ async def test_is_cache_valid_returns_false_with_mixed_missing_fingerprints() ->
 
 
 @pytest.mark.asyncio
+async def test_is_cache_valid_backfills_when_chunks_have_no_fingerprint() -> None:
+    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+
+    kb = _kb()
+    fake_db = MagicMock()
+    fake_db.document_count = AsyncMock(return_value=5)
+    fake_db.cache_fingerprints = AsyncMock(return_value={"__missing_kb_cache_fingerprint__"})
+    fake_db.backfill_cache_fingerprint = AsyncMock(return_value=5)
+    kb._vector_db = fake_db
+
+    assert await kb._is_cache_valid() is True
+    fake_db.backfill_cache_fingerprint.assert_awaited_once_with(build_kb_cache_fingerprint(kb))
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_falls_through_when_backfill_unavailable() -> None:
+    kb = _kb()
+    fake_db = MagicMock(spec=["document_count", "cache_fingerprints"])
+    fake_db.document_count = AsyncMock(return_value=5)
+    fake_db.cache_fingerprints = AsyncMock(return_value={"__missing_kb_cache_fingerprint__"})
+    kb._vector_db = fake_db
+
+    assert await kb._is_cache_valid() is False
+
+
+@pytest.mark.asyncio
 async def test_is_cache_valid_returns_false_without_document_count_attr() -> None:
     kb = _kb()
 

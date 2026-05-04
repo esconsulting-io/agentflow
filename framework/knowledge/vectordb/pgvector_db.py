@@ -29,7 +29,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
+MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
 
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
@@ -1284,7 +1284,33 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 """,
                 self.kb_id,
             )
-        return {str(row["fingerprint"]) if row["fingerprint"] else _MISSING_CACHE_FINGERPRINT for row in rows}
+        return {str(row["fingerprint"]) if row["fingerprint"] else MISSING_CACHE_FINGERPRINT for row in rows}
+
+    async def backfill_cache_fingerprint(self, fingerprint: str) -> int:
+        """Stamp `fingerprint` onto chunks that have no cache fingerprint.
+
+        Migrates chunks indexed before fingerprint tracking existed without
+        forcing a full re-embed. Only touches rows missing the key, so
+        chunks bearing a different (stale-config) fingerprint still trigger
+        a real rebuild.
+        """
+        if not self.kb_id:
+            return 0
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                f"""
+                UPDATE {self.table_name}
+                SET chunk_metadata = COALESCE(chunk_metadata, '{{}}'::jsonb)
+                                     || jsonb_build_object('kb_cache_fingerprint', $2::text),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE kb_id = $1
+                  AND chunk_metadata->>'kb_cache_fingerprint' IS NULL
+                """,
+                self.kb_id,
+                fingerprint,
+            )
+        return int(result.split()[-1]) if result and result.startswith("UPDATE") else 0
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         """Look up one document by id.

@@ -48,6 +48,9 @@ from framework.knowledge.constants import (
 # Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_config import KBConfig
+
+# Import VDB types
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 from framework.knowledge.search_models import SearchParams
@@ -55,9 +58,7 @@ from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-
-# Import VDB types
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, PGVectorDB
 
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
@@ -312,13 +313,27 @@ class KnowledgeBase:
         if not callable(get_fingerprints):
             return True
 
-        from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-
         get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
         fingerprints = await get_fingerprints_fn()
         expected = build_kb_cache_fingerprint(self)
         if fingerprints == {expected}:
             return True
+
+        # Legacy chunks predate fingerprint tracking. Stamp them in place
+        # rather than re-embedding what we'd produce identically — a real
+        # config change would have left a different fingerprint, not no
+        # fingerprint at all.
+        if fingerprints == {MISSING_CACHE_FINGERPRINT}:
+            backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
+            if callable(backfill_attr):
+                backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
+                stamped = await backfill_fn(expected)
+                logger.info(
+                    f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
+                    data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
+                )
+                return True
+
         logger.info(
             f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
             data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
@@ -326,8 +341,6 @@ class KnowledgeBase:
         return False
 
     def _stamp_cache_fingerprint(self, documents: list[BaseDocument]) -> None:
-        from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-
         cache_fingerprint = build_kb_cache_fingerprint(self)
         for document in documents:
             if isinstance(document.metadata, dict):

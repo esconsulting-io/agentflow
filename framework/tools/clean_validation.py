@@ -12,6 +12,7 @@ This module provides simple, robust validation:
 import inspect
 import json
 from typing import Any, Literal, get_type_hints
+import warnings
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
@@ -246,9 +247,16 @@ def create_model_from_signature(
     # `extra="ignore"` drops unknown args silently. Pydantic emits a UserWarning
     # at class creation when a field shadows a parent attribute (e.g. `schema`
     # shadows `BaseModel.schema()`); that's cosmetic — instance access resolves
-    # to the field, not the deprecated method — so we let it pass through.
+    # to the field, not the deprecated method — so suppress it to keep tool
+    # discovery quiet for tools whose natural parameter names collide.
     try:
-        return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r'Field name ".*" in ".*" shadows an attribute in parent "BaseModel"',
+                category=UserWarning,
+            )
+            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to create model for {func_name}: {e}")
         return None
