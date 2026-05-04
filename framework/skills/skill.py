@@ -70,8 +70,12 @@ class Skill:
                     results.append(f"{path}:{i}: {line.strip()}")
         return "\n".join(results[:20]) if results else f"No matches for '{query}'"
 
-    async def _list_file_paths(self, db, directory: str | None = None) -> list[str]:
-        sql = "SELECT path FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid)"
+    async def _list_file_rows(self, db, *, directory: str | None = None) -> list[tuple[str, int]]:
+        """``(path, byte_size)`` rows for this skill's support files, sorted by path
+        (excludes SKILL.md). The byte size is harmless when the caller only wants
+        paths and lets ``_list_file_paths`` and ``list_file_entries`` share one
+        query + session block."""
+        sql = "SELECT path, octet_length(content) FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid)"
         params: dict[str, str] = {"skill_id": self.id}
         if directory:
             sql += " AND path LIKE :prefix"
@@ -79,19 +83,14 @@ class Skill:
         sql += " ORDER BY path"
         async with db.async_session_factory() as session:
             rows = await session.execute(sa_text(sql), params)
-            return [r[0] for r in rows.all()]
+            return [(path, int(size)) for path, size in rows.all()]
+
+    async def _list_file_paths(self, db, directory: str | None = None) -> list[str]:
+        return [path for path, _ in await self._list_file_rows(db, directory=directory)]
 
     async def list_file_entries(self, db) -> list[dict]:
         """Path + byte size for every support file (excludes SKILL.md), sorted by path."""
-        async with db.async_session_factory() as session:
-            rows = await session.execute(
-                sa_text(
-                    "SELECT path, octet_length(content) FROM skill_files "
-                    "WHERE skill_id = CAST(:skill_id AS uuid) ORDER BY path"
-                ),
-                {"skill_id": self.id},
-            )
-            return [{"path": path, "size": int(size)} for path, size in rows.all()]
+        return [{"path": path, "size": size} for path, size in await self._list_file_rows(db)]
 
 
 def _row_to_skill(row) -> Skill:
