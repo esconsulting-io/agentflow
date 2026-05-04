@@ -103,6 +103,7 @@ async def artifacts(db, agent_id: str) -> list[dict]:
                 "label": spec.label,
                 "icon": spec.icon,
                 "actions": list(spec.actions.keys()),
+                "supports_streaming": spec.supports_streaming,
                 "display_mode": spec.display_mode,
                 "auto_open": runtime_config["auto_open"],
                 "stream_progress": runtime_config["stream_progress"],

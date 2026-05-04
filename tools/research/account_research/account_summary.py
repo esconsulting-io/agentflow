@@ -8,6 +8,7 @@ the chat-based flow produces identical context to the account details page.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -24,6 +25,8 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.progress import ToolProgress
+from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
@@ -125,10 +128,10 @@ Choose the most appropriate recommendation type from the list. Use \
     group="Account Intelligence",
     icon="document_text",
 )
-async def account_summary(
+def account_summary(
     account_id: str,
     force_refresh: bool = False,
-) -> dict[str, Any]:
+) -> AwaitableToolStream:
     """
     Generate a comprehensive account summary with actionable recommendations.
 
@@ -141,7 +144,19 @@ async def account_summary(
     Args:
         account_id: The Syncly account ID.
         force_refresh: Skip cached results and regenerate.
+
+    Returns:
+        Account summary payload.
     """
+    return AwaitableToolStream(lambda: _account_summary_stream(account_id=account_id, force_refresh=force_refresh))
+
+
+async def _account_summary_stream(
+    *,
+    account_id: str,
+    force_refresh: bool,
+) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    yield ToolProgress(phase="loading_context", status="Loading account activity and CRM context")
     gql_data = await execute_graphql(
         "AccountSummaryPrompt",
         SUMMARY_PROMPT_QUERY,
@@ -182,6 +197,7 @@ async def account_summary(
         )
 
     if not force_refresh:
+        yield ToolProgress(phase="checking_cache", status="Checking for an existing account summary")
         cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
         if cached:
             parsed = safe_json_loads(cached, fallback=None)
@@ -189,7 +205,8 @@ async def account_summary(
                 generated_at = await read_account_field(
                     account_id, "account_summary_generated_at", tool_name="account_summary"
                 )
-                return {
+                yield ToolProgress(phase="cached", status="Using the cached account summary")
+                yield {
                     "account_id": account_id,
                     "account_name": account_name,
                     "summary": parsed["summary"],
@@ -197,8 +214,10 @@ async def account_summary(
                     "generated_at": generated_at or "",
                     "cached": True,
                 }
+                return
 
     try:
+        yield ToolProgress(phase="synthesizing", status="Synthesizing the account summary")
         from framework.llm.llm_protocol import LLMService
         from framework.services import ServiceRegistry
 
@@ -235,7 +254,9 @@ async def account_summary(
             error_type="LLM_ERROR",
         ) from e
 
+    generated_at = datetime.now(timezone.utc).isoformat()
     try:
+        yield ToolProgress(phase="saving", status="Saving the generated account summary")
         payload = json.dumps(
             {
                 "summary": parsed["summary"],
@@ -246,16 +267,17 @@ async def account_summary(
         await write_account_field(
             account_id,
             "account_summary_generated_at",
-            datetime.now(timezone.utc).isoformat(),
+            generated_at,
             tool_name="account_summary",
         )
     except (RuntimeError, ValueError, KeyError) as e:
         logger.warning(f"Failed to persist account summary fields: {e}")
 
-    return {
+    yield ToolProgress(phase="complete", status="Account summary ready")
+    yield {
         "account_id": account_id,
         "account_name": account_name,
         "summary": parsed["summary"],
         "recommendations": parsed["recommendations"],
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at,
     }

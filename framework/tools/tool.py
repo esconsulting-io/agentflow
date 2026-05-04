@@ -7,14 +7,14 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
 import contextlib
 import copy
 from dataclasses import replace
 from functools import cached_property
 import inspect
 import time
-from typing import Any, Optional, get_type_hints
+from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
 import uuid
 
 from framework.context.tool_context import get_user_id
@@ -48,9 +48,8 @@ from framework.tools.clean_validation import (
     validate_parameters_clean,
 )
 from framework.tools.progress import (
-    TOOL_PROGRESS_CONTENT_TYPE,
-    TOOL_RESULT_DELTA_CONTENT_TYPE,
     get_live_stream_content_type,
+    persist_live_stream_delta,
 )
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.secure_executor import SecureExecutor
@@ -100,6 +99,15 @@ _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
 )
 
 
+@runtime_checkable
+class _AsyncCloseable(Protocol):
+    def aclose(self) -> Awaitable[None]: ...
+
+
+def _is_async_iterable_result(result: Any) -> TypeGuard[AsyncIterable[Any]]:
+    return hasattr(result, "__aiter__")
+
+
 class Tool(Executable):
     """
     Tool class that wraps functions for execution with schema generation and OpenAI integration.
@@ -116,7 +124,7 @@ class Tool(Executable):
     Return Type Contract:
         Tools may return any of these types:
         - JSON-serializable value (dict, list, str, int, float, bool, None)
-        - AsyncGenerator yielding JSON-serializable values (for streaming)
+        - AsyncGenerator/AsyncIterator yielding JSON-serializable values (for streaming)
         - AsyncGenerator yielding Event objects (forwarded directly as typed events)
         - Pydantic BaseModel (automatically serialized via model_dump)
 
@@ -1014,8 +1022,10 @@ class Tool(Executable):
         timeout_seconds: float | None = None,
     ) -> AsyncIterator[Event]:
         """Convert execution result to events."""
-        # If the wrapped function returned an async generator, stream it
-        if inspect.isasyncgen(result):
+        # If the wrapped function returned an async generator/iterator, stream it.
+        # ``AwaitableToolStream`` uses the generic async-iterator path so direct
+        # callers can still ``await`` the tool and receive the final result.
+        if _is_async_iterable_result(result):
             timeout_seconds = float(self.timeout) if timeout_seconds is None else max(0.0, float(timeout_seconds))
             deadline = time.monotonic() + timeout_seconds
             generator_exhausted = False
@@ -1023,16 +1033,17 @@ class Tool(Executable):
             emitted_result_delta = False
             terminal_result_from_events: Any | None = None
             saw_live_output = False
+            result_iterator: AsyncIterator[Any] = result.__aiter__()
             try:
                 while True:
                     try:
                         if interaction_timeout_pause_started_at is not None:
-                            chunk = await result.__anext__()
+                            chunk = await result_iterator.__anext__()
                         else:
                             remaining = deadline - time.monotonic()
                             if remaining <= 0:
                                 raise asyncio.TimeoutError()
-                            chunk = await asyncio.wait_for(result.__anext__(), timeout=remaining)
+                            chunk = await asyncio.wait_for(result_iterator.__anext__(), timeout=remaining)
                     except StopAsyncIteration:
                         generator_exhausted = True
                         break
@@ -1090,7 +1101,7 @@ class Tool(Executable):
                             metadata=normalized_metadata,
                             seq=normalized_seq,
                         )
-                        await self._maybe_persist_live_stream(normalized_event, context)
+                        await self._persist_live_output_delta(normalized_event, context)
                         yield normalized_event
                         if (
                             chunk_type == EventType.DELTA
@@ -1124,7 +1135,7 @@ class Tool(Executable):
                             metadata=event_metadata,
                             seq=context.next_seq(),
                         )
-                        await self._maybe_persist_live_stream(event, context)
+                        await self._persist_live_output_delta(event, context)
                         yield event
 
                 if saw_live_output and not emitted_result_delta and terminal_result_from_events is None:
@@ -1149,7 +1160,7 @@ class Tool(Executable):
                         metadata=context.metadata,
                         seq=context.next_seq(),
                     )
-                    await self._maybe_persist_live_stream(event, context)
+                    await self._persist_live_output_delta(event, context)
                     yield event
             except asyncio.TimeoutError as e:
                 raise ToolExecutionError(
@@ -1162,9 +1173,9 @@ class Tool(Executable):
                     details={"timeout_seconds": timeout_seconds},
                 ) from e
             finally:
-                if not generator_exhausted:
+                if not generator_exhausted and isinstance(result_iterator, _AsyncCloseable):
                     with contextlib.suppress(Exception):
-                        await result.aclose()
+                        await result_iterator.aclose()
         else:
             # Single result - yield it as a single delta
             yield Event.delta(
@@ -1176,7 +1187,7 @@ class Tool(Executable):
                 seq=context.next_seq(),
             )
 
-    async def _maybe_persist_live_stream(self, event: Event, context: ExecutionContext) -> None:
+    async def _persist_live_output_delta(self, event: Event, context: ExecutionContext) -> None:
         if event.type != EventType.DELTA or event.call_id != context.call_id:
             return
         if not context.conversation_id or not context.call_id:
@@ -1185,30 +1196,17 @@ class Tool(Executable):
         output_data = tool_result_to_jsonable(event.content)
         if not isinstance(output_data, dict):
             return
-        live_content_type = get_live_stream_content_type(event.content) or get_live_stream_content_type(output_data)
+        live_content_type = get_live_stream_content_type(output_data)
         if not live_content_type:
             return
 
-        if live_content_type == TOOL_PROGRESS_CONTENT_TYPE:
-            from framework.tools.progress import report_tool_progress
-
-            await report_tool_progress(
-                output_data,
-                call_id=context.call_id,
-                conversation_id=context.conversation_id,
-                tool_name=self.name,
-            )
-            return
-
-        if live_content_type == TOOL_RESULT_DELTA_CONTENT_TYPE:
-            from framework.tools.progress import report_tool_result_delta
-
-            await report_tool_result_delta(
-                output_data,
-                call_id=context.call_id,
-                conversation_id=context.conversation_id,
-                tool_name=self.name,
-            )
+        await persist_live_stream_delta(
+            output_data,
+            content_type=live_content_type,
+            call_id=context.call_id,
+            conversation_id=context.conversation_id,
+            tool_name=self.name,
+        )
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
@@ -1247,7 +1245,7 @@ class Tool(Executable):
         # 4. Emit result events
         # Share a single timeout budget across execution + async-generator consumption.
         stream_timeout_seconds: float | None = None
-        if inspect.isasyncgen(result):
+        if _is_async_iterable_result(result):
             execution_elapsed = time.monotonic() - execution_started_at
             stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
 

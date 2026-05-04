@@ -8,6 +8,7 @@ in parallel, then synthesizes results via LLM into a structured digest.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -24,6 +25,8 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.progress import ToolProgress
+from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.records.records_tools import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
@@ -111,10 +114,10 @@ Summarize the most important and recent news in 2-3 paragraphs."""
     group="Account Intelligence",
     icon="newspaper",
 )
-async def company_news(
+def company_news(
     account_id: str,
     force_refresh: bool = False,
-) -> dict[str, Any]:
+) -> AwaitableToolStream:
     """
     Search for and summarize recent news about a company.
 
@@ -127,7 +130,19 @@ async def company_news(
     Args:
         account_id: The Syncly account ID.
         force_refresh: Skip cached results and regenerate.
+
+    Returns:
+        Company news digest payload.
     """
+    return AwaitableToolStream(lambda: _company_news_stream(account_id=account_id, force_refresh=force_refresh))
+
+
+async def _company_news_stream(
+    *,
+    account_id: str,
+    force_refresh: bool,
+) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    yield ToolProgress(phase="loading_account", status="Loading account details")
     data = await execute_graphql(
         "GetSynclyAccount",
         SYNCLY_ACCOUNT,
@@ -145,6 +160,7 @@ async def company_news(
         )
 
     if not force_refresh:
+        yield ToolProgress(phase="checking_cache", status="Checking for existing company news")
         cached = await read_account_field(account_id, "company_news", tool_name="company_news")
         if cached:
             try:
@@ -153,7 +169,8 @@ async def company_news(
                     generated_at = await read_account_field(
                         account_id, "company_news_generated_at", tool_name="company_news"
                     )
-                    return {
+                    yield ToolProgress(phase="cached", status="Using the cached company news digest")
+                    yield {
                         "account_id": account_id,
                         "company_name": company_name,
                         "domain": domain,
@@ -165,11 +182,13 @@ async def company_news(
                         "generated_at": generated_at or "",
                         "cached": True,
                     }
+                    return
             except (json.JSONDecodeError, TypeError):
                 pass
 
     search_query = _build_search_query(company_name, domain)
 
+    yield ToolProgress(phase="researching", status="Searching the web and checking SEC filings")
     web_result, sec_result = await asyncio.gather(
         _search_web_impl(query=search_query, num_results=5, include_metadata=True),
         fetch_company_filings_sec(company_name=company_name),
@@ -183,6 +202,7 @@ async def company_news(
 
     combined_text = _build_synthesis_input(company_name, web_result, sec_filings)
 
+    yield ToolProgress(phase="synthesizing", status="Synthesizing the company news digest")
     from framework.llm.llm_protocol import LLMService
     from framework.services import ServiceRegistry
 
@@ -203,7 +223,9 @@ async def company_news(
     content = response.choices[0].message.content or "" if response and response.choices else ""
     summary_text, sources = _parse_synthesis_response(content)
 
+    generated_at = datetime.now(timezone.utc).isoformat()
     try:
+        yield ToolProgress(phase="saving", status="Saving the company news digest")
         payload = json.dumps(
             {
                 "summary": summary_text,
@@ -217,13 +239,14 @@ async def company_news(
         await write_account_field(
             account_id,
             "company_news_generated_at",
-            datetime.now(timezone.utc).isoformat(),
+            generated_at,
             tool_name="company_news",
         )
     except (RuntimeError, ValueError, KeyError) as e:
         logger.warning(f"Failed to persist company news fields: {e}")
 
-    return {
+    yield ToolProgress(phase="complete", status="Company news ready")
+    yield {
         "account_id": account_id,
         "company_name": company_name,
         "domain": domain,
@@ -232,7 +255,7 @@ async def company_news(
         "sec_filings": sec_filings,
         "search_query": search_query,
         "provider": "perplexity",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at,
     }
 
 

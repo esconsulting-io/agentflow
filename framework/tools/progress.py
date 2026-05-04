@@ -20,6 +20,12 @@ LIVE_STREAM_CONTENT_TYPES = frozenset(
         ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     }
 )
+_LIVE_STREAM_LABELS = {
+    TOOL_PROGRESS_CONTENT_TYPE: "progress",
+    TOOL_RESULT_DELTA_CONTENT_TYPE: "result delta",
+    ARTIFACT_PROGRESS_CONTENT_TYPE: "artifact progress",
+    ARTIFACT_RESULT_DELTA_CONTENT_TYPE: "artifact result delta",
+}
 
 
 class ToolProgress(BaseModel):
@@ -103,7 +109,7 @@ def is_live_stream_content_type(content_type: Any) -> bool:
     return isinstance(content_type, str) and content_type in LIVE_STREAM_CONTENT_TYPES
 
 
-async def _report_live_stream(
+async def _persist_live_stream_delta(
     output_data: dict[str, Any],
     *,
     content_type: str,
@@ -136,6 +142,28 @@ async def _report_live_stream(
         return False
 
 
+async def persist_live_stream_delta(
+    output_data: dict[str, Any],
+    *,
+    content_type: str,
+    call_id: str | None,
+    conversation_id: str | None,
+    tool_name: str | None = None,
+) -> bool:
+    """Persist a supported live stream delta for replay from the execution timeline."""
+    label = _LIVE_STREAM_LABELS.get(content_type)
+    if label is None:
+        return False
+    return await _persist_live_stream_delta(
+        output_data,
+        content_type=content_type,
+        call_id=call_id,
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+        label=label,
+    )
+
+
 async def report_tool_progress(
     output_data: dict[str, Any],
     *,
@@ -149,13 +177,12 @@ async def report_tool_progress(
     helper is for progress arriving outside that generator path, such as
     webhooks or provider callbacks.
     """
-    return await _report_live_stream(
+    return await persist_live_stream_delta(
         output_data,
         content_type=TOOL_PROGRESS_CONTENT_TYPE,
         call_id=call_id,
         conversation_id=conversation_id,
         tool_name=tool_name,
-        label="progress",
     )
 
 
@@ -167,11 +194,10 @@ async def report_tool_result_delta(
     tool_name: str | None = None,
 ) -> bool:
     """Persist the latest live result delta for a running tool request row."""
-    return await _report_live_stream(
+    return await persist_live_stream_delta(
         output_data,
         content_type=TOOL_RESULT_DELTA_CONTENT_TYPE,
         call_id=call_id,
         conversation_id=conversation_id,
         tool_name=tool_name,
-        label="result delta",
     )

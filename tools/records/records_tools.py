@@ -8,6 +8,7 @@ shared GraphQL client just like meetings and emails.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import logging
 from typing import Any, Literal
 
@@ -16,6 +17,8 @@ from framework.base_client import depends_on_client
 from framework.context.tool_context import ensure_request_cache
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.tools.progress import ToolProgress
+from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 
 RECORDS_AGENT_NAME = "RecordsAgent"
@@ -1659,7 +1662,7 @@ async def search_records(
     icon="table_cells",
     source_type="records",
 )
-async def list_records(
+def list_records(
     object_type: RecordObjectTypeInput,
     query: str | None = None,
     rep_ids: list[str] | None = None,
@@ -1669,7 +1672,7 @@ async def list_records(
     sort_order: SortOrder | None = None,
     limit: int = 25,
     offset: int = 0,
-) -> dict[str, Any]:
+) -> AwaitableToolStream:
     """
     Search or filter records for one object type.
 
@@ -1688,9 +1691,41 @@ async def list_records(
         sort_order: Sort direction.
         limit: Max records to return. Must be between 1 and 100.
         offset: Pagination offset. Must be >= 0.
+
+    Returns:
+        Records, total count, and pagination metadata.
     """
+    return AwaitableToolStream(
+        lambda: _list_records_stream(
+            object_type=object_type,
+            query=query,
+            rep_ids=rep_ids,
+            field_filters=field_filters,
+            sort_field=sort_field,
+            sort_field_kind=sort_field_kind,
+            sort_order=sort_order,
+            limit=limit,
+            offset=offset,
+        )
+    )
+
+
+async def _list_records_stream(
+    *,
+    object_type: RecordObjectTypeInput,
+    query: str | None,
+    rep_ids: list[str] | None,
+    field_filters: list[dict[str, Any]] | None,
+    sort_field: str | None,
+    sort_field_kind: FieldKind | None,
+    sort_order: SortOrder | None,
+    limit: int,
+    offset: int,
+) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    yield ToolProgress(phase="normalizing", status="Preparing records query")
     normalized_object_type = _normalize_object_type(object_type, tool_name="list_records")
-    return await _list_records_impl(
+    yield ToolProgress(phase="loading", status=f"Loading {normalized_object_type} records")
+    result = await _list_records_impl(
         normalized_object_type,
         query=query,
         rep_ids=rep_ids,
@@ -1702,6 +1737,9 @@ async def list_records(
         offset=offset,
         tool_name="list_records",
     )
+    total = result.get("total") if isinstance(result, dict) else None
+    yield ToolProgress(phase="complete", status="Records loaded", total=total)
+    yield result
 
 
 @depends_on_client("graphql")

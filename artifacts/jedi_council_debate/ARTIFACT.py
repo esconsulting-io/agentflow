@@ -9,6 +9,7 @@ from framework.artifacts import artifact
     icon="chats",
     default_status="Complete",
     streaming_status="Deliberating",
+    auto_open="on_output",
     description="A multi-LLM deliberation from the Jedi Council tool.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

@@ -354,6 +354,7 @@ async def list_artifact_types() -> list[dict]:
                 "displayMode": spec.display_mode,
                 "requiresReview": spec.requires_review,
                 "reviewResolvesOn": list(spec.review_resolves_on),
+                "supportsStreaming": spec.supports_streaming,
                 "autoOpen": runtime_config["auto_open"],
                 "streamProgress": runtime_config["stream_progress"],
                 "streamResult": runtime_config["stream_result"],
