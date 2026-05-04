@@ -335,6 +335,19 @@ async def test_get_tool_approval_stats_uses_tool_id(
 
 
 @pytest.mark.asyncio
+async def test_get_tool_approval_stats_requires_authentication(monkeypatch, approval_manager: ApprovalManager):
+    monkeypatch.setattr("app.middleware.auth0_middleware.settings.DEV_AUTH_BYPASS", False)
+    monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: approval_manager)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/v1/approvals/tools/tool-stats-shared/stats")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Authentication required"
+
+
+@pytest.mark.asyncio
 async def test_cancel_approval_cancels_pending_request(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,

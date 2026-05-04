@@ -9,9 +9,10 @@ import csv
 import io
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 
 from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
+from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.job_store import (
     count_results,
@@ -108,6 +109,60 @@ async def create_batch(
 ) -> OperationJobResponse:
     """Submit a batch job for processing."""
     return await submit_async_operation(request, background_tasks, current_user, idempotency_key=idempotency_key)
+
+
+@router.post("/upload", response_model=OperationJobResponse)
+async def upload_batch_file(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    operation: str | None = Form(default=None),
+    categories: str | None = Form(default=None),
+    multi_label: bool = Form(default=False),
+    summary_instructions: str | None = Form(default=None),
+    extraction_instructions: str | None = Form(default=None),
+    fields: str | None = Form(default=None),
+    runtime_categories: str | None = Form(default=None),
+    include_context: bool | None = Form(default=None),
+    system_prompt: str | None = Form(default=None),
+    user_prompt_template: str | None = Form(default=None),
+    template: str | None = Form(default=None),
+    response_format: str | None = Form(default=None),
+    model: str | None = Form(default=None),
+    temperature: float | None = Form(default=None),
+    max_tokens: int | None = Form(default=None),
+    max_concurrent: int | None = Form(default=None),
+    webhook_url: str | None = Form(default=None),
+    webhook_secret: str | None = Form(default=None),
+    current_user: Auth0User = Depends(get_current_user),
+) -> OperationJobResponse:
+    """Upload a multipart file for batch processing.
+
+    This aliases the canonical `/files` endpoint for SDKs that expose batch-file
+    upload as a member of the batches resource.
+    """
+    return await submit_uploaded_batch_file(
+        file=file,
+        operation=operation,
+        categories=categories,
+        multi_label=multi_label,
+        summary_instructions=summary_instructions,
+        extraction_instructions=extraction_instructions,
+        fields=fields,
+        runtime_categories=runtime_categories,
+        include_context=include_context,
+        system_prompt=system_prompt,
+        user_prompt_template=user_prompt_template,
+        template=template,
+        response_format=response_format,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        max_concurrent=max_concurrent,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
+        background_tasks=background_tasks,
+        current_user=current_user,
+    )
 
 
 @router.get("", response_model=JobListResponse)

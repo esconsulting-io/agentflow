@@ -4,6 +4,7 @@ import pytest
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     is_tenant_admin_user_principal,
+    principal_has_scope,
     require_admin_principal,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
@@ -112,6 +113,15 @@ def test_require_scoped_machine_principal_accepts_exact_and_wildcard_scopes():
         required_scope="agentflow:llm-key:resolve",
         detail="Machine required.",
     )
+
+
+def test_principal_has_scope_accepts_hierarchical_wildcards():
+    principal = _principal(principal_type="machine", scopes=["agentflow:conversations:*"])
+
+    assert principal_has_scope(principal, "agentflow:conversations")
+    assert principal_has_scope(principal, "agentflow:conversations:all")
+    assert principal_has_scope(principal, "agentflow:conversations:debug")
+    assert not principal_has_scope(principal, "agentflow:llm-key:resolve")
 
 
 def test_agent_kb_admin_rejects_unscoped_machine_principal():

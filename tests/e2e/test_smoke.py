@@ -47,6 +47,9 @@ async def test_openapi_documents_batch_output_formats_and_kb_response_shapes(cli
     assert "application/json" in content
     assert "application/x-ndjson" in content
     assert "text/csv" in content
+    assert schema["paths"]["/api/v1/batches/upload"]["post"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]["$ref"].endswith("/OperationJobResponse")
 
     kb_create = schema["paths"]["/api/v1/knowledge-bases"]["post"]["responses"]["201"]["content"]
     assert kb_create["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseCreateResponse")

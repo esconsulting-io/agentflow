@@ -5,17 +5,26 @@ Conversation Endpoints (canonical DB-backed UI view).
 Multi-tenant aware: All endpoints require authentication and filter by tenant.
 """
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import timedelta, timezone
 import hashlib
 import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, require_user_or_scoped_machine_principal
+from app.endpoints.principal_guards import (
+    MACHINE_CONVERSATIONS_ALL_SCOPE,
+    MACHINE_CONVERSATIONS_DEBUG_SCOPE,
+    MACHINE_CONVERSATIONS_SCOPE,
+    is_tenant_admin_principal,
+    principal_has_scope,
+    require_user_or_scoped_machine_principal,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent import Agent
 from framework.database.base import (
@@ -67,12 +76,34 @@ async def get_conversation_principal(
     current_principal: Auth0User = Depends(get_current_principal),
 ) -> Auth0User:
     """Authenticate user-owned conversation APIs, including scoped M2M delegated-user calls."""
+    _require_conversation_api_access(current_principal)
+    return current_principal
+
+
+def _require_conversation_api_access(current_principal: Auth0User) -> None:
     require_user_or_scoped_machine_principal(
         current_principal,
         required_scope=MACHINE_CONVERSATIONS_SCOPE,
         detail="Machine principals require the 'agentflow:conversations' scope for conversation APIs.",
     )
-    return current_principal
+
+
+def _require_all_users_conversation_access(current_user: Auth0User) -> None:
+    detail = f"Listing conversations across users requires {MACHINE_CONVERSATIONS_ALL_SCOPE} or tenant admin scope."
+    if principal_has_scope(current_user, MACHINE_CONVERSATIONS_ALL_SCOPE):
+        return
+    if is_tenant_admin_principal(current_user, detail=detail):
+        return
+    raise HTTPException(status_code=403, detail=detail)
+
+
+def _require_conversation_debug_access(current_user: Auth0User) -> None:
+    detail = f"Conversation LLM debug output requires {MACHINE_CONVERSATIONS_DEBUG_SCOPE} or tenant admin scope."
+    if principal_has_scope(current_user, MACHINE_CONVERSATIONS_DEBUG_SCOPE):
+        return
+    if is_tenant_admin_principal(current_user, detail=detail):
+        return
+    raise HTTPException(status_code=403, detail=detail)
 
 
 class ScheduledWakeupResponse(BaseModel):
@@ -141,11 +172,101 @@ class ConversationCreateRequest(BaseModel):
     source_metadata: dict[str, Any] | None = None
 
 
+class ConversationMetadataResponse(BaseModel):
+    """Canonical conversation metadata response."""
+
+    id: str
+    title: str | None = None
+    agent_id: str | None = None
+    user_id: str | None = None
+    created_at: str
+    updated_at: str
+    is_active: bool
+    metadata: dict[str, Any]
+    source: str | None = None
+    source_id: str | None = None
+    source_metadata: dict[str, Any] | None = None
+    last_read_at: str | None = None
+    has_active_generation: bool = False
+    message_count: int | None = None
+    attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
+
+
 class ConversationCreateResponse(BaseModel):
     """Response body for conversation creation."""
 
-    conversation: dict[str, Any]
+    conversation: ConversationMetadataResponse
     created: bool
+
+
+class ConversationUpdateRequest(BaseModel):
+    """Request body for updating conversation metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = None
+    is_active: bool | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class ConversationUpdateSummary(BaseModel):
+    """Minimal updated conversation payload retained for existing clients."""
+
+    id: str
+    title: str | None = None
+    is_active: bool
+    updated_at: str
+
+
+class ConversationUpdateResponse(BaseModel):
+    """Response body for conversation updates."""
+
+    success: bool
+    conversation: ConversationUpdateSummary
+
+
+class ConversationDeleteResponse(BaseModel):
+    """Response body for conversation deletion."""
+
+    success: bool
+    conversation_id: str
+    message: str
+
+
+class ConversationCachedResultResponse(BaseModel):
+    """Response body for cached result retrieval."""
+
+    id: str
+    conversation_id: str
+    data: Any
+
+
+class ConversationCachedResultItemsResponse(BaseModel):
+    """Response body for cached result item retrieval."""
+
+    cache_id: str
+    conversation_id: str
+    items: Any
+
+
+class ConversationTimelineResponse(BaseModel):
+    """Canonical conversation timeline response."""
+
+    conversation: ConversationMetadataResponse
+    messages: list[dict[str, Any]]
+
+
+class ConversationTitleResponse(BaseModel):
+    """Response body for title read/update/generation endpoints."""
+
+    conversation_id: str
+    title: str
+
+
+class ConversationTitlesResponse(BaseModel):
+    """Response body for listing conversation titles."""
+
+    titles: dict[str, str]
 
 
 class ConversationRunResponse(BaseModel):
@@ -227,6 +348,50 @@ class ConversationMessageListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ConversationLlmMessageResponse(BaseModel):
+    """Message payload as reconstructed for provider-facing LLM calls."""
+
+    role: str | None = None
+    content: Any = ""
+    tool_calls: Any | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+class ConversationLlmFinalStateResponse(BaseModel):
+    """Final reconstructed LLM state for a conversation."""
+
+    messages: list[ConversationLlmMessageResponse]
+    note: str
+
+
+class ConversationLlmRawPartResponse(BaseModel):
+    """Raw conversation part included in the debug LLM-format response."""
+
+    id: str
+    part_type: str
+    seq: int
+    content: Any = None
+    input_data: Any = None
+    call_id: str | None = None
+    parent_call_id: str | None = None
+    tool_name: str | None = None
+    status: str | None = None
+    enrichment_data: Any = None
+    feedback: str | None = None
+    feedback_updated_at: str | None = None
+
+
+class ConversationLlmFormatResponse(BaseModel):
+    """Debug response showing the provider-facing message reconstruction."""
+
+    conversation_id: str
+    source: Literal["conversation_parts"]
+    message_count: int
+    final_state: ConversationLlmFinalStateResponse
+    raw_parts: list[ConversationLlmRawPartResponse]
 
 
 class ConversationSummary(BaseModel):
@@ -546,6 +711,8 @@ def _is_stale_conversation_run(run: ConversationRunData) -> bool:
     if run.status not in CONVERSATION_RUN_OPEN_STATUSES:
         return False
     last_seen = run.last_heartbeat_at or run.updated_at or run.started_at
+    if last_seen.tzinfo is not None and last_seen.utcoffset() is not None:
+        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
     return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
 
 
@@ -862,7 +1029,7 @@ async def create_conversation(
 
 @router.get("", response_model=ConversationListResponse)
 async def list_all_conversations(
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: Auth0User = Depends(get_current_principal),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
@@ -888,6 +1055,10 @@ async def list_all_conversations(
     Requires authentication.
     """
     try:
+        if all_users:
+            _require_all_users_conversation_access(current_user)
+        else:
+            _require_conversation_api_access(current_user)
         if all_users and not source_ref_id:
             raise HTTPException(
                 status_code=400,
@@ -960,7 +1131,7 @@ async def search_conversations(
         raise HTTPException(status_code=500, detail="Failed to search conversations") from e
 
 
-@router.get("/{conversation_id}")
+@router.get("/{conversation_id}", response_model=ConversationMetadataResponse)
 async def get_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
@@ -993,7 +1164,7 @@ async def get_conversation(
         raise HTTPException(status_code=500, detail="Failed to retrieve conversation") from e
 
 
-@router.get("/{conversation_id}/cached-results/{cache_id}")
+@router.get("/{conversation_id}/cached-results/{cache_id}", response_model=ConversationCachedResultResponse)
 async def get_cached_result(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
@@ -1013,7 +1184,7 @@ async def get_cached_result(
         raise HTTPException(status_code=500, detail="Failed to retrieve cached result") from e
 
 
-@router.get("/{conversation_id}/cached-results/{cache_id}/items")
+@router.get("/{conversation_id}/cached-results/{cache_id}/items", response_model=ConversationCachedResultItemsResponse)
 async def get_cached_result_items(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
@@ -1096,7 +1267,7 @@ async def add_conversation_message(
         raise HTTPException(status_code=500, detail="Failed to add conversation message") from e
 
 
-@router.get("/{conversation_id}/timeline")
+@router.get("/{conversation_id}/timeline", response_model=ConversationTimelineResponse)
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
@@ -1382,11 +1553,11 @@ async def list_conversation_markers(
         raise HTTPException(status_code=500, detail="Failed to list conversation markers") from e
 
 
-@router.get("/{conversation_id}/llm-format")
+@router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
-):
+    current_user: Auth0User = Depends(get_current_principal),
+) -> ConversationLlmFormatResponse:
     """
     Get conversation history in the exact format passed to the LLM.
 
@@ -1411,6 +1582,7 @@ async def get_conversation_llm_format(
         - Per-turn context (what was passed to agent for each message)
     """
     try:
+        _require_conversation_debug_access(current_user)
         await require_conversation_access(
             conversation_id,
             current_user.auth0_user_id,
@@ -1453,16 +1625,16 @@ async def get_conversation_llm_format(
             for p in conv_parts
         ]
 
-        return {
-            "conversation_id": conversation_id,
-            "source": "conversation_parts",
-            "message_count": len(llm_messages),
-            "final_state": {
-                "messages": llm_messages,
-                "note": "Reconstructed from conversation_parts",
-            },
-            "raw_parts": raw_parts,
-        }
+        return ConversationLlmFormatResponse(
+            conversation_id=conversation_id,
+            source="conversation_parts",
+            message_count=len(llm_messages),
+            final_state=ConversationLlmFinalStateResponse(
+                messages=[ConversationLlmMessageResponse(**message) for message in llm_messages],
+                note="Reconstructed from conversation_parts",
+            ),
+            raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -1576,7 +1748,7 @@ async def cancel_conversation_scheduled_wakeup(
     )
 
 
-@router.delete("/{conversation_id}")
+@router.delete("/{conversation_id}", response_model=ConversationDeleteResponse)
 async def delete_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
@@ -1616,10 +1788,10 @@ async def delete_conversation(
         raise HTTPException(status_code=500, detail="Failed to delete conversation") from e
 
 
-@router.put("/{conversation_id}")
+@router.put("/{conversation_id}", response_model=ConversationUpdateResponse)
 async def update_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    updates: dict[str, Any] | None = None,
+    updates: ConversationUpdateRequest | None = None,
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
@@ -1643,14 +1815,17 @@ async def update_conversation(
             current_user.auth0_user_id,
         )
 
-        if not updates:
+        if updates is None:
+            raise HTTPException(status_code=400, detail="No updates provided")
+        update_values = updates.model_dump(exclude_unset=True)
+        if not update_values:
             raise HTTPException(status_code=400, detail="No updates provided")
 
         updated_conv = await ConversationService.update_conversation(
             conversation_id,
-            title=updates.get("title"),
-            is_active=updates.get("is_active"),
-            metadata=updates.get("metadata"),
+            title=update_values.get("title"),
+            is_active=update_values.get("is_active"),
+            metadata=update_values.get("metadata"),
         )
 
         if not updated_conv:
@@ -1732,7 +1907,7 @@ agent_conversations_router = APIRouter(
 )
 
 
-@agent_conversations_router.get("/{conversation_id}/title")
+@agent_conversations_router.get("/{conversation_id}/title", response_model=ConversationTitleResponse)
 async def get_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
@@ -1761,7 +1936,7 @@ async def get_conversation_title(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@agent_conversations_router.get("/titles")
+@agent_conversations_router.get("/titles", response_model=ConversationTitlesResponse)
 async def get_all_conversation_titles(current_user: Auth0User = Depends(get_conversation_principal)):
     """Get all conversation titles (database-backed)."""
     try:
@@ -1897,7 +2072,7 @@ async def get_full_conversation(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@agent_conversations_router.put("/{conversation_id}/title")
+@agent_conversations_router.put("/{conversation_id}/title", response_model=ConversationTitleResponse)
 async def update_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     title_data: dict[str, str] | None = None,
@@ -1931,7 +2106,7 @@ async def update_conversation_title(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@agent_conversations_router.post("/{conversation_id}/title/generate")
+@agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
 async def generate_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
     body: dict[str, Any] | None = None,

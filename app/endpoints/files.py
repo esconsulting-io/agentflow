@@ -25,31 +25,31 @@ MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB
 MAX_ITEMS_PER_FILE = 1_000_000  # 1 million items
 
 
-@router.post("", response_model=OperationJobResponse)
-async def upload_file(
-    file: UploadFile = File(...),
-    operation: str | None = Form(default=None),
-    categories: str | None = Form(default=None),
-    multi_label: bool = Form(default=False),
-    summary_instructions: str | None = Form(default=None),
-    extraction_instructions: str | None = Form(default=None),
-    fields: str | None = Form(default=None),
-    runtime_categories: str | None = Form(default=None),
-    include_context: bool | None = Form(default=None),
-    system_prompt: str | None = Form(default=None),
-    user_prompt_template: str | None = Form(default=None),
-    template: str | None = Form(default=None),
-    response_format: str | None = Form(default=None),
-    model: str | None = Form(default=None),
-    temperature: float | None = Form(default=None),
-    max_tokens: int | None = Form(default=None),
-    max_concurrent: int | None = Form(default=None),
-    webhook_url: str | None = Form(default=None),
-    webhook_secret: str | None = Form(default=None),
-    background_tasks: BackgroundTasks = BackgroundTasks(),
-    current_user: Auth0User = Depends(get_current_user),
+async def submit_uploaded_batch_file(
+    *,
+    file: UploadFile,
+    operation: str | None,
+    categories: str | None,
+    multi_label: bool,
+    summary_instructions: str | None,
+    extraction_instructions: str | None,
+    fields: str | None,
+    runtime_categories: str | None,
+    include_context: bool | None,
+    system_prompt: str | None,
+    user_prompt_template: str | None,
+    template: str | None,
+    response_format: str | None,
+    model: str | None,
+    temperature: float | None,
+    max_tokens: int | None,
+    max_concurrent: int | None,
+    webhook_url: str | None,
+    webhook_secret: str | None,
+    background_tasks: BackgroundTasks,
+    current_user: Auth0User,
 ) -> OperationJobResponse:
-    """Upload a file for batch processing."""
+    """Shared implementation for multipart batch uploads."""
     content_bytes = await file.read()
 
     # Check file size
@@ -129,3 +129,53 @@ async def upload_file(
     )
 
     return await submit_async_operation(request, background_tasks, current_user)
+
+
+@router.post("", response_model=OperationJobResponse)
+async def upload_file(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    operation: str | None = Form(default=None),
+    categories: str | None = Form(default=None),
+    multi_label: bool = Form(default=False),
+    summary_instructions: str | None = Form(default=None),
+    extraction_instructions: str | None = Form(default=None),
+    fields: str | None = Form(default=None),
+    runtime_categories: str | None = Form(default=None),
+    include_context: bool | None = Form(default=None),
+    system_prompt: str | None = Form(default=None),
+    user_prompt_template: str | None = Form(default=None),
+    template: str | None = Form(default=None),
+    response_format: str | None = Form(default=None),
+    model: str | None = Form(default=None),
+    temperature: float | None = Form(default=None),
+    max_tokens: int | None = Form(default=None),
+    max_concurrent: int | None = Form(default=None),
+    webhook_url: str | None = Form(default=None),
+    webhook_secret: str | None = Form(default=None),
+    current_user: Auth0User = Depends(get_current_user),
+) -> OperationJobResponse:
+    """Upload a file for batch processing."""
+    return await submit_uploaded_batch_file(
+        file=file,
+        operation=operation,
+        categories=categories,
+        multi_label=multi_label,
+        summary_instructions=summary_instructions,
+        extraction_instructions=extraction_instructions,
+        fields=fields,
+        runtime_categories=runtime_categories,
+        include_context=include_context,
+        system_prompt=system_prompt,
+        user_prompt_template=user_prompt_template,
+        template=template,
+        response_format=response_format,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        max_concurrent=max_concurrent,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
+        background_tasks=background_tasks,
+        current_user=current_user,
+    )

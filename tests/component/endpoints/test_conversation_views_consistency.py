@@ -42,6 +42,7 @@ def _test_user() -> Auth0User:
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
+        token_scopes=["agentflow:conversations:debug"],
     )
 
 

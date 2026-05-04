@@ -53,7 +53,13 @@ def _test_user() -> Auth0User:
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
+        token_scopes=["agentflow:conversations:debug"],
     )
+
+
+def _test_plain_user() -> Auth0User:
+    principal = _test_user()
+    return principal.model_copy(update={"token_scopes": []})
 
 
 def _test_machine_without_conversation_scope() -> Auth0User:
@@ -71,6 +77,21 @@ def _test_machine_without_conversation_scope() -> Auth0User:
 def _test_machine_with_conversation_scope() -> Auth0User:
     principal = _test_machine_without_conversation_scope()
     return principal.model_copy(update={"token_scopes": ["agentflow:conversations"]})
+
+
+def _test_machine_with_all_conversations_scope() -> Auth0User:
+    principal = _test_machine_without_conversation_scope()
+    return principal.model_copy(update={"token_scopes": ["agentflow:conversations:all"]})
+
+
+def _test_machine_with_conversation_debug_scope() -> Auth0User:
+    principal = _test_machine_without_conversation_scope()
+    return principal.model_copy(update={"token_scopes": ["agentflow:conversations:debug"]})
+
+
+def _test_admin_user() -> Auth0User:
+    principal = _test_user()
+    return principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
 
 
 def _make_conversation(
@@ -287,6 +308,58 @@ def test_list_all_conversations_returns_paginated_results():
         attention_status="needs_review",
         attention_user_id="auth0|user_test",
     )
+
+
+def test_list_all_users_conversations_requires_admin_or_all_scope():
+    app = _build_test_app(_test_plain_user)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+        response = client.get(
+            "/conversations",
+            params={"all_users": "true", "source_ref_id": "playbook-123"},
+        )
+
+    assert response.status_code == 403
+    assert "agentflow:conversations:all" in response.json()["detail"]
+    mock_list.assert_not_awaited()
+
+
+def test_list_all_users_conversations_all_scope_removes_user_filter():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=[]),
+        ) as mock_list,
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=0),
+        ),
+    ):
+        response = client.get(
+            "/conversations",
+            params={"all_users": "true", "source_ref_id": "playbook-123"},
+        )
+
+    assert response.status_code == 200
+    assert mock_list.await_args.kwargs["user_id"] is None
+
+
+def test_list_current_user_conversations_requires_base_scope_for_machine_tokens():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+        response = client.get("/conversations")
+
+    assert response.status_code == 403
+    assert "agentflow:conversations" in response.json()["detail"]
+    mock_list.assert_not_awaited()
 
 
 def test_search_conversations_rejects_blank_query():
@@ -1708,6 +1781,37 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
     assert len(body["final_state"]["messages"]) == 2
     assert len(body["raw_parts"]) == 2
     assert body["raw_parts"][0]["part_type"] == "user"
+
+
+def test_get_conversation_llm_format_requires_debug_scope_before_loading_parts():
+    app = _build_test_app(_test_plain_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations.ConversationService,
+        "get_conversation_parts",
+        new=AsyncMock(),
+    ) as mock_parts:
+        response = client.get("/conversations/conv_llm/llm-format")
+
+    assert response.status_code == 403
+    assert "agentflow:conversations:debug" in response.json()["detail"]
+    mock_parts.assert_not_awaited()
+
+
+def test_get_conversation_llm_format_accepts_debug_scoped_machine_without_base_scope():
+    app = _build_test_app(_test_machine_with_conversation_debug_scope)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])),
+        patch.object(conversations.Agent, "_rebuild_llm_history_from_parts", new=AsyncMock(return_value=[])),
+    ):
+        response = client.get("/conversations/conv_llm/llm-format")
+
+    assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_llm", "auth0|user_test")
 
 
 def test_timeline_includes_tool_execution_events_in_correct_order():

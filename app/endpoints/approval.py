@@ -295,12 +295,14 @@ async def cancel_approval(
 @router.get("/tools/{tool_id}/stats", response_model=ApprovalStatsResponse)
 async def get_tool_approval_stats(
     tool_id: str = Path(..., description="Tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
 ):
     """
     Get approval statistics for a specific tool.
 
     Args:
         tool_id: Tool ID
+        current_user: Authenticated user from JWT token
 
     Returns:
         Tool approval statistics

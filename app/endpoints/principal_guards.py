@@ -6,6 +6,8 @@ from app.middleware.auth0_middleware import Auth0User
 from config.settings import AGENTFLOW_ADMIN_SCOPES
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
+MACHINE_CONVERSATIONS_ALL_SCOPE = "agentflow:conversations:all"
+MACHINE_CONVERSATIONS_DEBUG_SCOPE = "agentflow:conversations:debug"
 MACHINE_CANCELLATIONS_SCOPE = "agentflow:cancellations"
 MACHINE_EVAL_CHAT_SCOPE = "agentflow:evals:chat"
 MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
@@ -23,10 +25,29 @@ _TENANT_ADMIN_SCOPES = frozenset(
 )
 
 
-def _machine_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+def principal_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+    """Return true when a principal has an exact or hierarchical wildcard scope.
+
+    ``agentflow:*`` remains supported for existing machine tokens, while
+    narrower grants such as ``agentflow:conversations:*`` can authorize one
+    API family without implicitly unlocking every AgentFlow capability.
+    """
     scopes = set(current_principal.token_scopes or [])
-    namespace = required_scope.split(":", 1)[0]
-    return required_scope in scopes or f"{namespace}:*" in scopes
+    if required_scope in scopes:
+        return True
+    if f"{required_scope}:*" in scopes:
+        return True
+
+    parts = required_scope.split(":")
+    for index in range(len(parts) - 1, 0, -1):
+        wildcard_scope = ":".join(parts[:index] + ["*"])
+        if wildcard_scope in scopes:
+            return True
+    return False
+
+
+def _machine_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+    return principal_has_scope(current_principal, required_scope)
 
 
 def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:

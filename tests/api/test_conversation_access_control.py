@@ -16,6 +16,7 @@ def _auth_override():
             auth0_user_id="auth0|test-user",
             email="test@example.com",
             tenant_name="test-tenant",
+            token_scopes=["agentflow:conversations:debug"],
         )
 
     app.dependency_overrides[get_current_user] = _mock_user

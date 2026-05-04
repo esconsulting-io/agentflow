@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, HTTPException, UploadFile
 import pytest
 
 from app.endpoints import batches
@@ -128,6 +129,35 @@ async def test_create_batch_forwards_idempotency_key():
         _user(),
         idempotency_key="idem-123",
     )
+
+
+@pytest.mark.asyncio
+async def test_upload_batch_file_reuses_canonical_file_upload_handler():
+    file = UploadFile(filename="items.jsonl", file=BytesIO(b'{"content":"hello"}\n'))
+    background_tasks = BackgroundTasks()
+    submit_batch_upload = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
+
+    with patch.object(batches, "submit_uploaded_batch_file", new=submit_batch_upload):
+        response = await batches.upload_batch_file(
+            file=file,
+            operation="classify",
+            categories="sales,support",
+            multi_label=True,
+            fields='[{"name":"category"}]',
+            background_tasks=background_tasks,
+            current_user=_user(),
+        )
+
+    assert response.id == "batch-1"
+    submit_batch_upload.assert_awaited_once()
+    kwargs = submit_batch_upload.await_args.kwargs
+    assert kwargs["file"] is file
+    assert kwargs["operation"] == "classify"
+    assert kwargs["categories"] == "sales,support"
+    assert kwargs["multi_label"] is True
+    assert kwargs["fields"] == '[{"name":"category"}]'
+    assert kwargs["background_tasks"] is background_tasks
+    assert kwargs["current_user"] == _user()
 
 
 @pytest.mark.asyncio
