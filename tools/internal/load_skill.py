@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from framework import tool
+from framework.context.tool_context import get_agent_id
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.skills import get_skill
+from framework.skills import list_skills
 
 
 @tool(
@@ -39,15 +40,37 @@ async def load_skill(
             - search: Search file contents for a query string.
         query: Search term for action="search". Required when action is "search".
     """
-    db = await get_database()
-    skill = await get_skill(db, skill_name)
-    if skill is None:
+    inputs = {"skill_name": skill_name, "file_path": file_path, "action": action}
+
+    agent_id = get_agent_id()
+    if not agent_id:
+        # Tools always run inside an agent's turn loop, which binds
+        # ``current_agent_id`` before invoking us. Missing context = caller
+        # bug, not LLM input — refuse loudly instead of leaking tenant-wide
+        # skills via the bypass below.
         raise ToolError(
-            message=f"Skill '{skill_name}' not found.",
+            message="load_skill requires an agent execution context.",
             tool_name="load_skill",
             error_type="SKILL_LOAD_ERROR",
             is_retryable=False,
-            inputs={"skill_name": skill_name, "file_path": file_path, "action": action},
+            inputs=inputs,
+        )
+
+    db = await get_database()
+    # Intersect by name OR id against the agent's bound catalog so the LLM
+    # can't probe other agents' skills by guessing kebab-case names like
+    # "brand" or "email-composition".
+    skill = next(
+        (s for s in await list_skills(db=db, agent_id=agent_id) if s.name == skill_name or s.id == skill_name),
+        None,
+    )
+    if skill is None:
+        raise ToolError(
+            message=f"Skill '{skill_name}' not found in this agent's catalog.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
         )
 
     try:
@@ -64,5 +87,5 @@ async def load_skill(
             tool_name="load_skill",
             error_type="SKILL_LOAD_ERROR",
             is_retryable=False,
-            inputs={"skill_name": skill_name, "file_path": file_path, "action": action},
+            inputs=inputs,
         ) from e

@@ -1,0 +1,144 @@
+"""Tests for ``tools.internal.load_skill`` agent scoping.
+
+The catalog-level ``available_skills`` prompt block already shows only
+skills bound to the calling agent via ``agent_skills``. The risk is that a
+hallucinating or adversarial LLM could call ``load_skill`` with a guessed
+kebab-case name (e.g. ``"brand"``, ``"email-composition"``) and read the
+body / files of a sibling agent's skill. ``load_skill`` must intersect the
+requested name/id against the agent's bound catalog before serving content.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
+from framework.skills import Skill
+from tools.internal import load_skill as load_skill_module
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _bind_agent_context():
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-main")
+    yield
+    clear_context()
+
+
+def _skill(*, id: str, name: str, body: str = "playbook body") -> Skill:
+    return Skill(id=id, name=name, description=f"{name} description", body=body)
+
+
+async def test_load_skill_returns_body_for_bound_skill():
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        assert agent_id == "agent-main"
+        return [bound]
+
+    async def _load_content(self, db, file_path=None):
+        return self.body
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", _load_content),
+    ):
+        result = await load_skill_module.load_skill("account-magazine")
+
+    assert result == "playbook body"
+
+
+async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
+    """A skill that exists in the tenant but isn't bound to the calling
+    agent must surface as 'not found' — the tool must NOT fall back to a
+    tenant-wide lookup once the per-agent intersect misses."""
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        assert agent_id == "agent-main"
+        return [_skill(id="aaa", name="account-magazine")]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("brand")
+
+    assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
+    assert "not found in this agent's catalog" in str(exc_info.value)
+
+
+async def test_load_skill_resolves_by_uuid_against_bound_catalog():
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    async def _load_content(self, db, file_path=None):
+        return self.body
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", _load_content),
+    ):
+        result = await load_skill_module.load_skill("11111111-2222-3333-4444-555555555555")
+
+    assert result == "playbook body"
+
+
+async def test_load_skill_refuses_when_no_agent_in_context():
+    """Tools always run inside an agent's turn loop — missing agent_id is
+    a caller bug we must surface as an error rather than silently leaking
+    every tenant skill via an unscoped fallback."""
+    clear_context()
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")  # no agent_id
+
+    with pytest.raises(ToolError) as exc_info:
+        await load_skill_module.load_skill("any-skill")
+
+    assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
+    assert "agent execution context" in str(exc_info.value)
+
+
+async def test_load_skill_list_action_uses_bound_skills_files():
+    """The ``list`` action must operate on the resolved (bound) skill, not
+    a fresh tenant-wide lookup. We assert by stubbing ``list_files`` on the
+    Skill instance returned from the bound catalog."""
+    bound = _skill(id="bbb", name="account-magazine")
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    async def _list_files(self, db, directory=None):
+        return f"files for {self.name}"
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "list_files", _list_files),
+    ):
+        result = await load_skill_module.load_skill("account-magazine", action="list")
+
+    assert result == "files for account-magazine"
+
+
+async def test_load_skill_search_requires_query():
+    bound = _skill(id="ccc", name="account-magazine")
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("account-magazine", action="search")
+
+    assert "query is required" in str(exc_info.value)
