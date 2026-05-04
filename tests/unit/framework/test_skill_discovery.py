@@ -210,3 +210,195 @@ def test_invalid_skill_is_skipped_with_warning(
 
     assert skills == []
     assert any("Skipping invalid skill default" in m for m in warnings)
+
+
+def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_body: str) -> None:
+    """Write a SKILL.md with arbitrary frontmatter — no defaults injected."""
+    skill_dir = dir_path / folder_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\n{frontmatter_body}\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+
+class TestTagsField:
+    """Tags are an opt-in list of kebab-case labels for filter / grouping."""
+
+    def test_absent_defaults_to_empty_list(self, tmp_path: Path):
+        _write_skill(tmp_path, "no-tags-skill", "No tags declared.")
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == [], "Skills without a tags field should default to []"
+
+    def test_explicit_empty_list_stays_empty(self, tmp_path: Path):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "empty-tags-skill",
+            "description: Explicit empty.\ntags: []",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == []
+
+    def test_valid_tags_round_trip(self, tmp_path: Path):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "tagged-skill",
+            "description: Has tags.\ntags:\n  - email\n  - drafting\n  - agent-playbook",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == ["email", "drafting", "agent-playbook"]
+
+    def test_duplicate_tags_collapse(self, tmp_path: Path):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "dup-tags-skill",
+            "description: Dup tags.\ntags:\n  - email\n  - email\n  - drafting",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == ["email", "drafting"]
+
+    def test_whitespace_is_stripped(self, tmp_path: Path):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "whitespace-tags-skill",
+            "description: Whitespace.\ntags:\n  - '  email  '\n  - 'drafting'",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == ["email", "drafting"]
+
+    @pytest.mark.parametrize(
+        ("frontmatter_tags", "expected_substring"),
+        [
+            ("tags: not-a-list", "must be a list"),
+            ("tags: [Bad-Case]", "lowercase alphanumeric"),
+            ("tags: [has_underscore]", "lowercase alphanumeric"),
+            ("tags: ['-leading']", "lowercase alphanumeric"),
+            ("tags: ['trailing-']", "lowercase alphanumeric"),
+            ("tags: ['double--hyphen']", "lowercase alphanumeric"),
+            ("tags: ['has space']", "lowercase alphanumeric"),
+            ("tags: ['']", "non-empty"),
+            ("tags: [123]", "non-empty"),
+        ],
+        ids=[
+            "non-list",
+            "uppercase",
+            "underscore",
+            "leading-hyphen",
+            "trailing-hyphen",
+            "double-hyphen",
+            "space",
+            "empty-string",
+            "non-string",
+        ],
+    )
+    def test_invalid_tags_reject_skill(
+        self, monkeypatch, tmp_path: Path, frontmatter_tags: str, expected_substring: str
+    ):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "bad-tags-skill",
+            f"description: Bad tags.\n{frontmatter_tags}",
+        )
+
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import load_skill_defaults
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any(expected_substring in m for m in warnings), (
+            f"Expected a warning containing {expected_substring!r}; got: {warnings}"
+        )
+
+    def test_too_many_tags_rejected(self, monkeypatch, tmp_path: Path):
+        from framework.skills.defaults import MAX_TAGS_PER_SKILL
+
+        too_many = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1))
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "too-many-tags-skill",
+            f"description: Too many tags.\ntags:\n{too_many}",
+        )
+
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import load_skill_defaults
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any(f"exceeds {MAX_TAGS_PER_SKILL} entries" in m for m in warnings)
+
+    def test_tag_cap_applies_to_unique_set_not_raw_input(self, tmp_path: Path):
+        """Duplicate-tag payloads at the boundary must load — the cap is on
+        the effective tag set ``_normalize_tags`` produces, not the raw list."""
+        from framework.skills.defaults import MAX_TAGS_PER_SKILL, load_skill_defaults
+
+        unique_lines = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL))
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "boundary-tags-skill",
+            f"description: Boundary tags.\ntags:\n{unique_lines}\n  - tag-0",
+        )
+
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.tags == [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)]
+
+    def test_too_long_tag_rejected(self, monkeypatch, tmp_path: Path):
+        from framework.skills.defaults import MAX_TAG_LENGTH
+
+        long_tag = "a" * (MAX_TAG_LENGTH + 1)
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "long-tag-skill",
+            f"description: Long tag.\ntags:\n  - {long_tag}",
+        )
+
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import load_skill_defaults
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any(f"exceeds {MAX_TAG_LENGTH} chars" in m for m in warnings)
+
+    def test_unknown_frontmatter_field_still_rejected_alongside_tags(self, monkeypatch, tmp_path: Path):
+        """tags is now in ALLOWED_FRONTMATTER_FIELDS but other unknown keys
+        must still be rejected — confirms the allowlist didn't widen further."""
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "extra-key-skill",
+            "description: Extra key.\ntags:\n  - ok\nfoo: bar",
+        )
+
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import load_skill_defaults
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any("Unexpected frontmatter fields" in m for m in warnings)
+
+
+class TestShippedSkillsHaveTags:
+    """Smoke test against the framework-shipped skills/ directory: every
+    framework-shipped SKILL.md must declare at least one tag, so the
+    populated set in this PR doesn't silently regress.
+    """
+
+    def test_every_framework_skill_has_at_least_one_tag(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root())
+        untagged = sorted(s.name for s in skills if not s.tags)
+        assert untagged == [], f"Framework skills missing tags: {untagged}"

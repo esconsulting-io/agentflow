@@ -9,8 +9,10 @@ Mirrors ``app/endpoints/artifact_types.py`` exactly.
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
@@ -18,6 +20,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.skills import Skill, get_skill, list_skills
+from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
 
 router = APIRouter(tags=["skills"])
 
@@ -28,25 +31,78 @@ def _require_skill_admin(current_user: Auth0User) -> None:
 
 # Kebab-case, matching the Anthropic Claude Skills convention. Skill names
 # are used as filenames (skills/<name>/SKILL.md) and in URL paths, never as
-# XML tags or Python identifiers — so hyphens are fine.
+# XML tags or Python identifiers — so hyphens are fine. Tags share this
+# pattern (see framework/skills/defaults._TAG_PATTERN).
 _NAME_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+
+
+_TAG_PATTERN = re.compile(_NAME_PATTERN)
+
+
+def _validate_tag_list(value: list[str] | None) -> list[str] | None:
+    """Strip + dedupe tags and enforce the kebab-case shape used for skill names.
+
+    Returning ``None`` for ``None`` input keeps PATCH-style "leave alone"
+    semantics distinct from "set to empty list". Empty list is the explicit
+    no-tags signal. The ``MAX_TAGS_PER_SKILL`` cap is checked against the
+    cleaned (stripped + deduped) result so a payload with one duplicate of
+    an otherwise-valid tag isn't rejected for being one over the limit.
+    """
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    for tag in value:
+        if not isinstance(tag, str):
+            raise ValueError("tags must be strings")
+        stripped = tag.strip()
+        if not stripped:
+            continue
+        if len(stripped) > MAX_TAG_LENGTH:
+            raise ValueError(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
+        if not _TAG_PATTERN.match(stripped):
+            raise ValueError(
+                f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens (matches {_NAME_PATTERN})"
+            )
+        if stripped not in cleaned:
+            cleaned.append(stripped)
+    if len(cleaned) > MAX_TAGS_PER_SKILL:
+        raise ValueError(f"At most {MAX_TAGS_PER_SKILL} tags allowed (got {len(cleaned)})")
+    return cleaned
 
 
 class SkillCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(min_length=1, max_length=1024)
     body: str = ""
+    tags: list[str] = Field(default_factory=list)
     files: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_tags(cls, value: list[str]) -> list[str]:
+        cleaned = _validate_tag_list(value)
+        return cleaned if cleaned is not None else []
 
 
 class SkillUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=1024)
     body: str | None = None
+    tags: list[str] | None = None
     files: dict[str, str] | None = None
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_tags(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_tag_list(value)
 
 
 def _skill_to_dict(skill: Skill, *, include_body: bool = False) -> dict:
-    result = {"id": skill.id, "name": skill.name, "description": skill.description}
+    result = {
+        "id": skill.id,
+        "name": skill.name,
+        "description": skill.description,
+        "tags": list(skill.tags),
+    }
     if include_body:
         result["body"] = skill.body
     return result
@@ -105,6 +161,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
         name=request.name,
         description=request.description,
         body=request.body,
+        tags=request.tags,
         files=request.files,
         created_by_user_id=current_user.auth0_user_id,
     )
@@ -130,6 +187,7 @@ async def update_skill(
         skill.id,
         description=request.description,
         body=request.body,
+        tags=request.tags,
         files=request.files,
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)

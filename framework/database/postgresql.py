@@ -2504,6 +2504,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         name: str,
         description: str,
         body: str,
+        tags: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
     ) -> dict[str, Any]:
@@ -2515,12 +2516,14 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        "INSERT INTO skills (id, name, description, body, created_by_user_id, is_active) "
-                        "VALUES (CAST(:id AS uuid), :name, :description, :body, :created_by, true) "
+                        "INSERT INTO skills (id, name, description, body, tags, created_by_user_id, is_active) "
+                        "VALUES (CAST(:id AS uuid), :name, :description, :body, CAST(:tags AS jsonb), "
+                        ":created_by, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
                         "name = EXCLUDED.name, "
                         "description = EXCLUDED.description, "
                         "body = EXCLUDED.body, "
+                        "tags = EXCLUDED.tags, "
                         "is_active = true, "
                         "updated_at = CURRENT_TIMESTAMP"
                     ),
@@ -2529,6 +2532,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "name": name,
                         "description": description,
                         "body": body,
+                        "tags": json.dumps(list(tags or [])),
                         "created_by": created_by_user_id,
                     },
                 )
@@ -2561,7 +2565,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if id:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, "
+                            "SELECT id::text, name, description, body, tags, "
                             "created_by_user_id, created_at, updated_at "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true"
                         ),
@@ -2570,7 +2574,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 else:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, "
+                            "SELECT id::text, name, description, body, tags, "
                             "created_by_user_id, created_at, updated_at "
                             "FROM skills WHERE name = :name AND is_active = true"
                         ),
@@ -2587,7 +2591,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, "
+                        "SELECT id::text, name, description, body, tags, "
                         "created_by_user_id, created_at, updated_at "
                         "FROM skills WHERE is_active = true ORDER BY name"
                     )
@@ -2603,6 +2607,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         name: str,
         description: str,
         body: str,
+        tags: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
     ) -> dict[str, Any]:
@@ -2611,6 +2616,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             name=name,
             description=description,
             body=body,
+            tags=tags,
             files=files,
             created_by_user_id=created_by_user_id,
         )
@@ -2621,6 +2627,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         description: str | None = None,
         body: str | None = None,
+        tags: list[str] | None = None,
         files: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
@@ -2631,6 +2638,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         if body is not None:
             sets.append("body = :body")
             params["body"] = body
+        if tags is not None:
+            sets.append("tags = CAST(:tags AS jsonb)")
+            params["tags"] = json.dumps(list(tags))
 
         if not sets and files is None:
             return await self.get_db_skill(id=skill_id)

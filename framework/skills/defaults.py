@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import unicodedata
 import uuid
 
@@ -25,7 +26,15 @@ logger = get_logger()
 
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
-ALLOWED_FRONTMATTER_FIELDS = {"description", "agents"}
+MAX_TAG_LENGTH = 64
+MAX_TAGS_PER_SKILL = 10
+ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags"}
+
+# Tags follow the same kebab-case shape as the folder-derived skill name
+# (see ``_NAME_PATTERN`` in app/endpoints/skills.py) so a tag and a skill
+# name share one display + URL convention. This is the only validation
+# anchor — keep the two regexes in sync.
+_TAG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 # Stable namespace so the same skill name always maps to the same UUID
 # across processes and tenants.
@@ -44,6 +53,7 @@ class SkillDefault:
     description: str
     body: str
     default_agents: list[str]  # agent class names that should auto-receive this skill
+    tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
     files: dict[str, str] = field(default_factory=dict)  # path → content
 
 
@@ -122,6 +132,7 @@ def _load_one(skill_dir: Path) -> SkillDefault:
 
     description = str(metadata["description"]).strip()
     default_agents = normalize_agents(metadata.get("agents"))
+    tags = _normalize_tags(metadata.get("tags"))
 
     files: dict[str, str] = {}
     for path in sorted(skill_dir.rglob("*")):
@@ -138,6 +149,7 @@ def _load_one(skill_dir: Path) -> SkillDefault:
         description=description,
         body=raw_body.strip(),
         default_agents=default_agents,
+        tags=tags,
         files=files,
     )
 
@@ -186,7 +198,49 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
     elif isinstance(agents, list) and not all(isinstance(a, str) and a.strip() for a in agents):
         errors.append("Field 'agents' must contain only non-empty strings")
 
+    tags = metadata.get("tags")
+    if tags is not None:
+        if not isinstance(tags, list):
+            errors.append("Field 'tags' must be a list of strings")
+        elif not all(isinstance(t, str) and t.strip() for t in tags):
+            errors.append("Field 'tags' must contain only non-empty strings")
+        else:
+            for tag in tags:
+                stripped = tag.strip()
+                if len(stripped) > MAX_TAG_LENGTH:
+                    errors.append(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
+                if not _TAG_PATTERN.match(stripped):
+                    errors.append(
+                        f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens "
+                        f"(matches {_TAG_PATTERN.pattern})"
+                    )
+            # Count unique-after-strip so a payload with one duplicate of an
+            # otherwise-valid tag isn't rejected for being one over the cap —
+            # the cap reflects the *effective* tag set, which is what
+            # ``_normalize_tags`` will hand to the loader.
+            unique_stripped = {t.strip() for t in tags}
+            if len(unique_stripped) > MAX_TAGS_PER_SKILL:
+                errors.append(f"Field 'tags' exceeds {MAX_TAGS_PER_SKILL} entries ({len(unique_stripped)})")
+
     return errors
+
+
+def _normalize_tags(raw: object) -> list[str]:
+    """Strip + dedupe tags from validated frontmatter input.
+
+    Only invoked after ``_validate`` accepts the metadata, so this just
+    collapses whitespace and duplicates while preserving declaration order.
+    """
+    if not isinstance(raw, list):
+        return []
+    seen: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if stripped and stripped not in seen:
+            seen.append(stripped)
+    return seen
 
 
 __all__ = ["SkillDefault", "load_skill_defaults", "skill_id_for"]

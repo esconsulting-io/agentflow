@@ -2,6 +2,10 @@
 description: Create a visually rich editorial magazine for an account, contact, or topic. Use when the user asks for an account overview, update, summary as a magazine, visual presentation, or editorial layout. Gathers data from CRM tools and composes a horizontal-swipe HTML magazine rendered inline via the <magazine> tag.
 agents:
   - MainAgent
+tags:
+  - presentation
+  - magazine
+  - accounts
 ---
 
 # Account Magazine

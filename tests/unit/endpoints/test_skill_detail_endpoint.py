@@ -55,6 +55,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
         "name": "account-magazine",
         "description": "A multi-file skill",
         "body": "# SKILL body\n\nplaybook content",
+        "tags": [],
         "files": [
             {"path": "charts/donut.svg", "size": 412},
             {"path": "magazine-base.css", "size": 1024},

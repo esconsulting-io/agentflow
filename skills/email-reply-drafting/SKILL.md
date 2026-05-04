@@ -3,6 +3,10 @@ description: Use this skill when explicitly asked to draft an email reply on beh
 agents:
   - MainAgent
   - EmailsAgent
+tags:
+  - email
+  - reply
+  - drafting
 ---
 
 # Email Reply Drafting Playbook

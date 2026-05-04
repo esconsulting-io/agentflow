@@ -2,6 +2,9 @@
 description: Use this skill for customer email support in CSM workflows. Activate whenever the task involves summarizing what an account or contact has been discussing over email, identifying who has been in contact with a customer, finding unresolved next steps in email threads, gathering information that will help in drafting a reply, preparing a pre-meeting confirmation email, or drafting a post-meeting follow-up from grounded meeting context. Use it even when the request is framed as outreach history, stakeholder coverage, conversation recap, follow-up drafting, attendance confirmation, agenda email, or thread analysis instead of explicitly saying "email."
 agents:
   - EmailsAgent
+tags:
+  - email
+  - agent-playbook
 ---
 
 # Emails Agent Playbook

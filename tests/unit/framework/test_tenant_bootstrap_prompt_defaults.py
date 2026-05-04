@@ -350,6 +350,7 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         description="Skill body",
         body="Do the thing",
         files=[],
+        tags=["revenue"],
         default_agents=["MainAgent"],
     )
     artifact_default = SimpleNamespace(

@@ -381,6 +381,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 name=default.name,
                 description=default.description,
                 body=default.body,
+                tags=default.tags,
                 files=default.files,
             )
             for default in skill_defaults

@@ -10,7 +10,8 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
-from app.endpoints.skills import SkillCreateRequest
+from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
+from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
 
 pytestmark = [pytest.mark.unit]
 
@@ -82,3 +83,73 @@ def test_artifact_type_name_accepts_snake_case(name: str) -> None:
 def test_artifact_type_name_rejects_invalid(name: str) -> None:
     with pytest.raises(ValidationError):
         ArtifactTypeCreateRequest(name=name, description="ok", label="Thing")
+
+
+# ---- Skill tags (kebab-case, max 10 entries, max 64 chars per tag) ----------
+
+
+def test_skill_tags_default_to_empty_list() -> None:
+    body = SkillCreateRequest(name="my-skill", description="ok")
+    assert body.tags == []
+
+
+def test_skill_tags_accept_kebab_case_and_dedupe() -> None:
+    body = SkillCreateRequest(
+        name="my-skill",
+        description="ok",
+        tags=["email", "drafting", "email", " agent-playbook "],
+    )
+    assert body.tags == ["email", "drafting", "agent-playbook"]
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "Email",  # uppercase
+        "agent_playbook",  # underscore
+        "-leading",  # leading hyphen
+        "trailing-",  # trailing hyphen
+        "double--hyphen",  # consecutive hyphens
+        "has space",  # whitespace inside
+        "dot.tag",  # punctuation
+    ],
+)
+def test_skill_tags_reject_invalid_shape(tag: str) -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description="ok", tags=[tag])
+
+
+def test_skill_tags_reject_too_many() -> None:
+    too_many = [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1)]
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description="ok", tags=too_many)
+
+
+def test_skill_tags_cap_applies_to_cleaned_set_not_raw_input() -> None:
+    """Duplicates and blanks must be stripped before checking ``MAX_TAGS_PER_SKILL``
+    so a payload with one repeated tag isn't rejected for being one over the cap."""
+    raw = [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)] + ["tag-0"]
+    body = SkillCreateRequest(name="my-skill", description="ok", tags=raw)
+    assert len(body.tags) == MAX_TAGS_PER_SKILL
+    assert body.tags == [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)]
+
+
+def test_skill_tags_reject_too_long() -> None:
+    long_tag = "a" * (MAX_TAG_LENGTH + 1)
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description="ok", tags=[long_tag])
+
+
+def test_skill_update_tags_none_means_leave_unchanged() -> None:
+    body = SkillUpdateRequest()
+    assert body.tags is None
+
+
+def test_skill_update_tags_empty_list_means_clear() -> None:
+    body = SkillUpdateRequest(tags=[])
+    assert body.tags == []
+
+
+def test_skill_update_tags_validate_same_as_create() -> None:
+    with pytest.raises(ValidationError):
+        SkillUpdateRequest(tags=["Bad-Case"])

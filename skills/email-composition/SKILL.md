@@ -3,6 +3,10 @@ description: Use this skill when composing a new email (not a reply) on behalf o
 agents:
   - MainAgent
   - EmailsAgent
+tags:
+  - email
+  - composition
+  - drafting
 ---
 
 # Email Composition Playbook

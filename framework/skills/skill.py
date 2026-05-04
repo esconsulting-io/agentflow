@@ -13,7 +13,7 @@ Progressive disclosure for the LLM:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import text as sa_text
 
@@ -26,6 +26,7 @@ class Skill:
     name: str
     description: str
     body: str
+    tags: list[str] = field(default_factory=list)
 
     async def load_content(self, db, file_path: str | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
@@ -99,6 +100,7 @@ def _row_to_skill(row) -> Skill:
         name=row[1],
         description=row[2],
         body=row[3] or "",
+        tags=list(row[4] or []),
     )
 
 
@@ -119,7 +121,7 @@ async def list_skills(
         if agent_id:
             result = await session.execute(
                 sa_text(
-                    "SELECT s.id, s.name, s.description, s.body "
+                    "SELECT s.id, s.name, s.description, s.body, s.tags "
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true "
@@ -129,7 +131,7 @@ async def list_skills(
             )
         else:
             result = await session.execute(
-                sa_text("SELECT id, name, description, body FROM skills WHERE is_active = true ORDER BY name")
+                sa_text("SELECT id, name, description, body, tags FROM skills WHERE is_active = true ORDER BY name")
             )
         rows = result.all()
 
@@ -145,7 +147,7 @@ async def get_skill(db, id_or_name: str) -> Skill | None:
     async with db.async_session_factory() as session:
         row = await session.execute(
             sa_text(
-                "SELECT id, name, description, body FROM skills "
+                "SELECT id, name, description, body, tags FROM skills "
                 "WHERE (name = :v OR id::text = :v) AND is_active = true "
                 "LIMIT 1"
             ),
