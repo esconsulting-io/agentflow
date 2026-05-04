@@ -8,21 +8,17 @@ router is the only writer to the rendered brand-skill body.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
+from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_profile_service import (
     get_brand_profile,
+    regenerate_brand_profile_from_website,
     reset_brand_profile,
     update_brand_profile,
-)
-from framework.services.website_to_brand import (
-    BrandAssetSuggestion,
-    BrandSuggestion,
-    suggest_brand_profile_from_url,
 )
 
 logger = get_logger()
@@ -42,46 +38,9 @@ class BrandProfileBase(BaseModel):
     """Editable BrandProfile fields. All optional; partial updates honour omitted keys."""
 
     company_name: str | None = Field(default=None, max_length=255)
-    tagline: str | None = Field(default=None, max_length=500)
-    mission: str | None = Field(default=None, max_length=2000)
-    industry: str | None = Field(default=None, max_length=120)
-    boilerplate: str | None = Field(default=None, max_length=4000)
-    voice_descriptors: list[str] | None = Field(default=None, max_length=12)
-    style_guide_base: str | None = Field(default=None, max_length=20)
-    use_contractions: bool | None = None
-    use_oxford_comma: bool | None = None
-    pronoun_default: str | None = Field(default=None, max_length=40)
-    pronoun_custom: str | None = Field(default=None, max_length=120)
-    heading_case: str | None = Field(default=None, max_length=20)
-    critical_donts: list[str] | None = Field(default=None, max_length=30)
+    overview: str | None = Field(default=None, max_length=8000)
     primary_colors: list[ColorToken] | None = Field(default=None, max_length=8)
     accent_colors: list[ColorToken] | None = Field(default=None, max_length=8)
-    heading_font: str | None = Field(default=None, max_length=120)
-    label_font: str | None = Field(default=None, max_length=120)
-    photography_style: str | None = Field(default=None, max_length=40)
-
-
-class AutoFillRequest(BaseModel):
-    url: str = Field(min_length=1)
-
-    @field_validator("url", mode="before")
-    @classmethod
-    def _coerce_url(cls, value: object) -> object:
-        # Accept bare hostnames (``syncly.us``) by auto-prefixing ``https://``
-        # before downstream SSRF / scheme validation runs in
-        # ``assert_url_fetch_allowed``. Pydantic's ``min_length=1`` runs after
-        # this coercion, so a normalized ``None`` (blank input) still fails
-        # validation cleanly rather than reaching the endpoint as an empty
-        # string.
-        if not isinstance(value, str):
-            return value
-        return normalize_user_url(value)
-
-
-class AutoFillResponse(BaseModel):
-    profile: BrandSuggestion
-    assets: BrandAssetSuggestion
-    source_url: str
 
 
 @router.get("/brand-profile", summary="Get brand profile", dependencies=[Depends(get_current_user)])
@@ -103,33 +62,32 @@ async def put_brand_profile_endpoint(
 
 
 @router.post(
-    "/brand-profile/auto-fill",
-    summary="Suggest a brand profile from a website URL",
-    response_model=AutoFillResponse,
+    "/brand-profile/regenerate",
+    summary="Regenerate the brand profile from the tenant's website",
 )
-async def auto_fill_brand_profile(
-    request: AutoFillRequest,
+async def regenerate_brand_profile_endpoint(
     current_user: Auth0User = Depends(get_current_user),
-) -> AutoFillResponse:
-    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand auto-fill.")
+) -> dict:
+    """Re-scrape ``tenant_config.website_url`` and overwrite the saved profile.
 
+    Synchronous: blocks on the LLM call so the UI can refresh on the response.
+    Returns the updated profile. ``409`` when no website URL is set, ``400``
+    if the URL fails SSRF validation, ``502`` on fetch failure.
+    """
+    require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand regenerate.")
     try:
-        suggestion = await suggest_brand_profile_from_url(str(request.url))
+        return await regenerate_brand_profile_from_website(updated_by=current_user.auth0_user_id)
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    except LookupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — surface upstream HTTP / parser failures as 502
         logger.warning(
-            f"Brand auto-fill fetch failed for {request.url}: {exc}",
-            event="brand_profile.auto_fill.failed",
-            data={"url": str(request.url), "error": str(exc)},
+            f"Brand regenerate failed: {exc}",
+            event="brand_profile.regenerate.failed",
+            data={"error": str(exc)},
         )
-        raise HTTPException(status_code=502, detail="Could not fetch the supplied URL.") from None
-
-    return AutoFillResponse(
-        profile=suggestion.profile,
-        assets=suggestion.assets,
-        source_url=suggestion.source_url,
-    )
+        raise HTTPException(status_code=502, detail="Could not regenerate brand profile.") from None
 
 
 @router.post("/brand-profile/reset", summary="Reset brand profile to defaults")

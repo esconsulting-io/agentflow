@@ -1,138 +1,80 @@
 ---
-description: Apply this skill whenever creating, editing, or reviewing any branded deliverable — presentations (.pptx), Word documents (.docx), PDFs, emails, blog posts, marketing copy, reports, ebooks, white papers, case studies, or any high-quality document or written communication. Trigger on mentions of "brand", "brand guidelines", "our branding", "company style", "on-brand", "brand voice", "tone of voice", "brand colors", "brand fonts", "company logo", or any request to create a deliverable that should follow the tenant's visual identity or editorial standards. Even when branding isn't explicitly mentioned, use this skill whenever creating presentations, documents, or marketing materials so the output is brand-compliant by default.
+description: Apply this skill whenever creating, editing, or reviewing branded deliverables — presentations, documents, marketing copy, emails, blog posts, reports — anything that should reflect the tenant's company identity. Trigger on mentions of "brand", "brand guidelines", "our branding", "brand colors", "company logo", "on-brand", or any request that needs the tenant's company context. Even when branding isn't explicitly mentioned, consult this skill for company-context grounding before producing any external-facing deliverable.
 agents:
   - MainAgent
 tags:
   - brand
   - design
-  - writing
+  - context
 ---
 
-# {{ profile.company_name | default("Your Company") }} Brand Guidelines
+# {{ profile.company_name | default("Company") }} Brand
 
-This skill ensures every branded deliverable follows {{ profile.company_name | default("the tenant's") }} brand identity — visual design (color, typography, layout), editorial voice (grammar, tone, terminology), and document craft (structure, hierarchy, accessibility).
+This skill is the single source of truth for what {{ profile.company_name | default("the tenant") }} does and how their branded deliverables should look. Read it whenever you need to ground output in the tenant's identity or apply their visual style.
 
-## When to read which reference
+## Company Overview
 
-Before producing any branded deliverable, read the reference file relevant to your task:
+{% if profile.overview -%}
+{{ profile.overview }}
+{%- else -%}
+The tenant hasn't generated their company overview yet. Ask the user to set their website URL in Settings → Brand — the system will scrape the site and populate this section automatically.
+{%- endif %}
 
-| Task | Reference file |
-|------|----------------|
-| Slide decks, posters, ad creative, anything visual | `references/visual-identity.md` |
-| Marketing copy, blog posts, emails, any written text | `references/editorial-style.md` |
-| Reports, white papers, ebooks, case studies, technical docs | `references/document-design.md` |
-| A branded document with substantial written content | Read all three |
+## Brand Colors
 
-If the user hasn't filled in their brand profile yet, the rendered references contain sensible defaults. Prompt the user to populate Settings → Brand for tenant-specific guidance.
-
-## Quick Reference: Colors
-
+{% if profile.primary_colors or profile.accent_colors -%}
 {% if profile.primary_colors -%}
-| Role | Name | Hex |
-|------|------|-----|
+**Primary palette** (use as the dominant brand accent):
+
+| Name | Hex |
+|------|-----|
 {% for color in profile.primary_colors -%}
-| Primary | {{ color.name }} | `{{ color.hex }}` |
-{% endfor -%}
-{% for color in profile.accent_colors -%}
-| Accent | {{ color.name }} | `{{ color.hex }}` |
+| {{ color.name }} | `{{ color.hex }}` |
 {% endfor %}
+{% endif -%}
+{% if profile.accent_colors -%}
+**Accent palette** (use sparingly for highlights, callouts, chart series):
+
+| Name | Hex |
+|------|-----|
+{% for color in profile.accent_colors -%}
+| {{ color.name }} | `{{ color.hex }}` |
+{% endfor %}
+{% endif -%}
+
+See `references/visual-identity.md` for the full palette guidance, color proportions, and chart-color order.
 {%- else -%}
-No brand colors configured. Populate the Brand profile in Settings → Brand to surface the brand palette here.
+No brand colors configured. Set the tenant's website URL in Settings → Brand to extract colors from the live site, or edit them manually under the brand profile.
 {%- endif %}
 
-## Quick Reference: Typography
+## Brand Assets
 
-{% if profile.heading_font or profile.label_font -%}
-| Element | Font | Style |
-|---------|------|-------|
-{% if profile.heading_font -%}
-| Headings & body | {{ profile.heading_font }} | Regular/Medium, {{ profile.heading_case | default("sentence") }} case |
+{% set has_assets = assets and (assets.website_url or assets.logo_url or assets.icon_url or assets.favicon_url) -%}
+{%- if has_assets -%}
+| Asset | URL |
+|-------|-----|
+{% if assets.website_url -%}
+| Website | {{ assets.website_url }} |
 {% endif -%}
-{% if profile.label_font -%}
-| Eyebrows & labels | {{ profile.label_font }} | Regular, UPPERCASE |
+{% if assets.logo_url -%}
+| Logo | {{ assets.logo_url }} |
 {% endif -%}
+{% if assets.icon_url -%}
+| App icon | {{ assets.icon_url }} |
+{% endif -%}
+{% if assets.favicon_url -%}
+| Favicon | {{ assets.favicon_url }} |
+{% endif %}
 {%- else -%}
-No brand typography configured. Populate Settings → Brand to surface heading and label fonts.
+Tenant brand assets aren't set yet. Set the website URL in Settings → Brand and the system will detect the logo, icon, and favicon automatically.
 {%- endif %}
-
-## Quick Reference: Voice
-
-{% if profile.voice_descriptors -%}
-- Voice descriptors: {{ profile.voice_descriptors | join(", ") }}
-{% endif -%}
-- Style guide base: {{ profile.style_guide_base | default("AP") | upper }}
-- Use contractions: {{ "yes" if profile.use_contractions else "no" if profile.use_contractions is false else "AP default" }}
-- Oxford comma: {{ "yes" if profile.use_oxford_comma else "no" if profile.use_oxford_comma is false else "AP default" }}
-- Default pronouns: {{ profile.pronoun_custom if profile.pronoun_default == "custom" and profile.pronoun_custom else profile.pronoun_default | default("they/their") }}
-- Heading case: {{ profile.heading_case | default("sentence") }}
 
 ## Applying the brand
 
-When creating **presentations**:
-1. Use brand colors exclusively. Use the primary brand color as the key accent and base colors (black/grey/white) as backgrounds and text.
-2. Use brand fonts: {{ profile.heading_font | default("the heading font") }} for headings and body; {{ profile.label_font | default("the label font") }} for labels and eyebrows (UPPERCASE).
-3. Primarily use solid color backgrounds — no gradients, no glow effects, no busy stock imagery.
-4. Keep layouts clean: one idea per slide, minimal text, high-quality visuals, generous white space.
-5. {{ "Use black & white photography when a color bar is present; full color photography when it isn't." if profile.photography_style == "bw-color-bar" else "Use full-color photography that feels authentic to the brand." }}
+When creating any branded deliverable:
 
-When creating **written content**:
-1. Write outside-in: lead with customer value, not product features (Value → Benefit → Feature).
-2. Be human — write like you'd talk to a colleague, professional but relatable.
-3. Avoid jargon, passive voice, intensifiers ("very", "really"), and nominalizations.
-4. Spell out abbreviations on first use.
-5. Default to {{ profile.style_guide_base | default("AP") | upper }} style with the overrides documented in `references/editorial-style.md`.
-
-When creating **documents** (reports, white papers, ebooks, case studies):
-1. Read `references/document-design.md` first.
-2. Follow the document architecture pattern (executive summary → context → findings → conclusion).
-3. Use heading hierarchy with discipline — H1 for the doc title, H2 for sections, H3 for subsections.
-4. Apply editorial voice rules from `references/editorial-style.md` and visual rules from `references/visual-identity.md`.
-5. Include a {{ "title page, " if profile.industry else "" }}table of contents{% if profile.boilerplate %}, and the company boilerplate at the end{% endif %}.
-
-When creating **co-branded materials**:
-1. {{ profile.company_name | default("The tenant logo") }} always comes first (left position).
-2. Logos must be visually proportional and within clear-space.
-3. Always use a divider pipe between logos.
-4. Use consistent logo orientations (both horizontal, or both stacked).
-
-{% if profile.boilerplate -%}
-## Company Boilerplate
-
-Use this at the end of reports, ebooks, white papers, press releases, and similar:
-
-> {{ profile.boilerplate }}
-{%- endif %}
-
-## Critical Don'ts
-
-{% if profile.critical_donts -%}
-{% for rule in profile.critical_donts -%}
-- {{ rule }}
-{% endfor -%}
-{%- else -%}
-- NEVER use gradients, glow effects, or non-brand colors
-- NEVER use fonts outside the brand family
-- NEVER use busy tech/data stock images as backgrounds
-- NEVER use AI "beautify" features that override brand styling
-- NEVER put a partner logo before the {{ profile.company_name | default("tenant") }} logo
-- NEVER use gendered pronouns when gender is unknown — use "they/their"
-- NEVER use ableist language (see `references/editorial-style.md` for the full list)
-{%- endif %}
-
-{% if profile.company_name -%}
-## About {{ profile.company_name }}
-
-{% if profile.tagline -%}
-**{{ profile.tagline }}**
-{% endif %}
-{% if profile.mission -%}
-{{ profile.mission }}
-{% endif %}
-{% if profile.industry -%}
-*Industry: {{ profile.industry }}*
-{% endif %}
-{%- else -%}
-## Brand profile not configured
-
-The tenant hasn't filled in their brand profile yet. Ask the user to set it up via Settings → Brand or by setting the tenant website URL — the system will auto-populate fields from the site.
-{%- endif %}
+1. Use the brand colors only — no off-palette accents, no gradients, no glow effects.
+2. Use the primary color as the dominant accent; reserve accents for callouts.
+3. Keep layouts clean: minimal text, high-quality visuals, generous whitespace.
+4. When referring to the company, use the overview above for grounding rather than inventing.
+5. Embed brand assets (logo / icon) by URL when the deliverable supports it.

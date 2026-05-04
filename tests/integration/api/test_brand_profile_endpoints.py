@@ -5,14 +5,16 @@ Exercises:
 - Singleton ``brand_profile`` GET/PUT/reset round-trips and the resulting
   re-render of the templated ``brand`` skill body + reference files.
 - Partial ``PUT /tenant/brand-assets`` honouring omitted keys.
-- SSRF guard on ``POST /brand-profile/auto-fill`` (loopback rejected).
+- SSRF guard on ``PUT /tenant/brand-assets`` (loopback rejected).
 - ``DELETE /skills/brand`` and ``PUT /skills/brand`` returning 409 — the
   templated brand skill is read-only via the skill CRUD path.
+- ``POST /brand-profile/regenerate`` blocks until the LLM returns and
+  overwrites the profile with the new suggestion (HTTP + LLM stubbed).
 - KB binding: customer_website KB syncs once ``tenant_config.website_url``
   is set, returns None until then.
 
 Runs against a real tenant Postgres (``DATABASE_URL`` required). The LLM
-auto-fill and outbound HTTP fetch are stubbed at the module boundary.
+suggestion and outbound HTTP fetch are stubbed at the module boundary.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from framework.services.tenant_config_service import (
 from framework.services.website_to_brand import (
     BrandAssetSuggestion,
     BrandSuggestion,
+    ColorTokenSuggestion,
     WebsiteSuggestion,
 )
 
@@ -72,12 +75,8 @@ async def _wipe_state() -> None:
         await session.execute(
             sa.text(
                 "UPDATE brand_profile SET "
-                "company_name = NULL, tagline = NULL, mission = NULL, industry = NULL, "
-                "boilerplate = NULL, voice_descriptors = '[]'::jsonb, style_guide_base = NULL, "
-                "use_contractions = NULL, use_oxford_comma = NULL, pronoun_default = NULL, "
-                "pronoun_custom = NULL, heading_case = NULL, critical_donts = '[]'::jsonb, "
+                "company_name = NULL, overview = NULL, "
                 "primary_colors = '[]'::jsonb, accent_colors = '[]'::jsonb, "
-                "heading_font = NULL, label_font = NULL, photography_style = NULL, "
                 "updated_by_user_id = NULL "
                 "WHERE id = CAST(:id AS UUID)"
             ),
@@ -120,15 +119,15 @@ async def test_get_returns_empty_singleton(admin_client):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["company_name"] is None
-    assert body["voice_descriptors"] == []
+    assert body["overview"] is None
     assert body["primary_colors"] == []
+    assert body["accent_colors"] == []
 
 
 async def test_put_partial_update_persists_and_renders(admin_client):
     payload = {
         "company_name": "Acme Corp",
-        "tagline": "We build things",
-        "voice_descriptors": ["confident", "concise"],
+        "overview": "Acme builds delightful things for delighted humans.",
         "primary_colors": [{"name": "Brand Green", "hex": "#81FBA5"}],
     }
     async with admin_client as client:
@@ -136,11 +135,9 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     assert put_resp.status_code == 200, put_resp.text
     body = put_resp.json()
     assert body["company_name"] == "Acme Corp"
-    assert body["tagline"] == "We build things"
-    assert body["voice_descriptors"] == ["confident", "concise"]
+    assert body["overview"] == "Acme builds delightful things for delighted humans."
     assert body["primary_colors"] == [{"name": "Brand Green", "hex": "#81FBA5"}]
-    # Untouched fields should still be NULL/empty.
-    assert body["mission"] is None
+    # Untouched fields should still be empty.
     assert body["accent_colors"] == []
 
     db = await get_database()
@@ -149,6 +146,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
         skill_row = row.first()
     assert skill_row is not None, "brand skill row missing after profile update"
     assert "Acme Corp" in skill_row[0], "Rendered body should interpolate company_name"
+    assert "Acme builds delightful" in skill_row[0], "Rendered body should embed the overview"
 
 
 async def test_reset_clears_profile(admin_client):
@@ -159,12 +157,13 @@ async def test_reset_clears_profile(admin_client):
     assert reset_resp.json()["company_name"] is None
 
 
-async def test_invalid_field_rejected(admin_client):
+async def test_unknown_field_silently_dropped(admin_client):
+    """Pydantic ignores extras by default; the dropped legacy fields don't 422."""
     async with admin_client as client:
-        resp = await client.put("/api/v1/brand-profile", json={"unknown_field": "x"})
-    # Pydantic ignores extras by default, so this should succeed but persist nothing —
-    # but our model_dump(exclude_unset=True) only emits known keys.
-    assert resp.status_code in (200, 422)
+        resp = await client.put("/api/v1/brand-profile", json={"tagline": "We make things"})
+    assert resp.status_code == 200, resp.text
+    # Legacy ``tagline`` no longer exists on the schema and should not appear in the response.
+    assert "tagline" not in resp.json()
 
 
 # ---------------------------------------------------------------------------
@@ -192,20 +191,6 @@ async def test_brand_assets_reject_loopback(admin_client):
         resp = await client.put(
             "/api/v1/tenant/brand-assets",
             json={"website_url": "http://127.0.0.1/"},
-        )
-    assert resp.status_code == 400
-
-
-# ---------------------------------------------------------------------------
-# auto-fill SSRF guard
-# ---------------------------------------------------------------------------
-
-
-async def test_auto_fill_rejects_loopback(admin_client):
-    async with admin_client as client:
-        resp = await client.post(
-            "/api/v1/brand-profile/auto-fill",
-            json={"url": "http://127.0.0.1/"},
         )
     assert resp.status_code == 400
 
@@ -256,20 +241,25 @@ async def test_kb_binding_resolves_when_website_url_set(admin_client):
 
 
 # ---------------------------------------------------------------------------
-# auto-fill happy path (LLM + HTTP stubbed)
+# regenerate (LLM + HTTP stubbed)
 # ---------------------------------------------------------------------------
 
 
-async def test_auto_fill_returns_suggestion(admin_client):
+async def test_regenerate_requires_website_url(admin_client):
+    """No website_url set → 409 Conflict."""
+    async with admin_client as client:
+        resp = await client.post("/api/v1/brand-profile/regenerate")
+    assert resp.status_code == 409
+
+
+async def test_regenerate_overwrites_profile(admin_client):
+    """Regenerate persists the LLM suggestion and re-renders the skill."""
     suggestion = WebsiteSuggestion(
         profile=BrandSuggestion(
             company_name="Acme",
-            tagline="We make things",
-            mission="Help teams ship.",
-            industry="B2B SaaS",
-            voice_descriptors=["confident", "concise"],
-            boilerplate="Acme builds tools.",
-            critical_donts=["Avoid jargon"],
+            overview="Acme builds delightful things for delighted humans.",
+            primary_colors=[ColorTokenSuggestion(name="Brand Blue", hex="#1F2AFF")],
+            accent_colors=[],
         ),
         assets=BrandAssetSuggestion(
             favicon_url="https://example.com/favicon.ico",
@@ -278,26 +268,31 @@ async def test_auto_fill_returns_suggestion(admin_client):
         ),
         source_url="https://example.com/",
     )
-    with patch(
-        "app.endpoints.brand_profile.suggest_brand_profile_from_url",
-        new=AsyncMock(return_value=suggestion),
-    ):
-        async with admin_client as client:
-            resp = await client.post(
-                "/api/v1/brand-profile/auto-fill",
-                json={"url": "https://example.com/"},
-            )
+    async with admin_client as client:
+        await client.put(
+            "/api/v1/tenant/brand-assets",
+            json={"website_url": "https://example.com/"},
+        )
+        # Patch the *source* module — ``brand_profile_service`` imports
+        # ``suggest_brand_profile_from_url`` lazily inside
+        # ``regenerate_brand_profile_from_website``, so the symbol never
+        # binds onto the service module's namespace. Patching there would
+        # raise AttributeError before the test even ran.
+        with patch(
+            "framework.services.website_to_brand.suggest_brand_profile_from_url",
+            new=AsyncMock(return_value=suggestion),
+        ):
+            resp = await client.post("/api/v1/brand-profile/regenerate")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["profile"]["company_name"] == "Acme"
-    assert body["assets"]["logo_url"] == "https://example.com/logo.png"
-    assert body["source_url"] == "https://example.com/"
+    assert body["company_name"] == "Acme"
+    assert body["overview"].startswith("Acme builds delightful")
+    assert body["primary_colors"] == [{"name": "Brand Blue", "hex": "#1F2AFF"}]
 
-    # Auto-fill MUST NOT persist — verify brand_profile is still empty.
     db = await get_database()
     async with db.async_session_factory() as session:
         row = await session.execute(
             sa.text("SELECT company_name FROM brand_profile WHERE id = CAST(:id AS UUID)"),
             {"id": PROFILE_SINGLETON},
         )
-    assert row.scalar() is None
+    assert row.scalar() == "Acme", "Regenerate must persist the LLM suggestion"

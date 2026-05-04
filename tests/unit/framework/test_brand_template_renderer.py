@@ -35,8 +35,8 @@ def test_default_filter_substitutes_for_none_asset_field() -> None:
 
 
 def test_present_value_overrides_default() -> None:
-    template = '{{ profile.tagline | default("Fallback") }}'
-    body, _files = render_brand_skill({"tagline": "We make widgets"}, {}, _default(template))
+    template = '{{ profile.overview | default("Fallback") }}'
+    body, _files = render_brand_skill({"overview": "We make widgets"}, {}, _default(template))
     assert body == "We make widgets"
 
 

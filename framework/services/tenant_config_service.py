@@ -24,7 +24,6 @@ the cache stays coherent.
 from __future__ import annotations
 
 import time
-from typing import Any
 
 from sqlalchemy import text as sa_text
 
@@ -183,14 +182,10 @@ async def update_brand_assets(
     fetches the site, asks the LLM for a brand suggestion, and writes the
     suggested fields back into ``brand_profile`` + any still-NULL
     ``tenant_config`` asset URLs. The user can re-run this manually via
-    the Brand auto-fill button if the background task fails.
+    the Brand "Regenerate from website" button if the background task fails.
 
     After every write, re-renders the brand skill (the visual-identity
     reference embeds the asset URLs) and returns the new asset row.
-
-    ``_render`` is an internal escape hatch used by the autofill task
-    to skip the per-call render — it issues one render at the end after
-    both the profile and the assets are written. See ``_run_brand_autofill``.
     """
     unknown = set(fields) - set(_BRAND_ASSET_FIELDS)
     if unknown:
@@ -279,15 +274,29 @@ async def _maybe_kick_off_brand_autofill(
 
 
 async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: str | None) -> None:
-    """Background coroutine. Best-effort — failures log but never raise.
+    """Background coroutine: scrape the site, fill brand_profile + asset URLs.
 
-    Only fills profile / asset columns that are still empty at the moment of
-    the write. The user may have manually populated fields between the
-    triggering ``website_url`` save and the LLM round-trip; we never
-    overwrite their edits.
+    Best-effort — every step logs+swallows rather than propagating, since
+    fire-and-forget tasks have no caller to surface failures to. The user
+    can always re-run synchronously via the "Regenerate from website"
+    button if this fails. The trigger guard
+    (:func:`_maybe_kick_off_brand_autofill`) only kicks this off when the
+    profile is empty, and the SPA gates editing on ``company_name`` being
+    set, so there's no concurrent-edit race to worry about.
+
+    Profile and asset writes run in independent ``try``/``except`` blocks
+    so an asset-write failure doesn't mask a successful profile write
+    (and vice versa). Both writes use ``_render=False`` and we issue a
+    single ``render_and_persist_brand_skill`` at the end — keeps the
+    skill body in sync without paying for two redundant full template
+    runs (the first render would be immediately overwritten by the
+    second anyway).
     """
     from framework.database.connection import set_current_tenant
-    from framework.services.brand_profile_service import update_brand_profile
+    from framework.services.brand_profile_service import (
+        render_and_persist_brand_skill,
+        update_brand_profile,
+    )
     from framework.services.website_to_brand import suggest_brand_profile_from_url
 
     if tenant:
@@ -300,96 +309,66 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
         suggestion = await suggest_brand_profile_from_url(website_url)
     except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
         logger.warning(
-            f"Brand autofill fetch failed for {website_url}: {exc}",
-            event="tenant_config.brand_assets.autofill.failed",
+            f"Brand autofill scrape failed for {website_url}: {exc}",
+            event="tenant_config.brand_assets.autofill.scrape_failed",
             data={"url": website_url, "error": str(exc)},
         )
         return
 
-    profile_fields = await _profile_fields_to_fill(suggestion.profile.model_dump())
-    write_failures: list[str] = []
+    profile_fields = {k: v for k, v in suggestion.profile.model_dump().items() if v not in (None, [], "")}
     profile_written = False
-    assets_written = False
     if profile_fields:
         try:
-            # Skip the per-call render — we issue ONE render below after both
-            # writes land, so the second update doesn't pay for a redundant
-            # full template run + skill upsert.
             await update_brand_profile(profile_fields, updated_by=updated_by, _render=False)
             profile_written = True
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
-            write_failures.append("brand_profile")
             logger.warning(
-                f"Brand autofill update_brand_profile failed: {exc}",
-                event="tenant_config.brand_assets.autofill.failed",
-                data={"error": str(exc)},
+                f"Brand autofill profile write failed for {website_url}: {exc}",
+                event="tenant_config.brand_assets.autofill.profile_write_failed",
+                data={"url": website_url, "error": str(exc), "fields": sorted(profile_fields)},
             )
 
-    asset_fields: dict[str, str | None] = {}
     current_assets = await get_brand_assets()
-    for column in ("favicon_url", "logo_url", "icon_url"):
-        candidate = getattr(suggestion.assets, column)
-        if candidate and current_assets.get(column) is None:
-            asset_fields[column] = candidate
+    asset_fields = {
+        col: getattr(suggestion.assets, col)
+        for col in ("favicon_url", "logo_url", "icon_url")
+        if getattr(suggestion.assets, col) and current_assets.get(col) is None
+    }
+    asset_written = False
     if asset_fields:
         try:
             await update_brand_assets(asset_fields, updated_by=updated_by, _render=False)
-            assets_written = True
+            asset_written = True
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
-            write_failures.append("brand_assets")
             logger.warning(
-                f"Brand autofill update_brand_assets failed: {exc}",
-                event="tenant_config.brand_assets.autofill.failed",
-                data={"error": str(exc)},
+                f"Brand autofill asset write failed for {website_url}: {exc}",
+                event="tenant_config.brand_assets.autofill.asset_write_failed",
+                data={"url": website_url, "error": str(exc), "fields": sorted(asset_fields)},
             )
 
-    # Single render covers both writes — keeps the brand skill body in sync
-    # without paying for two full template runs.
-    if profile_written or assets_written:
-        from framework.services.brand_profile_service import render_and_persist_brand_skill
-
+    # One render covers both writes. Skip when neither write committed —
+    # nothing changed, no point invalidating the prompt-block cache.
+    if profile_written or asset_written:
         try:
             await render_and_persist_brand_skill()
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
-            write_failures.append("render_brand_skill")
             logger.warning(
-                f"Brand autofill render failed: {exc}",
-                event="tenant_config.brand_assets.autofill.failed",
-                data={"error": str(exc)},
+                f"Brand autofill render failed for {website_url}: {exc}",
+                event="tenant_config.brand_assets.autofill.render_failed",
+                data={"url": website_url, "error": str(exc)},
             )
-
-    # Distinct event when a write failed so monitoring/alerting that keys on
-    # ``.completed`` doesn't quietly mask partial failures.
-    if write_failures:
-        logger.warning(
-            f"Brand autofill partially completed for {website_url} (failed: {', '.join(write_failures)})",
-            event="tenant_config.brand_assets.autofill.partial",
-            data={
-                "url": website_url,
-                "filled_profile_fields": sorted(profile_fields),
-                "failed_writes": write_failures,
-            },
-        )
-        return
 
     logger.info(
         f"Brand autofill completed for {website_url}",
         event="tenant_config.brand_assets.autofill.completed",
-        data={"url": website_url, "filled_profile_fields": sorted(profile_fields)},
+        data={
+            "url": website_url,
+            "profile_written": profile_written,
+            "asset_written": asset_written,
+            "filled_profile_fields": sorted(profile_fields) if profile_written else [],
+            "filled_asset_fields": sorted(asset_fields) if asset_written else [],
+        },
     )
-
-
-async def _profile_fields_to_fill(suggestion: dict[str, Any]) -> dict[str, Any]:
-    """Pick suggestion fields whose current ``brand_profile`` value is still empty.
-
-    Re-reads the row at write time (not at trigger time) so user edits made
-    between the website_url save and the LLM round-trip survive — we only
-    fill columns the user hasn't touched.
-    """
-    from framework.services.brand_profile_service import get_brand_profile
-
-    current = await get_brand_profile()
-    return {key: value for key, value in suggestion.items() if value not in (None, [], "") and not current.get(key)}
 
 
 async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> float | None:

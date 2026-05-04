@@ -2,26 +2,26 @@
 
 Used by:
 
-- The manual ``POST /brand-profile/auto-fill {url}`` endpoint that returns
-  suggestions without saving (so the UI can show a diff before applying).
 - The background autofill that fires the first time
   ``tenant_config.website_url`` transitions from NULL → set, so the brand
   skill body comes pre-populated for the tenant.
+- The synchronous ``POST /brand-profile/regenerate`` endpoint that re-runs
+  the same pipeline on demand (e.g. after the user updates their website).
 
 The fetch path reuses ``framework.knowledge.sources.url_safety`` for SSRF
 guards (loopback / link-local / private IPs are blocked), redirect bounds,
 and response-size cap. Asset extraction (``favicon_url`` / ``logo_url`` /
 ``icon_url``) is best-effort HTML parsing with BeautifulSoup. Profile
-extraction (company name, tagline, mission, etc.) is a single structured-
-output LLM call against the page's main text content.
-
-Visual fields like exact brand colors and fonts are NOT extracted in v1
-because that requires a headless browser to read computed styles. The user
-fills those in manually via the Brand profile form.
+extraction (company name, overview, colors) is a single structured-output
+LLM call against the page's main text and any inline CSS that surfaces
+brand colors. Fonts and other visual fields are out of scope — accurately
+detecting them needs a headless browser to read computed styles.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -44,30 +44,46 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 # Cap the LLM input — no need to feed a 200KB blog index when 20K characters
-# of page text is more than enough to identify company, tagline, mission, etc.
+# of page text + extracted color hexes is more than enough to identify the
+# company and its palette.
 _LLM_TEXT_CAP = 20_000
 
+# Cap on extracted color hexes fed to the LLM. The page may carry hundreds
+# of inline-style hexes (CSS resets, third-party widgets); 80 is enough to
+# represent the brand palette without saturating the prompt.
+_COLOR_HEX_CAP = 80
+
 # Single-page fetch timeout. Tenant brand sites are typically static; longer
-# than this and the auto-fill UX feels broken.
+# than this and the regenerate / background-autofill UX feels broken.
 _FETCH_TIMEOUT_SECONDS = 12.0
+
+# Hex regex — accepts ``#RGB`` and ``#RRGGBB``. Normalised to ``#RRGGBB``
+# when surfaced.
+_HEX_RE = re.compile(r"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})\b")
+
+# Strict 7-char ``#RRGGBB`` matching the wire-format we accept on
+# ColorTokenSuggestion.hex. Used to drop malformed LLM responses post-call.
+_STRICT_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+class ColorTokenSuggestion(BaseModel):
+    """Suggested brand color (name + hex) inferred from the site."""
+
+    name: str = Field(min_length=1, max_length=60)
+    hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
 class BrandSuggestion(BaseModel):
-    """Subset of brand_profile fields the LLM can reasonably extract from a website.
+    """Subset of brand_profile fields the LLM extracts from a website.
 
     Field names mirror ``framework.services.brand_profile_service._PROFILE_FIELDS``
-    so the suggestion can be passed directly to ``update_brand_profile`` without
-    a translation layer. Visual fields (colors, fonts) are intentionally out of
-    scope — they live on ``BrandProfile`` but the user supplies them manually.
+    so the suggestion can be passed straight into ``update_brand_profile``.
     """
 
     company_name: str | None = Field(default=None, max_length=255)
-    tagline: str | None = Field(default=None, max_length=500)
-    mission: str | None = Field(default=None, max_length=2000)
-    industry: str | None = Field(default=None, max_length=120)
-    voice_descriptors: list[str] = Field(default_factory=list, max_length=12)
-    boilerplate: str | None = Field(default=None, max_length=4000)
-    critical_donts: list[str] = Field(default_factory=list, max_length=12)
+    overview: str | None = Field(default=None, max_length=8000)
+    primary_colors: list[ColorTokenSuggestion] = Field(default_factory=list, max_length=8)
+    accent_colors: list[ColorTokenSuggestion] = Field(default_factory=list, max_length=8)
 
 
 class BrandAssetSuggestion(BaseModel):
@@ -84,38 +100,54 @@ class WebsiteSuggestion(BaseModel):
     source_url: str
 
 
+# NOTE: ``pattern`` is intentionally absent on ``hex``. OpenAI's strict
+# structured-output mode rejects the JSON-Schema ``pattern`` keyword, so
+# leaving it here would 400 the request and break both the regenerate
+# endpoint and background autofill. Hex format is still enforced after
+# the call by the Pydantic validator on ``ColorTokenSuggestion.hex``;
+# malformed colors are dropped from the suggestion in the post-pass
+# instead of preventing the entire response.
+_COLOR_TOKEN_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "maxLength": 60},
+        "hex": {"type": "string"},
+    },
+    "required": ["name", "hex"],
+    "additionalProperties": False,
+}
+
 _BRAND_SUGGESTION_SCHEMA: dict[str, Any] = {
     "company_name": {"type": ["string", "null"], "maxLength": 255},
-    "tagline": {"type": ["string", "null"], "maxLength": 500},
-    "mission": {"type": ["string", "null"], "maxLength": 2000},
-    "industry": {"type": ["string", "null"], "maxLength": 120},
-    "voice_descriptors": {
-        "type": "array",
-        "items": {"type": "string"},
-        "maxItems": 12,
-    },
-    "boilerplate": {"type": ["string", "null"], "maxLength": 4000},
-    "critical_donts": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+    "overview": {"type": ["string", "null"], "maxLength": 8000},
+    "primary_colors": {"type": "array", "items": _COLOR_TOKEN_SCHEMA, "maxItems": 8},
+    "accent_colors": {"type": "array", "items": _COLOR_TOKEN_SCHEMA, "maxItems": 8},
 }
 
 _BRAND_SUGGESTION_REQUIRED = list(_BRAND_SUGGESTION_SCHEMA.keys())
 
 _SYSTEM_PROMPT = """You extract structured brand information from a company's
-public website. Read the supplied page text and return ONLY the fields you can
-infer with confidence from what you read. Use null for fields you can't
-determine — never invent a value.
+public website. You receive the page text plus a sample of color hex codes
+that appear in the site's inline CSS. Use them to populate ONLY the fields
+you can infer with confidence — never invent.
 
 - company_name: the company's name as displayed on the site.
-- tagline: the short marketing tagline or one-liner shown on the homepage hero.
-- mission: a 1-3 sentence summary of what the company does and who they serve.
-- industry: the industry/category the company operates in (e.g. "B2B SaaS",
-  "Healthcare", "Financial services").
-- voice_descriptors: 3-6 single-word descriptors of the brand's writing voice
-  inferred from the copy (e.g. "confident", "playful", "concise"). Lowercase.
-- boilerplate: a 1-2 sentence "About the company" paragraph suitable for a
-  press release or report footer.
-- critical_donts: 3-6 short don'ts the brand seems to avoid (e.g. "Don't use
-  jargon", "Never use intensifiers like 'very'").
+- overview: 2-3 paragraphs (~150-300 words) describing what the company
+  does, who they serve, what makes them distinctive, and the value they
+  deliver. Write it as a third-person profile suitable for use as agent
+  context — comprehensive enough that a downstream agent can answer
+  basic "what does this company do" questions without re-fetching the
+  site. Do NOT include marketing fluff or rhetorical questions.
+- primary_colors: 1-3 dominant brand colors that anchor the visual
+  identity, drawn from the supplied hex sample. Each entry MUST include a
+  short human-readable name (e.g. "Brand Blue") and a 6-digit hex
+  starting with ``#``. Only include colors you're confident represent
+  the brand — skip if the sample is dominated by greys / generic
+  bootstrap defaults.
+- accent_colors: 1-5 supporting colors used for highlights, callouts,
+  and chart series. Same name + hex shape. Skip if not clear.
+
+Return null / empty array for any field you can't determine.
 """
 
 
@@ -140,7 +172,8 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
     html = result.text
     assets = _extract_assets(html, final_url)
     text = _extract_main_text(html)
-    profile = await _extract_profile_with_llm(text)
+    color_hexes = _extract_color_hexes(html)
+    profile = await _extract_profile_with_llm(text, color_hexes)
 
     suggestion = WebsiteSuggestion(profile=profile, assets=assets, source_url=final_url)
     logger.info(
@@ -149,6 +182,9 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
         data={
             "url": final_url,
             "has_company_name": profile.company_name is not None,
+            "has_overview": profile.overview is not None,
+            "primary_color_count": len(profile.primary_colors),
+            "accent_color_count": len(profile.accent_colors),
             "has_logo": assets.logo_url is not None,
             "has_favicon": assets.favicon_url is not None,
         },
@@ -168,6 +204,23 @@ def _extract_main_text(html: str) -> str:
         soup = BeautifulSoup(html, "html.parser")
         extracted = soup.get_text(separator=" ", strip=True)
     return (extracted or "")[:_LLM_TEXT_CAP]
+
+
+def _extract_color_hexes(html: str) -> list[str]:
+    """Pull every distinct ``#RRGGBB`` / ``#RGB`` from the raw HTML.
+
+    Inline ``style="..."`` and ``<style>`` blocks both surface here. Returns
+    a deduplicated list of normalised 6-digit hexes preserving first-seen
+    order so the LLM can use frequency / position cues.
+    """
+    seen: dict[str, None] = {}
+    for match in _HEX_RE.findall(html):
+        normalised = f"#{match[0] * 2}{match[1] * 2}{match[2] * 2}".lower() if len(match) == 3 else f"#{match}".lower()
+        if normalised not in seen:
+            seen[normalised] = None
+        if len(seen) >= _COLOR_HEX_CAP:
+            break
+    return list(seen.keys())
 
 
 def _extract_assets(html: str, base_url: str) -> BrandAssetSuggestion:
@@ -255,18 +308,22 @@ def _default_favicon_url(base_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
 
 
-async def _extract_profile_with_llm(text: str) -> BrandSuggestion:
+async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandSuggestion:
     """Single structured-output LLM call to fill BrandSuggestion fields."""
-    if not text.strip():
+    if not text.strip() and not color_hexes:
         return BrandSuggestion()
 
     from config.settings import DEFAULT_TITLE_LLM_MODEL
+
+    user_content = text or "(page text unavailable)"
+    if color_hexes:
+        user_content += "\n\nCSS color hex sample (first-seen order):\n" + ", ".join(color_hexes)
 
     llm = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
     response = await llm.create_chat_completion(
         messages=[
             {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": text},
+            {"role": "user", "content": user_content},
         ],
         model=DEFAULT_TITLE_LLM_MODEL,
         temperature=0.3,
@@ -285,7 +342,33 @@ async def _extract_profile_with_llm(text: str) -> BrandSuggestion:
         return BrandSuggestion()
 
     try:
-        return BrandSuggestion.model_validate_json(raw)
+        payload = json.loads(raw)
+    except ValueError as exc:
+        logger.warning(
+            "LLM returned non-JSON BrandSuggestion; returning empty suggestion",
+            event="website_to_brand.parse_failed",
+            data={"error": str(exc)},
+        )
+        return BrandSuggestion()
+
+    # Drop color entries whose hex doesn't satisfy the Pydantic
+    # ``hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")`` constraint before
+    # validation. The LLM schema can't enforce ``pattern`` (OpenAI strict
+    # mode rejects it — bugbot Medium), so we filter post-hoc here. Keeps
+    # the well-formed colors instead of failing the whole suggestion when
+    # one row is malformed.
+    if isinstance(payload, dict):
+        for key in ("primary_colors", "accent_colors"):
+            colors = payload.get(key)
+            if isinstance(colors, list):
+                payload[key] = [
+                    c
+                    for c in colors
+                    if isinstance(c, dict) and isinstance(c.get("hex"), str) and _STRICT_HEX_RE.match(c["hex"])
+                ]
+
+    try:
+        return BrandSuggestion.model_validate(payload)
     except ValueError as exc:
         logger.warning(
             "LLM returned malformed BrandSuggestion JSON; returning empty suggestion",
@@ -310,6 +393,7 @@ def _extract_response_text(response: Any) -> str:
 __all__ = [
     "BrandAssetSuggestion",
     "BrandSuggestion",
+    "ColorTokenSuggestion",
     "UnsafeUrlError",
     "WebsiteSuggestion",
     "suggest_brand_profile_from_url",

@@ -1,10 +1,11 @@
 """Tenant brand profile accessors.
 
-The ``brand_profile`` table holds the structured fields that drive the
-templated ``brand`` skill (company name, voice, colors, fonts, do/don't
-rules). It's a singleton per tenant DB — exactly one row, fixed UUID,
-seeded by migration 0055. Updates re-render the brand skill body + its
-reference files immediately so the next agent prompt sees the new content.
+The ``brand_profile`` table holds the four structured facts that drive the
+templated ``brand`` skill: company name, a generated overview paragraph, and
+two color palettes. Singleton per tenant DB — exactly one row, fixed UUID,
+seeded by migration 0055 (slimmed by 0056). Updates re-render the brand
+skill body + its reference files immediately so the next agent prompt sees
+the new content.
 
 This module is the sole writer to ``brand_profile`` and the canonical
 read path. Callers reach the brand skill rendering through
@@ -35,26 +36,12 @@ _SINGLETON_ID = "00000000-0000-0000-0000-000000000002"
 # columns and by GET to project a stable shape regardless of NULL columns.
 _PROFILE_FIELDS = (
     "company_name",
-    "tagline",
-    "mission",
-    "industry",
-    "boilerplate",
-    "voice_descriptors",
-    "style_guide_base",
-    "use_contractions",
-    "use_oxford_comma",
-    "pronoun_default",
-    "pronoun_custom",
-    "heading_case",
-    "critical_donts",
+    "overview",
     "primary_colors",
     "accent_colors",
-    "heading_font",
-    "label_font",
-    "photography_style",
 )
 
-_JSONB_FIELDS = {"voice_descriptors", "critical_donts", "primary_colors", "accent_colors"}
+_JSONB_FIELDS = {"primary_colors", "accent_colors"}
 
 
 def _row_to_profile(row: Any) -> dict[str, Any]:
@@ -119,7 +106,8 @@ async def update_brand_profile(
     ``_render`` is an internal escape hatch for the autofill background
     task: when both ``update_brand_profile`` and ``update_brand_assets``
     fire back-to-back, the caller renders once at the end instead of
-    paying for two full template runs + skill upserts.
+    paying for two full template runs (the first render gets immediately
+    overwritten by the second anyway).
     """
     unknown = set(fields) - set(_PROFILE_FIELDS)
     if unknown:
@@ -194,6 +182,34 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
         data={"updated_by": updated_by},
     )
     return await get_brand_profile()
+
+
+async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> dict[str, Any]:
+    """Synchronously re-scrape the tenant's website and overwrite the saved profile.
+
+    Drives the "Regenerate" button in the Brand settings page. Pulls the
+    website URL from ``tenant_config`` (raises ``LookupError`` if unset),
+    fetches it through the SSRF-guarded path, asks the LLM for a fresh
+    suggestion, and writes it back via :func:`update_brand_profile` so the
+    skill body re-renders on the same call.
+
+    Unlike the background autofill (which only fills empty columns), this
+    *overwrites* whatever's there — the user explicitly asked for a fresh
+    pass. Asset URLs in ``tenant_config`` are not touched.
+    """
+    # Lazy imports to keep module import time cheap and to break a potential
+    # cycle with tenant_config_service / website_to_brand.
+    from framework.services.tenant_config_service import get_brand_assets
+    from framework.services.website_to_brand import suggest_brand_profile_from_url
+
+    assets = await get_brand_assets()
+    website_url = assets.get("website_url")
+    if not website_url:
+        raise LookupError("Set the website URL before regenerating the brand profile.")
+
+    suggestion = await suggest_brand_profile_from_url(website_url)
+    fields: dict[str, Any] = suggestion.profile.model_dump()
+    return await update_brand_profile(fields, updated_by=updated_by)
 
 
 async def render_and_persist_brand_skill() -> None:
