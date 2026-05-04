@@ -25,6 +25,15 @@ def _skill(*, name: str = "account-magazine") -> Skill:
     )
 
 
+def _patch_agents(monkeypatch: pytest.MonkeyPatch, mapping: dict[str, list[str]]) -> None:
+    """Stub the ``_agents_by_skill`` helper so detail tests don't hit a real DB."""
+
+    async def _agents_by_skill(_db, skill_ids: list[str]) -> dict[str, list[str]]:
+        return {sid: list(mapping.get(sid, [])) for sid in skill_ids}
+
+    monkeypatch.setattr(skills_endpoint, "_agents_by_skill", _agents_by_skill)
+
+
 @pytest.mark.asyncio
 async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _skill()
@@ -47,6 +56,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
+    _patch_agents(monkeypatch, {skill.id: ["AccountAgent", "ResearchAgent"]})
 
     response = await skills_endpoint.get_skill_details(id_or_name="account-magazine")
 
@@ -56,6 +66,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
         "description": "A multi-file skill",
         "body": "# SKILL body\n\nplaybook content",
         "tags": [],
+        "agents": ["AccountAgent", "ResearchAgent"],
         "files": [
             {"path": "charts/donut.svg", "size": 412},
             {"path": "magazine-base.css", "size": 1024},
@@ -82,11 +93,13 @@ async def test_skill_detail_returns_empty_files_list_for_single_file_skill(
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
+    _patch_agents(monkeypatch, {})
 
     response = await skills_endpoint.get_skill_details(id_or_name="email-composition")
 
     assert response["files"] == []
     assert "files" in response
+    assert response["agents"] == []
 
 
 @pytest.mark.asyncio
@@ -117,6 +130,7 @@ async def test_skill_detail_preserves_deeply_nested_paths(monkeypatch: pytest.Mo
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
+    _patch_agents(monkeypatch, {})
 
     response = await skills_endpoint.get_skill_details(id_or_name="account-magazine")
     paths = [entry["path"] for entry in response["files"]]
