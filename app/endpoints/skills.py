@@ -10,11 +10,9 @@ agent junction helpers).
 from __future__ import annotations
 
 import re
-import uuid as _uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text as sa_text
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
@@ -125,38 +123,12 @@ def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = Fals
     return result
 
 
-async def _agents_by_skill(db, skill_ids: list[str]) -> dict[str, list[str]]:
-    """``{skill_id: [agent_name, ...]}`` from ``agent_skills`` joined to ``agents``.
-
-    Every input id is keyed in the result (empty list when no active bindings)
-    so callers can index without checks. Mirrors
-    ``app/endpoints/knowledge_bases/list_get._get_agents_by_kb``.
-    """
-    mapping: dict[str, list[str]] = {sid: [] for sid in skill_ids}
-    if not skill_ids:
-        return mapping
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text(
-                "SELECT s.skill_id::text, a.name "
-                "FROM agent_skills s JOIN agents a ON a.id = s.agent_id "
-                "WHERE s.is_active = true AND a.is_active = true "
-                "AND s.skill_id = ANY(:skill_ids) "
-                "ORDER BY s.skill_id, a.name"
-            ),
-            {"skill_ids": [_uuid.UUID(sid) for sid in skill_ids]},
-        )
-        for skill_id, agent_name in result.all():
-            mapping[skill_id].append(agent_name)
-    return mapping
-
-
 async def _skill_detail_dict(db, skill: Skill) -> dict:
     """Detail payload: skill metadata, full body, the support-file listing
     (path + byte size, sorted, excludes SKILL.md), and the agent names this
     skill is bound to via ``agent_skills``. Empty lists for single-file or
     unbound skills."""
-    agents_map = await _agents_by_skill(db, [skill.id])
+    agents_map = await db.get_agent_names_by_skill([skill.id])
     result = _skill_to_dict(skill, agents=agents_map[skill.id], include_body=True)
     result["files"] = await skill.list_file_entries(db)
     return result
@@ -166,7 +138,7 @@ async def _skill_detail_dict(db, skill: Skill) -> dict:
 async def get_skills():
     db = await get_database()
     skills = await list_skills(db=db)
-    agents_map = await _agents_by_skill(db, [s.id for s in skills])
+    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
     return [_skill_to_dict(s, agents=agents_map[s.id]) for s in skills]
 
 
@@ -279,7 +251,7 @@ async def get_agent_skills(id: str = Path(..., description="The agent ID")):
     agent = await get_agent_by_id(id)
     skills = await agent.list_skills()
     db = await get_database()
-    agents_map = await _agents_by_skill(db, [s.id for s in skills])
+    agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
     return [_skill_to_dict(s, agents=agents_map[s.id]) for s in skills]
 
 

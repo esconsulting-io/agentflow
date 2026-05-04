@@ -152,10 +152,23 @@ class FakeDatabase:
         records: list[FakeKnowledgeBaseRecord],
         agent_rows: list[tuple[str, str]],
     ) -> None:
+        self._agent_rows = agent_rows
         self.session = FakeSession(records=records, agent_rows=agent_rows)
 
     def async_session_factory(self) -> FakeSessionContext:
         return FakeSessionContext(self.session)
+
+    async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
+        """Mirror ``PostgreSQLDatabase.get_agent_names_by_kb``: every input id
+        keyed in the result, names sorted within each kb."""
+        mapping: dict[str, list[str]] = {kb_id: [] for kb_id in kb_ids}
+        wanted = set(kb_ids)
+        for kb_id, agent_name in self._agent_rows:
+            if kb_id in wanted:
+                mapping[kb_id].append(agent_name)
+        for kb_id in mapping:
+            mapping[kb_id].sort()
+        return mapping
 
 
 class FakePgVectorDB:
@@ -534,7 +547,9 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == []
         assert any("from knowledge_bases k" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
-        assert any("agent_knowledge_bases" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
+        # The ``agents_map`` lookup runs through ``db.get_agent_names_by_kb``
+        # rather than inline SQL, so its presence is verified by the
+        # ``payload[*].agents`` assertion above instead of a statement match.
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

@@ -2479,6 +2479,54 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get {resource_col}s for agent {agent_id}: {e}")
             raise
 
+    # Inverse of ``_get_resource_ids``: starts from a resource id list and
+    # returns the agent names bound to each. Powers the ``agents`` chip column
+    # on the SPA's KB / Skills / Artifact-Types settings tables.
+
+    async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_agent_names_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
+
+    async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_agent_names_by_resource("agent_skills", "skill_id", skill_ids)
+
+    async def get_agent_names_by_artifact(self, artifact_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_agent_names_by_resource("agent_artifacts", "artifact_id", artifact_ids)
+
+    async def _get_agent_names_by_resource(
+        self,
+        table: str,
+        resource_col: str,
+        resource_ids: list[str],
+    ) -> dict[str, list[str]]:
+        """``{resource_id: [agent_name, ...]}`` for the given junction table.
+
+        Joins ``<table>`` to ``agents`` and returns active bindings only,
+        sorted by agent name within each resource. Every input id is keyed
+        in the result (empty list when no active bindings) so callers can
+        index without ``.get`` defaults.
+        """
+        mapping: dict[str, list[str]] = {rid: [] for rid in resource_ids}
+        if not resource_ids:
+            return mapping
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        f"SELECT j.{resource_col}::text, a.name "
+                        f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
+                        f"WHERE j.is_active = true AND a.is_active = true "
+                        f"AND j.{resource_col} = ANY(:ids) "
+                        f"ORDER BY j.{resource_col}, a.name"
+                    ),
+                    {"ids": [uuid.UUID(rid) for rid in resource_ids]},
+                )
+                for resource_id, agent_name in result.all():
+                    mapping[resource_id].append(agent_name)
+            return mapping
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get agent names for {resource_col}s {resource_ids!r}: {e}")
+            raise
+
     async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
         """Delete a row by primary key. Returns True if a row was deleted."""
         try:

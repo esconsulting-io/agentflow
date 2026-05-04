@@ -20,6 +20,22 @@ def _skill(*, id: str, name: str) -> Skill:
     return Skill(id=id, name=name, description=f"{name} description", body="")
 
 
+def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:
+    """Replace ``get_database()`` with a stub whose ``get_agent_names_by_skill``
+    returns the supplied mapping (empty list for ids not present)."""
+
+    class _FakeDB:
+        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+            return {sid: list(agents.get(sid, [])) for sid in skill_ids}
+
+    fake = _FakeDB()
+
+    async def _get_database():
+        return fake
+
+    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
+
+
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
@@ -29,21 +45,14 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     async def _list_skills(*, db) -> list[Skill]:
         return [bound, unbound, multi]
 
-    async def _agents_by_skill(_db, skill_ids: list[str]) -> dict[str, list[str]]:
-        # Mirrors what the real helper returns: every input id is keyed,
-        # with an empty list for skills that have no active bindings.
-        return {
-            bound.id: ["AccountAgent"],
-            unbound.id: [],
-            multi.id: ["MainAgent", "ResearchAgent"],
-        }
-
-    async def _get_database():
-        return object()
-
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
-    monkeypatch.setattr(skills_endpoint, "_agents_by_skill", _agents_by_skill)
-    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
+    _patch_db(
+        monkeypatch,
+        {
+            bound.id: ["AccountAgent"],
+            multi.id: ["MainAgent", "ResearchAgent"],
+        },
+    )
 
     response = await skills_endpoint.get_skills()
 
@@ -58,29 +67,9 @@ async def test_list_endpoint_returns_empty_list_when_no_skills(monkeypatch: pyte
     async def _list_skills(*, db) -> list[Skill]:
         return []
 
-    async def _agents_by_skill(_db, skill_ids: list[str]) -> dict[str, list[str]]:
-        assert skill_ids == [], "helper should not be invoked with stale ids"
-        return {}
-
-    async def _get_database():
-        return object()
-
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
-    monkeypatch.setattr(skills_endpoint, "_agents_by_skill", _agents_by_skill)
-    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
+    _patch_db(monkeypatch, {})
 
     response = await skills_endpoint.get_skills()
 
     assert response == []
-
-
-@pytest.mark.asyncio
-async def test_agents_by_skill_short_circuits_on_empty_input() -> None:
-    """No DB session work when there are no skill ids to look up."""
-
-    class _ShouldNotOpen:
-        def async_session_factory(self) -> None:  # pragma: no cover - guard
-            raise AssertionError("session factory must not be called")
-
-    result = await skills_endpoint._agents_by_skill(_ShouldNotOpen(), [])
-    assert result == {}

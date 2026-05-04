@@ -1,6 +1,5 @@
 import asyncio
 from typing import Any
-import uuid as _uuid
 
 from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 from sqlalchemy import text
@@ -13,30 +12,6 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
-
-
-async def _get_agents_by_kb(kb_ids: list[str]) -> dict[str, list[str]]:
-    """Return {kb_id: [agent_name, ...]} from agent_knowledge_bases + agents tables."""
-    if not kb_ids:
-        return {}
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            text(
-                "SELECT ak.knowledge_base_id::text, a.name "
-                "FROM agent_knowledge_bases ak JOIN agents a ON ak.agent_id = a.id "
-                "WHERE ak.is_active = true AND a.is_active = true "
-                "AND ak.knowledge_base_id = ANY(:kb_ids)"
-            ),
-            {"kb_ids": [_uuid.UUID(kid) for kid in kb_ids]},
-        )
-        rows = result.all()
-
-    mapping: dict[str, list[str]] = {}
-    for kb_id_str, agent_name in rows:
-        mapping.setdefault(kb_id_str, []).append(agent_name)
-    return mapping
 
 
 @router.get("")
@@ -93,9 +68,10 @@ async def list_knowledge_bases(
 
         kb_info_list = [_serialize_catalog_row(row) for row in rows]
 
-        agents_map = await _get_agents_by_kb([info["id"] for info in kb_info_list])
+        kb_id_list = [info["id"] for info in kb_info_list]
+        agents_map = await db.get_agent_names_by_kb(kb_id_list)
         for info in kb_info_list:
-            info["agents"] = agents_map.get(info["id"], [])
+            info["agents"] = agents_map[info["id"]]
 
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
         return kb_info_list
@@ -212,7 +188,8 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                     total_size += file_result.get("size_bytes", 0)
 
         total_chunks = kb_stats["total_chunks"]
-        agents_map = await _get_agents_by_kb([kb.id])
+        db = await get_database()
+        agents_map = await db.get_agent_names_by_kb([kb.id])
 
         kb_info.pop("defaults", None)
         kb_info.update(
@@ -222,7 +199,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                 "chunk_count": total_chunks,
                 "created_at": kb_stats["created_at"],
                 "updated_at": kb_stats["updated_at"],
-                "agents": agents_map.get(kb.id, []),
+                "agents": agents_map[kb.id],
                 "files": files_data,
                 "processing_stats": {
                     "total_files": len(files_data),

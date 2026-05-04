@@ -29,6 +29,22 @@ def _spec(*, id: str, name: str) -> Artifact:
     )
 
 
+def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:
+    """Replace ``get_database()`` with a stub whose ``get_agent_names_by_artifact``
+    returns the supplied mapping (empty list for ids not present)."""
+
+    class _FakeDB:
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {tid: list(agents.get(tid, [])) for tid in ids}
+
+    fake = _FakeDB()
+
+    async def _get_database():
+        return fake
+
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+
+
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = _spec(id="11111111-2222-3333-4444-555555555555", name="tasks_table")
@@ -38,19 +54,14 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     async def _list_artifacts(*, db) -> list[Artifact]:
         return [bound, unbound, multi]
 
-    async def _agents_by_artifact_type(_db, ids: list[str]) -> dict[str, list[str]]:
-        return {
-            bound.id: ["AccountAgent"],
-            unbound.id: [],
-            multi.id: ["MainAgent", "ResearchAgent"],
-        }
-
-    async def _get_database():
-        return object()
-
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
-    monkeypatch.setattr(artifact_types_endpoint, "_agents_by_artifact_type", _agents_by_artifact_type)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    _patch_db(
+        monkeypatch,
+        {
+            bound.id: ["AccountAgent"],
+            multi.id: ["MainAgent", "ResearchAgent"],
+        },
+    )
 
     response = await artifact_types_endpoint.get_artifact_types()
 
@@ -65,16 +76,8 @@ async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypat
     async def _list_artifacts(*, db) -> list[Artifact]:
         return []
 
-    async def _agents_by_artifact_type(_db, ids: list[str]) -> dict[str, list[str]]:
-        assert ids == [], "helper should not be invoked with stale ids"
-        return {}
-
-    async def _get_database():
-        return object()
-
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
-    monkeypatch.setattr(artifact_types_endpoint, "_agents_by_artifact_type", _agents_by_artifact_type)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    _patch_db(monkeypatch, {})
 
     response = await artifact_types_endpoint.get_artifact_types()
 
@@ -88,31 +91,11 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
     async def _get_artifact(_db, _id_or_name: str) -> Artifact:
         return spec
 
-    async def _agents_by_artifact_type(_db, ids: list[str]) -> dict[str, list[str]]:
-        assert ids == [spec.id]
-        return {spec.id: ["AccountAgent", "ResearchAgent"]}
-
-    async def _get_database():
-        return object()
-
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-    monkeypatch.setattr(artifact_types_endpoint, "_agents_by_artifact_type", _agents_by_artifact_type)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    _patch_db(monkeypatch, {spec.id: ["AccountAgent", "ResearchAgent"]})
 
     response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="tasks_table")
 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
     assert response["body"] == ""
     assert response["name"] == "tasks_table"
-
-
-@pytest.mark.asyncio
-async def test_agents_by_artifact_type_short_circuits_on_empty_input() -> None:
-    """No DB session work when there are no artifact-type ids to look up."""
-
-    class _ShouldNotOpen:
-        def async_session_factory(self) -> None:  # pragma: no cover - guard
-            raise AssertionError("session factory must not be called")
-
-    result = await artifact_types_endpoint._agents_by_artifact_type(_ShouldNotOpen(), [])
-    assert result == {}

@@ -11,11 +11,9 @@ attach/detach via the ``agent_artifacts`` junction. Layout parallels
 from __future__ import annotations
 
 import re
-import uuid as _uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
-from sqlalchemy import text as sa_text
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
@@ -113,37 +111,11 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
     return result
 
 
-async def _agents_by_artifact_type(db, artifact_type_ids: list[str]) -> dict[str, list[str]]:
-    """``{artifact_type_id: [agent_name, ...]}`` from ``agent_artifacts`` joined to ``agents``.
-
-    Every input id is keyed in the result (empty list when no active bindings)
-    so callers can index without checks. Mirrors the equivalent helpers in
-    ``app/endpoints/skills.py`` and ``app/endpoints/knowledge_bases/list_get.py``.
-    """
-    mapping: dict[str, list[str]] = {tid: [] for tid in artifact_type_ids}
-    if not artifact_type_ids:
-        return mapping
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text(
-                "SELECT j.artifact_id::text, a.name "
-                "FROM agent_artifacts j JOIN agents a ON a.id = j.agent_id "
-                "WHERE j.is_active = true AND a.is_active = true "
-                "AND j.artifact_id = ANY(:ids) "
-                "ORDER BY j.artifact_id, a.name"
-            ),
-            {"ids": [_uuid.UUID(tid) for tid in artifact_type_ids]},
-        )
-        for artifact_type_id, agent_name in result.all():
-            mapping[artifact_type_id].append(agent_name)
-    return mapping
-
-
 async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -> dict:
     """Single-spec variant of ``_spec_to_dict`` that fetches the agent
     bindings inline. Detail/create/update endpoints all need this exact
     shape; pulling it into a helper keeps the inline call sites short."""
-    agents_map = await _agents_by_artifact_type(db, [spec.id])
+    agents_map = await db.get_agent_names_by_artifact([spec.id])
     return _spec_to_dict(spec, agents=agents_map[spec.id], include_body=include_body)
 
 
@@ -187,7 +159,7 @@ def _validate_review_metadata(
 async def get_artifact_types():
     db = await get_database()
     specs = await list_artifacts(db=db)
-    agents_map = await _agents_by_artifact_type(db, [s.id for s in specs])
+    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
     return [_spec_to_dict(s, agents=agents_map[s.id]) for s in specs]
 
 
@@ -342,7 +314,7 @@ async def get_agent_artifacts(id: str = Path(..., description="The agent ID")):
     agent = await get_agent_by_id(id)
     specs = await agent.list_artifacts()
     db = await get_database()
-    agents_map = await _agents_by_artifact_type(db, [s.id for s in specs])
+    agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
     return [_spec_to_dict(s, agents=agents_map[s.id]) for s in specs]
 
 
