@@ -347,6 +347,25 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     skill_defaults = load_skill_defaults()
     artifact_defaults = load_artifact_defaults()
 
+    # Render any templated skills against the tenant's brand_profile and
+    # tenant_config brand-asset URLs before upsert. Static skills pass
+    # through unchanged. Done once per bootstrap so we make a single
+    # profile + assets fetch even when multiple templates land later.
+    # Use a per-skill render cache instead of mutating SkillDefault in
+    # place so a future change that caches/reuses ``load_skill_defaults``
+    # output can't accidentally render already-rendered template text.
+    rendered_overrides: dict[str, tuple[str, dict[str, str]]] = {}
+    templated_skills = [d for d in skill_defaults if d.is_templated]
+    if templated_skills:
+        from framework.services.brand_profile_service import get_brand_profile
+        from framework.services.brand_template_renderer import render_brand_skill
+        from framework.services.tenant_config_service import get_brand_assets
+
+        brand_profile = await get_brand_profile()
+        brand_assets = await get_brand_assets()
+        for default in templated_skills:
+            rendered_overrides[default.id] = render_brand_skill(brand_profile, brand_assets, default)
+
     needed = {n for d in skill_defaults for n in d.default_agents}
     needed |= {n for d in artifact_defaults for n in d.default_agents}
     name_to_agent_id: dict[str, str] = {}
@@ -380,9 +399,9 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 id=default.id,
                 name=default.name,
                 description=default.description,
-                body=default.body,
+                body=rendered_overrides.get(default.id, (default.body, default.files))[0],
                 tags=default.tags,
-                files=default.files,
+                files=rendered_overrides.get(default.id, (default.body, default.files))[1],
             )
             for default in skill_defaults
         )
@@ -460,20 +479,26 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: tool sync failed: {e}")
 
     try:
-        from framework.bootstrap.seed_kbs import register_seed_kbs
+        from framework.bootstrap.seed_kbs import apply_seed_kbs, load_seed_kb_kwargs
         from framework.database.connection import get_current_tenant
         from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
+
+        # Resolve any dynamic-template DB reads BEFORE taking the lock so
+        # the lock only covers the in-memory register → snapshot sequence.
+        # Otherwise concurrent bootstraps would serialize on a tenant_config
+        # SELECT — which doesn't need to be in the critical section.
+        seed_kwargs = await load_seed_kb_kwargs(get_current_tenant() or "")
 
         # Hold the lock only for the register → snapshot sequence
         # (fast, in-memory). Release it before sync_system_kbs, which can run
         # slow auto-ingestion (file read + chunk + embed) for KBs with a
         # ``source_path`` — that shouldn't block other tenants' bootstraps.
         async with _SYSTEM_KB_SYNC_LOCK:
-            # register_seed_kbs internally removes the PREVIOUS tenant's
+            # apply_seed_kbs internally removes the PREVIOUS tenant's
             # seeded entries (scoped to names this module owns) so framework-
             # level system_kb() calls registered at module import time are
             # preserved across tenant bootstraps.
-            register_seed_kbs(get_current_tenant() or "")
+            apply_seed_kbs(seed_kwargs)
             tenant_specs = list(SYSTEM_KB_SPECS.values())
         kb_stats = await sync_system_kbs(db, specs=tenant_specs)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)

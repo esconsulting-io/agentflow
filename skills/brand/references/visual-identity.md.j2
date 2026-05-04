@@ -1,0 +1,249 @@
+# {{ profile.company_name | default("Brand") }} Visual Identity Guide
+
+This reference covers all visual design standards for {{ profile.company_name | default("the tenant's") }} presentations, documents, and branded materials.
+
+## Color System
+
+{% if profile.primary_colors -%}
+### Primary Colors
+
+The primary palette anchors every branded surface. Use the first color as the dominant brand accent.
+
+| Name | Hex | Role |
+|------|-----|------|
+{% for color in profile.primary_colors -%}
+| {{ color.name }} | `{{ color.hex }}` | {{ "Brand key — feature prominently" if loop.first else "Supporting primary" }} |
+{% endfor %}
+{%- else -%}
+No primary colors configured. Set them in Settings → Brand → Visual Identity.
+{%- endif %}
+
+{% if profile.accent_colors -%}
+### Accent Colors
+
+Use accent colors selectively to highlight callouts, illustrations, or chart series — never to dominate.
+
+| Name | Hex |
+|------|-----|
+{% for color in profile.accent_colors -%}
+| {{ color.name }} | `{{ color.hex }}` |
+{% endfor %}
+{%- endif %}
+
+### Color Proportions
+
+- The brand key color (the first primary) should be the most prominent accent.
+- Black and white serve as primary background and text colors.
+- Accent colors are used selectively to highlight, not dominate.
+- Stick to 2–3 colors per slide or page.
+
+### Off-Limits
+
+- No gradients on slide backgrounds.
+- No glow effects.
+- No colors outside the configured palette.
+
+## Typography
+
+{% if profile.heading_font -%}
+### Primary Font: {{ profile.heading_font }}
+
+- Use for all headings and body text.
+- {{ profile.heading_case | default("sentence") | title }} case for headings and body.
+{%- else -%}
+### Primary Font
+
+Set the heading and body font in Settings → Brand → Visual Identity.
+{%- endif %}
+
+{% if profile.label_font -%}
+### Label Font: {{ profile.label_font }}
+
+- Use exclusively for eyebrows, labels, and category tags.
+- UPPERCASE always.
+{%- else -%}
+### Label Font
+
+Set the label/eyebrow font (often a monospace or condensed face) in Settings → Brand → Visual Identity.
+{%- endif %}
+
+### Hierarchy for Presentations
+
+| Element | Font | Weight | Case |
+|---------|------|--------|------|
+| Slide title (H1) | {{ profile.heading_font | default("primary font") }} | Medium/Bold | {{ profile.heading_case | default("Sentence") | title }} case |
+| Subtitle | {{ profile.heading_font | default("primary font") }} | Regular | {{ profile.heading_case | default("Sentence") | title }} case |
+| Eyebrow / label | {{ profile.label_font | default("label font") }} | Regular | UPPERCASE |
+| Body text | {{ profile.heading_font | default("primary font") }} | Regular | {{ profile.heading_case | default("Sentence") | title }} case |
+| Data callout numbers | {{ profile.heading_font | default("primary font") }} | Medium | — |
+
+### Font Substitution
+
+When the brand fonts are unavailable (e.g. in code-generated presentations):
+{% if profile.heading_font -%}
+- {{ profile.heading_font }} → substitute with **Calibri** or **Arial** (clean sans-serif).
+{% endif -%}
+{% if profile.label_font -%}
+- {{ profile.label_font }} → substitute with **Consolas** or **Courier New** (monospaced).
+{% endif -%}
+- Always note the substitution and recommend installing the proper fonts.
+
+## Photography
+
+{% if profile.photography_style == "bw-color-bar" -%}
+### With color bar — black & white
+
+When a slide uses a brand color bar (key or accent strip), photographs must be **black & white**.
+
+### Without color bar — full color
+
+When a slide does not use a color bar, the photograph should be **full color**.
+{%- elif profile.photography_style == "full-color" -%}
+### Full color
+
+All branded photography is full color. Avoid desaturated or duotone treatments.
+{%- else -%}
+Set the photography style preference in Settings → Brand → Visual Identity.
+{%- endif %}
+
+### General photography guidelines
+
+- Use authentic, high-quality images.
+- Avoid generic tech/data stock imagery (circuit boards, abstract data visualizations, glowing nodes).
+- Show real people and real environments when possible.
+
+## Layout Principles
+
+### Core Rules
+
+1. **Consistent layout** — same font, colors, and spacing throughout.
+2. **Keep it simple** — avoid clutter; focus on one idea per slide.
+3. **High-quality visuals** — sharp, relevant images and graphics.
+4. **Minimal text** — concise phrases, not full sentences.
+5. **White space** — let slides breathe; don't overcrowd.
+6. **Color palette** — stick to 2–3 colors per slide from the brand palette.
+7. **Visual hierarchy** — make important elements stand out using size, weight, or color.
+8. **Limit animations** — use transitions and animations sparingly.
+
+### Slide Layout Patterns
+
+- **Title slides** — full-bleed or split with a year marker.
+- **Divider slides** — section breaks with the presentation title as eyebrow.
+- **Quote slides** — large quote with attribution (name + title).
+- **Content + image** — text on one side, image on the other.
+- **Multi-column** — two or three columns with headings, text, and optional images.
+- **Data/stats callout** — large numbers with supporting labels and descriptions.
+- **Timeline** — numbered items with speaker name and duration.
+- **Team/people** — photo grids with name and title.
+- **Case study** — split layout with two case narratives.
+- **Tables** — clean table layouts (with and without headers).
+- **Charts** — column, pie, bar, and line chart layouts.
+
+### Stat / Data Callout Patterns
+
+For presenting key metrics, use large numbers with supporting context:
+
+- 2 stats: side by side
+- 3 stats: row or stacked
+- 4–5 stats: grid layout
+- 5–7 stats: horizontal row with labels beneath
+
+Always pair each data number with a descriptive LABEL underneath.
+
+## Charts & Data Visualization
+
+- Use the brand color palette for all chart elements.
+- Recommended chart-color order:
+{% if profile.primary_colors -%}
+{% for color in profile.primary_colors -%}
+  {{ loop.index }}. {{ color.name }} (`{{ color.hex }}`)
+{% endfor -%}
+{% endif -%}
+{% if profile.accent_colors -%}
+{% set primary_offset = (profile.primary_colors | default([]) | length) -%}
+{% for color in profile.accent_colors -%}
+  {{ loop.index + primary_offset }}. {{ color.name }} (`{{ color.hex }}`)
+{% endfor -%}
+{% endif %}
+- Keep charts clean and readable.
+- Include descriptive titles and labels.
+
+## Co-Branding & Partnerships
+
+### Do's
+
+- Keep logos within the clear-space area.
+- Ensure logos are visually proportional.
+- {{ profile.company_name | default("The tenant logo") }} always comes FIRST (left position).
+- Use a divider pipe between logos.
+- Use consistent logo orientations (both horizontal, or both stacked).
+- Use approved color combinations.
+
+### Don'ts
+
+- NEVER make one logo visually larger than the other.
+- NEVER mix logo orientations.
+- NEVER put a partner logo before {{ profile.company_name | default("the tenant") }}'s.
+- NEVER place logos against a busy background.
+- NEVER omit the divider pipe between logos.
+- NEVER use unapproved color combinations.
+
+## Brand Assets
+
+{% set has_assets = assets and (assets.website_url or assets.logo_url or assets.icon_url or assets.favicon_url) -%}
+{%- if has_assets -%}
+| Asset | URL |
+|-------|-----|
+{% if assets.website_url -%}
+| Website | {{ assets.website_url }} |
+{% endif -%}
+{% if assets.logo_url -%}
+| Logo | {{ assets.logo_url }} |
+{% endif -%}
+{% if assets.icon_url -%}
+| App icon | {{ assets.icon_url }} |
+{% endif -%}
+{% if assets.favicon_url -%}
+| Favicon | {{ assets.favicon_url }} |
+{% endif %}
+{%- else -%}
+Set the tenant brand assets (website + logo + favicon + icon) in Settings → Brand → Brand Assets so generated decks and documents can reference them.
+{%- endif %}
+
+## Design Do's and Don'ts
+
+### DO
+
+- Use brand colors in approved proportions.
+- Use approved colors and effects only.
+- Use brand fonts and styles.
+- Primarily use solid colors as backgrounds.
+- Start each new presentation by duplicating the brand template.
+- Choose "match styles" when copying slides to prevent template conflicts.
+
+### DON'T
+
+{% if profile.critical_donts -%}
+{% for rule in profile.critical_donts -%}
+- {{ rule }}
+{% endfor -%}
+{%- else -%}
+- Apply glow effects to any elements.
+- Use color gradients on slide backgrounds.
+- Use colors outside the brand palette.
+- Use fonts outside the brand family.
+- Use busy tech/data stock images as backgrounds.
+- Use AI "beautify" features that override brand styling.
+- Add slides from presentations using different templates (it corrupts theme settings).
+{%- endif %}
+
+### Common AI-Generated Slide Mistakes to Avoid
+
+- Busy tech/data stock backgrounds.
+- Incorrect co-branding (insufficient clear-space).
+- Non-brand glow effects on graphics.
+- Non-brand fonts and styles.
+- Non-brand gradient usage.
+- Typos or distorted text.
+- Non-brand color usage.
+- Inconsistent copyright notes.

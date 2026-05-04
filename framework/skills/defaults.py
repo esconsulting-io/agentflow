@@ -7,6 +7,13 @@ root, with optional support files alongside. The folder name is the canonical
 skill identifier — frontmatter carries description and optional agent
 targeting only. Numeric prefixes (``10-foo``) are stripped from the name the
 same way prompts handle ordering.
+
+A skill folder may instead use ``SKILL.md.j2`` (and ``.md.j2`` support files)
+to declare a Jinja-templated skill whose body is rendered per-tenant at
+bootstrap with structured data (e.g. the brand skill's ``brand_profile``).
+The loader treats templated skills as raw strings, strips ``.j2`` from file
+paths so consumers see canonical filenames, and flags the SkillDefault with
+``is_templated=True``. Rendering happens in the bootstrap layer, not here.
 """
 
 from __future__ import annotations
@@ -55,6 +62,7 @@ class SkillDefault:
     default_agents: list[str]  # agent class names that should auto-receive this skill
     tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
     files: dict[str, str] = field(default_factory=dict)  # path → content
+    is_templated: bool = False  # True when body + files are Jinja templates rendered per-tenant at bootstrap
 
 
 def _default_skills_root() -> Path:
@@ -124,6 +132,8 @@ def _load_one(skill_dir: Path) -> SkillDefault:
     if skill_md is None:
         raise ValueError(f"Missing SKILL.md in {skill_dir}")
 
+    is_templated = skill_md.name.endswith(".j2")
+
     name, _ = split_order_prefix(unicodedata.normalize("NFKC", skill_dir.name))
     metadata, raw_body = parse_frontmatter(skill_md)
     errors = _validate(metadata, name)
@@ -139,7 +149,10 @@ def _load_one(skill_dir: Path) -> SkillDefault:
         if not path.is_file() or path.name == skill_md.name:
             continue
         try:
-            files[str(path.relative_to(skill_dir))] = path.read_text(encoding="utf-8")
+            relative_path = str(path.relative_to(skill_dir))
+            if relative_path.endswith(".j2"):
+                relative_path = relative_path[:-3]
+            files[relative_path] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
             logger.warning(f"Skipping unreadable skill file {path}: {e}")
 
@@ -151,11 +164,12 @@ def _load_one(skill_dir: Path) -> SkillDefault:
         default_agents=default_agents,
         tags=tags,
         files=files,
+        is_templated=is_templated,
     )
 
 
 def _find_skill_md(skill_dir: Path) -> Path | None:
-    for filename in ("SKILL.md", "skill.md"):
+    for filename in ("SKILL.md.j2", "skill.md.j2", "SKILL.md", "skill.md"):
         candidate = skill_dir / filename
         if candidate.is_file():
             return candidate

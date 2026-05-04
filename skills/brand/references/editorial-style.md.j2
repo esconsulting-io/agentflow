@@ -1,0 +1,301 @@
+# {{ profile.company_name | default("Brand") }} Editorial & Writing Style Guide
+
+This reference covers all writing, grammar, and communication standards for {{ profile.company_name | default("the tenant's") }} content.
+
+## Voice & Tone
+
+{{ profile.company_name | default("The brand") }}'s writing voice is{% if profile.voice_descriptors %} {{ profile.voice_descriptors | join(", ") }}{% else %} clear, concise, specific, and active{% endif %}.
+
+### Four Pillars
+
+1. **Be concise** — short, clear sentences; avoid lengthy or complex ones.
+2. **Be clear** — avoid slang and jargon; write in plain English.
+3. **Be specific** — eliminate vague language; every sentence should be actionable.
+4. **Use active language** — active voice, strong verbs, concise adjectives; minimize adverbs.
+
+### Key Principles
+
+- **Avoid nominalization** — use verbs, not noun forms of verbs ("we will announce" not "we will make the announcement").
+- **Use active voice** — "Jane watched the video" not "The video was watched by Jane".
+- **Avoid intensifiers** — replace "very pretty" with "stunning"; avoid "very", "so", "really".
+- **Use {{ "contractions" if profile.use_contractions or profile.use_contractions is none else "no contractions" }}** — {% if profile.use_contractions or profile.use_contractions is none -%}can't, don't, isn't, we're, let's, won't, you're (they make writing feel human).{%- else -%}spell out "cannot", "do not", "is not", etc., for a more formal register.{%- endif %}
+- **Speak like a colleague** — be human, not robotic; professional but relatable.
+
+### Avoid Dense Copy
+
+- Break content into smaller sections with headings, bullet points, or short paragraphs.
+- Large blocks of text overwhelm readers.
+- If your messaging is dense, people assume your product is too.
+
+## Writing Strategy: VBF
+
+Use the Value → Benefit → Feature framework. The order is critical:
+
+1. **Value** — hooks interest with a desirable outcome (why it matters).
+2. **Benefit** — draws the reader into what they'll be able to do.
+3. **Feature** — the how of it all.
+
+| VBF (outside-in) — encouraged | FBV (inside-out) — avoid |
+|-------------------------------|---------------------------|
+| Resolve issues before customers notice. Stop problems before they start by monitoring your entire stack's performance in one dashboard. | Our dashboard provides visibility into your entire stack's performance, so you can resolve issues before customers notice. |
+
+The VBF approach champions the customer. The FBV approach champions the product.
+
+## Grammar & Mechanics
+
+Default style: **{{ profile.style_guide_base | default("ap") | upper }} Stylebook**, with {{ profile.company_name | default("brand") }}-specific overrides documented here. If a question isn't covered, defer to the base style.
+
+## Capitalization
+
+### Capitalize
+
+- First letter of a new sentence
+- Proper nouns and derivatives (Mary Johnson, Tennessee, Spanish)
+- Branded product and company names ({{ profile.company_name | default("Your Company") }} Platform, NVIDIA NIM)
+- First word after a colon only if it's a proper noun or a full sentence
+- Primary words in titles of books, movies, and media
+
+### Do not capitalize
+
+- Common nouns (unless starting a sentence)
+- AI-related terms for specific methodologies: generative AI, agentic AI, machine learning
+- **Exception:** always capitalize "AI"
+
+## Headings & Subheads
+
+### {{ profile.heading_case | default("Sentence") | title }} case (default)
+
+{% if profile.heading_case == "title" -%}
+Capitalize first word, last word, and all major words. Use for all headings, titles, page headers, and subheadings.
+
+Example: "How to Customize and Manage Your Vector Database"
+{%- else -%}
+Capitalize only the first word and proper nouns. Use for:
+
+- Web page headers (H1s)
+- Blog post titles
+- Ebook, report, white paper, case study titles
+- Presentation titles
+- All subheadings
+
+Example: "How to customize and manage your vector databases"
+{%- endif %}
+
+### Title case (press releases only)
+
+Capitalize first word, last word, and all major words. Use **only** for press release H1s.
+
+Non-primary words to keep lowercase in title case (unless first or last): a, about, an, and, as, at, between, but, by, for, from, in, nor, of, off, on, or, per, so, the, to, up, via, with, within, yet.
+
+## Numbers, Dates & Time
+
+### Numbers
+
+- Spell out one through nine in body text.
+- Use numerals for 10 and above.
+- Use numerals in headings and numbered lists regardless.
+- Avoid starting a sentence with a numeral (spell it out, or rephrase).
+- Years are an exception: "2024 was a busy year".
+- Use commas in numerals: 1,000; 10,000; 100,000.
+- Use the **%** symbol, not "percent".
+
+### Dates
+
+- Don't abbreviate month names in body text.
+- Use numerals for dates without ordinal suffixes: "February 6, 2024" (not "February 6th").
+- Use a comma after the year when the date appears mid-sentence.
+
+### Time & Time Zones
+
+- Use lowercase "a.m." and "p.m." with periods (AP style).
+- Always add a space between the number and a.m./p.m.: "11 a.m." not "11a.m.".
+- Default time-zone abbreviations: ET, CT, MT, PT.
+- Example: "The webinar starts at 2 p.m. ET".
+- Exception for printed assets: omit periods in a.m./p.m. for space ("10 am – 2 pm PT").
+
+## Punctuation
+
+### Oxford Comma
+
+{% if profile.use_oxford_comma is false -%}
+**Do not use it** — "a book, a candle and a scarf".
+{%- else -%}
+**Always use it** — "a book, a candle, and a scarf".
+{%- endif %}
+
+### Commas
+
+- After introductory clauses: "If you feel sick, you should see a doctor".
+- To set off non-essential clauses: "My dog, Rosie, was napping".
+- NOT before a conjunction in a simple series: "I have two dogs and one cat".
+
+### Em Dash
+
+- Include a space before and after: "every single time — whether it's in writing or".
+- Don't confuse with the en dash (–) or hyphen (-).
+- Limit to two per sentence.
+
+### Semicolons
+
+- Use to clarify a series with multiple commas.
+- Include a semicolon before the conjunction in such a series.
+
+### Quotation Marks
+
+- Periods and commas always go inside quotation marks.
+- Use single quotes for a quote within a quote.
+- Limit nesting to three sets: double, single, double.
+
+### Compound Modifiers
+
+- Hyphenate compound modifiers before a noun: "decision-making process", "AI-driven automation".
+- Don't hyphenate if the first word is an -ly adverb or "very": "quickly developing problem".
+
+### Prefixes
+
+- Hyphenate when the prefix ends in a vowel and the next word starts with a vowel: anti-inflammatory, co-opt.
+- Hyphenate before capitalized words: pre-Renaissance.
+- Hyphenate doubled prefixes: sub-subparagraph.
+
+## Lists
+
+- Full sentence bullets: capitalize first word, use end punctuation.
+- Fragment bullets: sentence case (capitalize first word, lowercase rest), no end punctuation.
+
+**Full sentence example:**
+- This is a complete sentence, so it has a period.
+- Each bullet follows the same rule.
+
+**Fragment example:**
+
+Key features include:
+- Faster processing time
+- Seamless integration
+- Advanced security
+
+## AI & Industry Terminology
+
+### Abbreviations — first use
+
+Always spell out on first use with the abbreviation in parentheses:
+
+> "Neglected vector databases (VDBs) can quickly result in poor application response."
+
+### Capitalization of AI Terms
+
+Capitalize when referring to widely recognized fields or model categories:
+- Artificial Intelligence (AI)
+- Large Language Model (LLM)
+- Natural Language Processing (NLP)
+
+Use sentence case for general methodologies:
+- machine learning (ML)
+- deep learning (DL)
+- generative AI
+- agentic AI
+
+Acronyms always uppercase: AI, ML, LLM, DL, GPT, MLOps.
+
+### Common Abbreviations
+
+| Abbreviation | Full Form |
+|--------------|-----------|
+| AI | Artificial Intelligence |
+| DL | deep learning |
+| GPT | Generative Pre-trained Transformer |
+| LLM | Large Language Model |
+| ML | machine learning |
+| MLOps | machine learning operations |
+| NLP | Natural Language Processing |
+| RAG | Retrieval-Augmented Generation |
+| SLM | Small Language Models |
+| VDB | vector database |
+
+## Commonly Misused Words
+
+| Word | Meaning |
+|------|---------|
+| Accept | Receive willingly |
+| Except | Leave out or exclude |
+| Affect (verb) | To influence or impact |
+| Effect (verb) | To cause into being |
+| Effect (noun) | The result of being affected |
+| Cite | To attribute to a source |
+| Site | A specific place or a website |
+| Compliment | To praise |
+| Complement | To enhance |
+| Farther | Physical distance |
+| Further | Distance in time |
+| Fewer | Countable nouns |
+| Less | Uncountable nouns |
+| It's | Contraction of "it is" |
+| Its | Possessive form of "it" |
+| Precede | To come before |
+| Proceed | To continue |
+| Principle | Belief or philosophy |
+| Principal | "Main" or "major" |
+
+## Inclusive Language
+
+### Pronouns
+
+- Default to {% if profile.pronoun_default == "custom" and profile.pronoun_custom -%}
+"{{ profile.pronoun_custom }}"
+{%- elif profile.pronoun_default == "you" -%}
+"you/your"
+{%- else -%}
+"they/their" and "you/your"
+{%- endif %}.
+- Avoid gendered pronouns when gender is unknown.
+- Avoid "he or she" / "his or her" — use the person's name or "they".
+- If pronouns are publicly listed, use those.
+- Use "gender" rather than "sex" for demographics.
+- Avoid "you guys" → use "all of you" or "everyone".
+- Use "businessperson" not "businessman/businesswoman".
+- Never refer to women as "girls".
+- For sexuality references, use "LGBTQ" or "LGBTQ community".
+
+### Ableist Language to Avoid
+
+Do not use these terms as casual descriptors:
+
+blind, crazy, cripple/crippling, hysterical, lame, mental, nutty, psycho/psychotic, schizo/schizophrenic, off the reservation.
+
+Be mindful of phrases like "fall on deaf ears" — they can be hurtful to people with different experiences.
+
+### The Golden Rule
+
+Treat others the way you'd like to be treated. If you make a misstep, a sincere apology goes a long way.
+
+## Citations & Links
+
+- Link descriptive anchor text that identifies the source (not raw URLs).
+- If citing two sources, avoid hyperlinking every word — link once per concept.
+- If integral to the sentence, weave the citation naturally.
+- If a general claim, place the citation at the end of the sentence.
+- For multiple works by the same author, differentiate by publication year.
+- When using another site's image, provide proper attribution in a caption.
+
+{% if profile.boilerplate -%}
+## Company Boilerplate
+
+For use at the end of reports, ebooks, white papers, press releases, etc.:
+
+> {{ profile.boilerplate }}
+{%- endif %}
+
+## Possessives
+
+- Add `'s` to plural nouns not ending in s: "cybersecurity's evolving role".
+- Add `'` to plural nouns ending in s: "the kids' toys".
+- Personal pronouns don't need apostrophes: its, ours, yours, theirs.
+
+## Who vs. Whom
+
+- **Who** — subject (substitute he/she).
+- **Whom** — object (substitute him/her).
+
+## That vs. Which
+
+- **That** — essential clauses (no commas): "The book that I borrowed".
+- **Which** — non-essential clauses (use commas): "The car, which was parked outside".

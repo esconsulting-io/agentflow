@@ -212,6 +212,11 @@ async def test_bootstrap_tenant_records_prompt_default_sync_errors_as_warnings()
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
+        # bootstrap_tenant now calls register_seed_kbs(get_current_tenant() or "")
+        # before sync_system_kbs; without a tenant context that raises, so stub
+        # the seed-registration to a no-op for this isolated unit test.
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
             "framework.knowledge.system_kbs.sync_system_kbs",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
@@ -252,6 +257,8 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
             "framework.knowledge.system_kbs.sync_system_kbs",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
@@ -290,6 +297,8 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", lambda *_a, **_k: _ok_int("counts", 1)),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", lambda *_a, **_k: _ok_int("prompts", 1)),
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
             "framework.knowledge.system_kbs.sync_system_kbs",
             new=AsyncMock(return_value={"kbs_upserted": 1}),
@@ -352,6 +361,9 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         files=[],
         tags=["revenue"],
         default_agents=["MainAgent"],
+        # Match the real ``SkillDefault`` shape since
+        # ``_sync_resource_catalog`` filters on this flag before rendering.
+        is_templated=False,
     )
     artifact_default = SimpleNamespace(
         id="artifact-1",

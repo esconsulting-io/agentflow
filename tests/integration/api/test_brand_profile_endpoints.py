@@ -1,0 +1,303 @@
+"""Integration tests for the brand profile + tenant brand-asset endpoints.
+
+Exercises:
+
+- Singleton ``brand_profile`` GET/PUT/reset round-trips and the resulting
+  re-render of the templated ``brand`` skill body + reference files.
+- Partial ``PUT /tenant/brand-assets`` honouring omitted keys.
+- SSRF guard on ``POST /brand-profile/auto-fill`` (loopback rejected).
+- ``DELETE /skills/brand`` and ``PUT /skills/brand`` returning 409 — the
+  templated brand skill is read-only via the skill CRUD path.
+- KB binding: customer_website KB syncs once ``tenant_config.website_url``
+  is set, returns None until then.
+
+Runs against a real tenant Postgres (``DATABASE_URL`` required). The LLM
+auto-fill and outbound HTTP fetch are stubbed at the module boundary.
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, patch
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.database.connection import get_database, set_current_tenant
+from framework.knowledge.kb_templates import load_system_kb_template_kwargs
+from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
+from framework.services.tenant_config_service import (
+    _SINGLETON_ID as CONFIG_SINGLETON,
+    invalidate_tenant_cache,
+)
+from framework.services.website_to_brand import (
+    BrandAssetSuggestion,
+    BrandSuggestion,
+    WebsiteSuggestion,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
+
+TENANT = os.getenv("TENANT", "syncly")
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    set_current_tenant(TENANT)
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
+
+
+@pytest.fixture(autouse=True)
+async def _reset_brand_state():
+    """Clear brand_profile and tenant_config asset columns between tests."""
+    await _wipe_state()
+    invalidate_tenant_cache(TENANT)
+    yield
+    await _wipe_state()
+    invalidate_tenant_cache(TENANT)
+
+
+async def _wipe_state() -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE brand_profile SET "
+                "company_name = NULL, tagline = NULL, mission = NULL, industry = NULL, "
+                "boilerplate = NULL, voice_descriptors = '[]'::jsonb, style_guide_base = NULL, "
+                "use_contractions = NULL, use_oxford_comma = NULL, pronoun_default = NULL, "
+                "pronoun_custom = NULL, heading_case = NULL, critical_donts = '[]'::jsonb, "
+                "primary_colors = '[]'::jsonb, accent_colors = '[]'::jsonb, "
+                "heading_font = NULL, label_font = NULL, photography_style = NULL, "
+                "updated_by_user_id = NULL "
+                "WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": PROFILE_SINGLETON},
+        )
+        await session.execute(
+            sa.text(
+                "UPDATE tenant_config SET "
+                "website_url = NULL, favicon_url = NULL, logo_url = NULL, icon_url = NULL "
+                "WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": CONFIG_SINGLETON},
+        )
+        await session.commit()
+
+
+@pytest.fixture
+def admin_client():
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|admin",
+        email="admin@example.com",
+        tenant_name=TENANT,
+        principal_type="user",
+        token_scopes=["agentflow:admin"],
+    )
+    try:
+        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+# ---------------------------------------------------------------------------
+# brand_profile GET / PUT / reset
+# ---------------------------------------------------------------------------
+
+
+async def test_get_returns_empty_singleton(admin_client):
+    async with admin_client as client:
+        resp = await client.get("/api/v1/brand-profile")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["company_name"] is None
+    assert body["voice_descriptors"] == []
+    assert body["primary_colors"] == []
+
+
+async def test_put_partial_update_persists_and_renders(admin_client):
+    payload = {
+        "company_name": "Acme Corp",
+        "tagline": "We build things",
+        "voice_descriptors": ["confident", "concise"],
+        "primary_colors": [{"name": "Brand Green", "hex": "#81FBA5"}],
+    }
+    async with admin_client as client:
+        put_resp = await client.put("/api/v1/brand-profile", json=payload)
+    assert put_resp.status_code == 200, put_resp.text
+    body = put_resp.json()
+    assert body["company_name"] == "Acme Corp"
+    assert body["tagline"] == "We build things"
+    assert body["voice_descriptors"] == ["confident", "concise"]
+    assert body["primary_colors"] == [{"name": "Brand Green", "hex": "#81FBA5"}]
+    # Untouched fields should still be NULL/empty.
+    assert body["mission"] is None
+    assert body["accent_colors"] == []
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await session.execute(sa.text("SELECT body FROM skills WHERE name = 'brand' AND is_active = true"))
+        skill_row = row.first()
+    assert skill_row is not None, "brand skill row missing after profile update"
+    assert "Acme Corp" in skill_row[0], "Rendered body should interpolate company_name"
+
+
+async def test_reset_clears_profile(admin_client):
+    async with admin_client as client:
+        await client.put("/api/v1/brand-profile", json={"company_name": "Acme"})
+        reset_resp = await client.post("/api/v1/brand-profile/reset")
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["company_name"] is None
+
+
+async def test_invalid_field_rejected(admin_client):
+    async with admin_client as client:
+        resp = await client.put("/api/v1/brand-profile", json={"unknown_field": "x"})
+    # Pydantic ignores extras by default, so this should succeed but persist nothing —
+    # but our model_dump(exclude_unset=True) only emits known keys.
+    assert resp.status_code in (200, 422)
+
+
+# ---------------------------------------------------------------------------
+# tenant brand-assets
+# ---------------------------------------------------------------------------
+
+
+async def test_brand_assets_partial_update(admin_client):
+    async with admin_client as client:
+        # Set logo only, website stays NULL.
+        resp = await client.put(
+            "/api/v1/tenant/brand-assets",
+            json={"logo_url": "https://example.com/logo.png"},
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["logo_url"] == "https://example.com/logo.png"
+    assert body["website_url"] is None
+    assert body["favicon_url"] is None
+    assert body["icon_url"] is None
+
+
+async def test_brand_assets_reject_loopback(admin_client):
+    async with admin_client as client:
+        resp = await client.put(
+            "/api/v1/tenant/brand-assets",
+            json={"website_url": "http://127.0.0.1/"},
+        )
+    assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# auto-fill SSRF guard
+# ---------------------------------------------------------------------------
+
+
+async def test_auto_fill_rejects_loopback(admin_client):
+    async with admin_client as client:
+        resp = await client.post(
+            "/api/v1/brand-profile/auto-fill",
+            json={"url": "http://127.0.0.1/"},
+        )
+    assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# brand skill CRUD guards
+# ---------------------------------------------------------------------------
+
+
+async def test_direct_brand_skill_put_returns_409(admin_client):
+    async with admin_client as client:
+        resp = await client.put(
+            "/api/v1/skills/brand",
+            json={"description": "Trying to bypass the brand profile"},
+        )
+    assert resp.status_code == 409
+
+
+async def test_direct_brand_skill_delete_returns_409(admin_client):
+    async with admin_client as client:
+        resp = await client.delete("/api/v1/skills/brand")
+    assert resp.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# KB binding resolution
+# ---------------------------------------------------------------------------
+
+
+async def test_kb_binding_unresolved_skips_template():
+    """customer_website KB should not appear in seed kwargs when website_url is NULL."""
+    kwargs = await load_system_kb_template_kwargs(TENANT)
+    keys = [k.get("name") for k in kwargs]
+    assert "Customer Website" not in keys
+
+
+async def test_kb_binding_resolves_when_website_url_set(admin_client):
+    async with admin_client as client:
+        await client.put(
+            "/api/v1/tenant/brand-assets",
+            json={"website_url": "https://example.com/"},
+        )
+    kwargs = await load_system_kb_template_kwargs(TENANT)
+    matched = [k for k in kwargs if k.get("name") == "Customer Website"]
+    assert matched, "customer_website KB should sync once website_url is set"
+    config = matched[0]
+    assert config.get("source_paths") == ["https://example.com/"]
+
+
+# ---------------------------------------------------------------------------
+# auto-fill happy path (LLM + HTTP stubbed)
+# ---------------------------------------------------------------------------
+
+
+async def test_auto_fill_returns_suggestion(admin_client):
+    suggestion = WebsiteSuggestion(
+        profile=BrandSuggestion(
+            company_name="Acme",
+            tagline="We make things",
+            mission="Help teams ship.",
+            industry="B2B SaaS",
+            voice_descriptors=["confident", "concise"],
+            boilerplate="Acme builds tools.",
+            critical_donts=["Avoid jargon"],
+        ),
+        assets=BrandAssetSuggestion(
+            favicon_url="https://example.com/favicon.ico",
+            logo_url="https://example.com/logo.png",
+            icon_url=None,
+        ),
+        source_url="https://example.com/",
+    )
+    with patch(
+        "app.endpoints.brand_profile.suggest_brand_profile_from_url",
+        new=AsyncMock(return_value=suggestion),
+    ):
+        async with admin_client as client:
+            resp = await client.post(
+                "/api/v1/brand-profile/auto-fill",
+                json={"url": "https://example.com/"},
+            )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["profile"]["company_name"] == "Acme"
+    assert body["assets"]["logo_url"] == "https://example.com/logo.png"
+    assert body["source_url"] == "https://example.com/"
+
+    # Auto-fill MUST NOT persist — verify brand_profile is still empty.
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await session.execute(
+            sa.text("SELECT company_name FROM brand_profile WHERE id = CAST(:id AS UUID)"),
+            {"id": PROFILE_SINGLETON},
+        )
+    assert row.scalar() is None

@@ -48,12 +48,31 @@ class KnowledgeBaseTemplate:
     def applies_to_tenant(self, tenant_name: str) -> bool:
         return not self.tenants or tenant_name in self.tenants
 
-    def to_system_kb_kwargs(self, tenant_name: str) -> dict[str, Any] | None:
-        """Convert a concrete, code-managed template to ``system_kb`` kwargs."""
+    def to_system_kb_kwargs(
+        self,
+        tenant_name: str,
+        *,
+        url_bindings: dict[str, str | None] | None = None,
+    ) -> dict[str, Any] | None:
+        """Convert a concrete, code-managed template to ``system_kb`` kwargs.
+
+        ``url_bindings`` resolves dynamic ``source.url_from`` references like
+        ``tenant.website_url`` against per-tenant data. When a template has
+        ``url_from`` set and the binding is unresolvable, ``None`` is returned
+        — the KB simply doesn't sync until the tenant fills in the missing
+        value (e.g. via Settings → Brand → Brand Assets).
+        """
         if self.template_only or not self.id or not self.applies_to_tenant(tenant_name):
             return None
 
         source_path = _resolve_source_path(self)
+        if source_path is None and self.source_type == "website":
+            url_from = self.source.get("url_from")
+            if url_from:
+                resolved = (url_bindings or {}).get(str(url_from))
+                if not resolved:
+                    return None
+                source_path = resolved
         config = _build_config(self, concrete_source_path=source_path)
 
         tags = _string_list(self.defaults.get("tags"), field_name=f"{self.key}.defaults.tags")
@@ -122,14 +141,37 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
     return list(by_key.values())
 
 
-def load_system_kb_template_kwargs(tenant_name: str) -> list[dict[str, Any]]:
-    """Return ``system_kb`` kwargs for templates that should sync for a tenant."""
+async def load_system_kb_template_kwargs(tenant_name: str) -> list[dict[str, Any]]:
+    """Return ``system_kb`` kwargs for templates that should sync for a tenant.
+
+    Resolves dynamic ``url_from`` bindings (e.g. ``tenant.website_url``) once
+    per call against the current tenant's ``tenant_config`` row, then iterates
+    every template. Templates whose binding is unresolvable are silently
+    skipped — they re-appear automatically the next time bootstrap runs and
+    the binding is set.
+    """
+    url_bindings = await _load_url_bindings()
     kwargs: list[dict[str, Any]] = []
     for template in load_kb_templates():
-        converted = template.to_system_kb_kwargs(tenant_name)
+        converted = template.to_system_kb_kwargs(tenant_name, url_bindings=url_bindings)
         if converted is not None:
             kwargs.append(converted)
     return kwargs
+
+
+async def _load_url_bindings() -> dict[str, str | None]:
+    """Build the dynamic ``url_from`` binding map for the current tenant.
+
+    Today only ``tenant.website_url`` is bound. Future bindings (e.g.
+    per-tenant LinkedIn, doc-site URL) plug in here.
+    """
+    # Local import to avoid a tight coupling at module load — kb_templates
+    # is imported eagerly during agent factory init, well before the
+    # tenant_config_service module is loaded in the typical request path.
+    from framework.services.tenant_config_service import get_brand_assets
+
+    assets = await get_brand_assets()
+    return {"tenant.website_url": assets.get("website_url")}
 
 
 def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:

@@ -35,6 +35,20 @@ def _require_skill_admin(current_user: Auth0User) -> None:
 # pattern (see framework/skills/defaults._TAG_PATTERN).
 _NAME_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 
+# The brand skill is rendered from brand_profile + tenant_config assets at
+# bootstrap and on profile writes. Direct edits via /skills would be
+# silently overwritten on the next render — block them and route admins
+# to the brand-profile endpoints instead.
+_MANAGED_SKILL_NAMES = frozenset({"brand"})
+
+
+def _guard_managed_skill(skill: Skill) -> None:
+    if skill.name in _MANAGED_SKILL_NAMES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Skill '{skill.name}' is managed via /brand-profile. Edit the structured profile instead.",
+        )
+
 
 _TAG_PATTERN = re.compile(_NAME_PATTERN)
 
@@ -155,6 +169,16 @@ async def get_skill_content(
 async def create_skill(request: SkillCreateRequest, current_user: Auth0User = Depends(get_current_user)):
     _require_skill_admin(current_user)
     db = await get_database()
+    if request.name in _MANAGED_SKILL_NAMES:
+        # Block POST'ing a managed name even if the bootstrapped row was deleted
+        # directly from the database. Otherwise an admin could create a
+        # user-owned 'brand' row with a random UUID, and the next call to
+        # ``render_and_persist_brand_skill`` would collide on its deterministic
+        # UUID and fail.
+        raise HTTPException(
+            status_code=409,
+            detail=f"Skill '{request.name}' is managed via /brand-profile. Edit the structured profile instead.",
+        )
     if await get_skill(db, request.name) is not None:
         raise HTTPException(status_code=409, detail=f"Skill '{request.name}' already exists.")
     row = await db.create_db_skill(
@@ -183,6 +207,7 @@ async def update_skill(
     skill = await get_skill(db, id_or_name)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+    _guard_managed_skill(skill)
     await db.update_db_skill(
         skill.id,
         description=request.description,
@@ -205,6 +230,7 @@ async def delete_skill(
     skill = await get_skill(db, id_or_name)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+    _guard_managed_skill(skill)
     await db.delete_db_skill(skill.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill.name}' deleted.")
