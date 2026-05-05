@@ -14,13 +14,13 @@ Jurisdiction Codes:
 """
 
 from datetime import datetime, timezone
-import os
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 logger = get_logger()
 
@@ -55,7 +55,7 @@ async def search_company_opencorporates(
     start_time = datetime.now(timezone.utc)
 
     try:
-        api_key = os.getenv("OPENCORPORATES_API_KEY")  # Optional
+        api_key = await resolve_external_api_key("opencorporates")  # Optional
 
         logger.info(f"Searching OpenCorporates for: {company_name}")
 

@@ -50,23 +50,23 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
    - More expensive than `search_web` — use only when a simple search is insufficient.
 4. `fetch_company_news_newsapi(...)` retrieves recent company articles from NewsAPI.
    - Use when the question needs article search beyond the default web-search digest or when the caller asks for recent press/news specifically.
-   - Requires `NEWSAPI_API_KEY`; report configuration or rate-limit errors directly.
+   - Requires a tenant or platform NewsAPI key; report configuration or rate-limit errors directly.
 5. `fetch_company_filings_sec(...)` retrieves SEC EDGAR filings.
    - Use for publicly traded US companies when the question involves financials, 10-K, 10-Q, or regulatory filings.
 6. `search_company_reddit(...)` searches Reddit for company or topic mentions.
    - Use when the question involves community sentiment, user feedback, or discussion threads.
-   - Requires `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`; report configuration or rate-limit errors directly.
+   - Requires tenant or platform Reddit client credentials; report configuration or rate-limit errors directly.
 7. `search_company_opencorporates(...)` searches corporate registry data.
    - Use for incorporation details, registered agents, company status, or corporate structure.
 8. `search_company_x_mentions(...)` searches recent public X posts and optionally fetches a profile by handle.
    - Use when the question involves public social conversation, launch chatter, executive/company handles, or market buzz.
-   - Requires `X_BEARER_TOKEN`; report configuration errors directly rather than retrying.
+   - Requires a tenant or platform X bearer token; report configuration errors directly rather than retrying.
 9. `get_company_technology_stack(...)` fetches TechnologyChecker technographics and optional firmographics.
    - Use when the question involves a customer's tech stack, competitor/tool adoption, migrations, integrations, or ICP fit.
-   - Requires `TECHNOLOGYCHECKER_API_KEY`; default lookup costs 2 credits with company data, and live fallback costs more.
+   - Requires a tenant or platform TechnologyChecker key; default lookup costs 2 credits with company data, and live fallback costs more.
 10. `search_company_job_postings(...)` fetches broad public job postings from TheirStack.
    - Use when the question involves hiring, expansion, open roles, department growth, customer capacity, or buying-intent signals.
-   - Prefer `domain_or_url` for precision. Requires `THEIRSTACK_API_KEY`; each returned job costs 1 API credit.
+   - Prefer `domain_or_url` for precision. Requires a tenant or platform TheirStack key; each returned job costs 1 API credit.
 
 ## Decision Order
 

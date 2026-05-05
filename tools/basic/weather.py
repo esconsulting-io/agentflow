@@ -1,5 +1,4 @@
 from datetime import datetime
-import os
 import ssl
 from typing import Literal
 
@@ -9,6 +8,7 @@ from pydantic import BaseModel, Field
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.models.core_models import RetryConfig, RetryStrategy
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 
 class WeatherInput(BaseModel):
@@ -56,7 +56,7 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
         dict: Current weather information including temperature, conditions, humidity, etc.
     """
 
-    api_key = os.getenv("OPENWEATHER_API_KEY")
+    api_key = await resolve_external_api_key("openweather")
     if not api_key:
         return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
 
@@ -144,7 +144,7 @@ async def get_weather_forecast(location: str, units: Literal["metric", "imperial
         dict: 5-day forecast with 3-hour intervals, includes daily summaries
     """
 
-    api_key = os.getenv("OPENWEATHER_API_KEY")
+    api_key = await resolve_external_api_key("openweather")
     if not api_key:
         return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
 

@@ -4,7 +4,7 @@ NewsAPI documentation: https://newsapi.org/docs
 Free tier: 100 requests/day
 Business tier: $449/month for production use
 
-Setup: Set NEWSAPI_API_KEY environment variable
+Setup: add a tenant NewsAPI key or set NEWSAPI_API_KEY as the platform default.
 Get API key at: https://newsapi.org/register
 """
 
@@ -13,9 +13,9 @@ from typing import Any
 
 import httpx
 
-from config.settings import settings
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 logger = get_logger()
 
@@ -54,13 +54,13 @@ async def fetch_company_news_newsapi(
     start_time = datetime.now(timezone.utc)
 
     try:
-        if not settings.NEWSAPI_API_KEY:
+        api_key = await resolve_external_api_key("newsapi")
+        if not api_key:
             return {
                 "success": False,
-                "error": "NEWSAPI_API_KEY not configured in settings",
+                "error": "NewsAPI key is not configured",
                 "source": "NewsAPI",
             }
-        api_key = settings.NEWSAPI_API_KEY
 
         logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
 

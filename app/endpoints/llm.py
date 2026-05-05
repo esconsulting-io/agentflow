@@ -2,6 +2,7 @@
 from collections.abc import Awaitable, Callable
 import contextlib
 import json
+import os
 import time
 from typing import Any, cast
 
@@ -38,7 +39,14 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.tenant_external_api_key_service import (
+    get_external_api_key_provider_options,
+    get_tenant_external_api_key_service,
+    is_external_api_key_provider,
+    normalize_external_api_key_provider,
+)
 from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
     get_tenant_llm_service,
@@ -612,9 +620,9 @@ Rules:
 
 
 class SaveLLMConfigRequest(BaseModel):
-    """Request to save tenant LLM configuration"""
+    """Request to save a tenant LLM or external API key configuration."""
 
-    provider: str = Field(..., description="LLM provider (openai, anthropic, google, xai)")
+    provider: str = Field(..., description="LLM provider or external API key provider")
     api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
     model_preferences: dict | None = Field(None, description="Model preferences for different use cases")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
@@ -629,6 +637,7 @@ class LLMConfigResponse(BaseModel):
 
     uuid: str
     provider: str
+    provider_type: str
     has_custom_key: bool
     model_preferences: dict | None
     allowed_models: list[str]
@@ -637,11 +646,22 @@ class LLMConfigResponse(BaseModel):
     is_active: bool
 
 
+class APIKeyProviderOption(BaseModel):
+    provider: str
+    provider_type: str
+    display_name: str
+    category: str
+    env_vars: list[str]
+    description: str
+    platform_configured: bool
+
+
 class LLMConfigListResponse(BaseModel):
     mode: str
     configurations: list[LLMConfigResponse]
     allowed_models: list[str]
     default_models: dict[str, str]
+    provider_options: list[APIKeyProviderOption]
 
 
 class LLMKeyModeRequest(BaseModel):
@@ -672,10 +692,55 @@ class TestAPIKeyRequest(BaseModel):
     api_key: str = Field(..., description="API key to test")
 
 
+def _provider_type(provider: str) -> str:
+    normalized_provider = provider.strip().lower()
+    if normalized_provider in SUPPORTED_PROVIDER_IDS:
+        return "llm"
+    if is_external_api_key_provider(normalized_provider):
+        return "external"
+    return "unknown"
+
+
+def _api_key_provider_options() -> list[APIKeyProviderOption]:
+    llm_provider_names = {
+        "anthropic": "Anthropic",
+        "google": "Google Gemini",
+        "openai": "OpenAI",
+        "xai": "xAI",
+    }
+    options = [
+        APIKeyProviderOption(
+            provider=provider,
+            provider_type="llm",
+            display_name=llm_provider_names.get(provider, provider),
+            category="llm",
+            env_vars=[],
+            description="Tenant BYO LLM provider key.",
+            platform_configured=False,
+        )
+        for provider in sorted(SUPPORTED_PROVIDER_IDS)
+    ]
+    for spec in get_external_api_key_provider_options():
+        options.append(
+            APIKeyProviderOption(
+                provider=spec.id,
+                provider_type="external",
+                display_name=spec.display_name,
+                category=spec.category,
+                env_vars=list(spec.env_vars),
+                description=spec.description,
+                platform_configured=any((os.getenv(env_var) or "").strip() for env_var in spec.env_vars),
+            )
+        )
+    return options
+
+
 def _configuration_response(config: Any) -> LLMConfigResponse:
+    provider = str(config.provider).strip().lower()
     return LLMConfigResponse(
         uuid=config.uuid,
-        provider=str(config.provider).strip().lower(),
+        provider=provider,
+        provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant",
         model_preferences=config.model_preferences,
         allowed_models=list(getattr(config, "allowed_models", None) or []),
@@ -718,12 +783,11 @@ async def save_llm_configuration(
     request: SaveLLMConfigRequest, current_user: Auth0User = Depends(get_current_principal)
 ):
     """
-    Save or update tenant LLM configuration with optional custom API key.
+    Save or update a tenant API key configuration.
 
     This endpoint allows tenants to:
-    - Provide their own API keys (encrypted and stored securely)
-    - Set model preferences for different use cases
-    - Configure rate limits
+    - Provide their own LLM and tool API keys (encrypted and stored securely)
+    - Set model preferences for LLM providers
 
     Args:
         request: Configuration data including provider and optional API key
@@ -733,9 +797,31 @@ async def save_llm_configuration(
         LLMConfigResponse with configuration details
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    tenant_service = get_tenant_llm_service()
 
     try:
+        request_provider = request.provider.strip().lower()
+        if is_external_api_key_provider(request_provider):
+            provider = normalize_external_api_key_provider(request_provider)
+            if request.model_preferences or request.allowed_models or request.default_models:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Model preferences can only be configured for LLM providers.",
+                )
+            if not request.api_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide api_key to create or update an external API key configuration.",
+                )
+            external_key_service = get_tenant_external_api_key_service()
+            config = await external_key_service.save_tenant_key(
+                tenant_id=current_user.tenant_name,
+                provider=provider,
+                api_key=request.api_key,
+                user_id=current_user.auth0_user_id,
+            )
+            return _configuration_response(config)
+
+        tenant_service = get_tenant_llm_service()
         # Check if config already exists
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
         existing = None
@@ -786,10 +872,10 @@ async def save_llm_configuration(
 @router.get("/config", response_model=LLMConfigListResponse)
 async def get_llm_configurations(current_user: Auth0User = Depends(get_current_principal)):
     """
-    Get all active LLM configurations for the current tenant.
+    Get all active LLM and external API key configurations for the current tenant.
 
     Returns:
-        List of LLM configurations (API keys are not returned, only metadata)
+        List of API key configurations (API keys are not returned, only metadata)
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
@@ -802,6 +888,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
             configurations=[_configuration_response(config) for config in configs],
             allowed_models=sorted(policy.allowed_models),
             default_models=policy.default_models,
+            provider_options=_api_key_provider_options(),
         )
     except HTTPException:
         raise
@@ -903,7 +990,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
 async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_principal)):
     """
-    Delete (soft delete) a tenant LLM configuration.
+    Delete (soft delete) a tenant API key configuration.
 
     Args:
         config_uuid: UUID of configuration to delete
@@ -923,6 +1010,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
         if not success:
             raise HTTPException(status_code=404, detail="Configuration not found")
 
+        get_tenant_external_api_key_service().invalidate_tenant_cache(current_user.tenant_name)
         return SuccessResponse(success=True)
     except HTTPException:
         raise
@@ -939,10 +1027,15 @@ async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(g
         required_scope=MACHINE_LLM_KEY_RESOLVE_SCOPE,
         detail="This endpoint requires a machine principal.",
     )
-    tenant_service = get_tenant_llm_service()
 
     try:
-        api_key = await tenant_service.get_api_key(current_user.tenant_name, provider.lower())
+        normalized_provider = provider.strip().lower()
+        if is_external_api_key_provider(normalized_provider):
+            api_key = await get_tenant_external_api_key_service().resolve_api_key(
+                current_user.tenant_name, normalized_provider
+            )
+        else:
+            api_key = await get_tenant_llm_service().get_api_key(current_user.tenant_name, normalized_provider)
         return {"api_key": api_key}
     except HTTPException:
         raise

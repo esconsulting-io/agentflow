@@ -3,13 +3,12 @@
 Official X API documentation: https://docs.x.com/x-api
 Pricing: pay-per-use credits; reads are charged per returned resource.
 
-Setup: Set X_BEARER_TOKEN (or TWITTER_BEARER_TOKEN for compatibility).
+Setup: add a tenant X bearer token or set X_BEARER_TOKEN as the platform default.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -18,6 +17,7 @@ import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 logger = get_logger()
 
@@ -53,11 +53,11 @@ async def search_company_x_mentions(
         Structured X profile and recent post data.
     """
     start_time = datetime.now(timezone.utc)
-    bearer_token = os.getenv("X_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN")
+    bearer_token = await resolve_external_api_key("x_bearer_token")
     if not bearer_token:
         return {
             "success": False,
-            "error": "X_BEARER_TOKEN is not configured",
+            "error": "X bearer token is not configured",
             "source": "X",
         }
 

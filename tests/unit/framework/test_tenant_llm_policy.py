@@ -152,3 +152,26 @@ async def test_get_model_policy_picks_default_chat_model_deterministically() -> 
         f"default 'chat' model selection is non-deterministic: {chosen_chat_defaults}"
     )
     assert chosen_chat_defaults == {min(allowed_openai_models)}
+
+
+@pytest.mark.asyncio
+async def test_get_model_policy_ignores_external_api_key_configs() -> None:
+    service = TenantLLMService()
+    service.get_llm_key_mode = AsyncMock(return_value="platform")
+    service.get_tenant_configurations = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                key_source="tenant",
+                provider="perplexity",
+                allowed_models=[],
+                default_models={},
+                model_preferences=None,
+            )
+        ]
+    )
+
+    policy = await service.get_model_policy("tenant-a")
+
+    assert policy.configured_providers == frozenset()
+    assert policy.allowed_models == frozenset()
+    assert policy.default_models == {}

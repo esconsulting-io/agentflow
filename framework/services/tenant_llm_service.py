@@ -424,6 +424,7 @@ class TenantLLMService:
                         sa.select(LLMConfigurationModel.id)
                         .where(
                             sa.and_(
+                                sa.func.lower(LLMConfigurationModel.provider).in_(sorted(SUPPORTED_PROVIDER_IDS)),
                                 LLMConfigurationModel.key_source == "tenant",
                                 LLMConfigurationModel.is_active,
                                 LLMConfigurationModel.deleted_at.is_(None),
@@ -456,7 +457,10 @@ class TenantLLMService:
         for config in configs:
             if str(getattr(config, "key_source", "")) != "tenant":
                 continue
-            provider = self._normalize_provider(str(config.provider))
+            raw_provider = str(config.provider).strip().lower()
+            if raw_provider not in SUPPORTED_PROVIDER_IDS:
+                continue
+            provider = self._normalize_provider(raw_provider)
             configured_providers.add(provider)
 
             explicit_allowed = list(getattr(config, "allowed_models", None) or [])
@@ -682,8 +686,11 @@ class TenantLLMService:
         normalized_allowed = self._normalize_model_list(allowed_models, provider)
         allowed_for_defaults = set(normalized_allowed) or self._provider_supported_models(provider)
         normalized_defaults = self._normalize_default_models(default_models, allowed_for_defaults)
-        encrypted_key = self._get_encryption().encrypt(api_key)
-        key_last_four, key_fingerprint = self._key_metadata(api_key)
+        normalized_api_key = api_key.strip()
+        if not normalized_api_key:
+            raise ValueError("API key cannot be empty.")
+        encrypted_key = self._get_encryption().encrypt(normalized_api_key)
+        key_last_four, key_fingerprint = self._key_metadata(normalized_api_key)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(

@@ -5,7 +5,7 @@ Free tier: 100 requests/minute (OAuth authenticated), 10/min (unauthenticated)
 
 Setup:
 1. Register app at: https://www.reddit.com/prefs/apps
-2. Set environment variables:
+2. Add tenant Reddit credentials or set platform defaults:
    - REDDIT_CLIENT_ID
    - REDDIT_CLIENT_SECRET
    - REDDIT_USER_AGENT (e.g., "AccountResearch/1.0 by YourUsername")
@@ -13,13 +13,13 @@ Setup:
 
 import base64
 from datetime import datetime, timezone
-import os
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 logger = get_logger()
 
@@ -64,7 +64,7 @@ async def search_company_reddit(
         if not access_token:
             return {
                 "success": False,
-                "error": "Reddit API credentials not configured (REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET)",
+                "error": "Reddit API credentials are not configured",
                 "source": "Reddit",
             }
 
@@ -76,9 +76,10 @@ async def search_company_reddit(
             query += f" subreddit:{'+'.join(subreddits)}"
 
         # Make API request
+        user_agent = await resolve_external_api_key("reddit_user_agent") or "AccountResearch/1.0"
         headers = {
             "Authorization": f"Bearer {access_token}",
-            "User-Agent": os.getenv("REDDIT_USER_AGENT", "AccountResearch/1.0"),
+            "User-Agent": user_agent,
         }
 
         params = {
@@ -166,9 +167,9 @@ async def search_company_reddit(
 async def _get_reddit_access_token(timeout: float) -> str | None:
     """Get OAuth access token for Reddit API."""
     try:
-        client_id = os.getenv("REDDIT_CLIENT_ID")
-        client_secret = os.getenv("REDDIT_CLIENT_SECRET")
-        user_agent = os.getenv("REDDIT_USER_AGENT", "AccountResearch/1.0")
+        client_id = await resolve_external_api_key("reddit_client_id")
+        client_secret = await resolve_external_api_key("reddit_client_secret")
+        user_agent = await resolve_external_api_key("reddit_user_agent") or "AccountResearch/1.0"
 
         if not client_id or not client_secret:
             logger.warning("Reddit API credentials not configured")

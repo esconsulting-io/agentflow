@@ -1,14 +1,13 @@
 """TheirStack integration for broad company hiring signals.
 
 Documentation: https://theirstack.com/en/docs/api-reference/jobs/search_jobs_v1
-Setup: Set THEIRSTACK_API_KEY.
+Setup: add a tenant TheirStack key or set THEIRSTACK_API_KEY as the platform default.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
-import os
 import re
 from typing import Any
 
@@ -16,6 +15,7 @@ import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import normalize_domain, preview_text
 
 logger = get_logger()
@@ -63,11 +63,11 @@ async def search_company_job_postings(
         Structured job postings and hiring-signal aggregates.
     """
     start_time = datetime.now(timezone.utc)
-    api_key = os.getenv("THEIRSTACK_API_KEY")
+    api_key = await resolve_external_api_key("theirstack")
     if not api_key:
         return {
             "success": False,
-            "error": "THEIRSTACK_API_KEY is not configured",
+            "error": "TheirStack key is not configured",
             "source": "TheirStack",
         }
 

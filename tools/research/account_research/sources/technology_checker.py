@@ -1,20 +1,20 @@
 """TechnologyChecker integration for customer technographics.
 
 Documentation: https://technologychecker.io/docs/api-reference/introduction
-Setup: Set TECHNOLOGYCHECKER_API_KEY.
+Setup: add a tenant TechnologyChecker key or set TECHNOLOGYCHECKER_API_KEY as the platform default.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
-import os
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import normalize_domain
 
 logger = get_logger()
@@ -56,11 +56,11 @@ async def get_company_technology_stack(
         Structured technology and company enrichment payload.
     """
     start_time = datetime.now(timezone.utc)
-    api_key = os.getenv("TECHNOLOGYCHECKER_API_KEY")
+    api_key = await resolve_external_api_key("technologychecker")
     if not api_key:
         return {
             "success": False,
-            "error": "TECHNOLOGYCHECKER_API_KEY is not configured",
+            "error": "TechnologyChecker key is not configured",
             "source": "TechnologyChecker",
         }
 

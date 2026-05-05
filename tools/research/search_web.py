@@ -1,5 +1,4 @@
 from collections.abc import AsyncGenerator
-import os
 from typing import Any
 
 import httpx
@@ -7,6 +6,7 @@ import httpx
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from framework.tools.progress import ToolProgress
 
 logger = get_logger()
@@ -71,7 +71,7 @@ async def search_web_text(query: str, num_results: int = 3, include_metadata: bo
     — they call this helper instead of synthesizing the generator
     consumption boilerplate around the tool entrypoint.
     """
-    api_key = os.getenv("PERPLEXITY_API_KEY")
+    api_key = await resolve_external_api_key("perplexity")
     if not api_key:
         raise ValueError("PERPLEXITY_API_KEY not found in environment variables")
 

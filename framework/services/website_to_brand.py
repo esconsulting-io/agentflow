@@ -26,7 +26,6 @@ from collections.abc import Callable, Iterable
 from html import unescape
 from itertools import chain
 import json
-import os
 import re
 from typing import Any, Literal
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -1569,13 +1568,14 @@ def _default_favicon_url(base_url: str) -> str:
 
 async def _fetch_brand_search_context(*, company_name_hint: str | None, source_url: str) -> str | None:
     """Use search_web as optional identity context."""
-    if not os.getenv("PERPLEXITY_API_KEY"):
-        return None
-
     query = _build_brand_search_query(company_name_hint=company_name_hint, source_url=source_url)
 
     try:
+        from framework.services.tenant_external_api_key_service import resolve_external_api_key
         from tools.research.search_web import search_web_text
+
+        if not await resolve_external_api_key("perplexity"):
+            return None
 
         result = await asyncio.wait_for(
             search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP, include_metadata=True),

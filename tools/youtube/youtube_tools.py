@@ -35,8 +35,6 @@ async def search_youtube_videos(
         JSON with a "results" array of compact video items.
     """
     client = await get_youtube_client()
-    if client is None:
-        raise RuntimeError("YouTube client is not available")
     return await client.search_videos(query=query, max_results=max_results, order=order)
 
 
@@ -61,6 +59,4 @@ async def list_youtube_videos(video_ids: list[str]) -> dict[str, Any]:
         JSON with a "videos" array containing title, thumbnails, duration, and statistics.
     """
     client = await get_youtube_client()
-    if client is None:
-        raise RuntimeError("YouTube client is not available")
     return await client.list_videos(video_ids=video_ids)

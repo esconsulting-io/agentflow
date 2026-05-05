@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,7 +27,7 @@ async def _machine_principal() -> Auth0User:
         principal_type="machine",
         auth0_client_id="syncly-api-client",
         token_subject="syncly-api-client@clients",
-        token_scopes=["agentflow:admin"],
+        token_scopes=["agentflow:admin", "agentflow:llm-key:resolve"],
     )
 
 
@@ -39,6 +39,7 @@ async def _user_principal() -> Auth0User:
         name="Example User",
         principal_type="user",
         token_scopes=["llm:admin"],
+        raw_token="user-token",
     )
 
 
@@ -63,6 +64,13 @@ def test_resolve_llm_api_key_requires_authentication(monkeypatch):
     assert response.json() == {"detail": "Authentication required"}
 
 
+def _allow_user_admin(monkeypatch):
+    monkeypatch.setattr(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        AsyncMock(return_value="admin"),
+    )
+
+
 def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
@@ -77,6 +85,25 @@ def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"api_key": "tenant-secret"}
     tenant_service.get_api_key.assert_awaited_once_with("tenant-a", "openai")
+
+
+def test_resolve_llm_api_key_supports_external_providers(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    external_service = AsyncMock()
+    external_service.resolve_api_key = AsyncMock(return_value="tenant-pplx")
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
+
+    response = client.get("/internal/llm/config/resolve-key/perplexity")
+
+    assert response.status_code == 200
+    assert response.json() == {"api_key": "tenant-pplx"}
+    external_service.resolve_api_key.assert_awaited_once_with("tenant-a", "perplexity")
+    tenant_service.get_api_key.assert_not_called()
 
 
 def test_resolve_llm_api_key_rejects_user_principal():
@@ -147,11 +174,13 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     response = client.get("/llm/config")
 
     assert response.status_code == 200
+    expected_provider_options = [option.model_dump() for option in llm._api_key_provider_options()]
     assert response.json() == {
         "mode": "platform",
         "configurations": [],
         "allowed_models": [],
         "default_models": {},
+        "provider_options": expected_provider_options,
     }
 
 
@@ -162,7 +191,9 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.delete_tenant_key = AsyncMock(return_value=True)
+    external_service = MagicMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
 
     response = client.delete("/llm/config/config-123")
 
@@ -173,6 +204,7 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
         config_uuid="config-123",
         user_id="service-user",
     )
+    external_service.invalidate_tenant_cache.assert_called_once_with("tenant-a")
 
 
 def test_save_llm_configuration_rejects_non_admin_user_principal():
@@ -193,6 +225,7 @@ def test_save_llm_configuration_rejects_non_admin_user_principal():
 
 
 def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
+    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -227,6 +260,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
     assert response.json() == {
         "uuid": "cfg-created",
         "provider": "openai",
+        "provider_type": "llm",
         "has_custom_key": True,
         "model_preferences": {"chat": "balanced"},
         "allowed_models": ["openai/gpt-5.4-mini"],
@@ -246,6 +280,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
 
 
 def test_save_llm_configuration_updates_existing_config_case_insensitive_provider(monkeypatch):
+    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -290,6 +325,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
     assert response.json() == {
         "uuid": "cfg-existing",
         "provider": "openai",
+        "provider_type": "llm",
         "has_custom_key": True,
         "model_preferences": {"chat": "new"},
         "allowed_models": [],
@@ -308,7 +344,81 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
     tenant_service.save_tenant_key.assert_not_called()
 
 
+def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    external_service = AsyncMock()
+    created_config = SimpleNamespace(
+        uuid="cfg-perplexity",
+        provider="perplexity",
+        key_source="tenant",
+        model_preferences=None,
+        allowed_models=[],
+        default_models={},
+        key_last_four="pplx",
+        is_active=True,
+    )
+    external_service.save_tenant_key = AsyncMock(return_value=created_config)
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
+
+    response = client.post(
+        "/llm/config",
+        json={
+            "provider": "perplexity",
+            "api_key": "tenant-pplx",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "uuid": "cfg-perplexity",
+        "provider": "perplexity",
+        "provider_type": "external",
+        "has_custom_key": True,
+        "model_preferences": None,
+        "allowed_models": [],
+        "default_models": {},
+        "key_last_four": "pplx",
+        "is_active": True,
+    }
+    external_service.save_tenant_key.assert_awaited_once_with(
+        tenant_id="tenant-a",
+        provider="perplexity",
+        api_key="tenant-pplx",
+        user_id="auth0|user_123",
+    )
+    tenant_service.get_tenant_configurations.assert_not_called()
+
+
+def test_save_external_api_key_rejects_model_preferences(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: AsyncMock())
+    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: AsyncMock())
+
+    response = client.post(
+        "/llm/config",
+        json={
+            "provider": "theirstack",
+            "api_key": "tenant-jobs",
+            "model_preferences": {"chat": "balanced"},
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Model preferences can only be configured for LLM providers."}
+
+
 def test_set_llm_key_mode_for_admin_user(monkeypatch):
+    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
