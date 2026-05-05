@@ -35,6 +35,22 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 
+def is_duplicate_conversation_part_error(exc: Exception) -> bool:
+    """Return true when an exception chain points at an existing conversation part id."""
+    cursor: Exception | None = exc
+    while cursor is not None:
+        message = str(cursor).lower()
+        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
+            return True
+        if "unique constraint failed: conversation_parts.id" in message:
+            return True
+        if "conversation_parts_pkey" in message:
+            return True
+        next_cause = cursor.__cause__
+        cursor = next_cause if isinstance(next_cause, Exception) else None
+    return False
+
+
 class ConversationService:
     """Service for managing conversations and messages."""
 

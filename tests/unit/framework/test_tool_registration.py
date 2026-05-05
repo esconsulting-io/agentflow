@@ -11,6 +11,7 @@ import pytest
 
 from framework import tool
 from framework.agents.agent import Agent
+from framework.base_client import depends_on_client
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
@@ -70,6 +71,38 @@ class TestToolDecorator:
             schema_str = str(tool_instance.args_schema)
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
+
+    def test_depends_on_client_metadata_with_tool_first_order(self, isolated_service_registry):  # noqa: ARG002
+        """@depends_on_client should mark a decorated Tool when stacked outside @tool."""
+
+        @depends_on_client("graphql")
+        @tool(name="client_dependency_outer_tool")
+        async def client_dependency_outer_tool() -> str:
+            return "ok"
+
+        tool_instance = client_dependency_outer_tool.get()
+
+        assert tool_instance.client_dependencies == ("graphql",)
+        assert tool_instance.to_dict()["client_dependencies"] == ["graphql"]
+
+    def test_depends_on_client_metadata_with_function_first_order(self, isolated_service_registry):  # noqa: ARG002
+        """@tool should read dependency metadata from the raw function."""
+
+        @tool(name="client_dependency_inner_tool")
+        @depends_on_client("youtube")
+        async def client_dependency_inner_tool() -> str:
+            return "ok"
+
+        assert client_dependency_inner_tool.get().client_dependencies == ("youtube",)
+
+    def test_tool_client_dependencies_accepts_single_name(self, isolated_service_registry):  # noqa: ARG002
+        """@tool(client_dependencies=...) accepts a single dependency name."""
+
+        @tool(name="client_dependency_argument_tool", client_dependencies="graphql")
+        async def client_dependency_argument_tool() -> str:
+            return "ok"
+
+        assert client_dependency_argument_tool.get().client_dependencies == ("graphql",)
 
     def test_tool_execution(self, full_test_environment):  # noqa: ARG002
         """Test tool execution."""

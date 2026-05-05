@@ -488,7 +488,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_build_registered_prompt_blocks(_agent_name: str, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_attachment_contents(_attachment_ids, **_kwargs):
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):
         return []
 
     async def _fake_get_database():
@@ -503,7 +503,11 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(execution_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    monkeypatch.setattr(execution_endpoints, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(
+        execution_endpoints,
+        "gather_authorized_attachment_contents",
+        _fake_gather_authorized_attachment_contents,
+    )
     monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
         execution_endpoints,

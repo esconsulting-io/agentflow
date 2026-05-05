@@ -48,6 +48,7 @@ TOOL_TEXT_MAX_CHARS = 4_000
 JSON_MAX_DEPTH = 6
 JSON_MAX_ITEMS = 200
 JSON_MAX_STRING_CHARS = 8_000
+SUPPORTED_IMAGE_DETAIL_VALUES = ("low", "high", "auto")
 
 
 def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +107,19 @@ def _normalize_optional_id_list(v: list[str] | None, field_name: str) -> list[st
             raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
         normalized.append(item)
     return normalized
+
+
+def _validate_supported_model(value: str | None) -> str | None:
+    if value is not None and not is_supported_model(value):
+        supported_models = get_supported_model_ids()
+        raise ValueError(f"Unsupported model '{value}'. Supported models are: {', '.join(supported_models)}")
+    return value
+
+
+def _validate_image_detail_value(value: str | None) -> str | None:
+    if value is not None and value not in SUPPORTED_IMAGE_DETAIL_VALUES:
+        raise ValueError(f"Unsupported image_detail '{value}'. Supported values are: 'low', 'high', 'auto'")
+    return value
 
 
 def _normalize_context_refs(v: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
@@ -262,6 +276,8 @@ class ToolInfo(BaseModel):
     show_in_panel: bool = False
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
+    client_dependencies: list[str] = Field(default_factory=list)
+    has_credentials: bool = False
     agent_id: str | None = None
     agent_name: str | None = None
     revision: int = 1
@@ -559,18 +575,13 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_model(cls, v):
         """Validate that model is a supported model."""
-        if v is not None and not is_supported_model(v):
-            supported_models = get_supported_model_ids()
-            raise ValueError(f"Unsupported model '{v}'. Supported models are: {', '.join(supported_models)}")
-        return v
+        return _validate_supported_model(v)
 
     @field_validator("image_detail")
     @classmethod
     def validate_image_detail(cls, v):
         """Validate that image_detail is a supported value."""
-        if v is not None and v not in ["low", "high", "auto"]:
-            raise ValueError(f"Unsupported image_detail '{v}'. Supported values are: 'low', 'high', 'auto'")
-        return v
+        return _validate_image_detail_value(v)
 
 
 class ToolCallRequest(BaseModel):
@@ -679,11 +690,22 @@ class ToolRegistrationRequest(BaseModel):
     llm_usage: dict[str, Any] | None = None
     # Optional client credentials toggles/config
     credentials: dict[str, Any] | None = None
+    client_dependencies: list[str] = Field(default_factory=list)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
     def validate_json_configs(cls, v: dict[str, Any] | None, info):
         return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
+    @field_validator("target_agent_ids")
+    @classmethod
+    def validate_target_agent_ids(cls, v: list[str] | None, info):
+        return _normalize_optional_id_list(v, info.field_name)
+
+    @field_validator("client_dependencies")
+    @classmethod
+    def validate_client_dependencies(cls, v: list[str] | None, info):
+        return _normalize_optional_id_list(v, info.field_name) or []
 
 
 class ToolUpdateRequest(BaseModel):
@@ -708,12 +730,18 @@ class ToolUpdateRequest(BaseModel):
     require_approval: bool | None = None
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
+    client_dependencies: list[str] | None = None
     expected_revision: int | None = Field(default=None, ge=1)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
     def validate_json_configs(cls, v: dict[str, Any] | None, info):
         return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
+    @field_validator("client_dependencies")
+    @classmethod
+    def validate_client_dependencies(cls, v: list[str] | None, info):
+        return _normalize_optional_id_list(v, info.field_name)
 
 
 class ToolGenerationRequest(BaseModel):
@@ -910,18 +938,13 @@ class SystemPromptPreviewRequest(BaseModel):
     @classmethod
     def validate_model(cls, v):
         """Validate that model is a supported model."""
-        if v is not None and not is_supported_model(v):
-            supported_models = get_supported_model_ids()
-            raise ValueError(f"Unsupported model '{v}'. Supported models are: {', '.join(supported_models)}")
-        return v
+        return _validate_supported_model(v)
 
     @field_validator("image_detail")
     @classmethod
     def validate_image_detail(cls, v):
         """Validate that image_detail is a supported value."""
-        if v is not None and v not in ["low", "high", "auto"]:
-            raise ValueError(f"Unsupported image_detail '{v}'. Supported values are: 'low', 'high', 'auto'")
-        return v
+        return _validate_image_detail_value(v)
 
 
 class SystemPromptPreviewResponse(BaseModel):

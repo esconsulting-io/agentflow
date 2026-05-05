@@ -8,17 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
-
-
-def _make_db() -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 def _conversation_row(conversation_id: str) -> SimpleNamespace:
@@ -42,7 +32,7 @@ def _conversation_row(conversation_id: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 async def test_list_conversation_data_with_run_flags_marks_busy_rows():
-    db = _make_db()
+    db = make_postgresql_db()
     db._conversation_ids_with_active_agent_run = AsyncMock(return_value={"conv_busy"})
     db._conversation_message_counts = AsyncMock(return_value={"conv_busy": 3, "conv_idle": 0})
     db._conversation_attention_statuses = AsyncMock(return_value={})

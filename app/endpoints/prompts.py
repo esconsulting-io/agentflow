@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import litellm
 
-from app.endpoints.attachment_access import get_authorized_attachment_metadata
+from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
@@ -36,7 +36,7 @@ from config.settings import (
 )
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_memory_policy, set_personalization
-from framework.execution.attachments import build_user_content, gather_attachment_contents
+from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
     _extract_personalization,
@@ -328,18 +328,6 @@ async def preview_system_prompt(
                 return search_result
             return None
 
-        async def _fetch_attachments():
-            async def _authorize_attachment(file_id: str) -> None:
-                await get_authorized_attachment_metadata(file_id, current_user)
-
-            try:
-                return await gather_attachment_contents(
-                    request.attachment_ids,
-                    authorize_file_id=_authorize_attachment,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
         (
             file_contents,
             all_entities,
@@ -349,7 +337,7 @@ async def preview_system_prompt(
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
-            _fetch_attachments(),
+            gather_authorized_attachment_contents(request.attachment_ids, current_user),
             _resolve_context_refs(),
             _search_kb(),
             build_registered_prompt_blocks(agent.name, registry=prompt_block_registry),

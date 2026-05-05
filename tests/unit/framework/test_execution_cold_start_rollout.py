@@ -87,7 +87,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_attachment_contents(_attachment_ids, **_kwargs):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
         return []
 
     async def _fake_collect(gen):
@@ -110,7 +110,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
@@ -207,7 +207,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_attachment_contents(_attachment_ids, **_kwargs):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
         return []
 
     async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001
@@ -236,7 +236,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)

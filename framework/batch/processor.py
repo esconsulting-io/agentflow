@@ -41,7 +41,7 @@ from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
@@ -566,21 +566,6 @@ def _single_result(success: bool, result: Any) -> list[dict[str, Any]]:
     return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
 
 
-def _is_duplicate_background_part_error(exc: Exception) -> bool:
-    cursor: Exception | None = exc
-    while cursor is not None:
-        message = str(cursor).lower()
-        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
-            return True
-        if "unique constraint failed: conversation_parts.id" in message:
-            return True
-        if "conversation_parts_pkey" in message:
-            return True
-        next_cause = cursor.__cause__
-        cursor = next_cause if isinstance(next_cause, Exception) else None
-    return False
-
-
 async def _trigger_agent_background_followup(
     *,
     job_id: str,
@@ -643,7 +628,7 @@ async def _trigger_agent_background_followup(
             },
         )
     except Exception as exc:
-        if not _is_duplicate_background_part_error(exc):
+        if not is_duplicate_conversation_part_error(exc):
             raise
         logger.info(
             "Background follow-up seed part already exists; continuing idempotently",

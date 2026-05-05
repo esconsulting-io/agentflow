@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User
 from framework.attachments import get_attachment_metadata
+from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import require_conversation_access
 
 
@@ -56,6 +57,21 @@ async def get_authorized_attachment_metadata(file_id: str, current_user: Auth0Us
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Attachment not found: {file_id}")
     await require_attachment_access(metadata, current_user)
     return metadata
+
+
+async def gather_authorized_attachment_contents(
+    attachment_ids: list[str] | None,
+    current_user: Auth0User,
+) -> list[dict[str, Any]]:
+    """Fetch attachment contents after verifying each ID is visible to the caller."""
+
+    async def _authorize_attachment(file_id: str) -> None:
+        await get_authorized_attachment_metadata(file_id, current_user)
+
+    try:
+        return await gather_attachment_contents(attachment_ids, authorize_file_id=_authorize_attachment)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 async def filter_authorized_attachments(

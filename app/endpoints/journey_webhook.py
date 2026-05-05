@@ -28,7 +28,7 @@ from framework.context.tool_context import (
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 
 logger = get_logger()
@@ -146,21 +146,6 @@ def _scheduled_task_call_id(execution_key: str) -> str:
 
 def _scheduled_task_part_id(execution_key: str) -> str:
     return f"msg_schedtask_{_scheduled_task_digest(execution_key)}"
-
-
-def _is_duplicate_part_error(exc: Exception) -> bool:
-    cursor: Exception | None = exc
-    while cursor is not None:
-        message = str(cursor).lower()
-        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
-            return True
-        if "unique constraint failed: conversation_parts.id" in message:
-            return True
-        if "conversation_parts_pkey" in message:
-            return True
-        next_cause = cursor.__cause__
-        cursor = next_cause if isinstance(next_cause, Exception) else None
-    return False
 
 
 def _xml_escape(value: Any) -> str:
@@ -469,7 +454,7 @@ async def execute_journey_agentflow_chat(
                 },
             )
         except Exception as exc:
-            if not _is_duplicate_part_error(exc):
+            if not is_duplicate_conversation_part_error(exc):
                 raise
 
         request_context = _build_journey_request_context(payload)
@@ -699,7 +684,7 @@ async def execute_scheduled_task(
                 },
             )
         except Exception as exc:
-            if not _is_duplicate_part_error(exc):
+            if not is_duplicate_conversation_part_error(exc):
                 raise
 
         history = await Agent._rebuild_llm_history_from_parts(

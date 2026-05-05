@@ -1,17 +1,20 @@
 """
 Base client singleton for API clients.
 
-This module provides a base class for implementing client singletons
-and decorators for registering client dependencies.
+This module provides a base class for implementing client singletons,
+the canonical decorator for registering those singletons, and tool
+metadata helpers for declaring client dependencies.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import functools
 import logging
 from typing import Any, Generic, TypeVar
 
 T = TypeVar("T")
+CLIENT_DEPENDENCIES_ATTR = "__agentflow_client_dependencies__"
 
 
 class BaseClientSingleton(Generic[T]):
@@ -55,9 +58,53 @@ class BaseClientSingleton(Generic[T]):
         return self._is_initialized
 
 
-# Registry to store client singletons and their dependencies
+# Registry to store client singletons.
 _client_registry: dict[str, BaseClientSingleton] = {}
-_tool_dependencies: dict[str, set[str]] = {}
+
+
+def _normalize_client_names(client_names: str | Iterable[str]) -> tuple[str, ...]:
+    if isinstance(client_names, str):
+        client_names = (client_names,)
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw_name in client_names:
+        if not isinstance(raw_name, str):
+            raise TypeError(f"Client dependency names must be strings, got {type(raw_name).__name__}")
+        name = raw_name.strip()
+        if not name:
+            raise ValueError("Client dependency names cannot be empty")
+        if name not in seen:
+            normalized.append(name)
+            seen.add(name)
+    return tuple(normalized)
+
+
+def get_client_dependencies(target: Any) -> tuple[str, ...]:
+    """Return client dependency names declared on a tool/function."""
+    value = getattr(target, CLIENT_DEPENDENCIES_ATTR, ())
+    if isinstance(value, str):
+        return (value,)
+    if not isinstance(value, Iterable):
+        return ()
+    return _normalize_client_names(value)
+
+
+def set_client_dependencies(target: Any, client_names: str | Iterable[str]) -> tuple[str, ...]:
+    """Attach client dependency metadata to a function, wrapper, or Tool instance."""
+    incoming = _normalize_client_names(client_names)
+    dependencies = _normalize_client_names((*get_client_dependencies(target), *incoming))
+    setattr(target, CLIENT_DEPENDENCIES_ATTR, dependencies)
+
+    tool_instance = getattr(target, "tool_instance", None) or getattr(target, "_tool", None)
+    if tool_instance is not None and tool_instance is not target:
+        setattr(tool_instance, CLIENT_DEPENDENCIES_ATTR, dependencies)
+        if hasattr(tool_instance, "client_dependencies"):
+            tool_instance.client_dependencies = dependencies
+
+    if hasattr(target, "client_dependencies"):
+        target.client_dependencies = dependencies
+
+    return dependencies
 
 
 def client(name: str | None = None):
@@ -88,21 +135,16 @@ def client(name: str | None = None):
 
 
 def depends_on_client(client_name: str):
-    """Decorator to register a tool's dependency on a client.
+    """Declare that a tool needs a registered client singleton.
 
-    Args:
-        client_name: Name of the client this tool depends on
+    The metadata is read by ``@tool`` when decorators are stacked in either order
+    and is surfaced through tool metadata so SDKs/UIs can show required
+    integrations without exposing credentials.
     """
+    normalized = _normalize_client_names((client_name,))
 
     def decorator(func):
-        # Get the tool name from the function
-        tool_name = getattr(func, "__name__", str(func))
-
-        # Register dependency
-        if tool_name not in _tool_dependencies:
-            _tool_dependencies[tool_name] = set()
-        _tool_dependencies[tool_name].add(client_name)
-
+        set_client_dependencies(func, normalized)
         return func
 
     return decorator
@@ -117,4 +159,12 @@ async def get_client(name: str) -> Any | None:
 
 
 # Only export what's needed by users of the framework
-__all__ = ["BaseClientSingleton", "client", "depends_on_client", "get_client"]
+__all__ = [
+    "BaseClientSingleton",
+    "CLIENT_DEPENDENCIES_ATTR",
+    "client",
+    "depends_on_client",
+    "get_client",
+    "get_client_dependencies",
+    "set_client_dependencies",
+]

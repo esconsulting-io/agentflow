@@ -102,6 +102,119 @@ async def test_schema_parameter_round_trips_to_function_kwarg():
     assert not any(e.type == EventType.ERROR for e in events)
 
 
+@pytest.mark.asyncio
+async def test_credentials_are_hidden_from_schema_and_injected_into_direct_tools():
+    def credential_probe(query: str, credentials: dict) -> dict:
+        token = credentials["token"]
+        credentials["token"] = "mutated"
+        return {"query": query, "token": token}
+
+    tool = Tool(
+        name=f"credential_probe_{uuid.uuid4().hex}",
+        description="credential probe",
+        func=credential_probe,
+        credentials={"token": "secret-token"},
+        client_dependencies=["example_crm"],
+    )
+
+    assert "credentials" not in tool.input_schema_openai["properties"]
+    assert tool.to_dict()["client_dependencies"] == ["example_crm"]
+    assert tool.to_dict()["has_credentials"] is True
+
+    events = []
+    async for event in tool.run(input={"query": "acme"}, stream=False, verbose=False):
+        events.append(event)
+
+    assert any(
+        e.type == EventType.END
+        and isinstance(e.content, dict)
+        and e.content.get("result") == {"query": "acme", "token": "secret-token"}
+        for e in events
+    )
+    assert tool.credentials == {"token": "secret-token"}
+
+
+@pytest.mark.asyncio
+async def test_secure_function_code_receives_hidden_credentials(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    tool = Tool(
+        name=f"secure_credential_probe_{uuid.uuid4().hex}",
+        description="secure credential probe",
+        function_code=(
+            "def secure_credential_probe(query: str, credentials: dict) -> dict:\n"
+            "    return {'query': query, 'token': credentials['token']}\n"
+        ),
+        credentials={"token": "secure-token"},
+        args_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "credentials": {"type": "object"},
+            },
+            "required": ["query", "credentials"],
+        },
+    )
+
+    assert "credentials" not in tool.input_schema_openai["properties"]
+    assert "credentials" not in tool.input_schema_openai.get("required", [])
+
+    result = await tool._execute_securely({"query": "acme"}, None)  # type: ignore[arg-type]
+
+    assert result == {"query": "acme", "token": "secure-token"}
+
+
+@pytest.mark.asyncio
+async def test_credentials_only_tool_runs_without_public_schema():
+    def credential_only(credentials: dict) -> str:
+        return credentials["token"]
+
+    tool = Tool(
+        name=f"credential_only_{uuid.uuid4().hex}",
+        description="credential only",
+        func=credential_only,
+        credentials={"token": "secret-token"},
+    )
+
+    assert "credentials" not in tool.input_schema_openai["properties"]
+
+    events = []
+    async for event in tool.run(
+        input={"credentials": {"token": "user-supplied"}, "ignored": "extra"},
+        stream=False,
+        verbose=False,
+    ):
+        events.append(event)
+
+    assert any(
+        e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == "secret-token"
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_optional_public_args_are_preserved_with_hidden_credentials():
+    def credential_probe(credentials: dict, query: str = "default") -> dict:
+        return {"query": query, "token": credentials["token"]}
+
+    tool = Tool(
+        name=f"credential_optional_{uuid.uuid4().hex}",
+        description="credential optional arg probe",
+        func=credential_probe,
+        credentials={"token": "secret-token"},
+    )
+
+    events = []
+    async for event in tool.run(input={"query": "acme"}, stream=False, verbose=False):
+        events.append(event)
+
+    assert any(
+        e.type == EventType.END
+        and isinstance(e.content, dict)
+        and e.content.get("result") == {"query": "acme", "token": "secret-token"}
+        for e in events
+    )
+
+
 def test_parse_tool_input_invalid_json_raises_tool_validation_error():
     with pytest.raises(ToolValidationError):
         parse_tool_input_to_args(tool_name="t", raw_input="{not-json")

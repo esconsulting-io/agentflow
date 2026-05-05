@@ -4,11 +4,9 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.dialects import postgresql
 
-from framework.database.base import DatabaseConfig
 from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLDatabase
+from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
 class _EmptyScalarResult:
@@ -41,33 +39,15 @@ class _SessionContext:
         return None
 
 
-def _make_db() -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
-
-
-def _compile_sql(statement) -> str:
-    return str(
-        statement.compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
-    )
-
-
 @pytest.mark.asyncio
 async def test_list_conversations_source_filters_use_promoted_column_with_metadata_fallback() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     await db.list_conversations(source="sidebar", exclude_source="journey")
 
-    sql = _compile_sql(session.statement)
+    sql = compile_postgresql_sql(session.statement)
     assert "coalesce(conversations.source" in sql
     assert "conversations.extra_metadata ->> 'source'" in sql
     assert "= 'sidebar'" in sql
@@ -76,13 +56,13 @@ async def test_list_conversations_source_filters_use_promoted_column_with_metada
 
 @pytest.mark.asyncio
 async def test_list_conversations_source_ref_filter_checks_promoted_and_legacy_metadata() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     await db.list_conversations(source_ref_id="playbook_123")
 
-    sql = _compile_sql(session.statement)
+    sql = compile_postgresql_sql(session.statement)
     assert "conversations.source_metadata" in sql
     assert "source_ref" in sql
     assert "playbookUuid" in sql
@@ -93,13 +73,13 @@ async def test_list_conversations_source_ref_filter_checks_promoted_and_legacy_m
 
 @pytest.mark.asyncio
 async def test_search_conversations_filters_to_visible_flat_messages() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     await db.search_conversations("renewal", user_id="auth0|user_test")
 
-    sql = _compile_sql(session.statement)
+    sql = compile_postgresql_sql(session.statement)
     assert "conversation_parts.parent_call_id IS NULL" in sql
     assert "conversation_parts.extra_metadata->>'ui_hidden'" in sql
     assert "conversation_parts.extra_metadata->>'hidden'" in sql
@@ -107,7 +87,7 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
 
 
 def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     stmt = select(Conversation.id).where(
         *db._conversation_list_filters(
             attention_status="needs_review",
@@ -115,7 +95,7 @@ def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
         )
     )
 
-    sql = _compile_sql(stmt)
+    sql = compile_postgresql_sql(stmt)
     assert "needs_review" in sql
     assert "needs_approval" in sql
     assert "needs_reply" in sql
@@ -124,7 +104,7 @@ def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
 
 
 def test_attention_status_none_excludes_any_active_attention_marker() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     stmt = select(Conversation.id).where(
         *db._conversation_list_filters(
             attention_status="none",
@@ -132,7 +112,7 @@ def test_attention_status_none_excludes_any_active_attention_marker() -> None:
         )
     )
 
-    sql = _compile_sql(stmt)
+    sql = compile_postgresql_sql(stmt)
     assert "needs_approval" in sql
     assert "needs_reply" in sql
     assert "needs_review" in sql
@@ -140,9 +120,9 @@ def test_attention_status_none_excludes_any_active_attention_marker() -> None:
 
 
 def test_attention_status_without_viewer_only_considers_global_markers() -> None:
-    db = _make_db()
+    db = make_postgresql_db()
     stmt = select(Conversation.id).where(*db._conversation_list_filters(attention_status="needs_reply"))
 
-    sql = _compile_sql(stmt)
+    sql = compile_postgresql_sql(stmt)
     assert "conversation_markers.user_id IS NULL" in sql
     assert "conversation_markers.user_id =" not in sql

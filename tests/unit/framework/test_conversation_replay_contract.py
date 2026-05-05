@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
 import framework.services.conversation_service as conversation_service_module
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 class _FakeScalarResult:
@@ -85,12 +84,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
 @pytest.mark.asyncio
 async def test_postgresql_reader_omits_limit_clause_when_unbounded():
     captured: dict[str, object] = {}
-    db = PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
     parts = await db.get_conversation_parts("conv_test", limit=None)
@@ -114,12 +108,7 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     at the lowest level.
     """
     captured: dict[str, object] = {}
-    db = PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
     await db.get_conversation_parts("conv_test", min_seq=42)
@@ -136,12 +125,7 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
 @pytest.mark.asyncio
 async def test_verify_conversation_access_scopes_to_owner_or_trigger_actor_when_user_id_provided():
     captured: dict[str, object] = {}
-    db = PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
     allowed = await db.verify_conversation_access("conv_test", user_id="auth0|viewer")
@@ -159,12 +143,7 @@ async def test_verify_conversation_access_scopes_to_owner_or_trigger_actor_when_
 @pytest.mark.asyncio
 async def test_verify_conversation_access_without_user_id_checks_existence_only():
     captured: dict[str, object] = {}
-    db = PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
     allowed = await db.verify_conversation_access("conv_test", user_id=None)

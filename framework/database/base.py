@@ -1,14 +1,15 @@
 """
-Abstract database interface for AgentFlow.
+Database contracts and row models for AgentFlow.
 
-This module defines the base interface that all database implementations must follow,
-enabling support for PostgreSQL, Snowflake, and other database backends.
+PostgreSQL is the only in-repo database implementation. The interface below is
+kept as a compatibility/type boundary for application code, not as an invitation
+to add backend abstractions without a second concrete implementation.
 """
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -82,7 +83,7 @@ def with_pgbouncer_dialect_args(url: str) -> str:
 class DatabaseConfig(BaseModel):
     """Configuration for database connections."""
 
-    database_type: str  # "postgresql", "snowflake", "sqlite"
+    database_type: str  # Currently "postgresql"; other values are rejected by connection.create_database_instance.
     connection_string: str
     pool_size: int = 5
     max_overflow: int = 10
@@ -372,7 +373,12 @@ class ArtifactData(BaseModel):
 
 
 class DatabaseInterface(ABC):
-    """Abstract interface for database operations."""
+    """Compatibility interface for tenant-scoped database operations.
+
+    ``PostgreSQLDatabase`` is the only implementation in this repo. Keep this
+    boundary stable for existing type hints and imports; avoid expanding it as a
+    generic multi-backend layer unless another implementation actually exists.
+    """
 
     def __init__(self, config: DatabaseConfig):
         self.config = config
@@ -690,17 +696,17 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_agent(self, agent_id: str) -> Optional["AgentConfig"]:
+    async def get_agent(self, agent_id: str) -> "AgentConfig | None":
         """Get an agent by ID."""
         pass
 
     @abstractmethod
-    async def get_agent_by_name(self, name: str) -> Optional["AgentConfig"]:
+    async def get_agent_by_name(self, name: str) -> "AgentConfig | None":
         """Get an agent by name."""
         pass
 
     @abstractmethod
-    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> Optional["AgentConfig"]:
+    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> "AgentConfig | None":
         """Update an agent."""
         pass
 
@@ -842,7 +848,7 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_artifact(self, artifact_id: str) -> Optional["ArtifactData"]:
+    async def get_artifact(self, artifact_id: str) -> "ArtifactData | None":
         """Get an artifact by ID."""
         pass
 
@@ -861,7 +867,7 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> Optional["ArtifactData"]:
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> "ArtifactData | None":
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         pass
 
@@ -870,7 +876,7 @@ class DatabaseInterface(ABC):
         self,
         artifact_id: str,
         state: dict[str, Any],
-    ) -> tuple[Optional["ArtifactData"], dict[str, Any]]:
+    ) -> tuple["ArtifactData | None", dict[str, Any]]:
         """Update artifact state and return the pre-update state snapshot."""
         pass
 
@@ -881,7 +887,7 @@ class DatabaseInterface(ABC):
         content: dict[str, Any],
         updated_by_part_id: str,
         expected_version: int | None = None,
-    ) -> Optional["ArtifactData"]:
+    ) -> "ArtifactData | None":
         """Update an artifact's content (agent updating an existing artifact).
 
         Args:

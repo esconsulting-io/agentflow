@@ -131,6 +131,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "secure_execution": config.get("secure_execution", True),
         "llm_usage": config.get("llm_usage"),
         "credentials": _decrypt_tool_credentials(config),
+        "client_dependencies": config.get("client_dependencies", []),
         "approval_config": approval_cfg,
         "args_schema": config.get("args_schema"),
         "param_descriptions": config.get("param_descriptions"),
@@ -172,6 +173,7 @@ class ToolService:
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
         credentials: dict[str, Any] | None = None,
+        client_dependencies: list[str] | None = None,
         require_approval: bool = False,
         tool_type: str = "custom",
     ) -> ToolData:
@@ -197,6 +199,7 @@ class ToolService:
             "execution_timeout": execution_timeout,
             "llm_usage": llm_usage,
             "credentials": _encrypt_tool_credentials(credentials),
+            "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
             "parameters": parameters or {},
         }

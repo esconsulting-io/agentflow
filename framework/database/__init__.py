@@ -1,7 +1,7 @@
 """
 Database module for AgentFlow.
 
-This module provides a unified database interface with support for multiple backends.
+This module exposes the tenant-scoped PostgreSQL database contracts and helpers.
 
 For multi-tenant deployments, use TenantDatabase:
     from framework.database import TenantDatabase

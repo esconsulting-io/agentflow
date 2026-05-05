@@ -18,8 +18,8 @@ from typing import Any
 
 import pytest
 
-from framework.database.base import ConversationPartData, DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.base import ConversationPartData
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 class _FakePartRow:
@@ -133,15 +133,6 @@ class _SubAgentHistorySessionFactory:
         return self._session
 
 
-def _make_db() -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
-
-
 def _bump_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Find UPDATE-on-conversations executes captured during the test."""
     bumps: list[dict[str, Any]] = []
@@ -168,7 +159,7 @@ def _replay_version_executes(captured: list[dict[str, Any]]) -> list[dict[str, A
 @pytest.mark.asyncio
 async def test_create_conversation_part_bumps_parent_updated_at():
     captured: list[dict[str, Any]] = []
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=None)
 
     part = ConversationPartData(
@@ -196,7 +187,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_1", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
     await db.complete_execution_part_atomic(
@@ -230,7 +221,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
 async def test_update_conversation_part_can_bump_parent_updated_at():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
     await db.update_conversation_part(
@@ -251,7 +242,7 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
 async def test_update_conversation_part_without_touch_still_bumps_replay_version():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
     await db.update_conversation_part(
@@ -269,7 +260,7 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
 @pytest.mark.asyncio
 async def test_get_sub_agent_history_filters_children_by_conversation_id():
     session = _SubAgentHistorySession()
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _SubAgentHistorySessionFactory(session)
 
     await db.get_sub_agent_history_parts("conv_target", "RecordsAgent", before_seq=10)

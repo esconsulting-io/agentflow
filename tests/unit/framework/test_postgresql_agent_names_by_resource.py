@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 class _FakeExecuteResult:
@@ -49,18 +48,12 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured, self._rows)
 
 
-def _make_db() -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
-        DatabaseConfig(database_type="postgresql", connection_string="postgresql+asyncpg://example/db")
-    )
-
-
 @pytest.mark.asyncio
 async def test_short_circuits_on_empty_input() -> None:
     """No DB session is opened when there are no ids to look up — guards against
     binding an empty array to ``ANY(:ids)`` (which would silently match nothing
     but still pay the round-trip)."""
-    db = _make_db()
+    db = make_postgresql_db()
 
     class _SessionFactoryShouldNotBeCalled:
         def __call__(self):  # pragma: no cover - the test fails if this fires
@@ -78,7 +71,7 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
     index with ``mapping[id]`` instead of ``.get(id, [])``. Verifies the
     promise holds when the DB returns rows for only a subset."""
     captured: dict[str, object] = {}
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(
         captured,
         rows=[("11111111-2222-3333-4444-555555555555", "AccountAgent")],
@@ -106,7 +99,7 @@ async def test_emits_join_against_active_agents_with_uuid_array_binding() -> Non
     output. Refactors that drop any of these guarantees would corrupt the
     Agents chip column the SPA renders from this payload."""
     captured: dict[str, object] = {}
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, rows=[])
 
     await db._get_agent_names_by_resource(
@@ -143,7 +136,7 @@ async def test_public_wrappers_target_the_right_junctions() -> None:
     ]
     for method_name, expected_table, expected_col in cases:
         captured: dict[str, object] = {}
-        db = _make_db()
+        db = make_postgresql_db()
         db._async_session_factory = _FakeSessionFactory(captured, rows=[])
 
         await getattr(db, method_name)(["11111111-2222-3333-4444-555555555555"])

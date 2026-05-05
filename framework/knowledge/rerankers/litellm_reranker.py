@@ -25,6 +25,7 @@ from framework.llm.litellm_service import (
     record_user_spend,
     resolve_usage_user_id,
 )
+from framework.llm.usage_helpers import model_cost_candidates, usage_int
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -73,27 +74,9 @@ class LiteLLMReranker(BaseReranker):
 
         logger.debug(f"LiteLLMReranker initialized with model: {model}")
 
-    @staticmethod
-    def _usage_int(usage, *keys: str) -> int:
-        for key in keys:
-            value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
-            if isinstance(value, bool):
-                return int(value)
-            if isinstance(value, (int, float)):
-                return int(value)
-        return 0
-
-    @staticmethod
-    def _model_cost_candidates(model: str) -> list[str]:
-        candidates = [model, model.lower()]
-        if "/" in model:
-            suffix = model.rsplit("/", 1)[1]
-            candidates.extend([suffix, suffix.lower()])
-        return list(dict.fromkeys(candidates))
-
     @classmethod
     def _rerank_pricing(cls, model: str) -> tuple[str, float] | None:
-        for candidate in cls._model_cost_candidates(model):
+        for candidate in model_cost_candidates(model):
             data = litellm.model_cost.get(candidate, {})
             token_rate = data.get("input_cost_per_token")
             if isinstance(token_rate, (int, float)) and token_rate > 0:
@@ -123,8 +106,8 @@ class LiteLLMReranker(BaseReranker):
         error_type: str | None = None,
     ) -> None:
         usage = getattr(response, "usage", None) if response is not None else None
-        input_tokens = self._usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
-        search_units = self._usage_int(usage, "search_units", "search_unit", "num_queries") if usage else 0
+        input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
+        search_units = usage_int(usage, "search_units", "search_unit", "num_queries") if usage else 0
         pricing = self._rerank_pricing(resolved_model)
         pricing_basis = pricing[0] if pricing else "missing"
         if pricing and pricing[0] == "token":

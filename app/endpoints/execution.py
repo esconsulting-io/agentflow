@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints.attachment_access import get_authorized_attachment_metadata
+from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
@@ -71,7 +71,6 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.execution.attachments import (
     build_user_content,
-    gather_attachment_contents,
 )
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -1532,18 +1531,6 @@ async def chat_with_agent(
             else _with_timeout(_search_kb(), _GATHER_TIMEOUT_KB_SEARCH, None, "kb_search")
         )
 
-        async def _fetch_attachments():
-            async def _authorize_attachment(file_id: str) -> None:
-                await get_authorized_attachment_metadata(file_id, current_user)
-
-            try:
-                return await gather_attachment_contents(
-                    request.attachment_ids,
-                    authorize_file_id=_authorize_attachment,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
         (
             conv_history_result,
             file_contents,
@@ -1555,7 +1542,7 @@ async def chat_with_agent(
             prompt_configs,
         ) = await asyncio.gather(
             history_task,
-            _fetch_attachments(),
+            gather_authorized_attachment_contents(request.attachment_ids, current_user),
             _with_timeout(_resolve_context_refs(), _GATHER_TIMEOUT_CONTEXT_REFS, [], "context_refs"),
             kb_search_awaitable,
             _with_timeout(

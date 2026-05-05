@@ -124,8 +124,10 @@ def _patch_common_chat_dependencies(
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_attachment_contents(_attachment_ids, **_kwargs):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
         if attachment_error is not None:
+            if isinstance(attachment_error, ValueError):
+                raise HTTPException(status_code=400, detail=str(attachment_error)) from attachment_error
             raise attachment_error
         return []
 
@@ -151,7 +153,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    monkeypatch.setattr(exec_mod, "gather_attachment_contents", _fake_gather_attachment_contents)
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _fake_build_runtime_kwargs)

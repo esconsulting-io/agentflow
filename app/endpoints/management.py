@@ -213,6 +213,8 @@ def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         show_in_panel=getattr(tool, "show_in_panel", False),
         examples=examples,
         requires_approval=bool(effective and effective.enabled),
+        client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
+        has_credentials=getattr(tool, "credentials", None) is not None,
         agent_id=agent_id,
         agent_name=agent.name,
         revision=version,
@@ -556,6 +558,7 @@ async def register_tool(
                 execution_timeout=request.execution_timeout,
                 llm_usage=request.llm_usage,
                 credentials=request.credentials,
+                client_dependencies=request.client_dependencies,
                 require_approval=request.require_approval,
             )
         except IntegrityError as exc:
@@ -925,6 +928,10 @@ async def update_tool(
         # than ``True`` for an explicitly-provided value.
         if "secure_execution" in update_data and update_data["secure_execution"] is not True:
             raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+        # Omitted or null client_dependencies leaves existing dependencies unchanged.
+        # Send [] to explicitly clear them.
+        if update_data.get("client_dependencies") is None:
+            update_data.pop("client_dependencies", None)
 
         config_keys = {
             "parameters",
@@ -942,6 +949,7 @@ async def update_tool(
             "require_approval",
             "llm_usage",
             "credentials",
+            "client_dependencies",
         }
         configuration_patch = {key: update_data[key] for key in config_keys if key in update_data}
         if not description_provided and not function_code_provided and not configuration_patch:

@@ -14,8 +14,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 class _FakeRow:
@@ -65,20 +64,11 @@ class _FakeSessionFactory:
         return _FakeSession(self._captured, row=self._row)
 
 
-def _make_db() -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
-        DatabaseConfig(
-            database_type="postgresql",
-            connection_string="postgresql+asyncpg://example/db",
-        )
-    )
-
-
 @pytest.mark.asyncio
 async def test_mark_conversation_read_returns_stamped_timestamp():
     stamped = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
     captured: dict[str, object] = {}
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, row=_FakeRow(stamped))
 
     result = await db.mark_conversation_read("conv_1", "auth0|user_a")
@@ -98,7 +88,7 @@ async def test_mark_conversation_read_returns_stamped_timestamp():
 @pytest.mark.asyncio
 async def test_mark_conversation_read_returns_none_when_no_row_matches():
     captured: dict[str, object] = {}
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, row=None)
 
     result = await db.mark_conversation_read("conv_missing", "auth0|user_b")
@@ -118,7 +108,7 @@ async def test_mark_conversation_read_sql_scopes_to_owner_or_trigger_actor():
     clause shape against silent refactors.
     """
     captured: dict[str, object] = {}
-    db = _make_db()
+    db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, row=None)
 
     await db.mark_conversation_read("conv_test", "auth0|viewer")

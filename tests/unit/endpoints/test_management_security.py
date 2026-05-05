@@ -139,3 +139,17 @@ def test_tool_update_payload_rejects_null_secure_execution() -> None:
     # preserved).
     with pytest.raises(HTTPException):
         _enforce({"secure_execution": False})
+
+
+def test_tool_update_payload_treats_null_client_dependencies_as_no_change() -> None:
+    from app.endpoints.shared import ToolUpdateRequest
+
+    request = ToolUpdateRequest(client_dependencies=None)
+    update_data = request.model_dump(exclude_unset=True)
+
+    assert update_data["client_dependencies"] is None
+
+    if update_data.get("client_dependencies") is None:
+        update_data.pop("client_dependencies", None)
+    assert "client_dependencies" not in update_data
+    assert ToolUpdateRequest(client_dependencies=[]).model_dump(exclude_unset=True)["client_dependencies"] == []

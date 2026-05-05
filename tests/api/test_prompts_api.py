@@ -333,7 +333,10 @@ def prompt_api_harness(monkeypatch):
             }
         return None
 
-    async def _gather_attachment_contents(attachment_ids: list[str] | None, **_kwargs: Any) -> list[dict[str, Any]]:
+    async def _gather_authorized_attachment_contents(
+        attachment_ids: list[str] | None,
+        _current_user: Auth0User,
+    ) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []
         captures["attachment_calls"].extend({"file_id": file_id, "tenant": "test-tenant"} for file_id in attachment_ids)
@@ -470,7 +473,11 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "validate_prompt_configuration", _validate_prompt_configuration)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_preview", _build_prompt_preview)
     monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
-    monkeypatch.setattr(prompts_endpoints, "gather_attachment_contents", _gather_attachment_contents)
+    monkeypatch.setattr(
+        prompts_endpoints,
+        "gather_authorized_attachment_contents",
+        _gather_authorized_attachment_contents,
+    )
     monkeypatch.setattr(prompts_endpoints, "build_user_content", _build_user_content)
     monkeypatch.setattr(prompts_endpoints, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
     monkeypatch.setattr(prompts_endpoints, "search_multiple_kbs", _search_multiple_kbs)

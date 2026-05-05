@@ -50,6 +50,7 @@ except ImportError:
 
 import docstring_parser
 
+from framework.base_client import get_client_dependencies, set_client_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
@@ -63,6 +64,7 @@ logger = get_logger()
 P = ParamSpec("P")  # Captures function parameters
 R = TypeVar("R")  # Captures return type
 ApprovalConfigInput = bool | ApprovalConfig | dict[str, Any] | None
+ClientDependenciesInput = str | list[str] | tuple[str, ...] | set[str] | None
 
 
 # === Enhanced Helper Functions ===
@@ -287,6 +289,7 @@ def tool(
     icon_variant: str | None = None,
     retry_config: Any | None = None,
     require_approval: ApprovalConfigInput = False,
+    client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -309,6 +312,7 @@ def tool(
     icon_variant: str | None = None,
     retry_config: Any | None = None,
     require_approval: ApprovalConfigInput = False,
+    client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -336,6 +340,7 @@ def tool(
         icon_variant: Icon variant (outline, solid)
         retry_config: Retry configuration for error handling
         require_approval: Whether tool requires user approval before execution.
+        client_dependencies: Registered client singleton names this tool depends on.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
         show_prompt_to_user: Whether user-interaction prompt events from this tool
@@ -441,6 +446,7 @@ def tool(
         # coerce back to None so the registry knows to skip agent-scoping.
         approval_config = _process_approval_config(require_approval, func_name)
         retry_kwargs = _process_retry_config(retry_config, func_name)
+        declared_client_dependencies = set_client_dependencies(func, client_dependencies or ())
         from framework.content_layout import normalize_agents
 
         target_agents = normalize_agents(agent) or None
@@ -474,6 +480,8 @@ def tool(
                 if retry_kwargs:
                     _apply_retry_kwargs(tool_instance, retry_kwargs)
                     logger.debug(f"Updated retry_config for existing tool '{func_name}'")
+                if declared_client_dependencies:
+                    set_client_dependencies(tool_instance, declared_client_dependencies)
             except (ValueError, TypeError, RuntimeError):
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -498,6 +506,7 @@ def tool(
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
+                client_dependencies=declared_client_dependencies,
                 **retry_kwargs,
             )
 
@@ -516,6 +525,8 @@ def tool(
             target_agent=agent,
             retry_config=retry_config,
         )
+        if get_client_dependencies(tool_instance):
+            set_client_dependencies(decorated_func, get_client_dependencies(tool_instance))
 
         return decorated_func
 

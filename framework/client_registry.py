@@ -1,16 +1,21 @@
 """
 Client Registry for managing service/API client singletons.
 
-This registry allows tools and agents to register client dependencies and
-initializes them in a centralized way, outside of the FastAPI lifespan.
+Deprecated compatibility module. In-repo code uses ``framework.base_client``
+for singleton registration and explicit client helpers for runtime access.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
 from typing import Any
+import warnings
 
 logger = logging.getLogger(__name__)
+_DEPRECATION_MESSAGE = (
+    "framework.client_registry is deprecated. Use framework.base_client's @client decorator and get_client() "
+    "for client singletons, and depends_on_client() for tool dependency metadata."
+)
 
 # Store initialization functions and initialized clients
 _client_initializers: dict[str, Callable[[], Awaitable[Any]]] = {}
@@ -18,6 +23,10 @@ _initialized_clients: dict[str, Any] = {}
 _tool_dependencies: dict[str, set[str]] = {}
 _initialization_lock = asyncio.Lock()
 _is_initialized = False
+
+
+def _warn_deprecated() -> None:
+    warnings.warn(_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=3)
 
 
 async def register_client(name: str, init_func: Callable[[], Awaitable[Any]]) -> None:
@@ -28,6 +37,7 @@ async def register_client(name: str, init_func: Callable[[], Awaitable[Any]]) ->
         name: Unique identifier for the client
         init_func: Async function that initializes and returns the client
     """
+    _warn_deprecated()
     if name in _client_initializers:
         logger.warning(f"Client '{name}' already registered, overwriting previous registration")
 
@@ -43,6 +53,7 @@ async def register_tool_dependency(tool_name: str, client_name: str) -> None:
         tool_name: Name of the tool
         client_name: Name of the client it depends on
     """
+    _warn_deprecated()
     if tool_name not in _tool_dependencies:
         _tool_dependencies[tool_name] = set()
 
@@ -57,6 +68,7 @@ async def initialize_all_clients() -> bool:
     Returns:
         bool: Whether all clients were successfully initialized
     """
+    _warn_deprecated()
     async with _initialization_lock:
         global _is_initialized
         if _is_initialized:
@@ -94,6 +106,7 @@ async def get_client(name: str) -> Any:
     Returns:
         The initialized client or None if initialization failed
     """
+    _warn_deprecated()
     # If all clients haven't been initialized yet, do lazy initialization for this one
     if name not in _initialized_clients and name in _client_initializers:
         logger.info(f"Lazy initializing client: {name}")
@@ -118,6 +131,7 @@ async def get_tool_dependencies(tool_name: str) -> set[str]:
     Returns:
         Set of client names the tool depends on
     """
+    _warn_deprecated()
     return _tool_dependencies.get(tool_name, set())
 
 
@@ -131,6 +145,7 @@ async def initialize_clients_for_tools(tool_names: list[str]) -> bool:
     Returns:
         bool: Whether all required clients were successfully initialized
     """
+    _warn_deprecated()
     clients_to_initialize = set()
     for tool_name in tool_names:
         clients_to_initialize.update(await get_tool_dependencies(tool_name))

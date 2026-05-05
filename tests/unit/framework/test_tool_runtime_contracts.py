@@ -1,6 +1,7 @@
 import pytest
 
 from framework.models.executable import EventType
+from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.tool import Tool
 
 pytestmark = pytest.mark.unit
@@ -47,6 +48,27 @@ def test_business_conversation_id_remains_public_tool_parameter():
     assert "conversation_id" in schema["properties"]
     assert "query" in schema["properties"]
     assert schema["required"] == ["conversation_id"]
+
+
+def test_persisted_tool_runtime_restores_credentials_without_exposing_secret():
+    data = ToolData(
+        id="tool-runtime-credentials",
+        name="persisted_credential_tool",
+        description="Persisted credential probe",
+        function_code="def persisted_credential_tool() -> dict:\n    return {'ok': True}\n",
+        configuration={
+            "secure_execution": False,
+            "credentials": {"token": "secret-token"},
+            "client_dependencies": ["example_crm"],
+        },
+    )
+
+    tool = tool_runtime_from_data(data)
+
+    assert tool.credentials == {"token": "secret-token"}
+    assert tool.client_dependencies == ("example_crm",)
+    assert tool.to_dict()["has_credentials"] is True
+    assert "credentials" not in tool.to_dict()
 
 
 def test_framework_agents_public_import_exports_subagent():

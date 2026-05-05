@@ -2,7 +2,7 @@
 Database connection management for AgentFlow.
 
 This module provides a centralized way to get database instances and manage
-connections across different database backends. Database is required for all operations.
+tenant-scoped PostgreSQL connections. Database is required for all operations.
 """
 
 import asyncio
@@ -191,7 +191,7 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
 
 
 def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
-    """Create a database instance based on configuration."""
+    """Create the configured PostgreSQL database instance."""
     if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
     return PostgreSQLDatabase(config)

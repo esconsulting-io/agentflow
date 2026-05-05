@@ -19,6 +19,7 @@ import time
 from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
 import uuid
 
+from framework.base_client import get_client, set_client_dependencies
 from framework.context.tool_context import get_user_id
 from framework.exceptions import (
     ToolError,
@@ -76,6 +77,7 @@ FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
         "user_id",
         "verbose",
         "cancellation_token",
+        "credentials",
     }
 )
 
@@ -117,6 +119,19 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
         "preview": encoded[:MAX_TOOL_EVENT_CONTENT_CHARS],
         "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
     }
+
+
+def _strip_framework_injected_params_from_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Remove hidden framework kwargs from a caller-provided tool argument schema."""
+    stripped = copy.deepcopy(schema)
+    properties = stripped.get("properties")
+    if isinstance(properties, dict):
+        for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+            properties.pop(param_name, None)
+    required = stripped.get("required")
+    if isinstance(required, list):
+        stripped["required"] = [name for name in required if name not in FRAMEWORK_INJECTED_PARAM_NAMES]
+    return stripped
 
 
 @runtime_checkable
@@ -194,6 +209,12 @@ class Tool(Executable):
         show_in_timeline: bool = True,
         # Auto-open this tool's display in the sidebar panel on execution
         show_in_panel: bool = False,
+        # Stored credentials for user-created tools. Never exposed in schemas or API responses.
+        credentials: dict[str, Any] | None = None,
+        # Registered client singleton names this tool depends on.
+        client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
+        # Optional metadata for tools that call an LLM internally.
+        llm_usage: dict[str, Any] | None = None,
         **kwargs,
     ):
         """
@@ -271,6 +292,10 @@ class Tool(Executable):
         self.show_prompt_to_user = show_prompt_to_user
         self.show_in_timeline = show_in_timeline
         self.show_in_panel = show_in_panel
+        self.credentials = copy.deepcopy(credentials) if credentials is not None else None
+        self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
+        self.client_dependencies: tuple[str, ...] = ()
+        set_client_dependencies(self, client_dependencies or ())
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -289,6 +314,7 @@ class Tool(Executable):
         # Cache signature/param info once to avoid repeated inspect.signature calls.
         self._has_params = False
         self._param_names: list[str] = []
+        self._has_public_params = False
         self._accepts_var_kwargs = False
         if self.func:
             try:
@@ -300,17 +326,20 @@ class Tool(Executable):
                     if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
                 ]
                 self._param_names = [p.name for p in params]
+                self._has_public_params = any(p.name not in FRAMEWORK_INJECTED_PARAM_NAMES for p in params)
                 self._has_params = len(self._param_names) > 0
             except (TypeError, ValueError):
                 # Treat unknown signature as "has params" so we don't silently skip validation.
                 self._has_params = True
+                self._has_public_params = True
 
         # Use provided schema or generate from function signature
         if provided_schema is not None:
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
-                converted = create_model_from_openai_schema(provided_schema, model_name=f"{name}ParametersFromSchema")
+                public_schema = _strip_framework_injected_params_from_schema(provided_schema)
+                converted = create_model_from_openai_schema(public_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
                 self.args_schema = provided_schema
@@ -626,6 +655,7 @@ class Tool(Executable):
         """Execute the function with retry logic and security."""
 
         async def execute_function():
+            await self._initialize_client_dependencies()
             # Use secure execution if configured and function code is available
             if self.secure_execution and self.function_code and self._secure_executor:
                 return await self._execute_securely(validated_args, context)
@@ -723,7 +753,14 @@ class Tool(Executable):
 
         # Convert args to tuple and kwargs
         args = ()
-        kwargs = validated_args
+        kwargs = dict(validated_args)
+        accepts_credentials, accepts_var_kwargs = self._function_code_accepts_hidden_kwarg(
+            self.function_code,
+            function_name,
+            "credentials",
+        )
+        if accepts_credentials or (self.credentials is not None and accepts_var_kwargs):
+            kwargs["credentials"] = self._credentials_for_injection()
 
         # Execute in thread pool to avoid blocking
         asyncio.get_running_loop()
@@ -798,6 +835,8 @@ class Tool(Executable):
             "verbose": context.verbose,
             "cancellation_token": context.cancellation_token,
         }
+        if self.credentials is not None or "credentials" in self._param_names:
+            framework_kwargs["credentials"] = self._credentials_for_injection()
 
         if self._accepts_var_kwargs:
             validated_args = {
@@ -826,24 +865,66 @@ class Tool(Executable):
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}") from e
 
+    def _credentials_for_injection(self) -> dict[str, Any]:
+        """Return a defensive copy of stored credentials for hidden kwarg injection."""
+        return copy.deepcopy(self.credentials) if isinstance(self.credentials, dict) else {}
+
+    async def _initialize_client_dependencies(self) -> None:
+        """Best-effort pre-initialization for declared client singletons."""
+        for client_name in self.client_dependencies:
+            try:
+                await get_client(client_name)
+            except ValueError:
+                logger.debug(
+                    f"Tool '{self.name}' declares client dependency '{client_name}', "
+                    "but no singleton is registered in this process"
+                )
+            except (RuntimeError, OSError, TypeError) as e:
+                logger.warning(
+                    f"Failed to initialize client dependency '{client_name}' "
+                    f"for tool '{self.name}': {redact_text(str(e))}"
+                )
+
+    def _function_code_accepts_hidden_kwarg(self, code: str, function_name: str, param_name: str) -> tuple[bool, bool]:
+        """Return (explicit_param, **kwargs) for a top-level function in code."""
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return False, False
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.name != function_name:
+                continue
+            explicit_params = [*node.args.args, *node.args.kwonlyargs]
+            accepts_param = any(arg.arg == param_name for arg in explicit_params)
+            accepts_var_kwargs = node.args.kwarg is not None
+            return accepts_param, accepts_var_kwargs
+        return False, False
+
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
 
     def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
         """Parse input and validate against schema."""
-        args = parse_tool_input_to_args(
-            tool_name=self.name,
-            raw_input=input,
+        args = dict(
+            parse_tool_input_to_args(
+                tool_name=self.name,
+                raw_input=input,
+            )
         )
         # `blocking` is an execution control flag handled by the orchestrator.
         # Never pass it into tool business-argument validation/execution.
         args.pop("blocking", None)
+        for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+            args.pop(param_name, None)
 
-        if self._has_params:
+        if self._has_public_params:
             validated_args = self.validate_parameters(args)
             logger.debug(f"Tool '{self.name}' parameters validated successfully")
             return validated_args
+
+        if self.func and self._has_params:
+            return {}
 
         return args
 
@@ -1004,8 +1085,12 @@ class Tool(Executable):
             if response.modified_arguments is not None:
                 updated_args = dict(response.modified_arguments)
                 updated_args.pop("blocking", None)
-                if self._has_params:
+                for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+                    updated_args.pop(param_name, None)
+                if self._has_public_params:
                     updated_args = self.validate_parameters(updated_args)
+                elif self.func and self._has_params:
+                    updated_args = {}
                 validated_args.clear()
                 validated_args.update(updated_args)
 
@@ -1301,6 +1386,8 @@ class Tool(Executable):
             "show_prompt_to_user": self.show_prompt_to_user,
             "show_in_timeline": self.show_in_timeline,
             "show_in_panel": self.show_in_panel,
+            "client_dependencies": list(self.client_dependencies),
+            "has_credentials": self.credentials is not None,
         }
 
 
