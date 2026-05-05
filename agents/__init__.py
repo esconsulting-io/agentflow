@@ -1,6 +1,5 @@
 """Agent module initialization. Bootstraps AgentFactory registrations from decorator metadata."""
 
-from collections.abc import Callable
 import importlib
 import inspect
 import pkgutil
@@ -16,7 +15,6 @@ from agents.snowflake_agent import SnowflakeAgent
 from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.logging.enhanced_logger import get_logger
-from tools.snowflake.snowflake_tools import is_snowflake_configured
 
 logger = get_logger()
 
@@ -30,21 +28,6 @@ _EXPORTED_AGENT_IMPLEMENTATIONS = (
     JediAgent,
     SnowflakeAgent,
 )
-
-
-# Agents that depend on optional infrastructure. Each entry maps the
-# decorated agent name to a callable returning ``True`` when the
-# infrastructure is available. Agents with falsey gates are skipped at
-# registration so they don't surface in the SPA catalog (and won't fail
-# at tool-call time with cryptic "missing env var" errors).
-_AGENT_INFRASTRUCTURE_GATES: dict[str, Callable[[], bool]] = {
-    "SnowflakeAgent": is_snowflake_configured,
-}
-
-
-def _agent_infrastructure_available(agent_name: str) -> bool:
-    gate = _AGENT_INFRASTRUCTURE_GATES.get(agent_name)
-    return gate() if gate is not None else True
 
 
 def _decorated_agent_name(agent_class: type) -> str:
@@ -61,9 +44,6 @@ def register_agent_implementations() -> None:
     """
     for agent_class in _discover_agent_implementations():
         agent_name = _decorated_agent_name(agent_class)
-        if not _agent_infrastructure_available(agent_name):
-            logger.info(f"Skipping registration of {agent_name}: required infrastructure not configured")
-            continue
         AgentFactory.register_implementation(agent_name, agent_class)
 
 
