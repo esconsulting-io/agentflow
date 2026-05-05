@@ -24,6 +24,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  protected-deploy-files:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Block protected deploy file changes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          mapfile -d '' changed_files < <(
+            git diff --name-only --diff-filter=ACMRD -z "$BASE_SHA" "$HEAD_SHA"
+          )
+
+          protected_files=()
+          for file in "${changed_files[@]}"; do
+            case "$file" in
+              .github/workflows/deploy.y*ml|.github/scripts/*)
+                protected_files+=("$file")
+                ;;
+            esac
+          done
+
+          if (( ${#protected_files[@]} > 0 )); then
+            echo "Protected deployment files changed:" >&2
+            printf ' - %s\n' "${protected_files[@]}" >&2
+            for file in "${protected_files[@]}"; do
+              echo "::error file=$file::Protected deployment file changed. This path is blocked by the block-deploy-workflow-file-changes GitHub push ruleset."
+            done
+            exit 1
+          fi
+
+          echo "No protected deployment files changed."
+
   lockfiles:
     runs-on: ubuntu-latest
     steps:

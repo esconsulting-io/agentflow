@@ -96,6 +96,17 @@ The deployment contract is:
 The GitHub workflow at `.github/workflows/deploy.yaml` follows that order.
 This keeps new code from rolling out against an old schema.
 
+### Protected Deployment Files
+
+The deploy workflow and repo-local GitHub scripts are intentionally protected:
+
+- `.github/workflows/deploy.y*ml`
+- `.github/scripts/**/*`
+
+The active GitHub push ruleset `block-deploy-workflow-file-changes` rejects
+pushes that modify those paths. CI also includes a PR guard for the same paths
+so attempted changes fail with a clear message.
+
 ## Environment Matrix
 
 | Variable | Required | Scope | Notes |

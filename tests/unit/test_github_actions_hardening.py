@@ -56,6 +56,25 @@ def test_ci_workflow_keeps_global_permissions_read_only() -> None:
     assert "pull-requests" not in workflow["permissions"]
 
 
+def test_ci_blocks_protected_deploy_file_changes() -> None:
+    workflow = _workflow("ci.yml")
+    job = workflow["jobs"]["protected-deploy-files"]
+
+    assert job["if"] == "github.event_name == 'pull_request'"
+    checkout_step = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v6")
+    assert checkout_step["with"]["persist-credentials"] is False
+    assert checkout_step["with"]["fetch-depth"] == 0
+
+    guard_script = next(
+        step["run"] for step in job["steps"] if step.get("name") == "Block protected deploy file changes"
+    )
+    assert "--diff-filter=ACMRD" in guard_script
+    assert ".github/workflows/deploy.y*ml" in guard_script
+    assert ".github/scripts/*" in guard_script
+    assert "block-deploy-workflow-file-changes" in guard_script
+    assert "::error file=$file::Protected deployment file changed" in guard_script
+
+
 def test_ci_only_comment_job_can_write_report_comment() -> None:
     workflow = _workflow("ci.yml")
     jobs = workflow["jobs"]
