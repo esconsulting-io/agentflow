@@ -6,9 +6,10 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app.endpoints import _artifact_scheduled_task, artifacts
+from app.endpoints import _artifact_agent_automation, _artifact_scheduled_task, artifacts
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
+from framework.exceptions import ToolError
 
 
 def _build_test_app(current_user_dependency):
@@ -821,6 +822,301 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             "last_error": None,
         },
     )
+
+
+def test_create_agent_automation_from_artifact_persists_automation_state_and_omits_empty_tools():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_auto_new",
+        artifact_type="draft_agent_automation",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(draft, {})),
+        ) as update_state_mock,
+        patch.object(
+            _artifact_agent_automation,
+            "execute_graphql",
+            new=AsyncMock(
+                return_value={
+                    "createAgentAutomation": {
+                        "journeyUuid": "journey_auto_123",
+                        "journeyName": "Daily summary",
+                        "triggerUuid": "trigger_auto_123",
+                        "active": True,
+                        "status": "ACTIVE",
+                        "activeVersion": 1,
+                        "nextExecutionAt": "2026-03-09T13:00:00Z",
+                        "route": "/agentic-playbooks/journey_auto_123",
+                    }
+                }
+            ),
+        ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_auto_new/agent-automation",
+            json={
+                "name": "Daily summary",
+                "instructions": "Summarize my day.",
+                "schedule": "0 8 * * 1-5",
+                "timezone": "America/New_York",
+                "runImmediately": True,
+                "selectedTools": [],
+                "knowledgeBases": ["kb_sales"],
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["journey_uuid"] == "journey_auto_123"
+    execute_graphql_mock.assert_awaited_once()
+    graphql_input = execute_graphql_mock.await_args.args[2]["input"]
+    assert "selectedTools" not in graphql_input
+    assert graphql_input == {
+        "name": "Daily summary",
+        "instructions": "Summarize my day.",
+        "schedule": "0 8 * * 1-5",
+        "timezone": "America/New_York",
+        "runImmediately": True,
+        "sourceConversationId": "conv_123",
+        "sourceArtifactId": "art_auto_new",
+        "knowledgeBases": ["kb_sales"],
+    }
+    update_state_mock.assert_awaited_once_with(
+        "art_auto_new",
+        {
+            "automation_created": True,
+            "deleted": False,
+            "journey_uuid": "journey_auto_123",
+            "trigger_uuid": "trigger_auto_123",
+            "active": True,
+            "next_run_at": "2026-03-09T13:00:00Z",
+            "route": "/agentic-playbooks/journey_auto_123",
+            "status": "ACTIVE",
+            "active_version": 1,
+        },
+    )
+
+
+def test_create_agent_automation_rejects_wrong_artifact_type():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_wrong_auto",
+        artifact_type="draft_scheduled_task",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_wrong_auto/agent-automation",
+            json={
+                "name": "Daily summary",
+                "instructions": "Summarize my day.",
+                "schedule": "0 8 * * 1-5",
+                "timezone": "America/New_York",
+            },
+        )
+
+    assert response.status_code == 400
+    assert "draft_agent_automation" in response.json()["detail"]
+
+
+def test_create_agent_automation_requires_conversation_access():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_auto_forbidden",
+        artifact_type="draft_agent_automation",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Forbidden")),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_auto_forbidden/agent-automation",
+            json={
+                "name": "Daily summary",
+                "instructions": "Summarize my day.",
+                "schedule": "0 8 * * 1-5",
+                "timezone": "America/New_York",
+            },
+        )
+
+    assert response.status_code == 403
+
+
+def test_create_agent_automation_surfaces_backend_validation_error_without_state_update():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_auto_invalid",
+        artifact_type="draft_agent_automation",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(),
+        ) as update_state_mock,
+        patch.object(
+            _artifact_agent_automation,
+            "execute_graphql",
+            new=AsyncMock(side_effect=ToolError("Invalid timezone 'Mars/Base'", tool_name="graphql_client")),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_auto_invalid/agent-automation",
+            json={
+                "name": "Daily summary",
+                "instructions": "Summarize my day.",
+                "schedule": "0 8 * * 1-5",
+                "timezone": "Mars/Base",
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error"] == "Invalid timezone 'Mars/Base'"
+    update_state_mock.assert_not_awaited()
+
+
+def test_toggle_and_delete_agent_automation_from_artifact():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_auto_existing",
+        artifact_type="draft_agent_automation",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={"journey_uuid": "journey_auto_123", "active": True},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(draft, {})),
+        ) as update_state_mock,
+        patch.object(
+            _artifact_agent_automation,
+            "execute_graphql",
+            new=AsyncMock(
+                side_effect=[
+                    {
+                        "setAgentAutomationActive": {
+                            "journeyUuid": "journey_auto_123",
+                            "journeyName": "Daily summary",
+                            "triggerUuid": "trigger_auto_123",
+                            "active": False,
+                            "status": "ACTIVE",
+                            "activeVersion": 1,
+                            "nextExecutionAt": None,
+                            "route": "/agentic-playbooks/journey_auto_123",
+                        }
+                    },
+                    {"deleteAgentAutomation": True},
+                ]
+            ),
+        ) as execute_graphql_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        toggle_response = client.post(
+            "/artifacts/art_auto_existing/agent-automation/active",
+            json={"active": False},
+        )
+        delete_response = client.delete("/artifacts/art_auto_existing/agent-automation")
+
+    assert toggle_response.status_code == 200
+    assert toggle_response.json()["active"] is False
+    assert delete_response.status_code == 200
+    assert delete_response.json()["success"] is True
+    assert execute_graphql_mock.await_count == 2
+    update_state_calls = [call.args for call in update_state_mock.await_args_list]
+    assert update_state_calls[0][1]["active"] is False
+    assert update_state_calls[1][1] == {
+        "automation_created": False,
+        "deleted": True,
+        "active": False,
+        "journey_uuid": None,
+        "trigger_uuid": None,
+        "next_run_at": None,
+        "route": None,
+        "status": None,
+        "active_version": None,
+    }
 
 
 def _tasks_table_spec():

@@ -271,6 +271,31 @@ def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
     return "\n".join(lines).strip()
 
 
+def _build_agent_run_kwargs(config: dict[str, Any]) -> dict[str, Any]:
+    run_kwargs: dict[str, Any] = {}
+
+    for key in (
+        "model",
+        "temperature",
+        "max_tokens",
+        "max_turns",
+        "enable_planning",
+        "enable_reflection",
+        "reasoning_effort",
+    ):
+        val = config.get(key)
+        if val is not None:
+            run_kwargs[key] = val
+
+    selected_tools = config.get("selected_tools")
+    if isinstance(selected_tools, list) and selected_tools:
+        normalized_tools = [item.strip() for item in selected_tools if isinstance(item, str) and item.strip()]
+        if normalized_tools:
+            run_kwargs["selected_tools"] = normalized_tools
+
+    return run_kwargs
+
+
 @router.post("/chat", response_model=NodeExecutionResponse)
 async def execute_journey_agentflow_chat(
     payload: NodeExecutionPayload,
@@ -490,20 +515,7 @@ async def execute_journey_agentflow_chat(
         if isinstance(artifact_names, list) and artifact_names:
             set_artifacts(artifact_names)
 
-        run_kwargs: dict[str, Any] = {}
-        for key in (
-            "model",
-            "temperature",
-            "max_tokens",
-            "max_turns",
-            "selected_tools",
-            "enable_planning",
-            "enable_reflection",
-            "reasoning_effort",
-        ):
-            val = config.get(key)
-            if val is not None:
-                run_kwargs[key] = val
+        run_kwargs = _build_agent_run_kwargs(config)
 
         # Prime the streaming middleware's per-tenant artifact-type cache so
         # tenant-created artifact XML tags get buffered. Defaults stay

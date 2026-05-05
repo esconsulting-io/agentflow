@@ -214,6 +214,32 @@ def test_build_journey_request_context_omits_unsupported_primary_object_kind():
     assert request_context == {"user_company": "tenant-a"}
 
 
+def test_build_agent_run_kwargs_omits_empty_selected_tools():
+    run_kwargs = journey_webhook._build_agent_run_kwargs(
+        {
+            "model": "gpt-5.4",
+            "selected_tools": [],
+            "enable_planning": True,
+        }
+    )
+
+    assert run_kwargs == {"model": "gpt-5.4", "enable_planning": True}
+
+
+def test_build_agent_run_kwargs_preserves_nonempty_selected_tools():
+    run_kwargs = journey_webhook._build_agent_run_kwargs(
+        {
+            "selected_tools": [" calendar.search ", "records.search", ""],
+            "reasoning_effort": "medium",
+        }
+    )
+
+    assert run_kwargs == {
+        "selected_tools": ["calendar.search", "records.search"],
+        "reasoning_effort": "medium",
+    }
+
+
 def test_extract_configured_response_preferences_normalizes_non_default_options():
     preferences = journey_webhook._extract_configured_response_preferences(
         {"voice": "Friendly", "style": "step_by_step"}

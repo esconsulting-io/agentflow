@@ -77,6 +77,12 @@ _MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "scheduleKind": "RECURRING",
         "schedule": "0 9 * * 1",
     },
+    "draft_agent_automation": {
+        "name": "Daily summary",
+        "instructions": "Summarize my day.",
+        "schedule": "0 8 * * 1-5",
+        "timezone": "America/New_York",
+    },
     "draft_plan": {"title": "My plan", "steps": [{"content": "step 1"}]},
     "report": {"title": "Report title", "content": "# heading"},
     "account_summary": {"account_name": "Acme", "summary": "..."},
@@ -124,6 +130,22 @@ def test_every_registered_artifact_handles_empty_content(artifact_type: str):
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for empty content"
     assert "title" in preview
     assert isinstance(preview["title"], str) and preview["title"].strip()
+
+
+def test_draft_agent_automation_preview_accepts_snake_case_run_immediately():
+    preview = compute_artifact_preview(
+        "draft_agent_automation",
+        {
+            "name": "Daily summary",
+            "instructions": "Summarize my day.",
+            "schedule": "0 8 * * *",
+            "timezone": "America/New_York",
+            "run_immediately": True,
+        },
+    )
+
+    assert preview is not None
+    assert preview["run_immediately"] is True
 
 
 def test_every_registered_artifact_is_covered_by_this_test():

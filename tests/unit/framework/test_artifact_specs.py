@@ -433,6 +433,16 @@ EXPECTED_ARTIFACTS = {
         "review_resolves_on": ("scheduled", "deleted"),
         "default_agents": ["MainAgent"],
     },
+    "draft_agent_automation": {
+        "label": "Automation",
+        "icon": "automation",
+        "default_status": "Draft",
+        "streaming_status": "Composing",
+        "actions": {"automation_created": None, "deleted": None},
+        "requires_review": True,
+        "review_resolves_on": ("automation_created", "deleted"),
+        "default_agents": ["MainAgent"],
+    },
     "draft_plan": {
         "label": "Plan",
         "icon": "checklist",

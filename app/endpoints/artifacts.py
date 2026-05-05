@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.endpoints import _artifact_scheduled_task as _sched
+from app.endpoints import _artifact_agent_automation as _agent_auto, _artifact_scheduled_task as _sched
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -1025,6 +1025,67 @@ async def delete_scheduled_task_from_artifact(
 ) -> _sched.ScheduledTaskFromArtifactResponse:
     """Delete a scheduled task from a draft_scheduled_task artifact."""
     return await _sched.delete_scheduled_task(
+        artifact_id=artifact_id,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
+    )
+
+
+@router.post(
+    "/{artifact_id}/agent-automation",
+    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
+)
+async def create_agent_automation_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _agent_auto.CreateAgentAutomationFromArtifactRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _agent_auto.AgentAutomationFromArtifactResponse:
+    """Create an Agent Playbook automation from a draft_agent_automation artifact."""
+    return await _agent_auto.create_agent_automation(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
+    )
+
+
+@router.post(
+    "/{artifact_id}/agent-automation/active",
+    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
+)
+async def toggle_agent_automation_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _agent_auto.ToggleAgentAutomationActiveRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _agent_auto.AgentAutomationFromArtifactResponse:
+    """Toggle an Agent Playbook automation active state from its artifact."""
+    return await _agent_auto.toggle_agent_automation(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=_require_artifact,
+        write_action_context=_write_action_context_if_transitioned,
+    )
+
+
+@router.delete(
+    "/{artifact_id}/agent-automation",
+    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
+)
+async def delete_agent_automation_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _agent_auto.AgentAutomationFromArtifactResponse:
+    """Delete an Agent Playbook automation from its artifact."""
+    return await _agent_auto.delete_agent_automation(
         artifact_id=artifact_id,
         current_user=current_user,
         credentials=credentials,
