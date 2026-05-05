@@ -41,7 +41,7 @@ def _can_skip_vapi_secret() -> bool:
 
 async def _is_tenant_admin(current_user: Auth0User) -> bool:
     return await is_tenant_admin_user_principal(
-        current_user, detail="Tenant admin scope required for this call lookup."
+        current_user, detail="Tenant admin permission required for this call lookup."
     )
 
 

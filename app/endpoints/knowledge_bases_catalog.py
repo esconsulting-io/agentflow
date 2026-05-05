@@ -30,7 +30,7 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 
 router = APIRouter(tags=["knowledge-bases"])
 
-_AGENT_KB_ADMIN_DETAIL = "Tenant admin scope required to manage agent knowledge base assignments."
+_AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
 
 
 def _kb_to_dict(kb: KnowledgeBase) -> dict:

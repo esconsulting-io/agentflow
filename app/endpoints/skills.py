@@ -26,7 +26,7 @@ router = APIRouter(tags=["skills"])
 
 
 async def _require_skill_admin(current_user: Auth0User) -> None:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for skill changes.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for skill changes.")
 
 
 # Kebab-case, matching the Anthropic Claude Skills convention. Skill names

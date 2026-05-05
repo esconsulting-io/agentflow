@@ -121,7 +121,7 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
 
 
 async def _require_sub_agent_control_plane_admin(current_user: Auth0User) -> None:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for sub-agent changes.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for sub-agent changes.")
 
 
 async def _require_related_sub_agent(parent_agent_id: str, subagent_id: str) -> AgentConfig:

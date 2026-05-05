@@ -443,7 +443,7 @@ async def get_usage_summary(
     Strictly tenant-scoped: every SQL query filters on ``tenant_name`` and
     the session itself is the per-tenant DB (see :func:`get_database`).
     """
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for usage summaries.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage summaries.")
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
@@ -678,7 +678,7 @@ async def get_usage_metrics(
     current_user: Auth0User = Depends(get_current_user),
 ) -> UsageMetricsResponse:
     """Aggregate non-cost operational usage metrics for tenant admins."""
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for usage metrics.")
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)

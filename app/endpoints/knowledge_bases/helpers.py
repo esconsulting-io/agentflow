@@ -25,7 +25,7 @@ logger = get_logger()
 async def _is_tenant_admin(current_user: Auth0User) -> bool:
     return await is_tenant_admin_user_principal(
         current_user,
-        detail="Tenant admin scope required for this knowledge base operation.",
+        detail="Tenant admin permission required for this knowledge base operation.",
     )
 
 

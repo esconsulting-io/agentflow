@@ -232,7 +232,7 @@ def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> No
 
 async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
     await require_tenant_admin_principal(
-        current_user, detail="Tenant admin scope required for agent control-plane changes."
+        current_user, detail="Tenant admin permission required for agent control-plane changes."
     )
 
 

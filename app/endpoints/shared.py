@@ -381,7 +381,7 @@ async def _principal_can_submit_system_prompt_blocks(current_principal: Auth0Use
     try:
         return await is_tenant_admin_principal(
             current_principal,
-            detail="Tenant admin scope required to submit system prompt blocks.",
+            detail="Tenant admin permission required to submit system prompt blocks.",
         )
     except HTTPException:
         return False

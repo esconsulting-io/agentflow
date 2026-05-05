@@ -43,7 +43,9 @@ router = APIRouter(tags=["artifact-types"])
 
 
 async def _require_artifact_type_admin(current_user: Auth0User) -> None:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for artifact type changes.")
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for artifact type changes."
+    )
 
 
 # Snake-case (not kebab like skills): artifact names double as XML tag

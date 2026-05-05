@@ -27,7 +27,7 @@ async def set_request_tool_context(
     )
     is_admin = await is_tenant_admin_principal(
         current_user,
-        detail="Tenant admin scope required for this operation.",
+        detail="Tenant admin permission required for this operation.",
     )
     set_full_context(
         bearer_token=bearer_token,

@@ -59,7 +59,9 @@ async def put_tenant_brand_assets(
     request: TenantBrandAssets,
     current_user: Auth0User = Depends(get_current_user),
 ) -> TenantBrandAssetsResponse:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin scope required for brand-asset changes.")
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for brand-asset changes."
+    )
 
     fields = request.model_dump(exclude_unset=True)
 
