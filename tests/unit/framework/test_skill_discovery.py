@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -402,3 +403,17 @@ class TestShippedSkillsHaveTags:
         skills = load_skill_defaults(root=_default_skills_root())
         untagged = sorted(s.name for s in skills if not s.tags)
         assert untagged == [], f"Framework skills missing tags: {untagged}"
+
+    def test_research_guidance_references_research_agent_tools_only(self):
+        from framework.registry import tool_registry
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+        from framework.tools.discovery import import_tool_modules
+
+        import_tool_modules()
+
+        skills = load_skill_defaults(root=_default_skills_root())
+        skill = next(s for s in skills if s.name == "research-agent-guidance")
+        referenced_tools = set(re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body))
+        research_tools = {tool.name for tool in tool_registry.get_tools_for_agent("ResearchAgent")}
+
+        assert referenced_tools <= research_tools

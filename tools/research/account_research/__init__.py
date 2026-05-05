@@ -6,6 +6,10 @@ Individual micro-tools for fetching company data from various sources:
 - Company news digest (multi-source orchestrator, LLM-synthesized)
 - Account health assessment (risk level, signals, risk factors)
 - Account recommendations (cached from account summary)
+- Activity timelines (interleaved email + meeting activity)
+- Hiring signals (TheirStack job posting aggregator)
+- Social mentions (official X API)
+- Technographics (TechnologyChecker)
 
 All tools are automatically discovered via @tool decorators.
 """

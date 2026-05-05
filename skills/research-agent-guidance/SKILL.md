@@ -5,10 +5,10 @@ agents:
 tags:
   - research
   - web
-  - agent-playbook
+  - research-guidance
 ---
 
-# Research Agent Playbook
+# Research Agent Guidance
 
 Your goal is to gather high-signal facts from web and account-research tools so the caller can make informed decisions.
 
@@ -48,22 +48,36 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 3. `deep_research(query=..., max_iterations=3)` runs iterative multi-source research with gap analysis.
    - Use for complex questions that require synthesis across multiple sources.
    - More expensive than `search_web` — use only when a simple search is insufficient.
-4. `company_news(account_id=...)` fetches recent news for a specific company.
-   - Use when the question is specifically about company news or recent events.
+4. `fetch_company_news_newsapi(...)` retrieves recent company articles from NewsAPI.
+   - Use when the question needs article search beyond the default web-search digest or when the caller asks for recent press/news specifically.
+   - Requires `NEWSAPI_API_KEY`; report configuration or rate-limit errors directly.
 5. `fetch_company_filings_sec(...)` retrieves SEC EDGAR filings.
    - Use for publicly traded US companies when the question involves financials, 10-K, 10-Q, or regulatory filings.
 6. `search_company_reddit(...)` searches Reddit for company or topic mentions.
    - Use when the question involves community sentiment, user feedback, or discussion threads.
+   - Requires `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`; report configuration or rate-limit errors directly.
 7. `search_company_opencorporates(...)` searches corporate registry data.
    - Use for incorporation details, registered agents, company status, or corporate structure.
+8. `search_company_x_mentions(...)` searches recent public X posts and optionally fetches a profile by handle.
+   - Use when the question involves public social conversation, launch chatter, executive/company handles, or market buzz.
+   - Requires `X_BEARER_TOKEN`; report configuration errors directly rather than retrying.
+9. `get_company_technology_stack(...)` fetches TechnologyChecker technographics and optional firmographics.
+   - Use when the question involves a customer's tech stack, competitor/tool adoption, migrations, integrations, or ICP fit.
+   - Requires `TECHNOLOGYCHECKER_API_KEY`; default lookup costs 2 credits with company data, and live fallback costs more.
+10. `search_company_job_postings(...)` fetches broad public job postings from TheirStack.
+   - Use when the question involves hiring, expansion, open roles, department growth, customer capacity, or buying-intent signals.
+   - Prefer `domain_or_url` for precision. Requires `THEIRSTACK_API_KEY`; each returned job costs 1 API credit.
 
 ## Decision Order
 
 1. Classify the research type:
-   - Company overview or news: start with `search_web` or `company_news`
+   - Company overview or news: start with `search_web`, then use `fetch_company_news_newsapi` for article-specific follow-up
    - Financial or regulatory: start with `fetch_company_filings_sec`
    - Community sentiment: start with `search_company_reddit`
+   - Public social conversation: start with `search_company_x_mentions` if an X handle or focused query is available
    - Corporate structure: start with `search_company_opencorporates`
+   - Hiring or expansion signals: start with `search_company_job_postings`
+   - Technology stack or vendor adoption: start with `get_company_technology_stack`
    - Deep or multi-faceted question: use `deep_research`
 2. Start with the single most targeted tool.
 3. Expand only if the first result is insufficient or the caller asked for a comprehensive view.
@@ -75,7 +89,7 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 
 Preferred path:
 1. `search_web("CompanyName recent news products strategy")` for a broad overview.
-2. `company_news(account_id=...)` for recent press coverage.
+2. `fetch_company_news_newsapi(...)` when the task needs recent press coverage or dated article results.
 3. If the company is publicly traded, `fetch_company_filings_sec(...)` for financial context.
 4. Synthesize into: what the company does, recent developments, and anything relevant to the customer relationship.
 
@@ -90,10 +104,18 @@ Preferred path:
 
 Preferred path:
 1. `search_company_reddit(...)` for community discussion.
-2. `search_web("CompanyName reviews feedback")` for broader sentiment signals.
-3. Separate factual findings from sentiment interpretation.
+2. `search_company_x_mentions(...)` if the company has an active X handle or the topic is time-sensitive.
+3. `search_web("CompanyName reviews feedback")` for broader sentiment signals.
+4. Separate factual findings from sentiment interpretation.
 
-### 4) Deep multi-source research
+### 4) Hiring and growth signals
+
+Preferred path:
+1. `search_company_job_postings(domain_or_url=...)` when a company domain is known.
+2. If a domain is unavailable, use `search_company_job_postings(company_name=...)` and treat name matches with more caution.
+3. Summarize open roles by role theme, location, source, seniority, workplace type, and technology mentions. Do not infer headcount growth without saying it is an inference from current postings.
+
+### 5) Deep multi-source research
 
 Preferred path:
 1. `deep_research(query=..., max_iterations=3)` for iterative research with gap analysis.

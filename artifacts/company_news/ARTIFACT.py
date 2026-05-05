@@ -14,12 +14,15 @@ from framework.tools.result_summarizers import register_cached_tool
     stream_progress=True,
     progress_updates=(
         ("account", "Loading company details..."),
-        ("research", "Searching recent news and filings..."),
-        ("synthesis", "Synthesizing the news digest..."),
+        ("research", "Searching news, filings, and public signals..."),
+        ("synthesis", "Synthesizing the company digest..."),
         ("sources", "Preparing source links..."),
     ),
     display_mode="panel",
-    description="Company news digest synthesized from web search + SEC filings by the company_news tool.",
+    description=(
+        "Company news digest synthesized from web search, NewsAPI, SEC filings, X, Reddit, "
+        "job postings, and technology signals by the company_news tool."
+    ),
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
