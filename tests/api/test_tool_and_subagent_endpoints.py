@@ -152,9 +152,15 @@ class SeqCapturingSubAgent(SubAgent):
 
 class OverrideCapturingSubAgent(SubAgent):
     captured_kwargs: dict[str, object] = {}
+    captured_tool_overrides: dict[str, object | None] = {}
 
     def __init__(self):
         super().__init__(name="OverrideMini", description="Capture forwarded overrides")
+
+    async def execute_as_tool(self, *args, voice=None, style=None, **kwargs):  # type: ignore[override]
+        OverrideCapturingSubAgent.captured_tool_overrides = {"voice": voice, "style": style}
+        async for event in super().execute_as_tool(*args, voice=voice, style=style, **kwargs):
+            yield event
 
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         OverrideCapturingSubAgent.captured_kwargs = kwargs
@@ -759,6 +765,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
 
     OverrideCapturingSubAgent.captured_kwargs = {}
+    OverrideCapturingSubAgent.captured_tool_overrides = {}
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         payload = {
@@ -772,6 +779,8 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
             "frequency_penalty": 0.1,
             "presence_penalty": -0.2,
             "reasoning_effort": "medium",
+            "voice": "friendly",
+            "style": "balanced",
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
@@ -785,6 +794,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty") == 0.1
     assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty") == -0.2
     assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
+    assert OverrideCapturingSubAgent.captured_tool_overrides == {"voice": "friendly", "style": "balanced"}
 
 
 @pytest.mark.asyncio

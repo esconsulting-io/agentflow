@@ -219,6 +219,8 @@ class Agent(PromptMixin, Executable):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        voice: str | None = None,
+        style: str | None = None,
         system_prompt: str | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
@@ -248,6 +250,8 @@ class Agent(PromptMixin, Executable):
             top_p: Nucleus sampling parameter (0.0 to 1.0)
             frequency_penalty: Repetition penalty (-2.0 to 2.0)
             presence_penalty: Topic diversity penalty (-2.0 to 2.0)
+            voice: Default response voice for this agent
+            style: Default response structure for this agent
             system_prompt: Custom system prompt
             enable_planning: Enable planning capabilities
             enable_reflection: Enable reflection capabilities
@@ -270,6 +274,8 @@ class Agent(PromptMixin, Executable):
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
+            "voice": voice,
+            "style": style,
             "system_prompt": system_prompt,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,

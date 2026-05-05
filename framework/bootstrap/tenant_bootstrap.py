@@ -84,6 +84,8 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "custom_instructions": config.get("custom_instructions"),
         "implementation_type": "system",
         "is_active": True,
+        "voice": config.get("voice", "default"),
+        "style": config.get("style", "default"),
         "enable_planning": config.get("enable_planning", False),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),

@@ -137,6 +137,8 @@ class TestSubAgentCapabilityParameters:
             "model",
             "temperature",
             "reasoning_effort",
+            "voice",
+            "style",
             "blocking",
         }
         assert "message" not in schema["properties"]

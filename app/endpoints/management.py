@@ -142,6 +142,8 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         custom_instructions=config.custom_instructions,
         additional_context=config.additional_context,
         max_turns=config.max_turns,
+        voice=config.voice,
+        style=config.style,
         enable_planning=config.enable_planning,
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,

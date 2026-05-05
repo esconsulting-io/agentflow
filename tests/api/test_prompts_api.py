@@ -17,6 +17,8 @@ import pytest
 from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import MAIN_AGENT_NAME
+from framework.personalization import extract_personalization
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
 from framework.prompts.runtime_blocks import compose_user_content_with_runtime_context
 
@@ -74,7 +76,8 @@ class FakeAgent:
         configured_blocks = prompt_config.get("block_ids", [])
         return [
             {"role": "system", "content": f"{self.name} base prompt"},
-            {"role": "system", "content": f"tone={personalization.get('baseStyleTone', 'default')}"},
+            {"role": "system", "content": f"voice={personalization.get('voice', 'default')}"},
+            {"role": "system", "content": f"style={personalization.get('style', 'default')}"},
             {"role": "system", "content": f"user={request_context.get('user_name', '')}"},
             {"role": "system", "content": f"blocks={','.join(configured_blocks)}"},
         ]
@@ -110,7 +113,8 @@ class InMemorySettingsService:
     def _default_settings(self) -> dict[str, Any]:
         return {
             "personalization": {
-                "baseStyleTone": "warm",
+                "voice": "friendly",
+                "style": "balanced",
                 "customInstructions": "Prefer concise, structured answers.",
                 "aboutUser": "Prompt Tester",
             }
@@ -423,6 +427,7 @@ def prompt_api_harness(monkeypatch):
     def _build_request_context(
         *,
         current_user: Auth0User,
+        agent_name: str | None = None,
         user_settings: dict[str, Any],
         client_timezone: str | None,
         user_profile: dict[str, Any] | None = None,
@@ -435,13 +440,9 @@ def prompt_api_harness(monkeypatch):
             "user_company": current_user.tenant_name,
             "user_timezone": client_timezone,
         }
-        personalization = user_settings.get("personalization", {})
-        if isinstance(personalization, dict):
-            request_context["personalization"] = {
-                "baseStyleTone": personalization.get("baseStyleTone", "default"),
-                "customInstructions": personalization.get("customInstructions", ""),
-                "aboutUser": personalization.get("aboutUser", ""),
-            }
+        personalization = extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
+        if personalization is not None:
+            request_context["personalization"] = personalization
         if prompt_configs:
             request_context["prompt_configs"] = prompt_configs
         if user_profile:
@@ -772,10 +773,11 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     data = resp.json()
     assert data["tokens_estimated"] == 321
     assert "PromptAgent base prompt" in data["system_prompt"]
-    assert "tone=warm" in data["system_prompt"]
+    assert "voice=default" in data["system_prompt"]
+    assert "style=default" in data["system_prompt"]
     assert "user=Prompt Tester" in data["system_prompt"]
     assert "blocks=role" in data["system_prompt"]
-    assert len(data["messages"]) == 5
+    assert len(data["messages"]) == 6
     assert data["messages"][-1]["role"] == "user"
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<system_context>" in data["messages"][-1]["content"]
@@ -785,7 +787,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert captures["vision_calls"][0]["text"] == "Hello there [kb=1] [files=1] [entities=0]"
     assert captures["context_calls"][0]["message"] == "Hello there"
     assert agent.system_message_requests[0]["user_name"] == "Prompt Tester"
-    assert agent.system_message_requests[0]["personalization"]["baseStyleTone"] == "warm"
+    assert "personalization" not in agent.system_message_requests[0]
     assert agent.system_message_requests[0]["prompt_configs"][agent_id]["block_ids"] == ["role"]
     assert agent.system_message_requests[0]["_context_snapshots"] == {
         agent_id: {"context": "snapshot"},

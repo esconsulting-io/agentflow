@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.context.tool_context import (
     set_agent_id,
@@ -241,7 +242,7 @@ async def _bind_context_block_runtime(
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.auth0_user_id)
-    personalization_data = _extract_personalization(user_settings)
+    personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
     if personalization_data is not None:
         set_personalization(personalization_data)
 

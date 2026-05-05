@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from app.endpoints.emails import _extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
+from framework.personalization import extract_personalization
 from framework.prompts import build_prompt
 from framework.services.graphql_client import get_graphql_client
 
@@ -674,13 +675,9 @@ async def _build_draft_request_context(
     if user_profile.get("is_manager"):
         request_context["user_is_manager"] = True
 
-    personalization = user_settings.get("personalization")
-    if isinstance(personalization, dict):
-        request_context["personalization"] = {
-            "baseStyleTone": personalization.get("baseStyleTone", "default"),
-            "customInstructions": personalization.get("customInstructions", ""),
-            "aboutUser": personalization.get("aboutUser", ""),
-        }
+    personalization = extract_personalization(user_settings)
+    if personalization is not None:
+        request_context["personalization"] = personalization
 
     return request_context
 

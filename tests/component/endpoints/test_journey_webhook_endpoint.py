@@ -214,6 +214,20 @@ def test_build_journey_request_context_omits_unsupported_primary_object_kind():
     assert request_context == {"user_company": "tenant-a"}
 
 
+def test_extract_configured_response_preferences_normalizes_non_default_options():
+    preferences = journey_webhook._extract_configured_response_preferences(
+        {"voice": "Friendly", "style": "step_by_step"}
+    )
+
+    assert preferences == {
+        "voice": "friendly",
+        "style": "step-by-step",
+        "customInstructions": "",
+        "aboutUser": "",
+    }
+    assert journey_webhook._extract_configured_response_preferences({"voice": "default", "style": "default"}) is None
+
+
 def test_execute_journey_chat_returns_already_processed_result_with_primary_object():
     app = _build_test_app()
     app.dependency_overrides[journey_webhook.get_current_principal] = _machine_principal

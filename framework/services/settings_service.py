@@ -7,6 +7,7 @@ from typing import Any, Final
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.personalization import DEFAULT_PERSONALIZATION, normalize_personalization_update
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.shared_cache import SharedCache
 
@@ -42,11 +43,7 @@ DEFAULT_SETTINGS = {
         "followUpEnabled": True,
         "titleRegenerationInterval": 10,
     },
-    "personalization": {
-        "baseStyleTone": "default",
-        "customInstructions": "",
-        "aboutUser": "",
-    },
+    "personalization": dict(DEFAULT_PERSONALIZATION),
     "appearance": {"chatBackgroundCss": ""},
     "capabilities": {"enablePlanning": False, "enableReflection": False},
     "generation": {
@@ -217,6 +214,9 @@ class SettingsService:
         if isinstance(capabilities, dict):
             for key in _REMOVED_CAPABILITY_SETTINGS:
                 capabilities.pop(key, None)
+        personalization = normalized.get("personalization")
+        if isinstance(personalization, dict):
+            normalized["personalization"] = normalize_personalization_update(personalization)
         return normalized
 
     @staticmethod

@@ -355,6 +355,11 @@ def _build_runtime_kwargs(
         if request.reasoning_summary is not None:
             kwargs["reasoning_summary"] = request.reasoning_summary
 
+    for field in ("voice", "style"):
+        value = getattr(request, field, None)
+        if value is not None:
+            kwargs[field] = value
+
     return kwargs
 
 
@@ -1364,7 +1369,7 @@ async def chat_with_agent(
 
         # Personalization needs to be set before the parallel gather below
         # — context blocks read it during prompt assembly.
-        personalization_data = _extract_personalization(user_settings)
+        personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
         if personalization_data is not None:
             set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
@@ -1621,6 +1626,7 @@ async def chat_with_agent(
         )
         request_context = _build_request_context(
             current_user=current_user,
+            agent_name=agent.name,
             user_settings=user_settings,
             client_timezone=request.client_timezone,
             user_profile=user_profile,
@@ -2324,9 +2330,6 @@ async def run_sub_agent_directly(
             include_llm_overrides=True,
         )
 
-        personalization_data = _extract_personalization(user_settings)
-        if personalization_data is not None:
-            set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
         allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
@@ -2361,6 +2364,7 @@ async def run_sub_agent_directly(
 
         request_context = _build_request_context(
             current_user=current_user,
+            agent_name=sub_agent.name,
             user_settings=user_settings,
             client_timezone=request.client_timezone,
             user_profile=user_profile,

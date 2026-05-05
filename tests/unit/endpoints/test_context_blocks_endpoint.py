@@ -142,7 +142,8 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         assert user_id == "auth0|context-user"
         return {
             "personalization": {
-                "baseStyleTone": "Warm",
+                "voice": "friendly",
+                "style": "balanced",
                 "customInstructions": "Prefer examples.",
                 "aboutUser": "Sales leader",
             }
@@ -214,15 +215,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert all(call["skills"] == ["skill-a"] for call in build_calls)
     assert all(call["artifacts"] == [] for call in build_calls)
     assert all(call["knowledge_bases"] == ["kb-a", "kb-b"] for call in build_calls)
-    assert all(
-        call["personalization"]
-        == {
-            "baseStyleTone": "Warm",
-            "customInstructions": "Prefer examples.",
-            "aboutUser": "Sales leader",
-        }
-        for call in build_calls
-    )
+    assert all(call["personalization"] is None for call in build_calls)
 
     by_name = {block["name"]: block for block in result["blocks"]}
     assert by_name["personalization"]["status"] == "ok"

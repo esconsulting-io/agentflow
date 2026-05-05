@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
+from framework.personalization import extract_personalization
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
 from framework.utils.shared_cache import SharedCache
@@ -37,14 +39,7 @@ async def _load_user_settings(user_id: str) -> dict[str, Any]:
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:
     """Extract personalization data from user settings, or None if absent."""
-    personalization = user_settings.get("personalization")
-    if not isinstance(personalization, dict):
-        return None
-    return {
-        "baseStyleTone": personalization.get("baseStyleTone", "default"),
-        "customInstructions": personalization.get("customInstructions", ""),
-        "aboutUser": personalization.get("aboutUser", ""),
-    }
+    return extract_personalization(user_settings)
 
 
 async def _fetch_user_profile() -> dict[str, Any]:
@@ -105,6 +100,7 @@ async def _load_prompt_configs(user_id: str) -> dict[str, Any]:
 def _build_request_context(
     *,
     current_user,
+    agent_name: str | None = None,
     user_settings: dict[str, Any],
     client_timezone: str | None,
     user_profile: dict[str, Any] | None = None,
@@ -129,7 +125,7 @@ def _build_request_context(
         if user_profile.get("is_manager"):
             request_context["user_is_manager"] = True
 
-    personalization_data = _extract_personalization(user_settings)
+    personalization_data = _extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
     if personalization_data is not None:
         request_context["personalization"] = personalization_data
 

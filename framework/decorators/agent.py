@@ -31,6 +31,8 @@ def agent(
     icon_type: str | None = None,
     label: str | None = None,
     enable_planning: bool = False,
+    voice: str | None = None,
+    style: str | None = None,
     custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
@@ -99,6 +101,10 @@ def agent(
             config_kwargs["presence_penalty"] = presence_penalty
         if max_reflection_attempts is not None:
             config_kwargs["max_reflection_attempts"] = max_reflection_attempts
+        if voice is not None:
+            config_kwargs["voice"] = voice
+        if style is not None:
+            config_kwargs["style"] = style
         if agent_id is not None:
             config_kwargs["id"] = agent_id
 

@@ -19,6 +19,7 @@ from config.settings import (
     DEFAULT_MAX_TURNS,
 )
 from framework.models.core_models import BaseAgentInfo
+from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
 
 
 class StepStatus(str, Enum):
@@ -76,6 +77,8 @@ class AgentConfig(BaseAgentInfo):
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
+    voice: str = DEFAULT_PERSONALIZATION["voice"]
+    style: str = DEFAULT_PERSONALIZATION["style"]
 
     # LLM generation parameters (agent-specific defaults)
     reasoning_effort: str | None = None  # Default reasoning effort for this agent (minimal, low, medium, high)
@@ -99,6 +102,10 @@ class AgentConfig(BaseAgentInfo):
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    def model_post_init(self, __context: Any) -> None:
+        self.voice = normalize_voice(self.voice)
+        self.style = normalize_style(self.style)
 
     @classmethod
     def merge(

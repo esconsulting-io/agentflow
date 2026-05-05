@@ -28,13 +28,14 @@ from framework.llm.model_registry import get_supported_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext
+from framework.personalization import STYLE_OPTIONS, VOICE_OPTIONS, normalize_style, normalize_voice
 from framework.tools.clean_validation import get_parameter_schema_clean
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
 
-_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking"})
+_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking", "voice", "style"})
 
 
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
@@ -60,6 +61,20 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
             Field(
                 default=None,
                 description="Override reasoning effort for models that support it.",
+            ),
+        ),
+        "voice": (
+            str | None,
+            Field(
+                default=None,
+                description=f"Override this sub-agent's response voice. Options: {', '.join(VOICE_OPTIONS)}.",
+            ),
+        ),
+        "style": (
+            str | None,
+            Field(
+                default=None,
+                description=f"Override this sub-agent's response structure. Options: {', '.join(STYLE_OPTIONS)}.",
             ),
         ),
         "blocking": (
@@ -124,6 +139,19 @@ class SubAgent(Agent):
         return ExecutionType.SUB_AGENT
 
     @cached_property
+    def control_field_names(self) -> frozenset[str]:
+        """Control fields for this sub-agent's tool schema.
+
+        Custom handoff models own any colliding field names, so a payload field
+        named ``voice`` or ``style`` should remain structured business input
+        when the custom model declares it.
+        """
+        custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
+        if custom_input_model is None:
+            return _SUB_AGENT_CONTROL_FIELD_NAMES
+        return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
+
+    @cached_property
     def args_schema(self) -> type[BaseModel]:
         """Pydantic schema for tool calling — rejects unknown fields.
 
@@ -134,9 +162,7 @@ class SubAgent(Agent):
         custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
         if custom_input_model is not None:
             control_fields = {
-                name: field
-                for name, field in _sub_agent_control_fields().items()
-                if name not in custom_input_model.model_fields
+                name: field for name, field in _sub_agent_control_fields().items() if name in self.control_field_names
             }
             if not control_fields:
                 return custom_input_model
@@ -180,15 +206,14 @@ class SubAgent(Agent):
         """Return a defensive copy of the OpenAI function-calling definition."""
         return copy.deepcopy(self._tool_definition)
 
-    @staticmethod
-    def _extract_message_from_tool_input(input_text: str) -> str:
+    def _extract_message_from_tool_input(self, input_text: str) -> str:
         args = safe_json_loads(input_text, fallback=None, context="sub_agent_input")
         if not isinstance(args, dict):
             return input_text
 
-        # Strip control fields regardless of how the typed handoff is shaped — they
-        # are infrastructure metadata, never prompt content.
-        payload_fields = {key: value for key, value in args.items() if key not in _SUB_AGENT_CONTROL_FIELD_NAMES}
+        # Strip this schema's active control fields; custom handoff fields with
+        # the same names remain payload and reach the sub-agent prompt.
+        payload_fields = {key: value for key, value in args.items() if key not in self.control_field_names}
 
         message = payload_fields.pop("message", None)
         has_message = isinstance(message, str) and message.strip()
@@ -209,6 +234,8 @@ class SubAgent(Agent):
         temperature: float | None = None,
         blocking: bool = True,
         reasoning_effort: str | None = None,
+        voice: str | None = None,
+        style: str | None = None,
         parent_call_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -254,7 +281,12 @@ class SubAgent(Agent):
         # tool-call wrapper) from accidentally leaking forwarded runtime
         # params (e.g. a stray `model=` typo as a positional kwarg) into
         # the LLM prompt.
-        payload_kwargs = {k: v for k, v in kwargs.items() if k not in _SUB_AGENT_CONTROL_FIELD_NAMES}
+        active_control_fields = self.control_field_names
+        payload_kwargs = {k: v for k, v in kwargs.items() if k not in active_control_fields}
+        if voice is not None and "voice" not in active_control_fields:
+            payload_kwargs["voice"] = voice
+        if style is not None and "style" not in active_control_fields:
+            payload_kwargs["style"] = style
         if message is None:
             if not payload_kwargs:
                 raise ValueError(
@@ -264,6 +296,18 @@ class SubAgent(Agent):
             message = json.dumps(payload_kwargs)
         elif payload_kwargs:
             message = json.dumps({"message": message, **payload_kwargs})
+        run_request_context = dict(request_context) if isinstance(request_context, dict) else {}
+        response_preference_overrides: dict[str, str] = {}
+        if voice is not None and "voice" in active_control_fields:
+            response_preference_overrides["voice"] = normalize_voice(voice)
+        if style is not None and "style" in active_control_fields:
+            response_preference_overrides["style"] = normalize_style(style)
+        if response_preference_overrides:
+            existing_preferences = run_request_context.get("_agent_response_preferences")
+            merged_preferences = dict(existing_preferences) if isinstance(existing_preferences, dict) else {}
+            merged_preferences.update(response_preference_overrides)
+            run_request_context["_agent_response_preferences"] = merged_preferences
+
         run_kwargs = {
             "input": message,
             "call_id": call_id,
@@ -282,7 +326,7 @@ class SubAgent(Agent):
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
             "reasoning_effort": reasoning_effort,
-            "request_context": request_context,
+            "request_context": run_request_context,
             "blocking": blocking,
             "cancellation_token": cancellation_token,
             "depth": depth,

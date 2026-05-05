@@ -72,6 +72,8 @@ class Agent(Base):
     custom_instructions = Column(Text)
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
+    voice = Column(String(50), default="default", nullable=False)
+    style = Column(String(50), default="default", nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)

@@ -35,7 +35,7 @@ def test_get_settings_returns_merged_settings():
     client = TestClient(app)
 
     merged = {
-        "personalization": {"baseStyleTone": "concise", "aboutUser": "", "customInstructions": ""},
+        "personalization": {"voice": "friendly", "style": "concise", "aboutUser": "", "customInstructions": ""},
         "model": {"subAgentModel": "openai/gpt-5.4-mini"},
     }
     mock_svc = AsyncMock()

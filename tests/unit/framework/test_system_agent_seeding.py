@@ -34,3 +34,19 @@ def test_agent_bootstrap_persists_capability_flags():
 
     assert agent_data["enable_planning"] is True
     assert agent_data["enable_reflection"] is True
+    assert agent_data["voice"] == "default"
+    assert agent_data["style"] == "default"
+
+
+def test_agent_bootstrap_persists_response_defaults():
+    agent_data = _build_agent_data(
+        "StyledAgent",
+        {
+            "description": "test",
+            "voice": "friendly",
+            "style": "balanced",
+        },
+    )
+
+    assert agent_data["voice"] == "friendly"
+    assert agent_data["style"] == "balanced"

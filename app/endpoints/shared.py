@@ -20,6 +20,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.logging.enhanced_logger import get_logger
+from framework.personalization import normalize_style, normalize_voice
 from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
 from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
 from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
@@ -621,6 +622,22 @@ class SubAgentCallRequest(BaseAgentRequest):
     # Hard-breaking: reject unknown fields like `additional_context`
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
+    # Per-run response preference overrides for this sub-agent call. These do
+    # not come from user chat settings; they layer over the sub-agent's own
+    # configured defaults for this invocation only.
+    voice: str | None = None
+    style: str | None = None
+
+    @field_validator("voice")
+    @classmethod
+    def normalize_voice_override(cls, value: str | None) -> str | None:
+        return normalize_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def normalize_style_override(cls, value: str | None) -> str | None:
+        return normalize_style(value) if value is not None else None
+
 
 class CapabilityRequest(BaseModel):
     """Request model for capability endpoints."""
@@ -842,6 +859,8 @@ class AgentConfigResponse(BaseModel):
     custom_instructions: str | None
     additional_context: dict[str, Any] | None
     max_turns: int
+    voice: str
+    style: str
     enable_planning: bool
     enable_reflection: bool
     max_reflection_attempts: int
@@ -863,10 +882,22 @@ class AgentConfigUpdate(BaseModel):
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int | None = None
+    voice: str | None = None
+    style: str | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None
+
+    @field_validator("voice")
+    @classmethod
+    def normalize_voice_setting(cls, value: str | None) -> str | None:
+        return normalize_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def normalize_style_setting(cls, value: str | None) -> str | None:
+        return normalize_style(value) if value is not None else None
 
 
 # =============================================================================

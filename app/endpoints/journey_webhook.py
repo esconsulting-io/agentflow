@@ -23,11 +23,13 @@ from framework.context.tool_context import (
     set_artifacts,
     set_full_context,
     set_knowledge_bases,
+    set_personalization,
     set_skills,
 )
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 
@@ -239,6 +241,20 @@ def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, A
     return request_context
 
 
+def _extract_configured_response_preferences(config: dict[str, Any]) -> dict[str, str] | None:
+    """Return explicit node response preferences, if they should affect the prompt."""
+    voice = normalize_voice(config.get("voice"))
+    style = normalize_style(config.get("style"))
+    if voice == DEFAULT_PERSONALIZATION["voice"] and style == DEFAULT_PERSONALIZATION["style"]:
+        return None
+    return {
+        "voice": voice,
+        "style": style,
+        "customInstructions": "",
+        "aboutUser": "",
+    }
+
+
 def _build_scheduled_task_prompt(payload: ScheduledTaskExecutionPayload) -> str:
     lines = [
         "A scheduled task is due.",
@@ -303,6 +319,9 @@ async def execute_journey_agentflow_chat(
             user_id=user_id,
             agent_id=str(agent_id),
         )
+        response_preferences = _extract_configured_response_preferences(config)
+        if response_preferences is not None:
+            set_personalization(response_preferences)
 
         runtime_call_id = _journey_chat_call_id(payload.correlationId)
         message_id = _journey_chat_part_id(payload.correlationId)

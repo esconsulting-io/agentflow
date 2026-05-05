@@ -33,6 +33,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
+    MAIN_AGENT_NAME,
 )
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_memory_policy, set_personalization
@@ -281,7 +282,7 @@ async def preview_system_prompt(
             get_agent_by_id(id),
         )
 
-        personalization_data = _extract_personalization(user_settings)
+        personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
         if personalization_data is not None:
             set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
@@ -390,6 +391,7 @@ async def preview_system_prompt(
 
         request_context = _build_request_context(
             current_user=current_user,
+            agent_name=agent.name,
             user_settings=user_settings,
             client_timezone=request.client_timezone,
             user_profile=user_profile,

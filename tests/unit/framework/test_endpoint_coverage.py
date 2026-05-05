@@ -80,6 +80,18 @@ class TestRemovedFieldsRejected:
                 reset_conversation_history=True,
             )
 
+    def test_sub_agent_request_accepts_response_preference_overrides(self):
+        request = SubAgentCallRequest(
+            message="Run sub-agent",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            voice="Friendly",
+            style="step_by_step",
+        )
+
+        assert request.voice == "friendly"
+        assert request.style == "step-by-step"
+
     def test_chat_request_accepts_conversation_capability_toggles(self):
         """Capabilities are conversation-specific request overrides."""
         request = BaseAgentRequest(

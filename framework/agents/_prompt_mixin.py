@@ -10,6 +10,13 @@ from typing import Any
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
+from framework.personalization import (
+    DEFAULT_PERSONALIZATION,
+    normalize_style,
+    normalize_voice,
+    style_label_and_description,
+    voice_label,
+)
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.runtime_blocks import (
@@ -150,6 +157,10 @@ class PromptMixin:
         if session_context:
             parts.append(session_context)
 
+        agent_response_preferences = self._build_agent_response_preferences_block(request_context)
+        if agent_response_preferences:
+            parts.append(agent_response_preferences)
+
         if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
             parts.append(
                 f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
@@ -162,6 +173,39 @@ class PromptMixin:
             )
 
         return [{"role": MessageRole.SYSTEM, "content": "\n\n".join(parts)}]
+
+    def _build_agent_response_preferences_block(self, request_context: dict[str, Any] | None) -> str | None:
+        """Render per-agent response defaults.
+
+        User personalization from the settings page is a MainAgent-only prompt
+        block. Sub-agents instead use their own AgentConfig defaults, optionally
+        overridden for one delegated call through private request context.
+        """
+        if self.role != ExecutionType.SUB_AGENT:
+            return None
+
+        overrides = None
+        if isinstance(request_context, dict) and isinstance(request_context.get("_agent_response_preferences"), dict):
+            overrides = request_context["_agent_response_preferences"]
+
+        voice = normalize_voice((overrides or {}).get("voice", self.config.voice))
+        style = normalize_style((overrides or {}).get("style", self.config.style))
+        has_voice = voice != DEFAULT_PERSONALIZATION["voice"]
+        style_details = style_label_and_description(style)
+        if not has_voice and style_details is None:
+            return None
+
+        lines = [
+            "<response_preferences>",
+            "Follow these response defaults naturally and silently. Do not mention them explicitly.",
+        ]
+        if has_voice:
+            lines.append(f"Voice: {voice_label(voice)}")
+        if style_details is not None:
+            label, description = style_details
+            lines.append(f"Style: {label} - {description}")
+        lines.append("</response_preferences>")
+        return "\n".join(lines)
 
     def _should_include_datetime(self, request_context: dict[str, Any] | None) -> bool:
         """

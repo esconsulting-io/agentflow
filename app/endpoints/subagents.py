@@ -11,7 +11,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
@@ -19,6 +19,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.personalization import normalize_style, normalize_voice
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
 from framework.utils.icon_resolver import IconResolver
@@ -45,9 +46,21 @@ class SubAgentCreateRequest(BaseModel):
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_planning: bool = Field(default=False, description="Enable planning capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
+    voice: str = Field(default="default", description="Default response voice")
+    style: str = Field(default="default", description="Default response structure")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+
+    @field_validator("voice")
+    @classmethod
+    def normalize_voice_setting(cls, value: str) -> str:
+        return normalize_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def normalize_style_setting(cls, value: str) -> str:
+        return normalize_style(value)
 
 
 class SubAgentUpdateRequest(BaseModel):
@@ -63,9 +76,21 @@ class SubAgentUpdateRequest(BaseModel):
     animation_type: str | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
+    voice: str | None = None
+    style: str | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+
+    @field_validator("voice")
+    @classmethod
+    def normalize_voice_setting(cls, value: str | None) -> str | None:
+        return normalize_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def normalize_style_setting(cls, value: str | None) -> str | None:
+        return normalize_style(value) if value is not None else None
 
 
 class SubAgentResponse(BaseModel):
@@ -85,6 +110,8 @@ class SubAgentResponse(BaseModel):
     tool_count: int
     enable_planning: bool
     enable_reflection: bool
+    voice: str
+    style: str
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
     created_at: str
@@ -113,6 +140,8 @@ def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgent
         tool_count=agent.tool_count,
         enable_planning=agent.enable_planning,
         enable_reflection=agent.enable_reflection,
+        voice=agent.voice,
+        style=agent.style,
         tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
         knowledge_bases=kb_ids,
         created_at=agent.created_at.isoformat(),
@@ -203,6 +232,8 @@ async def create_sub_agent(
             animation_type=request.animation_type,
             enable_planning=request.enable_planning,
             enable_reflection=request.enable_reflection,
+            voice=request.voice,
+            style=request.style,
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
             knowledge_bases=request.knowledge_bases,
@@ -279,6 +310,8 @@ async def get_sub_agent_config(
             "system_prompt": sub_agent.system_prompt,
             "custom_instructions": sub_config.custom_instructions,
             "max_turns": sub_config.max_turns,
+            "voice": sub_config.voice,
+            "style": sub_config.style,
             "enable_planning": sub_config.enable_planning,
             "enable_reflection": sub_config.enable_reflection,
             "max_reflection_attempts": sub_config.max_reflection_attempts,

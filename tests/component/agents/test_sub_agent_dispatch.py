@@ -96,6 +96,14 @@ class _NullableHandoffInput(BaseModel):
     note: str | None = None
 
 
+class _VoiceStyleHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int
+    voice: str
+    style: str
+
+
 class _TypedHandoffSubAgent(SubAgent):
     _sub_agent_input_model = _TypedHandoffInput
 
@@ -128,6 +136,10 @@ class _CaptureInputSubAgent(SubAgent):
             parent_call_id=kwargs.get("parent_call_id"),
             root_call_id=kwargs.get("root_call_id"),
         )
+
+
+class _VoiceStyleCaptureInputSubAgent(_CaptureInputSubAgent):
+    _sub_agent_input_model = _VoiceStyleHandoffInput
 
 
 def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
@@ -305,7 +317,9 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             "type": "function",
             "function": {
                 "name": "ReasoningOverrideSub",
-                "arguments": json.dumps({"message": "go", "reasoning_effort": "high"}),
+                "arguments": json.dumps(
+                    {"message": "go", "reasoning_effort": "high", "voice": "friendly", "style": "balanced"}
+                ),
             },
         }
     ]
@@ -335,6 +349,9 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
 
     assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
     assert sub.run_kwargs["reasoning_effort"] == "high"
+    request_context = sub.run_kwargs.get("request_context")
+    assert isinstance(request_context, dict)
+    assert request_context["_agent_response_preferences"] == {"voice": "friendly", "style": "balanced"}
 
 
 @pytest.mark.asyncio
@@ -462,3 +479,37 @@ async def test_dispatch_preserves_explicit_null_typed_sub_agent_fields_without_c
     assert "model" not in delegated_payload
     assert "temperature" not in delegated_payload
     assert "reasoning_effort" not in delegated_payload
+
+
+def test_voice_style_handoff_fields_remain_payload_when_custom_model_owns_them():
+    sub = _VoiceStyleCaptureInputSubAgent(name="VoiceStyleHandoffSub")
+
+    payload = {
+        "account_id": 123,
+        "voice": "customer",
+        "style": "informal",
+        "blocking": True,
+    }
+
+    delegated_input = sub._extract_message_from_tool_input(json.dumps(payload))
+
+    assert delegated_input == ('Structured input:\n{"account_id": 123, "style": "informal", "voice": "customer"}')
+
+
+@pytest.mark.asyncio
+async def test_direct_execute_as_tool_preserves_custom_voice_style_payload_fields():
+    sub = _VoiceStyleCaptureInputSubAgent(name="VoiceStyleDirectSub")
+
+    events = [
+        event
+        async for event in sub.execute_as_tool(
+            message=None,
+            account_id=123,
+            voice="customer",
+            style="informal",
+        )
+    ]
+
+    assert events
+    assert isinstance(sub.input_text, str)
+    assert json.loads(sub.input_text) == {"account_id": 123, "voice": "customer", "style": "informal"}
