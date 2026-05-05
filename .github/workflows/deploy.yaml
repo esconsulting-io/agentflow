@@ -361,21 +361,93 @@ jobs:
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
-          ECS_CONTAINER_NAME="${{ steps.meta.outputs.container }}" \
-          ECS_SECRET_NAMES="${{ vars.ECS_SECRET_NAMES }}" \
-          GITHUB_SHA="${{ github.sha }}" \
-          GITHUB_ACTOR="${{ github.actor }}" \
-          .github/scripts/prepare_ecs_task_env.sh
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          jq --arg secretPattern "$SECRET_NAME_PATTERN" \
+            'to_entries
+             | map(
+                 select(.key | test("^(github_|GITHUB_)") | not)
+                 | select(.key | test($secretPattern) | not)
+               )
+             | from_entries' vars.json > vars-filtered.json
 
-          # Create multiline output
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json > env-vars.txt
+
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          SECRET_PREFIX="agentflow/${{ needs.determine-context.outputs.environment }}/${{ steps.meta.outputs.container }}"
+          : > ecs-secrets.txt
+
+          while IFS= read -r key; do
+            [ -n "$key" ] || continue
+
+            value="$(jq -r --arg key "$key" '.[$key] | tostring' secrets-filtered.json)"
+            secret_name="${SECRET_PREFIX}/${key}"
+
+            if arn="$(aws secretsmanager describe-secret --secret-id "$secret_name" --query ARN --output text 2>/dev/null)"; then
+              aws secretsmanager put-secret-value --secret-id "$secret_name" --secret-string "$value" >/dev/null
+            else
+              arn="$(
+                aws secretsmanager create-secret \
+                  --name "$secret_name" \
+                  --description "Managed by AgentFlow deploy workflow for ${SECRET_PREFIX}/${key}" \
+                  --secret-string "$value" \
+                  --query ARN \
+                  --output text
+              )"
+            fi
+
+            echo "${key}=${arn}" >> ecs-secrets.txt
+
+            if [ "$key" = "DATADOG_API_KEY" ]; then
+              echo "DD_API_KEY=${arn}" >> ecs-secrets.txt
+            fi
+          done < <(jq -r 'keys[]' secrets-filtered.json)
+
+          SECRET_NAMES_JSON=$(cut -d= -f1 ecs-secrets.txt | jq -R . | jq -s -c .)
+          jq \
+            --arg container "${{ steps.meta.outputs.container }}" \
+            --arg secretPattern "$SECRET_NAME_PATTERN" \
+            --argjson secretNames "$SECRET_NAMES_JSON" \
+            '
+              .containerDefinitions |= map(
+                if .name == $container then
+                  .environment = (
+                    (.environment // [])
+                    | map(
+                        select(
+                          .name as $name
+                          | (($secretNames | index($name) | not) and ($name | test($secretPattern) | not))
+                        )
+                      )
+                  )
+                  | .secrets = (
+                    (.secrets // [])
+                    | map(select(.name as $name | ($secretNames | index($name) | not)))
+                  )
+                else
+                  .
+                end
+              )
+            ' task-definition.json > task-definition-clean.json
+          mv task-definition-clean.json task-definition.json
+
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
           cat env-vars.txt >> "$GITHUB_OUTPUT"
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
-          echo "Total environment variables: $(wc -l < env-vars.txt)"
-          rm -f secrets.json vars.json env-vars.txt
+          SECRET_EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "ECS_SECRETS<<$SECRET_EOF" >> "$GITHUB_OUTPUT"
+          cat ecs-secrets.txt >> "$GITHUB_OUTPUT"
+          echo "$SECRET_EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Prepared $(wc -l < env-vars.txt) environment variables"
+          echo "Prepared $(wc -l < ecs-secrets.txt) ECS secret references"
 
       - name: Render ECS task definition
         if: steps.target-check.outputs.exists == 'true'
@@ -386,6 +458,7 @@ jobs:
           container-name: ${{ steps.meta.outputs.container }}
           image: ${{ needs.build-and-push-image.outputs.image }}
           environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
+          secrets: ${{ steps.env-vars.outputs.ECS_SECRETS }}
 
       - name: Deploy to Amazon ECS
         if: steps.target-check.outputs.exists == 'true'
@@ -542,20 +615,93 @@ jobs:
           echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          DEPLOY_ENVIRONMENT="${{ needs.determine-context.outputs.environment }}" \
-          ECS_CONTAINER_NAME="${{ needs.determine-context.outputs.migration_container }}" \
-          ECS_SECRET_NAMES="${{ vars.MIGRATION_SECRET_NAMES || vars.ECS_SECRET_NAMES }}" \
-          GITHUB_SHA="${{ github.sha }}" \
-          GITHUB_ACTOR="${{ github.actor }}" \
-          .github/scripts/prepare_ecs_task_env.sh
+          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          jq --arg secretPattern "$SECRET_NAME_PATTERN" \
+            'to_entries
+             | map(
+                 select(.key | test("^(github_|GITHUB_)") | not)
+                 | select(.key | test($secretPattern) | not)
+               )
+             | from_entries' vars.json > vars-filtered.json
+
+          jq -r 'to_entries | map("\(.key)=\(.value|tostring)") | .[]' vars-filtered.json > env-vars.txt
+
+          echo "GITHUB_SHA=${{ github.sha }}" >> env-vars.txt
+          echo "RELEASE_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DD_VERSION=${{ github.sha }}" >> env-vars.txt
+          echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> env-vars.txt
+          echo "DEPLOYED_BY=${{ github.actor }}" >> env-vars.txt
+
+          SECRET_PREFIX="agentflow/${{ needs.determine-context.outputs.environment }}/${{ needs.determine-context.outputs.migration_container }}"
+          : > ecs-secrets.txt
+
+          while IFS= read -r key; do
+            [ -n "$key" ] || continue
+
+            value="$(jq -r --arg key "$key" '.[$key] | tostring' secrets-filtered.json)"
+            secret_name="${SECRET_PREFIX}/${key}"
+
+            if arn="$(aws secretsmanager describe-secret --secret-id "$secret_name" --query ARN --output text 2>/dev/null)"; then
+              aws secretsmanager put-secret-value --secret-id "$secret_name" --secret-string "$value" >/dev/null
+            else
+              arn="$(
+                aws secretsmanager create-secret \
+                  --name "$secret_name" \
+                  --description "Managed by AgentFlow deploy workflow for ${SECRET_PREFIX}/${key}" \
+                  --secret-string "$value" \
+                  --query ARN \
+                  --output text
+              )"
+            fi
+
+            echo "${key}=${arn}" >> ecs-secrets.txt
+
+            if [ "$key" = "DATADOG_API_KEY" ]; then
+              echo "DD_API_KEY=${arn}" >> ecs-secrets.txt
+            fi
+          done < <(jq -r 'keys[]' secrets-filtered.json)
+
+          SECRET_NAMES_JSON=$(cut -d= -f1 ecs-secrets.txt | jq -R . | jq -s -c .)
+          jq \
+            --arg container "${{ needs.determine-context.outputs.migration_container }}" \
+            --arg secretPattern "$SECRET_NAME_PATTERN" \
+            --argjson secretNames "$SECRET_NAMES_JSON" \
+            '
+              .containerDefinitions |= map(
+                if .name == $container then
+                  .environment = (
+                    (.environment // [])
+                    | map(
+                        select(
+                          .name as $name
+                          | (($secretNames | index($name) | not) and ($name | test($secretPattern) | not))
+                        )
+                      )
+                  )
+                  | .secrets = (
+                    (.secrets // [])
+                    | map(select(.name as $name | ($secretNames | index($name) | not)))
+                  )
+                else
+                  .
+                end
+              )
+            ' task-definition.json > task-definition-clean.json
+          mv task-definition-clean.json task-definition.json
 
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "ENV_VARS<<$EOF" >> "$GITHUB_OUTPUT"
           cat env-vars.txt >> "$GITHUB_OUTPUT"
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
-          echo "Total environment variables: $(wc -l < env-vars.txt)"
-          rm -f secrets.json vars.json env-vars.txt
+          SECRET_EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "ECS_SECRETS<<$SECRET_EOF" >> "$GITHUB_OUTPUT"
+          cat ecs-secrets.txt >> "$GITHUB_OUTPUT"
+          echo "$SECRET_EOF" >> "$GITHUB_OUTPUT"
+
+          echo "Prepared $(wc -l < env-vars.txt) environment variables"
+          echo "Prepared $(wc -l < ecs-secrets.txt) ECS secret references"
 
       - name: Render migration task definition
         id: render-task-def
@@ -570,6 +716,7 @@ jobs:
           # ${{ needs.build-and-push-image.outputs.image }}.
           image: ${{ needs.build-and-push-image.outputs.image }}
           environment-variables: ${{ steps.env-vars.outputs.ENV_VARS }}
+          secrets: ${{ steps.env-vars.outputs.ECS_SECRETS }}
 
       - name: Register new task definition revision
         id: register-task-def
@@ -618,29 +765,16 @@ jobs:
       - name: Prepare migration environment overrides
         id: migration-env
         run: |
-          # The migration task's *secrets* (DATABASE_URL, API keys, etc.)
-          # are delivered via Secrets Manager refs in the task definition's
-          # ``secrets[]`` array, materialised by ``prepare_ecs_task_env.sh``
-          # in the ``register-migration-task-def`` job — we do NOT inject
-          # them as plaintext containerOverrides here. Only non-secret
-          # vars + deployment metadata + the Datadog API-key alias ride
-          # along as overrides at run-task time.
-          echo '${{ toJson(secrets) }}' > secrets.json
           echo '${{ toJson(vars) }}' > vars.json
 
-          jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' vars.json > merged-env.json
-
-          # Alias DATADOG_API_KEY → DD_API_KEY so ddtrace in the migration
-          # container picks up the credential. The upstream GitHub secret
-          # is named DATADOG_API_KEY for legacy reasons but ddtrace reads
-          # DD_API_KEY. Materialising this one alias inline is cheaper
-          # than maintaining a duplicate ``DD_API_KEY`` GitHub secret +
-          # adding it to ``ECS_SECRET_NAMES``.
-          DATADOG_KEY=$(jq -r '.DATADOG_API_KEY // empty' secrets.json)
-          if [ -n "$DATADOG_KEY" ]; then
-            jq --arg datadog_key "$DATADOG_KEY" '. + {DD_API_KEY: $datadog_key}' merged-env.json > merged-env-next.json
-            mv merged-env-next.json merged-env.json
-          fi
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          jq --arg secretPattern "$SECRET_NAME_PATTERN" \
+            'to_entries
+             | map(
+                 select(.key | test("^(github_|GITHUB_)") | not)
+                 | select(.key | test($secretPattern) | not)
+               )
+             | from_entries' vars.json > merged-env.json
 
           jq \
             --arg sha "${{ github.sha }}" \
@@ -664,7 +798,6 @@ jobs:
           echo "$EOF" >> "$GITHUB_OUTPUT"
 
           echo "Prepared $(jq 'length' migration-env.json) migration environment variables"
-          rm -f secrets.json vars.json merged-env.json migration-env.json
 
       - name: Run migration Fargate task
         id: run-task
