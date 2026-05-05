@@ -1,26 +1,20 @@
 """
 Auth0 JWT authentication middleware for FastAPI.
 
-This middleware validates Auth0 tokens with DynamoDB caching to avoid rate limits.
-Matches the pattern used in the core API (user/index.ts):
-- Decode JWT locally to extract user ID
-- Check DynamoDB cache (30 minute TTL)
-- Only call Auth0 /userinfo if cache miss or expired
-- Cache result in DynamoDB for future requests
+This middleware verifies Auth0 JWTs and resolves request principals without
+sharing Syncly Core API's user cache. User and machine principals are fully
+resolved from verified JWT claims; machine principals also require explicit
+tenant/user headers.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import os
 import threading
 from typing import Literal
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-import httpx
 import jwt
 from pydantic import BaseModel, Field
 
@@ -36,74 +30,10 @@ from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
-_dynamodb = None
-_dynamodb_lock = threading.Lock()
 _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
-
-
-def _now_ms() -> int:
-    """Milliseconds since epoch (UTC). Used for cache TTL comparisons."""
-    return int(datetime.now(timezone.utc).timestamp() * 1000)
-
-
-def get_dynamodb():
-    """
-    Get or create DynamoDB Document client.
-
-    Uses DynamoDBDocument (document client) for automatic serialization/deserialization,
-    matching the core API pattern (user/index.ts).
-
-    Init failures fall back to ``None`` and `read_user_cache` /
-    `write_user_cache` short-circuit to "no cache". This is correct for
-    a cache, but means an IAM/region misconfiguration silently routes
-    every authenticated request to Auth0 ``/userinfo`` for the lifetime
-    of the process. The init failure logs a single WARNING with the
-    full operational context (region, table, credential source,
-    exception class) so an alert keyed on this log line is
-    self-contained for ops triage.
-    """
-    global _dynamodb
-    if _dynamodb is None:
-        with _dynamodb_lock:
-            if _dynamodb is None:
-                aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
-                aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
-                aws_region = os.getenv("AWS_REGION", "us-east-1")
-                credential_source = "env_vars" if (aws_access_key_id and aws_secret_access_key) else "default_chain"
-
-                try:
-                    if credential_source == "env_vars":
-                        dynamodb_resource = boto3.resource(
-                            "dynamodb",
-                            region_name=aws_region,
-                            aws_access_key_id=aws_access_key_id,
-                            aws_secret_access_key=aws_secret_access_key,
-                        )
-                    else:
-                        dynamodb_resource = boto3.resource("dynamodb", region_name=aws_region)
-
-                    _dynamodb = dynamodb_resource.Table(USER_TENANTS_TABLE)
-
-                    logger.info(
-                        f"DynamoDB user-cache client initialized "
-                        f"table={USER_TENANTS_TABLE} region={aws_region} credentials={credential_source}"
-                    )
-                except (ConnectionError, TimeoutError, ValueError, BotoCoreError) as e:
-                    # Disabling the user cache routes every authenticated
-                    # request to Auth0 /userinfo. Surface enough context for
-                    # an ops alert keyed on this line to be actionable
-                    # without a separate config lookup.
-                    logger.warning(
-                        f"DynamoDB user-cache init failed — Auth0 /userinfo will be hit on every request "
-                        f"table={USER_TENANTS_TABLE} region={aws_region} credentials={credential_source} "
-                        f"error_type={type(e).__name__} error={e}"
-                    )
-                    _dynamodb = None
-
-    return _dynamodb
 
 
 class Auth0User(BaseModel):
@@ -113,19 +43,17 @@ class Auth0User(BaseModel):
     Fields:
     - auth0_user_id: Auth0 user ID (e.g., "auth0|...")
     - tenant_name: Tenant name from Auth0 app_metadata (= database name)
-    - email: User's email address
-    - name: User's display name (optional)
-    - auth0_tenant_id: Auth0 tenant ID if available (optional)
+    - email: User's email address, when present in the token (optional)
+    - name: User's display name, when present in the token (optional)
     - raw_token: The raw verified user JWT, forwarded to the Syncly Core API
       when looking up the principal's ``permissionType``. ``None`` for
       machine principals and dev-bypass users (they take other code paths).
     """
 
     auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
-    email: str
+    email: str | None = None
     tenant_name: str  # Tenant name from Auth0 app_metadata (= database name)
     name: str | None = None
-    auth0_tenant_id: str | None = None  # Auth0 tenant ID if available
     principal_type: Literal["user", "machine"] = "user"
     auth0_client_id: str | None = None
     token_subject: str | None = None
@@ -133,13 +61,7 @@ class Auth0User(BaseModel):
     raw_token: str | None = None
 
 
-# HTTP Bearer token security scheme
 security = HTTPBearer(auto_error=False)
-
-CACHE_TTL_MINUTES = 30
-
-# DynamoDB table name (configurable via env var, defaults to next environment)
-USER_TENANTS_TABLE = os.getenv("USER_TENANTS_TABLE", "user-tenants-next")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 
@@ -443,10 +365,9 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
 
     return Auth0User(
         auth0_user_id=user_id,
-        email=user_id,
+        email=None,
         tenant_name=tenant_name,
         name=display_name,
-        auth0_tenant_id=None,
         principal_type="machine",
         auth0_client_id=client_id,
         token_subject=subject,
@@ -455,45 +376,18 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
 
 
 async def _build_user_principal(
-    access_token: str,
-    auth0_user_id: str,
+    claims: dict,
     *,
-    verified_token_scopes: list[str] | None = None,
     raw_token: str,
 ) -> Auth0User:
-    # Step 2: Check database cache (30 minute TTL)
-    cached_user_info = await read_user_cache(auth0_user_id)
+    user_info = parse_special_keys(dict(claims))
 
-    # Step 3: Only call Auth0 if cache miss or expired
-    if cached_user_info:
-        user_info = cached_user_info
-        logger.debug(f"Using cached user info for {auth0_user_id[:16]}...")
-    else:
-        # Cache miss - call Auth0 to validate and get user info
-        logger.debug(f"Cache miss - calling Auth0 for {auth0_user_id[:16]}...")
+    auth0_user_id = str(user_info.get("sub") or "").strip()
+    if not auth0_user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
 
-        # Pass full access_token with "Bearer " prefix (matches core API)
-        user_info = await get_user_info_from_auth0(access_token)
-
-        # Parse special keys (namespaced claims -> nested dict)
-        # Matches core API lines 76: const userInfo: any = this.parseSpecialKeys(userInfoResponse);
-        user_info = parse_special_keys(user_info)
-
-        # Step 4: Cache the result for future requests
-        # Matches core API lines 79-80: if (userInfo?.tenant) { await this.writeUserData(userInfo); }
-        if user_info.get(AUTH0_CLAIM_KEY, {}).get("tenant"):
-            await write_user_cache(auth0_user_id, user_info)
-        else:
-            logger.warning(f"User {auth0_user_id[:16]}... has no tenant - not caching")
-
-    # Extract user information (strict: email must be present; no guessing/fallbacks).
     email = user_info.get("email")
-    if not isinstance(email, str) or not email.strip():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token is missing required 'email' claim from Auth0 /userinfo",
-        )
-    email = email.strip()
+    email = email.strip() if isinstance(email, str) and email.strip() else None
     name = (
         user_info.get("name")
         or " ".join(
@@ -521,9 +415,8 @@ async def _build_user_principal(
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_403_FORBIDDEN:
-            logger.warning(f"Rejecting invalid tenant claim for user {email}")
+            logger.warning(f"Rejecting invalid tenant claim for user {auth0_user_id}")
         raise
-    auth0_tenant_id = claim_data.get("tenant_id")
 
     _apply_usage_context(user_id=auth0_user_id, auth0_principal_type="user")
 
@@ -532,178 +425,9 @@ async def _build_user_principal(
         email=email,
         tenant_name=tenant_name,
         name=name,
-        auth0_tenant_id=auth0_tenant_id,
-        token_scopes=list(dict.fromkeys((verified_token_scopes or []) + _extract_token_scopes(user_info))),
+        token_scopes=_extract_token_scopes(user_info),
         raw_token=raw_token,
     )
-
-
-async def read_user_cache(auth0_user_id: str) -> dict | None:
-    """
-    Read cached user info from DynamoDB.
-
-    Matches core API (user/index.ts readUserData + getUser):
-    - Uses document client for automatic deserialization
-    - Validates 30-minute TTL on lastUpdated field
-    - Returns userInfo if cache valid, None otherwise
-
-    Args:
-        auth0_user_id: Auth0 user ID (e.g., "auth0|...")
-
-    Returns:
-        Cached user info if found and not expired, None otherwise
-    """
-    table = get_dynamodb()
-    if not table:
-        logger.debug("DynamoDB not available, skipping cache")
-        return None
-
-    try:
-
-        def read_from_dynamo():
-            # Matches: const params = { TableName: USER_TENANTS_TABLE, Key: { userId: this.userId } }
-            response = table.get_item(Key={"userId": auth0_user_id})
-            return response.get("Item")
-
-        # Run DynamoDB call in thread pool (document client already deserializes)
-        item = await run_with_timeout(read_from_dynamo, timeout_type="general", wrap_errors=False)
-
-        if not item:
-            logger.debug(f"DynamoDB cache miss for {auth0_user_id[:16]}...")
-            return None
-
-        # const thirtyMinutes = 60000 * 30;
-        # const now = new Date();
-        # const threshold = Math.floor(now.getTime()) + now.getTimezoneOffset() * 60;
-        thirty_minutes_ms = 60000 * 30
-        threshold = _now_ms()
-
-        last_updated = item.get("lastUpdated")
-        if not last_updated:
-            logger.debug(f"DynamoDB cache has no lastUpdated for {auth0_user_id[:16]}...")
-            return None
-
-        # Check if cache is expired (matches: existing.Item.lastUpdated + thirtyMinutes < threshold)
-        if last_updated + thirty_minutes_ms < threshold:
-            logger.debug(f"DynamoDB cache expired for {auth0_user_id[:16]}...")
-            return None
-
-        # Extract userInfo (document client already deserialized it)
-        user_info = item.get("userInfo")
-        if not user_info:
-            logger.debug(f"DynamoDB cache has no userInfo for {auth0_user_id[:16]}...")
-            return None
-
-        cache_age_ms = threshold - last_updated
-        logger.debug(f"DynamoDB cache hit for {auth0_user_id[:16]}... (age: {cache_age_ms / 1000:.0f}s)")
-        return user_info
-
-    except (ConnectionError, TimeoutError, ValueError, NoCredentialsError, ClientError, BotoCoreError) as e:
-        logger.warning(f"Failed to read DynamoDB cache: {e}")
-        return None
-
-
-async def write_user_cache(auth0_user_id: str, user_info: dict) -> None:
-    """
-    Write user info to DynamoDB cache.
-
-    Matches core API (user/index.ts writeUserData):
-    - Uses document client for automatic serialization
-    - Writes userInfo, tenant, userId, and lastUpdated fields
-    - Timestamp calculation matches core API exactly
-
-    Args:
-        auth0_user_id: Auth0 user ID (e.g., "auth0|...")
-        user_info: User info from Auth0 to cache (already has 'sub' and tenant claims)
-    """
-    table = get_dynamodb()
-    if not table:
-        logger.debug("DynamoDB not available, skipping cache write")
-        return
-
-    try:
-        last_updated = _now_ms()
-
-        # Extract tenant from custom claims
-        tenant = user_info.get(AUTH0_CLAIM_KEY, {}).get("tenant", "default")
-
-        def write_to_dynamo():
-            # ALWAYS key by the verified `auth0_user_id` from the JWT, NOT
-            # by `user_info["sub"]` from /userinfo. read_user_cache looks
-            # up by auth0_user_id; if /userinfo ever returns a different
-            # `sub` (different format, custom domain, impersonation), the
-            # write goes to one key and every subsequent read misses.
-            table.put_item(
-                Item={
-                    "userInfo": user_info,
-                    "tenant": tenant,
-                    "userId": auth0_user_id,
-                    "lastUpdated": last_updated,
-                }
-            )
-
-        # Run DynamoDB call in thread pool (document client handles serialization)
-        await run_with_timeout(write_to_dynamo, timeout_type="general", wrap_errors=False)
-        logger.debug(f"Updated DynamoDB cache for {auth0_user_id[:16]}...")
-
-    except (ConnectionError, TimeoutError, ValueError, NoCredentialsError, ClientError, BotoCoreError) as e:
-        logger.warning(f"Failed to write DynamoDB cache: {e}")
-
-
-async def get_user_info_from_auth0(access_token: str) -> dict:
-    """
-    Get user info from Auth0 by calling /userinfo endpoint.
-
-    Matches core API (user/index.ts getUserInfo):
-    - Calls Auth0's /userinfo endpoint with access token
-    - Handles 401 silently (doesn't log), other errors get logged
-    - Throws error on failure
-
-    Args:
-        access_token: Bearer token from request (with or without "Bearer " prefix)
-
-    Returns:
-        User info dict from Auth0
-
-    Raises:
-        HTTPException: If token is invalid or Auth0 call fails
-    """
-    if not settings.AUTH0_DOMAIN:
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Auth0 not configured. Set AUTH0_DOMAIN in environment."
-        )
-
-    # Build auth0 base URL
-    auth0_base = f"https://{settings.AUTH0_DOMAIN}"
-
-    headers = {
-        "Authorization": access_token if access_token.startswith("Bearer") else f"Bearer {access_token}",
-        "Accept": "application/json",
-        "User-Agent": "AgentFlow",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(f"{auth0_base}/userinfo", headers=headers)
-
-        if response.status_code == 401:
-            # Don't log 401s (matches core API pattern)
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
-
-        if response.status_code != 200:
-            # Log other errors
-            logger.error(f"[Auth0] Issue getting /userinfo: {response.status_code} - {response.text}")
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Failed to validate token with Auth0")
-
-        return response.json()
-
-    except HTTPException:
-        raise
-    except httpx.HTTPError as e:
-        # Network-level failures (timeout, DNS, TLS, read error, etc.)
-        logger.error(f"[Auth0] Failed to call /userinfo: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate token with Auth0"
-        ) from e
 
 
 def parse_special_keys(payload: dict) -> dict:
@@ -713,7 +437,8 @@ def parse_special_keys(payload: dict) -> dict:
     Converts namespaced claims to dot-notation under the AUTH0_CLAIM_KEY.
     Matches core API pattern.
     """
-    payload[AUTH0_CLAIM_KEY] = {}
+    existing_claims = payload.get(AUTH0_CLAIM_KEY)
+    payload[AUTH0_CLAIM_KEY] = dict(existing_claims) if isinstance(existing_claims, dict) else {}
 
     # An empty prefix would make ``startswith("")`` match every key and move the
     # entire payload (sub, email, name, …) into the nested claim dict, breaking
@@ -761,7 +486,6 @@ def _get_dev_user() -> Auth0User:
         email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
         tenant_name=tenant_name,
         name=os.environ.get("DEV_USER_NAME", "Dev User"),
-        auth0_tenant_id=None,
     )
 
 
@@ -769,11 +493,10 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     """
     FastAPI dependency to get current authenticated user.
 
-    Implements core API caching pattern to avoid Auth0 rate limits:
-    1. Decode JWT locally to get user ID (no Auth0 call)
-    2. Check database cache (30 minute TTL)
-    3. Only call Auth0 /userinfo if cache miss or expired
-    4. Cache result for future requests
+    Resolution path:
+    1. Verify the JWT locally with Auth0 JWKS
+    2. Resolve user profile and tenant claims from the verified JWT payload
+    3. Apply tenant context for downstream database routing
 
     In dev mode (DEV_AUTH_BYPASS=true), returns a mock dev user without
     requiring authentication. This is useful for local development and
@@ -805,19 +528,12 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Step 1: Verify token signature and extract the user ID.
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
 
     verified_claims = await _verify_user_token(token)
-    auth0_user_id = str(verified_claims.get("sub") or "").strip()
-    if not auth0_user_id:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
-
     return await _build_user_principal(
-        access_token,
-        auth0_user_id,
-        verified_token_scopes=_extract_token_scopes(verified_claims),
+        verified_claims,
         raw_token=token,
     )
 
@@ -868,9 +584,7 @@ async def get_current_principal(
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
     return await _build_user_principal(
-        access_token,
-        auth0_user_id,
-        verified_token_scopes=_extract_token_scopes(user_claims),
+        user_claims,
         raw_token=token,
     )
 

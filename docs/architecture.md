@@ -23,7 +23,7 @@ TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
   v
 Depends(get_current_principal)         (app/middleware/auth0_middleware.py)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
-  |-- DynamoDB cache (30 min TTL) or Auth0 /userinfo for user principals
+  |-- User and machine principals resolved from verified JWT claims
   |-- _apply_tenant_context()
   |     -> validate_tenant_name()
   |     -> set_current_tenant()        (framework/database/connection.py)

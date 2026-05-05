@@ -16,7 +16,6 @@ def _test_user() -> Auth0User:
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
-        auth0_tenant_id=None,
     )
 
 

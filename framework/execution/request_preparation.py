@@ -113,11 +113,13 @@ def _build_request_context(
 ) -> dict[str, Any]:
     """Build per-request context used for system prompt injection."""
     request_context: dict[str, Any] = {
-        "user_name": current_user.name,
-        "user_email": current_user.email,
         "user_company": current_user.tenant_name,
         "user_timezone": client_timezone,
     }
+    if current_user.name:
+        request_context["user_name"] = current_user.name
+    if current_user.email:
+        request_context["user_email"] = current_user.email
 
     if isinstance(user_profile, dict):
         if user_profile.get("title"):

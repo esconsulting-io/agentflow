@@ -23,7 +23,6 @@ def _auth0_user(*, user_id: str = "auth0|user-1", tenant: str = "tenant-good") -
         email="user@example.com",
         tenant_name=tenant,
         name="User Name",
-        auth0_tenant_id=None,
     )
 
 
@@ -68,20 +67,17 @@ def test_get_jwks_client_caches_by_issuer(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_current_user_rejects_invalid_tenant_claim(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
         return {
+            "sub": "auth0|user-1",
             "email": "user@example.com",
             "name": "User Name",
-            "syncly": {"tenant": "tenant.with.dot"},
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant.with.dot",
         }
 
     def fail_if_set_tenant_called(_tenant_name: str | None) -> None:
         raise AssertionError("set_current_tenant should not be called for invalid tenant claims")
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", fail_if_set_tenant_called)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -94,20 +90,17 @@ async def test_get_current_user_rejects_invalid_tenant_claim(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
         return {
+            "sub": "auth0|user-1",
             "email": "user@example.com",
             "name": "User Name",
-            "syncly": {"tenant": "tenant-good"},
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
         }
 
     def failing_set_current_tenant(_tenant_name: str | None) -> None:
         raise ValueError("contextvar failure")
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", failing_set_current_tenant)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -118,15 +111,13 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_sets_tenant_context_on_valid_cached_user(monkeypatch):
+async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
         return {
+            "sub": "auth0|user-1",
             "email": "user@example.com",
             "name": "User Name",
-            "syncly": {"tenant": "tenant-good"},
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
         }
 
     seen: list[str | None] = []
@@ -135,7 +126,6 @@ async def test_get_current_user_sets_tenant_context_on_valid_cached_user(monkeyp
         seen.append(tenant_name)
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_credentials())
@@ -147,46 +137,28 @@ async def test_get_current_user_sets_tenant_context_on_valid_cached_user(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_cache_miss_fetches_auth0_and_writes_cache(monkeypatch):
+async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict | None:
-        return None
-
-    async def fake_get_user_info_from_auth0(_access_token: str) -> dict:
         return {
-            "email": "user@example.com",
-            "name": "User Name",
+            "sub": "auth0|user-1",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id": "tenant-id-1",
         }
 
     seen: dict[str, object] = {}
-
-    async def fake_write_user_cache(auth0_user_id: str, user_info: dict) -> None:
-        seen["cache_user_id"] = auth0_user_id
-        seen["cache_user_info"] = user_info
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen["tenant"] = tenant_name
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
-    monkeypatch.setattr(auth0_middleware, "get_user_info_from_auth0", fake_get_user_info_from_auth0)
-    monkeypatch.setattr(auth0_middleware, "write_user_cache", fake_write_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_credentials())
 
     assert user.auth0_user_id == "auth0|user-1"
+    assert user.email is None
+    assert user.name is None
     assert user.tenant_name == "tenant-good"
-    assert seen["cache_user_id"] == "auth0|user-1"
     assert seen["tenant"] == "tenant-good"
-    cached_user_info = seen["cache_user_info"]
-    assert isinstance(cached_user_info, dict)
-    assert cached_user_info["syncly"]["tenant"] == "tenant-good"
-    assert cached_user_info["syncly"]["tenant_id"] == "tenant-id-1"
 
 
 @pytest.mark.asyncio
@@ -322,7 +294,7 @@ async def test_get_current_principal_sets_tenant_context_for_valid_machine_token
 
     assert principal.principal_type == "machine"
     assert principal.auth0_user_id == "service-user"
-    assert principal.email == "service-user"
+    assert principal.email is None
     assert principal.name == "svc-client-id"
     assert principal.tenant_name == "tenant-good"
     assert principal.token_subject == "svc-client@clients"
@@ -332,13 +304,15 @@ async def test_get_current_principal_sets_tenant_context_for_valid_machine_token
 @pytest.mark.asyncio
 async def test_get_current_principal_uses_user_path_when_user_token_is_valid(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
+        return {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            "name": "User Name",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
 
     async def fail_machine_verification(_token: str) -> dict:
         raise AssertionError("_verify_machine_token should not be called for valid user tokens")
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
-        return {"email": "user@example.com", "name": "User Name", "syncly": {"tenant": "tenant-good"}}
 
     seen: list[str | None] = []
 
@@ -347,7 +321,6 @@ async def test_get_current_principal_uses_user_path_when_user_token_is_valid(mon
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_machine_verification)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     principal = await auth0_middleware.get_current_principal(_request(), _credentials())
@@ -495,17 +468,14 @@ async def test_user_token_sets_usage_context_to_human(monkeypatch, _reset_usage_
     )
 
     async def fake_verify_user_token(_token: str) -> dict:
-        return {"sub": "auth0|user-1"}
-
-    async def fake_read_user_cache(_auth0_user_id: str) -> dict:
         return {
+            "sub": "auth0|user-1",
             "email": "user@example.com",
             "name": "User Name",
-            "syncly": {"tenant": "tenant-good"},
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
         }
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "read_user_cache", fake_read_user_cache)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_credentials())

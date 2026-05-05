@@ -5,7 +5,7 @@ Run AgentFlow database migrations for all tenants.
 Tenant resolution order:
 1. TENANT override (single tenant)
 2. Explicit tenant list from TENANT_NAMES or TENANT_DATABASES
-3. DynamoDB scan of tenants-next (or TENANT_REGISTRY_TABLE override)
+3. PostgreSQL database discovery from the admin database
 """
 
 from __future__ import annotations
@@ -27,9 +27,8 @@ PROJECT_ROOT = Path(__file__).parent.parent
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
-DEFAULT_TENANT_REGISTRY_TABLE = "tenants-next"
-DEFAULT_AWS_REGION = "us-east-1"
 DEFAULT_ADMIN_DATABASE = "postgres"
+DEFAULT_EXCLUDED_DATABASES = frozenset({"postgres", "template0", "template1", "rdsadmin"})
 TENANT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 # Callable that opens a psycopg-style connection context manager to an admin
@@ -71,44 +70,62 @@ def dedupe_tenants(tenants: Iterable[str]) -> list[str]:
     return unique
 
 
-def fetch_tenants_from_dynamodb(table_name: str, region_name: str) -> list[str]:
-    """
-    Scan DynamoDB tenant registry and return tenant slugs.
+def _excluded_database_names(env: Mapping[str, str]) -> set[str]:
+    excluded = set(DEFAULT_EXCLUDED_DATABASES)
+    for env_var in ("POSTGRES_ADMIN_DB", "DB_HEALTHCHECK_DATABASE"):
+        database_name = env.get(env_var, "").strip().lower()
+        if database_name:
+            excluded.add(database_name)
+    raw_extra = env.get("TENANT_DATABASES_EXCLUDE", "").strip()
+    if raw_extra:
+        excluded.update(parse_tenant_list(raw_extra))
+    return excluded
 
-    Expected table shape: items contain a `tenant` string attribute.
-    """
-    import boto3
 
-    table = boto3.resource("dynamodb", region_name=region_name).Table(table_name)
+def discover_tenants_from_postgres(
+    env: Mapping[str, str] | None = None,
+    connector: AdminConnector | None = None,
+) -> list[str]:
+    """Discover tenant databases from PostgreSQL without relying on an external tenant registry."""
+    env_map = env or os.environ
+    admin_url = build_admin_database_url(env=env_map)
+    open_connection = connector or _default_admin_connector
+    excluded = _excluded_database_names(env_map)
+
+    with open_connection(admin_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT datname
+            FROM pg_database
+            WHERE datistemplate = false
+              AND datallowconn = true
+            ORDER BY datname
+            """
+        )
+        rows = cur.fetchall()
+
     tenants: list[str] = []
-    last_evaluated_key: dict[str, object] | None = None
-
-    while True:
-        scan_kwargs = {
-            "ProjectionExpression": "#tenant",
-            "ExpressionAttributeNames": {"#tenant": "tenant"},
-        }
-        if last_evaluated_key:
-            scan_kwargs["ExclusiveStartKey"] = last_evaluated_key
-
-        response = table.scan(**scan_kwargs)
-        items = response.get("Items", [])
-
-        for item in items:
-            tenant_value = item.get("tenant")
-            if isinstance(tenant_value, str) and tenant_value.strip():
-                tenants.append(normalize_tenant_name(tenant_value))
-
-        last_evaluated_key = response.get("LastEvaluatedKey")
-        if not last_evaluated_key:
-            break
+    for row in rows:
+        database_name = row[0] if isinstance(row, tuple) and row else row
+        if not isinstance(database_name, str):
+            continue
+        candidate = database_name.strip().lower()
+        if candidate in excluded:
+            continue
+        try:
+            tenant = normalize_tenant_name(database_name)
+        except ValueError:
+            logger.debug("Skipping non-tenant database name during discovery: %s", database_name)
+            continue
+        if tenant not in excluded:
+            tenants.append(tenant)
 
     return dedupe_tenants(tenants)
 
 
 def resolve_tenants(
     env: Mapping[str, str] | None = None,
-    tenant_fetcher: Callable[[str, str], list[str]] | None = None,
+    tenant_discoverer: Callable[[Mapping[str, str]], list[str]] | None = None,
 ) -> list[str]:
     """
     Resolve tenant list using override/list/discovery precedence.
@@ -116,7 +133,7 @@ def resolve_tenants(
     Precedence:
     - TENANT
     - TENANT_NAMES or TENANT_DATABASES
-    - DynamoDB table scan (tenants-next by default)
+    - PostgreSQL database discovery
     """
     env_map = env or os.environ
 
@@ -133,12 +150,9 @@ def resolve_tenants(
             logger.info("Using explicit tenant list from %s (%d tenant(s))", env_var, len(tenants))
             return tenants
 
-    table_name = env_map.get("TENANT_REGISTRY_TABLE", DEFAULT_TENANT_REGISTRY_TABLE)
-    region_name = env_map.get("AWS_REGION") or env_map.get("AWS_DEFAULT_REGION") or DEFAULT_AWS_REGION
-    fetcher = tenant_fetcher or fetch_tenants_from_dynamodb
-
-    tenants = fetcher(table_name, region_name)
-    logger.info("Discovered %d tenant(s) from DynamoDB table '%s'", len(tenants), table_name)
+    discover = tenant_discoverer or discover_tenants_from_postgres
+    tenants = discover(env_map)
+    logger.info("Discovered %d tenant database(s) from PostgreSQL", len(tenants))
     return tenants
 
 

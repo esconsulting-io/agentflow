@@ -19,8 +19,9 @@ pytestmark = [pytest.mark.unit]
 
 
 class _FakeCursor:
-    def __init__(self, existing: bool) -> None:
+    def __init__(self, existing: bool, rows: list[tuple[str]] | None = None) -> None:
         self._existing = existing
+        self._rows = rows or []
         self.executed: list[tuple[str, tuple | None]] = []
         self._last_query = ""
 
@@ -33,6 +34,9 @@ class _FakeCursor:
             return (1,) if self._existing else None
         return None
 
+    def fetchall(self) -> list[tuple[str]]:
+        return self._rows
+
     def __enter__(self) -> _FakeCursor:
         return self
 
@@ -41,8 +45,8 @@ class _FakeCursor:
 
 
 class _FakeConnection:
-    def __init__(self, existing: bool) -> None:
-        self.cursor_obj = _FakeCursor(existing)
+    def __init__(self, existing: bool, rows: list[tuple[str]] | None = None) -> None:
+        self.cursor_obj = _FakeCursor(existing, rows)
         self.url: str | None = None
 
     def cursor(self) -> _FakeCursor:
@@ -58,8 +62,8 @@ class _FakeConnection:
 class _FakeAdminConnector:
     """Callable psycopg-style opener that exposes the underlying fake for assertions."""
 
-    def __init__(self, existing: bool) -> None:
-        self.connection = _FakeConnection(existing)
+    def __init__(self, existing: bool, rows: list[tuple[str]] | None = None) -> None:
+        self.connection = _FakeConnection(existing, rows)
         self.urls: list[str] = []
 
     @contextmanager
@@ -74,49 +78,71 @@ class _FakeAdminConnector:
 
 
 def test_resolve_tenants_prefers_tenant_override() -> None:
-    fetch_called = False
+    discovery_called = False
 
-    def _fetch(_table_name: str, _region_name: str) -> list[str]:
-        nonlocal fetch_called
-        fetch_called = True
+    def _discover(_env: dict[str, str]) -> list[str]:
+        nonlocal discovery_called
+        discovery_called = True
         return ["ignored"]
 
     tenants = migrate_tenants.resolve_tenants(
         env={"TENANT": "Acme", "TENANT_NAMES": "alpha beta"},
-        tenant_fetcher=_fetch,
+        tenant_discoverer=_discover,
     )
 
     assert tenants == ["acme"]
-    assert fetch_called is False
+    assert discovery_called is False
 
 
-def test_resolve_tenants_uses_explicit_list_before_dynamodb() -> None:
-    def _fetch(_table_name: str, _region_name: str) -> list[str]:
-        raise AssertionError("DynamoDB fetcher should not be called when explicit list is present")
+def test_resolve_tenants_uses_explicit_list_before_postgres_discovery() -> None:
+    def _discover(_env: dict[str, str]) -> list[str]:
+        raise AssertionError("PostgreSQL discovery should not be called when explicit list is present")
 
     tenants = migrate_tenants.resolve_tenants(
         env={"TENANT_NAMES": "alpha, beta alpha\ngamma"},
-        tenant_fetcher=_fetch,
+        tenant_discoverer=_discover,
     )
 
     assert tenants == ["alpha", "beta", "gamma"]
 
 
-def test_resolve_tenants_falls_back_to_dynamodb_scan() -> None:
+def test_resolve_tenants_falls_back_to_postgres_discovery() -> None:
     captured: dict[str, str] = {}
 
-    def _fetch(table_name: str, region_name: str) -> list[str]:
-        captured["table_name"] = table_name
-        captured["region_name"] = region_name
+    def _discover(env: dict[str, str]) -> list[str]:
+        captured.update(env)
         return ["tenant-a", "tenant-b"]
 
     tenants = migrate_tenants.resolve_tenants(
-        env={"TENANT_REGISTRY_TABLE": "tenants-custom", "AWS_REGION": "eu-west-1"},
-        tenant_fetcher=_fetch,
+        env={"AURORA_ENDPOINT": "aurora.example.internal"},
+        tenant_discoverer=_discover,
     )
 
     assert tenants == ["tenant-a", "tenant-b"]
-    assert captured == {"table_name": "tenants-custom", "region_name": "eu-west-1"}
+    assert captured == {"AURORA_ENDPOINT": "aurora.example.internal"}
+
+
+def test_discover_tenants_from_postgres_filters_system_and_invalid_database_names() -> None:
+    connector = _FakeAdminConnector(
+        existing=True,
+        rows=[
+            ("postgres",),
+            ("rdsadmin",),
+            ("agentflow_admin",),
+            ("tenant-a",),
+            ("Tenant_B",),
+            ("tenant.with.dot",),
+            ("tenant-a",),
+        ],
+    )
+
+    tenants = migrate_tenants.discover_tenants_from_postgres(
+        env={**_aurora_env(), "POSTGRES_ADMIN_DB": "agentflow_admin"},
+        connector=connector,
+    )
+
+    assert tenants == ["tenant-a", "tenant_b"]
+    assert connector.urls[0].endswith("/agentflow_admin")
 
 
 def test_main_returns_zero_when_all_tenant_migrations_pass(monkeypatch: pytest.MonkeyPatch) -> None:

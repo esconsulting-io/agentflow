@@ -660,10 +660,12 @@ async def _build_draft_request_context(
     """
     request_context: dict[str, Any] = {
         "system_prompt_override": system_prompt,
-        "user_name": sender_name or user.name,
-        "user_email": sender_email or user.email,
         "user_company": getattr(user, "tenant_name", None),
     }
+    if sender_name or user.name:
+        request_context["user_name"] = sender_name or user.name
+    if sender_email or user.email:
+        request_context["user_email"] = sender_email or user.email
 
     if user_profile.get("title"):
         request_context["user_title"] = user_profile["title"]
