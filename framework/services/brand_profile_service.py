@@ -101,6 +101,27 @@ async def get_brand_profile() -> dict[str, Any]:
     return profile
 
 
+async def get_tenant_overview() -> dict[str, str | None]:
+    """Return just the tenant's company name and overview.
+
+    Narrow projection of the ``brand_profile`` singleton for callers
+    (e.g. the ``company_context`` prompt block) that only need the
+    identity strings, not the full brand structure (colors, typography,
+    hierarchy). Same defensive fallback as :func:`get_brand_profile` if
+    the seeded singleton row is missing.
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text("SELECT company_name, overview FROM brand_profile WHERE id = CAST(:id AS UUID)"),
+            {"id": _SINGLETON_ID},
+        )
+        row = result.first()
+    if row is None:
+        return {"company_name": None, "overview": None}
+    return {"company_name": row.company_name, "overview": row.overview}
+
+
 async def update_brand_profile(
     fields: dict[str, Any],
     *,
@@ -233,27 +254,27 @@ async def render_and_persist_brand_skill() -> None:
     from framework.services.tenant_config_service import get_brand_assets
 
     brand_default = next((d for d in load_skill_defaults() if d.name == "brand"), None)
-    if brand_default is None or not brand_default.is_templated:
-        # No brand skill template (e.g. dev environment with skills/brand/
-        # removed). Silently skip — non-fatal.
-        return
+    # Skip the render when the brand skill template is missing (e.g. a dev
+    # environment with skills/brand/ removed). Cache invalidation still
+    # fires below so prompt blocks that read brand_profile directly (e.g.
+    # company_context) pick up the write on their next render.
+    if brand_default is not None and brand_default.is_templated:
+        profile = await get_brand_profile()
+        assets = await get_brand_assets()
 
-    profile = await get_brand_profile()
-    assets = await get_brand_assets()
+        body, files = render_brand_skill(profile, assets, brand_default)
 
-    body, files = render_brand_skill(profile, assets, brand_default)
-
-    db = await get_database()
-    await db.upsert_db_skill(
-        id=brand_default.id,
-        name=brand_default.name,
-        description=brand_default.description,
-        body=body,
-        # Forward ``tags`` so a profile / asset write doesn't clear the
-        # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
-        tags=brand_default.tags,
-        files=files,
-    )
+        db = await get_database()
+        await db.upsert_db_skill(
+            id=brand_default.id,
+            name=brand_default.name,
+            description=brand_default.description,
+            body=body,
+            # Forward ``tags`` so a profile / asset write doesn't clear the
+            # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
+            tags=brand_default.tags,
+            files=files,
+        )
 
     tenant = get_current_tenant()
     if tenant:

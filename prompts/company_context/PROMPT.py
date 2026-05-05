@@ -1,0 +1,48 @@
+"""Tenant company name + overview, sourced from brand_profile.
+
+Lightweight always-on counterpart to the templated ``brand`` skill.
+The skill exposes only its name + description via ``available_skills``;
+the actual company identity strings (and the rest of the brand body)
+require a ``load_skill("brand")`` call before the model can read them.
+This block puts company name + overview directly in MainAgent's system
+prompt so they're always visible without that round trip; the rich
+brand details (colors, typography, hierarchy) stay on the
+progressive-disclosure path.
+
+Values are HTML-escaped so a tenant admin can't terminate the wrapper
+by pasting ``</company_context>`` into the overview field.
+"""
+
+from __future__ import annotations
+
+from html import escape
+
+from config.settings import MAIN_AGENT_NAME
+from framework.prompts.block_registry import prompt_block
+from framework.services.brand_profile_service import get_tenant_overview
+
+
+@prompt_block(
+    agent=[MAIN_AGENT_NAME],
+    tier="session",
+    ttl=1800,
+    category="context",
+    configurable=True,
+    description="Tenant company name and overview from the brand settings page.",
+)
+async def render() -> str:
+    overview_data = await get_tenant_overview()
+    company_name = (overview_data["company_name"] or "").strip()
+    overview = (overview_data["overview"] or "").strip()
+
+    if not company_name and not overview:
+        return ""
+
+    lines: list[str] = ["<company_context>"]
+    if company_name:
+        lines.append(f"  company_name: {escape(company_name)}")
+    if overview:
+        lines.append("  overview: |")
+        lines.extend(f"    {escape(line)}" for line in overview.splitlines())
+    lines.append("</company_context>")
+    return "\n".join(lines)
