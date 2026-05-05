@@ -180,6 +180,11 @@ def test_deploy_render_steps_use_github_environment_values_inline() -> None:
         assert "secrets-filtered.json" in script
         assert "vars-filtered.json" in script
         assert "SECRET_NAME_PATTERN" in script
+        secret_pattern_line = next(line for line in script.splitlines() if "SECRET_NAME_PATTERN=" in line)
+        assert "AURORA_PASSWORD" in secret_pattern_line
+        assert "AURORA_)" not in secret_pattern_line
+        assert "ACCESS_KEY" in secret_pattern_line
+        assert "SESSION_TOKEN" in secret_pattern_line
         assert "aws secretsmanager create-secret" in script
         assert "aws secretsmanager put-secret-value" in script
         assert "ecs-secrets.txt" in script
@@ -207,6 +212,11 @@ def test_migration_run_task_overrides_do_not_inline_github_secrets() -> None:
 
     assert "toJson(vars)" in prepare_script
     assert "SECRET_NAME_PATTERN" in prepare_script
+    secret_pattern_line = next(line for line in prepare_script.splitlines() if "SECRET_NAME_PATTERN=" in line)
+    assert "AURORA_PASSWORD" in secret_pattern_line
+    assert "AURORA_)" not in secret_pattern_line
+    assert "ACCESS_KEY" in secret_pattern_line
+    assert "SESSION_TOKEN" in secret_pattern_line
     assert "toJson(secrets)" not in prepare_script
     assert "secrets-filtered.json" not in prepare_script
     assert "DD_API_KEY" not in prepare_script

@@ -362,7 +362,7 @@ jobs:
           echo '${{ toJson(vars) }}' > vars.json
 
           jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY|SESSION_TOKEN|DATABASE_URL|REDIS_URL|AURORA_PASSWORD)'
           jq --arg secretPattern "$SECRET_NAME_PATTERN" \
             'to_entries
              | map(
@@ -616,7 +616,7 @@ jobs:
           echo '${{ toJson(vars) }}' > vars.json
 
           jq 'to_entries | map(select(.key | test("^(github_|GITHUB_)") | not)) | from_entries' secrets.json > secrets-filtered.json
-          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY|SESSION_TOKEN|DATABASE_URL|REDIS_URL|AURORA_PASSWORD)'
           jq --arg secretPattern "$SECRET_NAME_PATTERN" \
             'to_entries
              | map(
@@ -767,7 +767,7 @@ jobs:
         run: |
           echo '${{ toJson(vars) }}' > vars.json
 
-          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|REDIS_URL|AURORA_)'
+          SECRET_NAME_PATTERN='(_SECRET|SECRET$|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY|SESSION_TOKEN|DATABASE_URL|REDIS_URL|AURORA_PASSWORD)'
           jq --arg secretPattern "$SECRET_NAME_PATTERN" \
             'to_entries
              | map(
