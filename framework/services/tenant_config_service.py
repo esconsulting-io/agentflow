@@ -29,6 +29,7 @@ from sqlalchemy import text as sa_text
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.brand_value_utils import has_brand_value
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -177,10 +178,10 @@ async def update_brand_assets(
     before persistence so SSRF guards apply at the storage boundary, not
     only at fetch time.
 
-    When ``website_url`` transitions from NULL → set AND the brand profile
-    is still empty, kicks off a fire-and-forget background task that
-    fetches the site, asks the LLM for a brand suggestion, and writes the
-    suggested fields back into ``brand_profile`` + any still-NULL
+    When ``website_url`` is newly set or changed AND at least one
+    autofill-managed brand profile field is still empty, kicks off a
+    fire-and-forget background task that fetches the site, asks the LLM
+    for a brand suggestion, and writes empty profile fields plus still-NULL
     ``tenant_config`` asset URLs. The user can re-run this manually via
     the Brand "Regenerate from website" button if the background task fails.
 
@@ -240,7 +241,11 @@ async def update_brand_assets(
         data={"fields": sorted(fields), "updated_by": updated_by},
     )
 
-    if "website_url" in fields and previous["website_url"] is None and new_assets["website_url"] is not None:
+    if (
+        "website_url" in fields
+        and previous["website_url"] != new_assets["website_url"]
+        and new_assets["website_url"] is not None
+    ):
         await _maybe_kick_off_brand_autofill(
             tenant=get_current_tenant(),
             website_url=new_assets["website_url"],
@@ -258,13 +263,14 @@ async def _maybe_kick_off_brand_autofill(
 ) -> None:
     """Fire-and-forget background task: scrape the site, fill brand_profile.
 
-    Skipped if the brand profile is already populated (we never overwrite
-    user-curated content).
+    Skipped only when every autofill-managed profile field already has
+    content. A manually entered company name should not block the website
+    scan from filling colors, typography, links, or imagery.
     """
-    from framework.services.brand_profile_service import get_brand_profile
+    from framework.services.brand_profile_service import BRAND_PROFILE_FIELDS, get_brand_profile
 
     profile = await get_brand_profile()
-    if profile.get("company_name"):
+    if all(has_brand_value(profile.get(field)) for field in BRAND_PROFILE_FIELDS):
         return  # User has already populated their profile.
 
     fire_and_forget(
@@ -280,9 +286,9 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     fire-and-forget tasks have no caller to surface failures to. The user
     can always re-run synchronously via the "Regenerate from website"
     button if this fails. The trigger guard
-    (:func:`_maybe_kick_off_brand_autofill`) only kicks this off when the
-    profile is empty, and the SPA gates editing on ``company_name`` being
-    set, so there's no concurrent-edit race to worry about.
+    (:func:`_maybe_kick_off_brand_autofill`) skips tenants whose autofill
+    fields are already populated, and this writer only fills empty profile
+    fields so manually entered values are left alone.
 
     Profile and asset writes run in independent ``try``/``except`` blocks
     so an asset-write failure doesn't mask a successful profile write
@@ -294,6 +300,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     """
     from framework.database.connection import set_current_tenant
     from framework.services.brand_profile_service import (
+        get_brand_profile,
         render_and_persist_brand_skill,
         update_brand_profile,
     )
@@ -315,7 +322,12 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
         )
         return
 
-    profile_fields = {k: v for k, v in suggestion.profile.model_dump().items() if v not in (None, [], "")}
+    current_profile = await get_brand_profile()
+    profile_fields = {
+        k: v
+        for k, v in suggestion.profile.model_dump().items()
+        if has_brand_value(v) and not has_brand_value(current_profile.get(k))
+    }
     profile_written = False
     if profile_fields:
         try:

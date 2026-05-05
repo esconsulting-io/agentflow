@@ -3,8 +3,9 @@
 The ``brand_profile`` table holds the structured facts that drive the
 templated ``brand`` skill: company name, a generated overview paragraph,
 role-classified colors, color blends, color usage rules, typography roles,
-and the presentation type hierarchy. Singleton per tenant DB — exactly
-one row, fixed UUID, seeded by migration 0055 and reshaped by 0057.
+the presentation type hierarchy, extracted company links, hero imagery,
+and CSS design tokens. Singleton per tenant DB — exactly one row, fixed
+UUID, seeded by migration 0055 and reshaped by 0057/0058.
 Updates re-render the brand skill body + its reference files immediately
 so the next agent prompt sees the new content.
 
@@ -33,9 +34,11 @@ logger = get_logger()
 # 0054_add_brand_profile_and_tenant_assets.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000002"
 
-# All editable fields on brand_profile. Used by update + reset to enumerate
-# columns and by GET to project a stable shape regardless of NULL columns.
-_PROFILE_FIELDS = (
+# All managed fields on brand_profile. Used by update + reset to enumerate
+# columns, by GET to project a stable shape regardless of NULL columns, and
+# by tenant_config_service to decide whether website autofill still has
+# anything useful to fill.
+BRAND_PROFILE_FIELDS = (
     "company_name",
     "overview",
     "colors",
@@ -43,15 +46,27 @@ _PROFILE_FIELDS = (
     "color_usage_rules",
     "typography",
     "hierarchy",
+    "social_links",
+    "company_links",
+    "hero_image_url",
+    "design_tokens",
 )
 
-_JSONB_FIELDS = {
-    "colors",
-    "color_blends",
-    "color_usage_rules",
-    "typography",
-    "hierarchy",
+_JSONB_DEFAULTS: dict[str, Any] = {
+    "colors": [],
+    "color_blends": [],
+    "color_usage_rules": [],
+    "typography": [],
+    "hierarchy": [],
+    "social_links": [],
+    "company_links": [],
+    "design_tokens": {"radius_px": [], "spacing_px": [], "shadow_tokens": []},
 }
+_JSONB_FIELDS = set(_JSONB_DEFAULTS)
+
+
+def _jsonb_default(field: str) -> Any:
+    return json.loads(json.dumps(_JSONB_DEFAULTS[field]))
 
 
 def _row_to_profile(row: Any) -> dict[str, Any]:
@@ -59,7 +74,11 @@ def _row_to_profile(row: Any) -> dict[str, Any]:
 
     JSONB columns come back as Python lists; scalar columns may be None.
     """
-    return {field: getattr(row, field) for field in _PROFILE_FIELDS}
+    profile: dict[str, Any] = {}
+    for field in BRAND_PROFILE_FIELDS:
+        value = getattr(row, field)
+        profile[field] = _jsonb_default(field) if field in _JSONB_FIELDS and value is None else value
+    return profile
 
 
 async def get_brand_profile() -> dict[str, Any]:
@@ -74,7 +93,7 @@ async def get_brand_profile() -> dict[str, Any]:
         result = await session.execute(
             sa_text(
                 "SELECT "
-                + ", ".join(_PROFILE_FIELDS)
+                + ", ".join(BRAND_PROFILE_FIELDS)
                 + ", updated_by_user_id, updated_at "
                 + "FROM brand_profile WHERE id = CAST(:id AS UUID)"
             ),
@@ -90,7 +109,10 @@ async def get_brand_profile() -> dict[str, Any]:
             event="brand_profile.singleton.missing",
             data={"id": _SINGLETON_ID},
         )
-        return {field: ([] if field in _JSONB_FIELDS else None) for field in _PROFILE_FIELDS} | {
+        empty_profile = {
+            field: (_jsonb_default(field) if field in _JSONB_FIELDS else None) for field in BRAND_PROFILE_FIELDS
+        }
+        return empty_profile | {
             "updated_by_user_id": None,
             "updated_at": None,
         }
@@ -140,7 +162,7 @@ async def update_brand_profile(
     paying for two full template runs (the first render gets immediately
     overwritten by the second anyway).
     """
-    unknown = set(fields) - set(_PROFILE_FIELDS)
+    unknown = set(fields) - set(BRAND_PROFILE_FIELDS)
     if unknown:
         raise ValueError(f"Unknown brand_profile fields: {sorted(unknown)}")
 
@@ -157,7 +179,7 @@ async def update_brand_profile(
         bind = f"v_{column}"
         if column in _JSONB_FIELDS:
             set_clauses.append(f"{column} = CAST(:{bind} AS JSONB)")
-            params[bind] = json.dumps(value if value is not None else [])
+            params[bind] = json.dumps(value if value is not None else _jsonb_default(column))
         else:
             set_clauses.append(f"{column} = :{bind}")
             params[bind] = value
@@ -190,9 +212,12 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     touched — they're a separate concern owned by ``tenant_config_service``.
     """
     set_clauses: list[str] = []
-    for column in _PROFILE_FIELDS:
+    params: dict[str, Any] = {"id": _SINGLETON_ID, "updated_by": updated_by}
+    for column in BRAND_PROFILE_FIELDS:
         if column in _JSONB_FIELDS:
-            set_clauses.append(f"{column} = '[]'::jsonb")
+            bind = f"v_{column}"
+            set_clauses.append(f"{column} = CAST(:{bind} AS JSONB)")
+            params[bind] = json.dumps(_jsonb_default(column))
         else:
             set_clauses.append(f"{column} = NULL")
     set_clauses.append("updated_by_user_id = :updated_by")
@@ -202,7 +227,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     async with db.async_session_factory() as session:
         await session.execute(
             sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID, "updated_by": updated_by},
+            params,
         )
         await session.commit()
 

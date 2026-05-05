@@ -7,10 +7,11 @@ router is the only writer to the rendered brand-skill body.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -32,6 +33,17 @@ router = APIRouter(tags=["brand"])
 # unprefixed hex to leading-``#`` on emit, so the wire format always has
 # the hash; rejecting unprefixed input keeps direct API callers honest.
 _HEX_PATTERN = r"^#[0-9A-Fa-f]{6}$"
+DesignTokenPixel = Annotated[int, Field(ge=0, le=256)]
+ShadowToken = Annotated[str, Field(min_length=1, max_length=240)]
+
+
+def _validate_http_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("URL must be absolute HTTP(S).")
+    return value.strip()
 
 
 class ColorRole(BaseModel):
@@ -66,6 +78,25 @@ class HierarchyLevel(BaseModel):
     casing: Literal["normal", "uppercase", "lowercase"] | None = None
 
 
+class BrandLink(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        validated = _validate_http_url(value)
+        if validated is None:
+            raise ValueError("URL is required.")
+        return validated
+
+
+class DesignTokens(BaseModel):
+    radius_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=8)
+    spacing_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=12)
+    shadow_tokens: list[ShadowToken] = Field(default_factory=list, max_length=8)
+
+
 class BrandProfileBase(BaseModel):
     """Editable BrandProfile fields. All optional; partial updates honour omitted keys."""
 
@@ -76,6 +107,15 @@ class BrandProfileBase(BaseModel):
     color_usage_rules: list[str] | None = Field(default=None, max_length=8)
     typography: list[TypographyStyle] | None = Field(default=None, max_length=4)
     hierarchy: list[HierarchyLevel] | None = Field(default=None, max_length=8)
+    social_links: list[BrandLink] | None = Field(default=None, max_length=12)
+    company_links: list[BrandLink] | None = Field(default=None, max_length=16)
+    hero_image_url: str | None = Field(default=None, max_length=2048)
+    design_tokens: DesignTokens | None = None
+
+    @field_validator("hero_image_url")
+    @classmethod
+    def validate_hero_image_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
 
 
 @router.get("/brand-profile", summary="Get brand profile", dependencies=[Depends(get_current_user)])
@@ -93,8 +133,7 @@ async def put_brand_profile_endpoint(
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for brand profile changes."
     )
-    # ``model_dump`` collapses nested ColorRole / ColorBlend / TypographyStyle /
-    # HierarchyLevel instances into dicts for SQL bind vars.
+    # ``model_dump`` collapses nested profile models into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
     return await update_brand_profile(fields, updated_by=current_user.auth0_user_id)
 

@@ -19,16 +19,32 @@ import pytest
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.services.website_to_brand import (
+    _BRAND_LINK_SCHEMA,
     _BRAND_SUGGESTION_SCHEMA,
     _COLOR_BLEND_SCHEMA,
     _COLOR_BLEND_STOP_SCHEMA,
     _COLOR_ROLE_SCHEMA,
+    _DESIGN_TOKENS_SCHEMA,
     _HIERARCHY_LEVEL_SCHEMA,
     _TYPOGRAPHY_STYLE_SCHEMA,
+    BrandLinkSuggestion,
     BrandSuggestion,
+    DesignTokensSuggestion,
+    TypographyStyleSuggestion,
+    _company_name_from_url,
+    _extract_assets,
     _extract_color_hexes,
+    _extract_company_name_hint,
+    _extract_design_tokens,
+    _extract_hero_image_url,
     _extract_profile_with_llm,
-    _extract_stylesheet_hexes,
+    _extract_semantic_metadata,
+    _extract_site_links,
+    _extract_stylesheet_hexes_from_texts,
+    _extract_typography_hints,
+    _fetch_brand_search_context,
+    _fetch_linked_stylesheet_texts,
+    suggest_brand_profile_from_url,
 )
 
 pytestmark = pytest.mark.unit
@@ -62,6 +78,8 @@ def test_brand_schema_avoids_unsupported_strict_mode_keywords() -> None:
         _COLOR_BLEND_STOP_SCHEMA,
         _TYPOGRAPHY_STYLE_SCHEMA,
         _HIERARCHY_LEVEL_SCHEMA,
+        _BRAND_LINK_SCHEMA,
+        _DESIGN_TOKENS_SCHEMA,
     )
     for schema in schemas:
         for node in _walk_schema(schema):
@@ -77,6 +95,8 @@ def test_brand_schema_objects_use_additional_properties_false_and_complete_requi
         _COLOR_BLEND_STOP_SCHEMA,
         _TYPOGRAPHY_STYLE_SCHEMA,
         _HIERARCHY_LEVEL_SCHEMA,
+        _BRAND_LINK_SCHEMA,
+        _DESIGN_TOKENS_SCHEMA,
     ):
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == set(schema["properties"].keys())
@@ -248,6 +268,176 @@ async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
 
 
 @pytest.mark.asyncio
+async def test_extract_profile_does_not_force_company_name_hint_when_llm_omits_name() -> None:
+    """Metadata is evidence for the LLM, not a stored company-name fallback."""
+    payload = {
+        "company_name": None,
+        "overview": "Acme builds delightful things.",
+        "colors": [],
+        "color_blends": [],
+        "color_usage_rules": [],
+        "typography": [],
+        "hierarchy": [],
+    }
+
+    with (
+        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch(
+            "framework.services.website_to_brand.get_tenant_id",
+            return_value="test-tenant",
+        ),
+        patch(
+            "config.settings.DEFAULT_TITLE_LLM_MODEL",
+            "openai/gpt-5.4",
+            create=True,
+        ),
+    ):
+        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        suggestion = await _extract_profile_with_llm(
+            "Acme is a company.",
+            [],
+            company_name_hint="Acme",
+        )
+
+    assert suggestion.company_name is None
+    assert suggestion.overview == "Acme builds delightful things."
+    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    assert "Likely company name from website metadata/domain: Acme" in messages[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_extract_profile_uses_typography_hints_when_llm_omits_typography() -> None:
+    """Font evidence from HTML/CSS should survive when the LLM returns an empty typography list."""
+    payload = {
+        "company_name": "Acme",
+        "overview": "Acme builds delightful things.",
+        "colors": [],
+        "color_blends": [],
+        "color_usage_rules": [],
+        "typography": [],
+        "hierarchy": [],
+    }
+    hints = [
+        TypographyStyleSuggestion(
+            role="primary",
+            family="Open Sans",
+            weights=["300", "400", "700"],
+            casing=None,
+        )
+    ]
+
+    with (
+        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch(
+            "framework.services.website_to_brand.get_tenant_id",
+            return_value="test-tenant",
+        ),
+        patch(
+            "config.settings.DEFAULT_TITLE_LLM_MODEL",
+            "openai/gpt-5.4",
+            create=True,
+        ),
+    ):
+        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        suggestion = await _extract_profile_with_llm(
+            "Acme is a company.",
+            [],
+            typography_hints=hints,
+        )
+
+    assert suggestion.typography == hints
+
+
+@pytest.mark.asyncio
+async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_omits_it() -> None:
+    """Links, hero image, and CSS tokens should survive sparse LLM output."""
+    payload = {
+        "company_name": "Acme",
+        "overview": "Acme builds delightful things.",
+        "colors": [],
+        "color_blends": [],
+        "color_usage_rules": [],
+        "typography": [],
+        "hierarchy": [],
+        "social_links": [],
+        "company_links": [],
+        "hero_image_url": None,
+        "design_tokens": {"radius_px": [], "spacing_px": [], "shadow_tokens": []},
+    }
+    tokens = DesignTokensSuggestion(radius_px=[8], spacing_px=[16], shadow_tokens=["0 1px 2px #000"])
+
+    with (
+        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch(
+            "framework.services.website_to_brand.get_tenant_id",
+            return_value="test-tenant",
+        ),
+        patch(
+            "config.settings.DEFAULT_TITLE_LLM_MODEL",
+            "openai/gpt-5.4",
+            create=True,
+        ),
+    ):
+        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        suggestion = await _extract_profile_with_llm(
+            "Acme is a company.",
+            [],
+            social_links=[BrandLinkSuggestion(label="LinkedIn", url="https://linkedin.com/company/acme")],
+            company_links=[BrandLinkSuggestion(label="About", url="https://acme.test/about")],
+            hero_image_url="https://acme.test/hero.png",
+            design_tokens=tokens,
+        )
+
+    assert [link.model_dump() for link in suggestion.social_links] == [
+        {"label": "LinkedIn", "url": "https://linkedin.com/company/acme"},
+    ]
+    assert [link.model_dump() for link in suggestion.company_links] == [
+        {"label": "About", "url": "https://acme.test/about"},
+    ]
+    assert suggestion.hero_image_url == "https://acme.test/hero.png"
+    assert suggestion.design_tokens == tokens
+
+
+@pytest.mark.asyncio
+async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_empty() -> None:
+    """Search context should let the structured call build identity fields when homepage text is thin."""
+    payload = {
+        "company_name": "Syncly",
+        "overview": "Syncly helps customer success teams understand account health and revenue signals.",
+        "colors": [],
+        "color_blends": [],
+        "color_usage_rules": [],
+        "typography": [],
+        "hierarchy": [],
+    }
+
+    with (
+        patch("framework.services.website_to_brand.LiteLLMService") as mock_service_cls,
+        patch(
+            "framework.services.website_to_brand.get_tenant_id",
+            return_value="test-tenant",
+        ),
+        patch(
+            "config.settings.DEFAULT_TITLE_LLM_MODEL",
+            "openai/gpt-5.4",
+            create=True,
+        ),
+    ):
+        mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
+        suggestion = await _extract_profile_with_llm(
+            "",
+            [],
+            web_context="Syncly is a customer success revenue intelligence platform for post-sales teams.",
+        )
+
+    assert suggestion.company_name == "Syncly"
+    assert "customer success teams" in suggestion.overview
+    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    assert "External web-search context for identity/overview/official links only" in messages[1]["content"]
+    assert "customer success revenue intelligence" in messages[1]["content"]
+
+
+@pytest.mark.asyncio
 async def test_extract_profile_returns_empty_on_non_json_body() -> None:
     """Garbled LLM output should degrade gracefully, not crash."""
 
@@ -276,6 +466,417 @@ async def test_extract_profile_returns_empty_on_non_json_body() -> None:
         suggestion = await _extract_profile_with_llm("Acme is a company.", [])
 
     assert suggestion == BrandSuggestion()
+
+
+# ---------------------------------------------------------------------------
+# company-name hints — deterministic metadata/domain fallback
+# ---------------------------------------------------------------------------
+
+
+def test_extract_company_name_hint_prefers_site_metadata() -> None:
+    html = """
+    <html>
+      <head>
+        <meta property="og:site_name" content="Acme Labs">
+        <title>Customer Revenue Intelligence | Not The Pick</title>
+      </head>
+    </html>
+    """
+
+    assert _extract_company_name_hint(html, "https://acme.example/") == "Acme Labs"
+
+
+def test_extract_company_name_hint_prefers_schema_org_organization() -> None:
+    html = """
+    <html>
+      <head>
+        <meta property="og:site_name" content="Generic Landing Page">
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Organization",
+            "name": "Acme Robotics",
+            "legalName": "Acme Robotics Inc."
+          }
+        </script>
+      </head>
+    </html>
+    """
+    metadata = _extract_semantic_metadata(html, "https://acme-robotics.co.uk/")
+
+    assert (
+        _extract_company_name_hint(
+            html,
+            "https://acme-robotics.co.uk/",
+            semantic_metadata=metadata,
+        )
+        == "Acme Robotics"
+    )
+
+
+def test_extract_company_name_hint_uses_title_segment_matching_domain() -> None:
+    html = "<title>Customer Success Revenue Intelligence | Syncly</title>"
+
+    assert _extract_company_name_hint(html, "https://syncly.us/") == "Syncly"
+
+
+def test_company_name_from_url_handles_public_and_private_suffixes() -> None:
+    assert _company_name_from_url("https://www.example.co.uk/pricing") == "Example"
+    assert _company_name_from_url("https://acme.webflow.io/") == "Acme"
+
+
+def test_extract_typography_hints_from_webfont_and_css() -> None:
+    html = """
+    <html>
+      <head>
+        <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+        <script>WebFont.load({ google: { families: ["Open Sans:300,300italic,400,700"] } });</script>
+        <style>.code { font-family: "Fragment Mono", monospace; }</style>
+      </head>
+    </html>
+    """
+    css = """
+    @font-face { font-family: "Inter"; font-weight: 600; src: url(inter.woff2); }
+    body { font-family: "DM Sans", Arial, sans-serif; }
+    """
+
+    result = _extract_typography_hints(html, [css])
+
+    assert result[0].role == "primary"
+    assert result[0].family == "DM Sans"
+    assert result[0].weights == ["400", "500", "700"]
+    assert result[1].role == "label"
+    assert result[1].family == "Fragment Mono"
+
+
+def test_extract_site_links_splits_social_and_company_links() -> None:
+    html = """
+    <a href="https://www.linkedin.com/company/syncly">LinkedIn</a>
+    <a href="https://twitter.com/share?url=https://syncly.us">Share</a>
+    <a href="/about">About Syncly</a>
+    <a href="/security">Security</a>
+    <a href="mailto:hello@syncly.us">Email</a>
+    """
+
+    social_links, company_links = _extract_site_links(html, "https://syncly.us/")
+
+    assert [link.model_dump() for link in social_links] == [
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
+    ]
+    assert [link.label for link in company_links] == ["About Syncly", "Security"]
+    assert [link.url for link in company_links] == ["https://syncly.us/about", "https://syncly.us/security"]
+
+
+def test_extract_site_links_includes_schema_same_as_social_links() -> None:
+    html = """
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": "Syncly",
+        "sameAs": [
+          "https://www.linkedin.com/company/syncly",
+          "https://twitter.com/share?url=https://syncly.us"
+        ]
+      }
+    </script>
+    <a href="https://www.instagram.com/syncly">Instagram</a>
+    """
+    metadata = _extract_semantic_metadata(html, "https://syncly.us/")
+
+    social_links, company_links = _extract_site_links(
+        html,
+        "https://syncly.us/",
+        semantic_metadata=metadata,
+    )
+
+    assert [link.model_dump() for link in social_links] == [
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
+        {"label": "Instagram", "url": "https://www.instagram.com/syncly"},
+    ]
+    assert company_links == []
+
+
+def test_extract_site_links_filters_share_actions_without_false_positive_profile_paths() -> None:
+    html = """
+    <a href="https://www.linkedin.com/company/sharepoint">LinkedIn SharePoint</a>
+    <a href="https://x.com/sweettweet">X SweetTweet</a>
+    <a href="https://twitter.com/intent/tweet?url=https://syncly.us">Tweet this</a>
+    <a href="https://www.linkedin.com/shareArticle?url=https://syncly.us">Share Article</a>
+    <a href="https://www.facebook.com/sharer.php?u=https://syncly.us">Facebook Share</a>
+    """
+
+    social_links, company_links = _extract_site_links(html, "https://syncly.us/")
+
+    assert [link.model_dump() for link in social_links] == [
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/sharepoint"},
+        {"label": "X", "url": "https://x.com/sweettweet"},
+    ]
+    assert company_links == []
+
+
+def test_extract_hero_image_prefers_og_image_and_does_not_use_logo() -> None:
+    html = """
+    <meta property="og:image" content="/share-card.png">
+    <img alt="Syncly logo" src="/logo.svg">
+    <section class="hero"><img src="/hero.png"></section>
+    """
+
+    assert _extract_hero_image_url(html, "https://syncly.us/") == "https://syncly.us/share-card.png"
+
+
+def test_extract_hero_image_uses_schema_image_when_open_graph_is_missing() -> None:
+    html = """
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": "Syncly",
+        "logo": "/logo.svg",
+        "image": { "url": "/hero.png" }
+      }
+    </script>
+    """
+    metadata = _extract_semantic_metadata(html, "https://syncly.us/")
+
+    assert (
+        _extract_hero_image_url(
+            html,
+            "https://syncly.us/",
+            semantic_metadata=metadata,
+        )
+        == "https://syncly.us/hero.png"
+    )
+
+
+def test_extract_assets_ignores_non_http_logo_and_icon_urls() -> None:
+    html = """
+    <link rel="icon" href="data:image/png;base64,abc">
+    <meta property="og:logo" content="javascript:alert(1)">
+    <img alt="Syncly logo" src="/logo.svg">
+    """
+
+    assets = _extract_assets(html, "https://syncly.us/")
+
+    assert assets.favicon_url == "https://syncly.us/favicon.ico"
+    assert assets.logo_url == "https://syncly.us/logo.svg"
+
+
+def test_extract_design_tokens_from_css() -> None:
+    html = """
+    <style>
+      :root {
+        --radius-sm: 4px;
+        --radius-lg: 0.75rem;
+        --space-2: 8px;
+        --shadow-card: 0 1px 2px rgb(0 0 0 / 0.12);
+      }
+      .card { border-radius: 16px; gap: 24px; }
+    </style>
+    """
+    css = ".panel { --spacing-xl: 2rem; box-shadow: 0 12px 24px rgba(0,0,0,0.16); }"
+
+    tokens = _extract_design_tokens(html, [css])
+
+    assert tokens == DesignTokensSuggestion(
+        radius_px=[4, 12, 16],
+        spacing_px=[8, 24, 32],
+        shadow_tokens=[
+            "0 1px 2px rgb(0 0 0 / 0.12)",
+            "0 12px 24px rgba(0,0,0,0.16)",
+        ],
+    )
+
+
+def test_extract_design_tokens_from_nested_css_rules() -> None:
+    css = """
+    @media (min-width: 768px) {
+      .card { --radius-panel: 1rem; gap: 2rem; }
+    }
+    """
+
+    tokens = _extract_design_tokens("<html></html>", [css])
+
+    assert tokens.radius_px == [16]
+    assert tokens.spacing_px == [32]
+
+
+def test_extract_design_tokens_ignores_text_spacing_properties() -> None:
+    css = """
+    .type {
+      letter-spacing: 1px;
+      word-spacing: 2px;
+      --letter-spacing-tight: 1px;
+      --background-gap: 4px;
+      --navigation-gap: 8px;
+      --border-radius-spacing: 12px;
+      --sidebar-radius-animation: 14px;
+      --space-md: 16px;
+      gap: 24px;
+    }
+    """
+
+    tokens = _extract_design_tokens("<html></html>", [css])
+
+    assert tokens.radius_px == []
+    assert tokens.spacing_px == [16, 24]
+
+
+def test_extract_design_tokens_caps_shadow_tokens() -> None:
+    css = "\n".join(f".shadow-{index} {{ box-shadow: 0 {index}px {index + 1}px #000; }}" for index in range(10))
+
+    tokens = _extract_design_tokens("<html></html>", [css])
+
+    assert tokens.shadow_tokens == [f"0 {index}px {index + 1}px #000" for index in range(8)]
+
+
+@pytest.mark.asyncio
+async def test_suggest_brand_profile_keeps_company_name_blank_when_llm_omits_it() -> None:
+    """End-to-end suggestion path leaves company_name editable when extraction cannot confirm it."""
+    html = """
+    <html>
+      <head>
+        <title>Syncly - Customer Success Revenue Intelligence</title>
+        <meta name="description" content="Customer success insights.">
+      </head>
+      <body>Customer Success Ops and Revenue Intelligence Platform</body>
+    </html>
+    """
+
+    async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
+        return _FakeResponse(html, "https://syncly.us/")
+
+    with (
+        patch(
+            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            new=AsyncMock(return_value="https://syncly.us/"),
+        ),
+        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch(
+            "framework.services.website_to_brand._fetch_brand_search_context",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.services.website_to_brand.LiteLLMService",
+        ) as mock_service_cls,
+        patch(
+            "framework.services.website_to_brand.get_tenant_id",
+            return_value="test-tenant",
+        ),
+        patch(
+            "config.settings.DEFAULT_TITLE_LLM_MODEL",
+            "openai/gpt-5.4",
+            create=True,
+        ),
+    ):
+        mock_service_cls.return_value.create_chat_completion = AsyncMock(
+            return_value=_fake_llm_response(
+                {
+                    "company_name": None,
+                    "overview": "Syncly helps customer success teams understand revenue signals.",
+                    "colors": [],
+                    "color_blends": [],
+                    "color_usage_rules": [],
+                    "typography": [],
+                    "hierarchy": [],
+                }
+            )
+        )
+        suggestion = await suggest_brand_profile_from_url("https://syncly.us/")
+
+    assert suggestion.profile.company_name is None
+    messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
+    assert "Likely company name from website metadata/domain: Syncly" in messages[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_suggest_brand_profile_passes_typography_hints_from_page_and_stylesheet() -> None:
+    """The full scrape path should pass font evidence to the LLM call."""
+    html = """
+    <html>
+      <head>
+        <title>Syncly - Customer Success Revenue Intelligence</title>
+        <meta property="og:image" content="/hero.png">
+        <link rel="stylesheet" href="/site.css">
+        <script>WebFont.load({ google: { families: ["Open Sans:300,400,700"] } });</script>
+      </head>
+      <body>
+        <a href="https://www.linkedin.com/company/syncly">LinkedIn</a>
+        <a href="/about">About Syncly</a>
+        Customer Success Ops and Revenue Intelligence Platform
+      </body>
+    </html>
+    """
+
+    async def fake_fetch(_session: Any, url: str, **_kwargs: Any) -> _FakeResponse:
+        if url.endswith("site.css"):
+            return _FakeResponse(
+                'body { font-family: "Open Sans", sans-serif; --radius-md: 8px; --space-4: 16px; }',
+                url,
+            )
+        return _FakeResponse(html, "https://syncly.us/")
+
+    with (
+        patch(
+            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            new=AsyncMock(return_value="https://syncly.us/"),
+        ),
+        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch(
+            "framework.services.website_to_brand._fetch_brand_search_context",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.services.website_to_brand._extract_profile_with_llm",
+            new=AsyncMock(return_value=BrandSuggestion()),
+        ) as mock_llm,
+    ):
+        await suggest_brand_profile_from_url("https://syncly.us/")
+
+    hints = mock_llm.await_args.kwargs["typography_hints"]
+    assert hints[0].family == "Open Sans"
+    assert hints[0].weights == ["300", "400", "700"]
+    assert [link.model_dump() for link in mock_llm.await_args.kwargs["social_links"]] == [
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
+    ]
+    assert [link.label for link in mock_llm.await_args.kwargs["company_links"]] == ["About Syncly"]
+    assert mock_llm.await_args.kwargs["hero_image_url"] == "https://syncly.us/hero.png"
+    assert mock_llm.await_args.kwargs["design_tokens"].radius_px == [8]
+    assert mock_llm.await_args.kwargs["design_tokens"].spacing_px == [16]
+
+
+@pytest.mark.asyncio
+async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
+    """The full scrape path should enrich the LLM call with optional search_web context."""
+    html = """
+    <html>
+      <head><title>Syncly - Customer Success Revenue Intelligence</title></head>
+      <body>Customer Success Ops and Revenue Intelligence Platform</body>
+    </html>
+    """
+
+    async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
+        return _FakeResponse(html, "https://syncly.us/")
+
+    with (
+        patch(
+            "framework.services.website_to_brand.assert_url_fetch_allowed",
+            new=AsyncMock(return_value="https://syncly.us/"),
+        ),
+        patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch(
+            "framework.services.website_to_brand._fetch_brand_search_context",
+            new=AsyncMock(return_value="Search says Syncly helps post-sales teams."),
+        ) as mock_search,
+        patch(
+            "framework.services.website_to_brand._extract_profile_with_llm",
+            new=AsyncMock(return_value=BrandSuggestion(company_name="Syncly")),
+        ) as mock_llm,
+    ):
+        await suggest_brand_profile_from_url("https://syncly.us/")
+
+    mock_search.assert_awaited_once_with(company_name_hint="Syncly", source_url="https://syncly.us/")
+    assert mock_llm.await_args.kwargs["web_context"] == "Search says Syncly helps post-sales teams."
 
 
 # ---------------------------------------------------------------------------
@@ -343,7 +944,7 @@ def test_extract_color_hexes_keeps_source_order_when_rgb_precedes_hex() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _extract_stylesheet_hexes — fetch fan-out, dedupe, cap, error paths
+# stylesheet fetching + color extraction — fan-out, dedupe, cap, error paths
 # ---------------------------------------------------------------------------
 
 
@@ -354,7 +955,7 @@ class _FakeResponse:
 
 
 @pytest.mark.asyncio
-async def test_extract_stylesheet_hexes_resolves_relative_urls_and_extracts_colors() -> None:
+async def test_fetch_linked_stylesheet_texts_resolves_relative_urls_and_extracts_colors() -> None:
     """Linked ``<link rel=stylesheet>`` URLs are resolved against ``base_url``.
 
     A site can ship per-route splits at ``/static/x.css``; without
@@ -376,12 +977,11 @@ async def test_extract_stylesheet_hexes_resolves_relative_urls_and_extracts_colo
         return _FakeResponse(".b{color:#ff00aa}")
 
     with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
-        result = await _extract_stylesheet_hexes(
+        stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
-            existing=set(),
-            remaining=10,
         )
+    result = _extract_stylesheet_hexes_from_texts(stylesheet_texts, existing=set(), remaining=10)
 
     assert sorted(fetched) == [
         "https://cdn.example.com/theme.css",
@@ -392,21 +992,14 @@ async def test_extract_stylesheet_hexes_resolves_relative_urls_and_extracts_colo
 
 
 @pytest.mark.asyncio
-async def test_extract_stylesheet_hexes_dedupes_against_existing_and_caps_remaining() -> None:
+async def test_extract_stylesheet_hexes_from_texts_dedupes_against_existing_and_caps_remaining() -> None:
     """Hexes already collected from inline CSS aren't surfaced twice; the
     ``remaining`` budget caps the returned list."""
-    html = '<link rel="stylesheet" href="https://example.com/a.css">'
-
-    async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
-        return _FakeResponse("a{color:#111111}b{color:#222222}c{color:#333333}d{color:#444444}")
-
-    with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
-        result = await _extract_stylesheet_hexes(
-            html=html,
-            base_url="https://example.com/",
-            existing={"#111111"},
-            remaining=2,
-        )
+    result = _extract_stylesheet_hexes_from_texts(
+        ["a{color:#111111}b{color:#222222}c{color:#333333}d{color:#444444}"],
+        existing={"#111111"},
+        remaining=2,
+    )
 
     # ``#111111`` is in ``existing`` so it's filtered; the remaining budget
     # of 2 then caps the result to the next two distinct hexes in source order.
@@ -414,7 +1007,7 @@ async def test_extract_stylesheet_hexes_dedupes_against_existing_and_caps_remain
 
 
 @pytest.mark.asyncio
-async def test_extract_stylesheet_hexes_skips_failures_without_aborting() -> None:
+async def test_fetch_linked_stylesheet_texts_skips_failures_without_aborting() -> None:
     """``UnsafeUrlError`` / ``aiohttp.ClientError`` / ``asyncio.TimeoutError``
     on one stylesheet must not strand colors from the others.
 
@@ -437,18 +1030,17 @@ async def test_extract_stylesheet_hexes_skips_failures_without_aborting() -> Non
         raise aiohttp.ClientError("unexpected url")
 
     with patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch):
-        result = await _extract_stylesheet_hexes(
+        stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
-            existing=set(),
-            remaining=10,
         )
+    result = _extract_stylesheet_hexes_from_texts(stylesheet_texts, existing=set(), remaining=10)
 
     assert result == ["#abcdef"]
 
 
 @pytest.mark.asyncio
-async def test_extract_stylesheet_hexes_returns_empty_when_no_links() -> None:
+async def test_fetch_linked_stylesheet_texts_returns_empty_when_no_links() -> None:
     """Pages without ``<link rel=stylesheet>`` short-circuit without fetching."""
     html = "<html><head><style>.x{color:#f0f0f0}</style></head></html>"
 
@@ -456,12 +1048,25 @@ async def test_extract_stylesheet_hexes_returns_empty_when_no_links() -> None:
         "framework.services.website_to_brand.fetch_text_with_safe_redirects",
         new_callable=AsyncMock,
     ) as mock_fetch:
-        result = await _extract_stylesheet_hexes(
+        result = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
-            existing=set(),
-            remaining=10,
         )
 
     mock_fetch.assert_not_called()
     assert result == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_brand_search_context_ignores_unexpected_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Search context is optional; malformed tool output should not abort deterministic extraction."""
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test")
+
+    with patch("tools.research.search_web.search_web_text", new_callable=AsyncMock) as mock_search:
+        mock_search.return_value = "not a result dict"
+        result = await _fetch_brand_search_context(
+            company_name_hint="Acme Corp",
+            source_url="https://acme.test",
+        )
+
+    assert result is None

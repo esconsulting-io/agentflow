@@ -2,39 +2,47 @@
 
 Used by:
 
-- The background autofill that fires the first time
-  ``tenant_config.website_url`` transitions from NULL → set, so the brand
-  skill body comes pre-populated for the tenant.
+- The background autofill that fires when ``tenant_config.website_url`` is
+  first set or changed, so the brand skill body comes pre-populated for the
+  tenant.
 - The synchronous ``POST /brand-profile/regenerate`` endpoint that re-runs
   the same pipeline on demand (e.g. after the user updates their website).
 
 The fetch path reuses ``framework.knowledge.sources.url_safety`` for SSRF
 guards (loopback / link-local / private IPs are blocked), redirect bounds,
-and response-size cap. Asset extraction (``favicon_url`` / ``logo_url`` /
-``icon_url``) is best-effort HTML parsing with BeautifulSoup. Profile
-extraction (company name, overview, role-classified colors, color blends,
-color usage rules, typography roles, presentation hierarchy) is a single
-structured-output LLM call against the page's main text and the inline /
-linked-stylesheet CSS hexes that surface brand colors.
+and response-size cap. Deterministic extraction uses extruct for embedded
+schema/OpenGraph metadata, BeautifulSoup for visible HTML, tldextract for
+public-suffix-aware domain comparisons, and tinycss2 for CSS declarations.
+Profile extraction (company name, overview, role-classified colors, color
+blends, color usage rules, typography roles, presentation hierarchy) is a
+single structured-output LLM call against the page's main text and the inline
+/ linked-stylesheet CSS hexes that surface brand colors.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Iterable
+from html import unescape
 from itertools import chain
 import json
+import os
 import re
 from typing import Any, Literal
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 from bs4 import BeautifulSoup
+import extruct
 from pydantic import BaseModel, Field
+import tinycss2
+import tldextract
 import trafilatura
 
 from framework.knowledge.sources.url_safety import (
     URL_MAX_REDIRECTS,
     URL_MAX_RESPONSE_BYTES,
+    PublicNetworkResolver,
     UnsafeUrlError,
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
@@ -58,6 +66,12 @@ _COLOR_HEX_CAP = 80
 # Single-page fetch timeout. Tenant brand sites are typically static; longer
 # than this and the regenerate / background-autofill UX feels broken.
 _FETCH_TIMEOUT_SECONDS = 12.0
+
+# Optional Perplexity-backed enrichment via the existing ``search_web`` tool
+# helper. Keep this bounded because the regenerate endpoint is synchronous.
+_SEARCH_CONTEXT_TIMEOUT_SECONDS = 12.0
+_SEARCH_CONTEXT_CHAR_CAP = 6_000
+_SEARCH_CONTEXT_RESULT_CAP = 4
 
 # Hex regex — accepts ``#RGB`` and ``#RRGGBB``. Normalised to ``#RRGGBB``
 # when surfaced.
@@ -86,12 +100,103 @@ _STYLESHEET_FETCH_CAP = 5
 # pipeline doesn't need the full payload.
 _STYLESHEET_MAX_BYTES = 1_500_000
 
+_TITLE_SEPARATOR_RE = re.compile(r"\s+(?:[-–—|•·:])\s+|\s*[|•·]\s*")
+_HOST_LABEL_SPLIT_RE = re.compile(r"[-_]+")
+_GENERIC_COMPANY_NAME_CANDIDATES = {
+    "home",
+    "homepage",
+    "index",
+    "login",
+    "sign in",
+    "website",
+    "official website",
+    "welcome",
+}
+_WEBFONT_FAMILIES_RE = re.compile(r"families\s*:\s*\[(?P<families>.*?)\]", re.IGNORECASE | re.DOTALL)
+_QUOTED_STRING_RE = re.compile(r"""["']([^"']+)["']""")
+_WEIGHT_RE = re.compile(r"(?<!\d)([1-9]00(?:italic)?)(?!\d)", re.IGNORECASE)
+_SEMANTIC_METADATA_SYNTAXES = ["json-ld", "microdata", "opengraph"]
+_TLD_EXTRACTOR = tldextract.TLDExtract(
+    suffix_list_urls=(),
+    fallback_to_snapshot=True,
+    include_psl_private_domains=True,
+)
+_ORGANIZATION_SCHEMA_TYPES = {
+    "brand",
+    "corporation",
+    "localbusiness",
+    "organization",
+}
+_WEBSITE_SCHEMA_TYPES = {"website"}
+_GENERIC_FONT_FAMILIES = {
+    "-apple-system",
+    "arial",
+    "blinkmacsystemfont",
+    "courier",
+    "courier new",
+    "georgia",
+    "helvetica",
+    "helvetica neue",
+    "inherit",
+    "initial",
+    "monospace",
+    "sans",
+    "sans-serif",
+    "serif",
+    "system-ui",
+    "times",
+    "times new roman",
+    "ui-monospace",
+    "ui-rounded",
+    "ui-sans-serif",
+    "ui-serif",
+    "unset",
+    "verdana",
+}
+_SOCIAL_HOST_LABELS: tuple[tuple[str, str], ...] = (
+    ("linkedin.com", "LinkedIn"),
+    ("x.com", "X"),
+    ("twitter.com", "X"),
+    ("facebook.com", "Facebook"),
+    ("instagram.com", "Instagram"),
+    ("youtube.com", "YouTube"),
+    ("tiktok.com", "TikTok"),
+    ("threads.net", "Threads"),
+    ("github.com", "GitHub"),
+    ("medium.com", "Medium"),
+)
+_SOCIAL_SHARE_PATH_SEGMENTS = {"intent", "share", "sharearticle", "sharer", "tweet"}
+_COMPANY_LINK_HINTS: tuple[tuple[str, str], ...] = (
+    ("about", "About"),
+    ("company", "Company"),
+    ("product", "Product"),
+    ("platform", "Platform"),
+    ("pricing", "Pricing"),
+    ("customers", "Customers"),
+    ("case-studies", "Case Studies"),
+    ("case studies", "Case Studies"),
+    ("blog", "Blog"),
+    ("careers", "Careers"),
+    ("contact", "Contact"),
+    ("docs", "Docs"),
+    ("security", "Security"),
+    ("privacy", "Privacy"),
+    ("terms", "Terms"),
+)
+
 
 _COLOR_ROLES: tuple[str, ...] = ("key", "base", "accent")
 _TYPOGRAPHY_ROLES: tuple[str, ...] = ("primary", "label")
 _HIERARCHY_LEVELS: tuple[str, ...] = ("h1", "h2", "h3", "body", "caption")
 _TYPOGRAPHY_CASINGS: tuple[str, ...] = ("normal", "uppercase", "lowercase", "title")
 _HIERARCHY_CASINGS: tuple[str, ...] = ("normal", "uppercase", "lowercase")
+
+
+def _make_safe_session(*, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        timeout=timeout,
+        connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver()),
+    )
 
 
 class ColorRoleSuggestion(BaseModel):
@@ -128,10 +233,21 @@ class HierarchyLevelSuggestion(BaseModel):
     casing: Literal["normal", "uppercase", "lowercase"] | None = None
 
 
+class BrandLinkSuggestion(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class DesignTokensSuggestion(BaseModel):
+    radius_px: list[int] = Field(default_factory=list, max_length=8)
+    spacing_px: list[int] = Field(default_factory=list, max_length=12)
+    shadow_tokens: list[str] = Field(default_factory=list, max_length=8)
+
+
 class BrandSuggestion(BaseModel):
     """Subset of brand_profile fields the LLM extracts from a website.
 
-    Field names mirror ``framework.services.brand_profile_service._PROFILE_FIELDS``
+    Field names mirror ``framework.services.brand_profile_service.BRAND_PROFILE_FIELDS``
     so the suggestion can be passed straight into ``update_brand_profile``.
     """
 
@@ -142,6 +258,10 @@ class BrandSuggestion(BaseModel):
     color_usage_rules: list[str] = Field(default_factory=list, max_length=8)
     typography: list[TypographyStyleSuggestion] = Field(default_factory=list, max_length=4)
     hierarchy: list[HierarchyLevelSuggestion] = Field(default_factory=list, max_length=8)
+    social_links: list[BrandLinkSuggestion] = Field(default_factory=list, max_length=12)
+    company_links: list[BrandLinkSuggestion] = Field(default_factory=list, max_length=16)
+    hero_image_url: str | None = Field(default=None, max_length=2048)
+    design_tokens: DesignTokensSuggestion = Field(default_factory=DesignTokensSuggestion)
 
 
 class BrandAssetSuggestion(BaseModel):
@@ -245,6 +365,39 @@ _HIERARCHY_LEVEL_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_BRAND_LINK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "label": {"type": "string", "maxLength": 80},
+        "url": {"type": "string", "maxLength": 2048},
+    },
+    "required": ["label", "url"],
+    "additionalProperties": False,
+}
+
+_DESIGN_TOKENS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "radius_px": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1, "maximum": 256},
+            "maxItems": 8,
+        },
+        "spacing_px": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1, "maximum": 256},
+            "maxItems": 12,
+        },
+        "shadow_tokens": {
+            "type": "array",
+            "items": {"type": "string", "maxLength": 240},
+            "maxItems": 8,
+        },
+    },
+    "required": ["radius_px", "spacing_px", "shadow_tokens"],
+    "additionalProperties": False,
+}
+
 _BRAND_SUGGESTION_SCHEMA: dict[str, Any] = {
     "company_name": {"type": ["string", "null"], "maxLength": 255},
     "overview": {"type": ["string", "null"], "maxLength": 8000},
@@ -273,26 +426,37 @@ _BRAND_SUGGESTION_SCHEMA: dict[str, Any] = {
         "items": _HIERARCHY_LEVEL_SCHEMA,
         "maxItems": 8,
     },
+    "social_links": {
+        "type": "array",
+        "items": _BRAND_LINK_SCHEMA,
+        "maxItems": 12,
+    },
+    "company_links": {
+        "type": "array",
+        "items": _BRAND_LINK_SCHEMA,
+        "maxItems": 16,
+    },
+    "hero_image_url": {"type": ["string", "null"], "maxLength": 2048},
+    "design_tokens": _DESIGN_TOKENS_SCHEMA,
 }
 
 _BRAND_SUGGESTION_REQUIRED = list(_BRAND_SUGGESTION_SCHEMA.keys())
 
-_SYSTEM_PROMPT = """You extract a structured brand style guide from a company's
-public website. You receive the page text plus a sample of color hex codes
-collected from the site's inline CSS and linked stylesheets. Populate ONLY
-the fields you can infer with confidence from the supplied content — never
-invent colors, fonts, or sizes that aren't supported by the input.
+_SYSTEM_PROMPT = """Extract a structured brand profile from website evidence.
+Input may include page text, optional web-search context, CSS color samples,
+and typography hints. Use website HTML/CSS/assets for visual fields. Use
+search context only to clarify company identity, overview, and official
+company-owned links when page text is sparse. Prefer official website
+evidence when sources conflict. Do not invent unsupported values.
 
 - company_name: the company's name as displayed on the site.
 - overview: 2-3 paragraphs (~150-300 words) describing what the company
   does, who they serve, what makes them distinctive, and the value they
-  deliver. Third-person profile suitable for use as agent context — no
-  marketing fluff, no rhetorical questions.
+  deliver. Third-person profile suitable for agent context; no marketing
+  filler or rhetorical questions.
 - colors: 3-8 brand colors drawn from the supplied hex sample (which
-  now includes hexes parsed from inline styles AND linked stylesheets'
-  ``rgb(...)`` / ``rgba(...)`` declarations — modern sites overwhelmingly
-  use those, so don't assume the sample is hex-only). Each entry tagged
-  with a role:
+  includes hexes parsed from inline styles and linked stylesheet
+  ``rgb(...)`` / ``rgba(...)`` declarations). Each entry tagged with a role:
     * "key" — the single dominant brand color (1 entry).
     * "base" — neutrals used for backgrounds and body text (typically
       black, dark grey, white). 1-3 entries.
@@ -329,6 +493,16 @@ invent colors, fonts, or sizes that aren't supported by the input.
   the source of fonts; pick reasonable sizes from the CSS if visible
   (h1 ≈ 40-64px, body ≈ 16px, caption ≈ 12-14px) or set size_px to null
   when uncertain.
+- social_links: official social/company-owned community links found on
+  the site (LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub,
+  Medium, Threads). Do not include share/intent URLs.
+- company_links: high-signal official site links such as about, product,
+  pricing, customers, case studies, blog, careers, contact, docs, security,
+  privacy, and terms.
+- hero_image_url: the likely primary hero/social-share image URL when the
+  site exposes one. Return null when the only images are logos/icons.
+- design_tokens: CSS-derived radius, spacing, and shadow values. Preserve
+  only explicit CSS evidence; do not infer a design system from prose.
 
 For every nullable field, return null when you cannot determine it. For
 every list, return an empty array when no high-confidence entries exist.
@@ -344,7 +518,7 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
     """
     safe_url = await assert_url_fetch_allowed(url)
     timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with _make_safe_session(timeout=timeout) as session:
         result = await fetch_text_with_safe_redirects(
             session,
             safe_url,
@@ -354,24 +528,43 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
 
     final_url = result.url
     html = result.text
-    assets = _extract_assets(html, final_url)
+    semantic_metadata = _extract_semantic_metadata(html, final_url)
+    assets = _extract_assets(html, final_url, semantic_metadata=semantic_metadata)
     text = _extract_main_text(html)
     color_hexes = _extract_color_hexes(html)
+    company_name_hint = _extract_company_name_hint(html, final_url, semantic_metadata=semantic_metadata)
+    social_links, company_links = _extract_site_links(html, final_url, semantic_metadata=semantic_metadata)
+    hero_image_url = _extract_hero_image_url(html, final_url, semantic_metadata=semantic_metadata)
+    stylesheet_texts, web_context = await asyncio.gather(
+        _fetch_linked_stylesheet_texts(html=html, base_url=final_url),
+        _fetch_brand_search_context(company_name_hint=company_name_hint, source_url=final_url),
+    )
 
     # Real-world pages rarely inline brand colors in HTML — they're
     # bundled into linked stylesheets. Fetch a few of those and merge
     # their colors into the sample so the LLM has actual brand palette
     # signal to pick from.
     if len(color_hexes) < _COLOR_HEX_CAP:
-        stylesheet_hexes = await _extract_stylesheet_hexes(
-            html=html,
-            base_url=final_url,
+        stylesheet_hexes = _extract_stylesheet_hexes_from_texts(
+            stylesheet_texts,
             existing=set(color_hexes),
             remaining=_COLOR_HEX_CAP - len(color_hexes),
         )
         color_hexes.extend(stylesheet_hexes)
 
-    profile = await _extract_profile_with_llm(text, color_hexes)
+    typography_hints = _extract_typography_hints(html, stylesheet_texts)
+    design_tokens = _extract_design_tokens(html, stylesheet_texts)
+    profile = await _extract_profile_with_llm(
+        text,
+        color_hexes,
+        company_name_hint=company_name_hint,
+        typography_hints=typography_hints,
+        web_context=web_context,
+        social_links=social_links,
+        company_links=company_links,
+        hero_image_url=hero_image_url,
+        design_tokens=design_tokens,
+    )
 
     suggestion = WebsiteSuggestion(profile=profile, assets=assets, source_url=final_url)
     logger.info(
@@ -385,7 +578,13 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
             "color_blend_count": len(profile.color_blends),
             "color_usage_rule_count": len(profile.color_usage_rules),
             "typography_count": len(profile.typography),
+            "typography_hint_count": len(typography_hints),
             "hierarchy_count": len(profile.hierarchy),
+            "social_link_count": len(profile.social_links),
+            "company_link_count": len(profile.company_links),
+            "has_hero_image": profile.hero_image_url is not None,
+            "has_design_tokens": _has_design_token_values(profile.design_tokens),
+            "has_web_context": web_context is not None,
             "has_logo": assets.logo_url is not None,
             "has_favicon": assets.favicon_url is not None,
         },
@@ -447,24 +646,51 @@ def _extract_color_hexes(html: str) -> list[str]:
     return list(seen.keys())
 
 
-async def _extract_stylesheet_hexes(
+def _extract_stylesheet_hexes_from_texts(
+    stylesheet_texts: list[str],
     *,
-    html: str,
-    base_url: str,
     existing: set[str],
     remaining: int,
 ) -> list[str]:
-    """Fetch linked stylesheets and pull color literals out of them.
-
-    Caps both the number of stylesheets fetched and the bytes consumed
-    per stylesheet so a CSS-heavy site can't blow the LLM context window
-    or stretch the autofill latency budget. Stylesheets are fetched
-    through the SSRF-safe path; failures (404, redirect-loop, transport)
-    log + skip rather than aborting the brand-suggestion build.
-    """
     if remaining <= 0:
         return []
 
+    # Hex de-dup runs against the already-collected hexes (preserved
+    # first-seen order across stylesheets matches the deterministic
+    # palette ordering the LLM prompt expects).
+    collected: list[str] = []
+    for fetched_text in stylesheet_texts:
+        for hex_value in _extract_color_hexes(fetched_text):
+            if hex_value in existing or hex_value in collected:
+                continue
+            collected.append(hex_value)
+            if len(collected) >= remaining:
+                return collected
+    return collected
+
+
+async def _fetch_linked_stylesheet_texts(
+    *,
+    html: str,
+    base_url: str,
+) -> list[str]:
+    stylesheet_urls = _linked_stylesheet_urls(html, base_url)
+    if not stylesheet_urls:
+        return []
+
+    # Fetch stylesheets concurrently so one slow CDN costs one timeout,
+    # not one timeout per linked stylesheet.
+    timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
+    async with _make_safe_session(timeout=timeout) as session:
+        results = await asyncio.gather(
+            *(_fetch_stylesheet_text(session, url) for url in stylesheet_urls),
+            return_exceptions=False,
+        )
+
+    return [text for text in results if text]
+
+
+def _linked_stylesheet_urls(html: str, base_url: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     stylesheet_urls: list[str] = []
     for link in soup.find_all("link"):
@@ -481,39 +707,719 @@ async def _extract_stylesheet_hexes(
             stylesheet_urls.append(absolute)
         if len(stylesheet_urls) >= _STYLESHEET_FETCH_CAP:
             break
+    return stylesheet_urls
 
-    if not stylesheet_urls:
+
+def _extract_semantic_metadata(html: str, base_url: str) -> dict[str, Any]:
+    try:
+        metadata = extruct.extract(
+            html,
+            base_url=base_url,
+            syntaxes=_SEMANTIC_METADATA_SYNTAXES,
+            errors="ignore",
+            uniform=True,
+            with_og_array=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - malformed structured data should not block scraping
+        logger.info(
+            f"Structured metadata extraction skipped: {exc}",
+            event="website_to_brand.semantic_metadata_skipped",
+            data={"url": base_url, "error_type": type(exc).__name__},
+        )
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _extract_company_name_hint(
+    html: str,
+    base_url: str,
+    *,
+    semantic_metadata: dict[str, Any] | None = None,
+) -> str | None:
+    """Infer a likely company name from deterministic website metadata.
+
+    The hint is passed to the LLM/search path as evidence. It is not written
+    as a fallback company name; if extraction still can't identify the name,
+    the profile stays blank so the user can fill it in.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    domain_hint = _company_name_from_url(base_url)
+    candidates: list[str | None] = [*_semantic_company_name_candidates(semantic_metadata or {})]
+
+    for attr_name, attr_value in (
+        ("property", "og:site_name"),
+        ("name", "application-name"),
+        ("name", "apple-mobile-web-app-title"),
+    ):
+        candidates.append(_meta_content(soup, attr_name, attr_value))
+
+    for img in soup.find_all("img"):
+        alt = str(img.get("alt") or "").strip()
+        cls_attr = img.get("class") or []
+        cls = " ".join(str(c) for c in cls_attr).lower()
+        src = str(img.get("src") or "").lower()
+        if alt and ("logo" in alt.lower() or "logo" in cls or "logo" in src):
+            candidates.append(alt)
+
+    for attr_name, attr_value in (("property", "og:title"), ("name", "twitter:title")):
+        candidates.extend(_title_company_candidates(_meta_content(soup, attr_name, attr_value), domain_hint))
+
+    title_text = soup.title.string if soup.title and soup.title.string else None
+    candidates.extend(_title_company_candidates(title_text, domain_hint))
+    candidates.append(domain_hint)
+
+    for candidate in candidates:
+        cleaned = _clean_company_name_candidate(candidate)
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _semantic_company_name_candidates(semantic_metadata: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    for item in _iter_semantic_items(semantic_metadata):
+        if _semantic_type_matches(item, _ORGANIZATION_SCHEMA_TYPES):
+            candidates.extend(_semantic_text_values(item.get("name")))
+            candidates.extend(_semantic_text_values(item.get("legalName")))
+            candidates.extend(_semantic_text_values(item.get("alternateName")))
+
+    for item in _iter_semantic_items(semantic_metadata):
+        if _semantic_type_matches(item, _WEBSITE_SCHEMA_TYPES):
+            candidates.extend(_semantic_text_values(item.get("name")))
+
+    candidates.extend(_semantic_field_text_values(semantic_metadata, ("og:site_name",)))
+    return candidates
+
+
+def _meta_content(soup: BeautifulSoup, attr_name: str, attr_value: str) -> str | None:
+    tag = soup.select_one(f'meta[{attr_name}="{attr_value}"]')
+    if not tag:
+        return None
+    content = tag.get("content")
+    return str(content) if content else None
+
+
+def _title_company_candidates(title: str | None, domain_hint: str | None) -> list[str]:
+    cleaned = _clean_company_name_candidate(title)
+    if not cleaned:
         return []
 
-    # Concurrent fetch via ``asyncio.gather``: sequential per-url awaits
-    # multiplied the worst-case latency by ``_STYLESHEET_FETCH_CAP``
-    # (5 × 12s = 60s when CDNs hang to the timeout), blowing the
-    # autofill UX budget. Concurrent fetches keep the wall-clock cost
-    # close to the single-request timeout regardless of how many
-    # stylesheets the page links. Per-fetch ``asyncio.TimeoutError`` and
-    # ``UnsafeUrlError`` / ``aiohttp.ClientError`` are caught locally so
-    # one slow / blocked stylesheet doesn't strand the rest.
-    timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        results = await asyncio.gather(
-            *(_fetch_stylesheet_text(session, url) for url in stylesheet_urls),
-            return_exceptions=False,
-        )
+    parts = [part for part in (_clean_company_name_candidate(p) for p in _TITLE_SEPARATOR_RE.split(cleaned)) if part]
+    if not parts:
+        return [cleaned]
 
-    # Hex de-dup runs against the already-collected hexes (preserved
-    # first-seen order across stylesheets matches the deterministic
-    # palette ordering the LLM prompt expects).
-    collected: list[str] = []
-    for fetched_text in results:
-        if not fetched_text:
+    candidates: list[str] = []
+    if domain_hint:
+        domain_key = _candidate_match_key(domain_hint)
+        candidates.extend(part for part in parts if _candidate_match_key(part) == domain_key)
+    candidates.append(parts[0])
+    if cleaned not in candidates:
+        candidates.append(cleaned)
+    return candidates
+
+
+def _company_name_from_url(url: str) -> str | None:
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower().strip(".")
+    if not hostname:
+        return None
+
+    domain = _TLD_EXTRACTOR(hostname).domain
+    label = domain or next((label for label in hostname.split(".") if label and label != "www"), "")
+    if not label:
+        return None
+
+    words = [word for word in _HOST_LABEL_SPLIT_RE.split(label) if word]
+    if not words:
+        return None
+    return " ".join(word.upper() if len(word) <= 2 else word.capitalize() for word in words)
+
+
+def _clean_company_name_candidate(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = unescape(str(value))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\r\n-–—|•·:")
+    if not cleaned:
+        return None
+    if cleaned.lower() in _GENERIC_COMPANY_NAME_CANDIDATES:
+        return None
+    return cleaned[:255]
+
+
+def _candidate_match_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def _extract_site_links(
+    html: str,
+    base_url: str,
+    *,
+    semantic_metadata: dict[str, Any] | None = None,
+) -> tuple[list[BrandLinkSuggestion], list[BrandLinkSuggestion]]:
+    soup = BeautifulSoup(html, "html.parser")
+    social_links: list[BrandLinkSuggestion] = []
+    company_links: list[BrandLinkSuggestion] = []
+    seen_social: set[str] = set()
+    seen_company: set[str] = set()
+    base_host = _host_without_www(base_url)
+
+    for raw_url in _semantic_field_url_values(semantic_metadata or {}, ("sameAs",)):
+        absolute = _absolute_http_url(base_url, raw_url)
+        if not absolute:
             continue
-        for hex_value in _extract_color_hexes(fetched_text):
-            if hex_value in existing or hex_value in collected:
-                continue
-            collected.append(hex_value)
-            if len(collected) >= remaining:
-                return collected
-    return collected
+        social_label = _social_label_for_url(absolute)
+        if not social_label or _is_social_share_url(urlparse(absolute)):
+            continue
+        key = _link_dedupe_key(absolute)
+        if key not in seen_social and len(social_links) < 12:
+            social_links.append(BrandLinkSuggestion(label=social_label, url=absolute))
+            seen_social.add(key)
+
+    for anchor in soup.find_all("a", href=True):
+        href = str(anchor.get("href") or "")
+        absolute = _absolute_http_url(base_url, href)
+        if not absolute:
+            continue
+
+        parsed = urlparse(absolute)
+        social_label = _social_label_for_url(absolute)
+        if social_label and not _is_social_share_url(parsed):
+            key = _link_dedupe_key(absolute)
+            if key not in seen_social and len(social_links) < 12:
+                social_links.append(BrandLinkSuggestion(label=social_label, url=absolute))
+                seen_social.add(key)
+            continue
+
+        if _host_without_www(absolute) != base_host:
+            continue
+
+        link_text = _clean_link_label(anchor.get_text(" ", strip=True))
+        href_context = f"{link_text or ''} {parsed.path}".lower()
+        hinted_label = next((label for token, label in _COMPANY_LINK_HINTS if token in href_context), None)
+        if not hinted_label:
+            continue
+
+        key = _link_dedupe_key(absolute)
+        if key in seen_company:
+            continue
+        company_links.append(BrandLinkSuggestion(label=link_text or hinted_label, url=absolute))
+        seen_company.add(key)
+        if len(company_links) >= 16:
+            break
+
+    return social_links, company_links
+
+
+def _iter_semantic_items(value: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(value, dict):
+        yield value
+        for nested in value.values():
+            yield from _iter_semantic_items(nested)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_semantic_items(item)
+
+
+def _semantic_type_matches(item: dict[str, Any], wanted_types: set[str]) -> bool:
+    return any(_normalise_semantic_type(value) in wanted_types for value in _semantic_text_values(item.get("@type")))
+
+
+def _normalise_semantic_type(value: str) -> str:
+    tail = value.rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+    return re.sub(r"[^a-z0-9]+", "", tail.lower())
+
+
+def _semantic_field_text_values(semantic_metadata: dict[str, Any], field_names: tuple[str, ...]) -> list[str]:
+    values: list[str] = []
+    for item in _iter_semantic_items(semantic_metadata):
+        for field_name in field_names:
+            values.extend(_semantic_text_values(item.get(field_name)))
+    return values
+
+
+def _semantic_field_url_values(semantic_metadata: dict[str, Any], field_names: tuple[str, ...]) -> list[str]:
+    values: list[str] = []
+    for item in _iter_semantic_items(semantic_metadata):
+        for field_name in field_names:
+            values.extend(_semantic_url_values(item.get(field_name)))
+    return values
+
+
+def _semantic_text_values(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in _semantic_text_values(item)]
+    if isinstance(value, dict):
+        values: list[str] = []
+        for key in ("@value", "value", "name", "text"):
+            values.extend(_semantic_text_values(value.get(key)))
+        return values
+    return []
+
+
+def _semantic_url_values(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [url for item in value for url in _semantic_url_values(item)]
+    if isinstance(value, dict):
+        values: list[str] = []
+        for key in ("url", "@id", "contentUrl", "href"):
+            values.extend(_semantic_url_values(value.get(key)))
+        return values
+    return []
+
+
+def _social_label_for_url(url: str) -> str | None:
+    hostname = _host_without_www(url)
+    if not hostname:
+        return None
+    for host, label in _SOCIAL_HOST_LABELS:
+        if hostname == host or hostname.endswith(f".{host}"):
+            return label
+    return None
+
+
+def _is_social_share_url(parsed_url) -> bool:
+    for raw_segment in parsed_url.path.split("/"):
+        segment = raw_segment.strip().lower()
+        if not segment:
+            continue
+        segment_stem = segment.rsplit(".", 1)[0]
+        for candidate in (segment, segment_stem):
+            normalised = re.sub(r"[^a-z0-9]+", "", candidate)
+            if normalised in _SOCIAL_SHARE_PATH_SEGMENTS:
+                return True
+    return False
+
+
+def _clean_link_label(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = re.sub(r"\s+", " ", unescape(str(value))).strip()
+    if not cleaned:
+        return None
+    return cleaned[:80]
+
+
+def _link_dedupe_key(url: str) -> str:
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/") or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme.lower()}://{(parsed.hostname or '').lower()}{path}{query}"
+
+
+def _extract_hero_image_url(
+    html: str,
+    base_url: str,
+    *,
+    semantic_metadata: dict[str, Any] | None = None,
+) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    for raw_url in _semantic_field_url_values(
+        semantic_metadata or {},
+        ("og:image", "og:image:secure_url"),
+    ):
+        url = _absolute_http_url(base_url, raw_url)
+        if url and not _looks_like_logo_or_icon_url(url):
+            return url
+
+    for attr_name, attr_value in (
+        ("property", "og:image"),
+        ("property", "og:image:secure_url"),
+        ("name", "twitter:image"),
+        ("name", "image"),
+    ):
+        url = _absolute_http_url(base_url, _meta_content(soup, attr_name, attr_value) or "")
+        if url and not _looks_like_logo_or_icon_url(url):
+            return url
+
+    for raw_url in _semantic_field_url_values(semantic_metadata or {}, ("image",)):
+        url = _absolute_http_url(base_url, raw_url)
+        if url and not _looks_like_logo_or_icon_url(url):
+            return url
+
+    image_src_link = soup.find("link", attrs={"rel": "image_src"})
+    if image_src_link:
+        url = _absolute_http_url(base_url, str(image_src_link.get("href") or ""))
+        if url and not _looks_like_logo_or_icon_url(url):
+            return url
+
+    hero_images: list[str] = []
+    fallback_images: list[str] = []
+    for img in soup.find_all("img"):
+        if _is_logo_or_icon_image(img):
+            continue
+        src = _image_url_from_tag(img, base_url)
+        if not src:
+            continue
+        if _has_hero_context(img):
+            hero_images.append(src)
+        elif not fallback_images:
+            fallback_images.append(src)
+
+    return (hero_images or fallback_images or [None])[0]
+
+
+def _looks_like_logo_or_icon_url(url: str) -> bool:
+    path = urlparse(url).path.lower()
+    return any(token in path for token in ("logo", "icon", "favicon", "avatar", "sprite"))
+
+
+def _image_url_from_tag(img, base_url: str) -> str | None:
+    for attr in ("src", "data-src", "data-lazy-src"):
+        value = img.get(attr)
+        if value:
+            url = _absolute_http_url(base_url, str(value))
+            if url:
+                return url
+
+    srcset = str(img.get("srcset") or "").strip()
+    if srcset:
+        candidates = [part.strip().split(" ", 1)[0] for part in srcset.split(",") if part.strip()]
+        for candidate in reversed(candidates):
+            url = _absolute_http_url(base_url, candidate)
+            if url:
+                return url
+    return None
+
+
+def _is_logo_or_icon_image(img) -> bool:
+    alt = str(img.get("alt") or "").lower()
+    src = str(img.get("src") or img.get("data-src") or "").lower()
+    cls_attr = img.get("class") or []
+    cls = " ".join(str(c) for c in cls_attr).lower()
+    return any(token in f"{alt} {src} {cls}" for token in ("logo", "icon", "favicon", "avatar", "sprite"))
+
+
+def _has_hero_context(tag) -> bool:
+    for parent in chain([tag], tag.parents):
+        marker = " ".join(
+            str(value)
+            for value in chain(
+                parent.get("class") or [],
+                [parent.get("id") or "", parent.name or ""],
+            )
+        ).lower()
+        if any(token in marker for token in ("hero", "masthead", "banner", "cover", "jumbotron")):
+            return True
+    return False
+
+
+def _extract_design_tokens(
+    html: str,
+    stylesheet_texts: list[str] | None = None,
+) -> DesignTokensSuggestion:
+    soup = BeautifulSoup(html, "html.parser")
+    css_declaration_groups: list[list[tuple[str, str]]] = []
+    for style_tag in soup.find_all("style"):
+        if style_tag.string:
+            css_declaration_groups.extend(_css_declaration_groups_from_stylesheet(style_tag.string))
+    for tag in soup.find_all(style=True):
+        css_declaration_groups.append(_css_declarations_from_style(str(tag.get("style") or "")))
+    for stylesheet_text in stylesheet_texts or []:
+        css_declaration_groups.extend(_css_declaration_groups_from_stylesheet(stylesheet_text))
+
+    radius_values: list[int] = []
+    spacing_values: list[int] = []
+    shadow_tokens: list[str] = []
+    for declaration_group in css_declaration_groups:
+        for name, value in declaration_group:
+            if _is_radius_design_token_name(name):
+                _append_css_size_tokens(radius_values, value, limit=8)
+            elif _is_spacing_design_token_name(name):
+                _append_css_size_tokens(spacing_values, value, limit=12)
+            if len(shadow_tokens) < 8 and "shadow" in name and value and value.lower() != "none":
+                cleaned = re.sub(r"\s+", " ", value).strip()
+                if cleaned and cleaned not in shadow_tokens:
+                    shadow_tokens.append(cleaned[:240])
+
+    return DesignTokensSuggestion(
+        radius_px=sorted(radius_values)[:8],
+        spacing_px=sorted(spacing_values)[:12],
+        shadow_tokens=shadow_tokens[:8],
+    )
+
+
+def _is_radius_design_token_name(name: str) -> bool:
+    normalized = name.strip().lower()
+    if not normalized.startswith("--"):
+        return normalized == "border-radius" or normalized.endswith("-radius")
+
+    parts = [part for part in re.split(r"[^a-z0-9]+", normalized) if part]
+    return bool(parts and (parts[0] == "radius" or parts[-1] == "radius"))
+
+
+def _is_spacing_design_token_name(name: str) -> bool:
+    normalized = name.strip().lower()
+    if normalized in {"gap", "row-gap", "column-gap"}:
+        return True
+
+    parts = [part for part in re.split(r"[^a-z0-9]+", normalized) if part]
+    if not normalized.startswith("--") or not parts:
+        return False
+    if set(parts) & {"letter", "word", "font", "radius"}:
+        return False
+
+    return parts[0] in {"space", "spacing", "gap", "gutter"} or parts[-1] in {"space", "spacing", "gutter"}
+
+
+def _css_declaration_groups_from_stylesheet(css: str) -> list[list[tuple[str, str]]]:
+    try:
+        rules = tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True)
+    except (TypeError, ValueError):
+        return []
+
+    groups: list[list[tuple[str, str]]] = []
+    for rule in rules:
+        groups.extend(_css_declaration_groups_from_rule(rule))
+    return groups
+
+
+def _css_declaration_groups_from_rule(rule: Any) -> list[list[tuple[str, str]]]:
+    content = getattr(rule, "content", None)
+    if not content:
+        return []
+
+    rule_type = getattr(rule, "type", None)
+    if rule_type == "qualified-rule" or getattr(rule, "lower_at_keyword", None) == "font-face":
+        declarations = _css_declarations_from_tokens(content)
+        return [declarations] if declarations else []
+
+    if rule_type != "at-rule":
+        return []
+
+    try:
+        nested_rules = tinycss2.parse_rule_list(content, skip_comments=True, skip_whitespace=True)
+    except (TypeError, ValueError):
+        return []
+
+    groups: list[list[tuple[str, str]]] = []
+    for nested_rule in nested_rules:
+        groups.extend(_css_declaration_groups_from_rule(nested_rule))
+    return groups
+
+
+def _css_declarations_from_tokens(tokens: list[Any]) -> list[tuple[str, str]]:
+    try:
+        declarations = tinycss2.parse_declaration_list(tokens, skip_comments=True, skip_whitespace=True)
+    except (TypeError, ValueError):
+        return []
+    return _css_declarations_from_parsed(declarations)
+
+
+def _css_declarations_from_style(style: str) -> list[tuple[str, str]]:
+    try:
+        declarations = tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True)
+    except (TypeError, ValueError):
+        return []
+    return _css_declarations_from_parsed(declarations)
+
+
+def _css_declarations_from_parsed(declarations: list[Any]) -> list[tuple[str, str]]:
+    parsed: list[tuple[str, str]] = []
+    for declaration in declarations:
+        if getattr(declaration, "type", None) != "declaration":
+            continue
+        name = str(getattr(declaration, "lower_name", "") or getattr(declaration, "name", "")).lower()
+        value = tinycss2.serialize(getattr(declaration, "value", [])).strip()
+        if name and value:
+            parsed.append((name, value))
+    return parsed
+
+
+def _append_css_size_tokens(target: list[int], value: str, *, limit: int) -> None:
+    if len(target) >= limit:
+        return
+    for raw, unit in _css_size_values(value):
+        if raw <= 0:
+            continue
+        pixels = int(round(raw * 16)) if unit == "rem" else int(round(raw))
+        if pixels <= 0 or pixels > 256 or pixels in target:
+            continue
+        target.append(pixels)
+        if len(target) >= limit:
+            return
+
+
+def _css_size_values(value: str) -> list[tuple[float, str]]:
+    try:
+        tokens = tinycss2.parse_component_value_list(value)
+    except (TypeError, ValueError):
+        return []
+    return list(_css_size_values_from_tokens(tokens))
+
+
+def _css_size_values_from_tokens(tokens: Iterable[Any]) -> Iterable[tuple[float, str]]:
+    for token in tokens:
+        if getattr(token, "type", None) == "dimension":
+            unit = str(getattr(token, "lower_unit", "") or getattr(token, "unit", "")).lower()
+            if unit in {"px", "rem"}:
+                yield float(getattr(token, "value", 0)), unit
+        for child_attr in ("arguments", "content"):
+            child_tokens = getattr(token, child_attr, None)
+            if child_tokens:
+                yield from _css_size_values_from_tokens(child_tokens)
+
+
+def _has_design_token_values(tokens: DesignTokensSuggestion | None) -> bool:
+    return bool(tokens and (tokens.radius_px or tokens.spacing_px or tokens.shadow_tokens))
+
+
+def _extract_typography_hints(
+    html: str,
+    stylesheet_texts: list[str] | None = None,
+) -> list[TypographyStyleSuggestion]:
+    """Extract high-confidence font families and weights from HTML/CSS.
+
+    We still ask the LLM to decide how to apply typography, but passing
+    explicit font evidence keeps extraction from depending on page prose.
+    """
+    family_weights: dict[str, list[str]] = {}
+
+    def add_family(family: str | None, weights: list[str] | None = None) -> None:
+        cleaned = _clean_font_family(family)
+        if not cleaned:
+            return
+        existing = family_weights.setdefault(cleaned, [])
+        for weight in weights or []:
+            normalised = _normalise_font_weight(weight)
+            if normalised and normalised not in existing:
+                existing.append(normalised)
+
+    soup = BeautifulSoup(html, "html.parser")
+    for link in soup.find_all("link"):
+        href = str(link.get("href") or "")
+        if "fonts.googleapis.com" in href:
+            for family, weights in _google_font_families_from_href(href):
+                add_family(family, weights)
+
+    for block in _WEBFONT_FAMILIES_RE.finditer(html):
+        for family_spec in _QUOTED_STRING_RE.findall(block.group("families")):
+            family, weights = _font_family_spec_parts(family_spec)
+            add_family(family, weights)
+
+    for style_tag in soup.find_all("style"):
+        if style_tag.string:
+            _add_css_typography_hints(style_tag.string, add_family)
+
+    for tag in soup.find_all(style=True):
+        style = str(tag.get("style") or "")
+        for name, value in _css_declarations_from_style(style):
+            if name == "font-family":
+                add_family(_first_specific_font_family(value))
+
+    for stylesheet_text in stylesheet_texts or []:
+        _add_css_typography_hints(stylesheet_text, add_family)
+
+    return _typography_suggestions_from_families(family_weights)
+
+
+def _add_css_typography_hints(css: str, add_family: Callable[..., None]) -> None:
+    for declarations in _css_declaration_groups_from_stylesheet(css):
+        families = [value for name, value in declarations if name == "font-family"]
+        weights = [
+            weight for name, value in declarations if name == "font-weight" for weight in _extract_font_weights(value)
+        ]
+        for family in families:
+            add_family(_first_specific_font_family(family), weights)
+
+
+def _google_font_families_from_href(href: str) -> list[tuple[str, list[str]]]:
+    parsed = urlparse(href)
+    families = parse_qs(parsed.query).get("family", [])
+    return [_font_family_spec_parts(family) for family in families]
+
+
+def _font_family_spec_parts(spec: str) -> tuple[str, list[str]]:
+    family, _, axes = spec.partition(":")
+    return family.replace("+", " ").strip(), _extract_font_weights(axes)
+
+
+def _extract_font_weights(value: str) -> list[str]:
+    weights: list[str] = []
+    for match in _WEIGHT_RE.finditer(value):
+        weight = _normalise_font_weight(match.group(1))
+        if weight and weight not in weights:
+            weights.append(weight)
+    if not weights:
+        for raw in re.split(r"[,/\s]+", value):
+            weight = _normalise_font_weight(raw)
+            if weight and weight not in weights:
+                weights.append(weight)
+    return weights
+
+
+def _normalise_font_weight(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = value.strip().lower()
+    if cleaned == "normal":
+        return "400"
+    if cleaned == "bold":
+        return "700"
+    if re.fullmatch(r"[1-9]00(?:italic)?", cleaned):
+        return cleaned
+    return None
+
+
+def _first_specific_font_family(value: str) -> str | None:
+    for family in value.split(","):
+        cleaned = _clean_font_family(family)
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _clean_font_family(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = unescape(str(value)).strip().strip("\"'").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return None
+    if cleaned.lower() in _GENERIC_FONT_FAMILIES:
+        return None
+    if cleaned.startswith("var("):
+        return None
+    return cleaned[:120]
+
+
+def _typography_suggestions_from_families(
+    family_weights: dict[str, list[str]],
+) -> list[TypographyStyleSuggestion]:
+    if not family_weights:
+        return []
+
+    families = list(family_weights)
+    primary = next((family for family in families if not _is_monospace_font(family)), families[0])
+    suggestions = [
+        TypographyStyleSuggestion(
+            role="primary",
+            family=primary,
+            weights=(family_weights.get(primary) or ["400"])[:12],
+            casing=None,
+        )
+    ]
+
+    label = next((family for family in families if family != primary and _is_monospace_font(family)), None)
+    if label:
+        suggestions.append(
+            TypographyStyleSuggestion(
+                role="label",
+                family=label,
+                weights=(family_weights.get(label) or ["400"])[:12],
+                casing=None,
+            )
+        )
+    return suggestions
+
+
+def _is_monospace_font(family: str) -> bool:
+    lowered = family.lower()
+    return any(token in lowered for token in ("mono", "code", "courier", "console"))
 
 
 async def _fetch_stylesheet_text(
@@ -545,7 +1451,12 @@ async def _fetch_stylesheet_text(
     return response.text
 
 
-def _extract_assets(html: str, base_url: str) -> BrandAssetSuggestion:
+def _extract_assets(
+    html: str,
+    base_url: str,
+    *,
+    semantic_metadata: dict[str, Any] | None = None,
+) -> BrandAssetSuggestion:
     """Best-effort scrape of favicon / logo / icon URLs from ``<head>``."""
     soup = BeautifulSoup(html, "html.parser")
 
@@ -561,7 +1472,7 @@ def _extract_assets(html: str, base_url: str) -> BrandAssetSuggestion:
         rel_values={"apple-touch-icon", "apple-touch-icon-precomposed"},
     )
 
-    logo_url = _resolve_logo_url(soup, base_url)
+    logo_url = _resolve_logo_url(soup, base_url, semantic_metadata=semantic_metadata)
 
     return BrandAssetSuggestion(
         favicon_url=favicon_url,
@@ -583,21 +1494,35 @@ def _resolve_link_href(
         if any(r.lower() in rel_values for r in rel):
             href = link.get("href")
             if href:
-                return _absolute_url(base_url, str(href))
+                return _absolute_http_url(base_url, str(href))
     return None
 
 
-def _resolve_logo_url(soup: BeautifulSoup, base_url: str) -> str | None:
-    """Heuristic logo discovery — schema.org, og:logo, og:image, alt='logo'."""
+def _resolve_logo_url(
+    soup: BeautifulSoup,
+    base_url: str,
+    *,
+    semantic_metadata: dict[str, Any] | None = None,
+) -> str | None:
+    """Heuristic logo discovery — schema.org, og:logo, alt='logo'."""
+    for raw_url in _semantic_field_url_values(semantic_metadata or {}, ("logo",)):
+        url = _absolute_http_url(base_url, raw_url)
+        if url:
+            return url
+
     schema_link = soup.find("link", attrs={"rel": "schema.org", "itemprop": "logo"})
     if schema_link:
         href = schema_link.get("href")
         if href:
-            return _absolute_url(base_url, str(href))
+            logo_url = _absolute_http_url(base_url, str(href))
+            if logo_url:
+                return logo_url
 
     og_logo = soup.find("meta", attrs={"property": "og:logo"})
     if og_logo and og_logo.get("content"):
-        return _absolute_url(base_url, str(og_logo["content"]))
+        logo_url = _absolute_http_url(base_url, str(og_logo["content"]))
+        if logo_url:
+            return logo_url
 
     for img in soup.find_all("img"):
         alt = str(img.get("alt") or "").lower()
@@ -606,11 +1531,7 @@ def _resolve_logo_url(soup: BeautifulSoup, base_url: str) -> str | None:
         if "logo" in alt or "logo" in cls:
             src = img.get("src")
             if src:
-                return _absolute_url(base_url, str(src))
-
-    og_image = soup.find("meta", attrs={"property": "og:image"})
-    if og_image and og_image.get("content"):
-        return _absolute_url(base_url, str(og_image["content"]))
+                return _absolute_http_url(base_url, str(src))
 
     return None
 
@@ -622,6 +1543,22 @@ def _absolute_url(base_url: str, href: str) -> str:
     return urljoin(base_url, href)
 
 
+def _absolute_http_url(base_url: str, href: str) -> str | None:
+    absolute = _absolute_url(base_url, href)
+    parsed = urlparse(absolute)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return absolute.split("#", 1)[0]
+
+
+def _host_without_www(url: str) -> str:
+    hostname = (urlparse(url).hostname or "").lower().strip(".")
+    extracted = _TLD_EXTRACTOR(hostname)
+    if extracted.domain and extracted.suffix:
+        return f"{extracted.domain}.{extracted.suffix}"
+    return hostname.removeprefix("www.")
+
+
 def _default_favicon_url(base_url: str) -> str:
     """Fall back to ``<origin>/favicon.ico`` when no ``<link rel="icon">``."""
     parsed = urlparse(base_url)
@@ -630,16 +1567,133 @@ def _default_favicon_url(base_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
 
 
-async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandSuggestion:
+async def _fetch_brand_search_context(*, company_name_hint: str | None, source_url: str) -> str | None:
+    """Use search_web as optional identity context."""
+    if not os.getenv("PERPLEXITY_API_KEY"):
+        return None
+
+    query = _build_brand_search_query(company_name_hint=company_name_hint, source_url=source_url)
+
+    try:
+        from tools.research.search_web import search_web_text
+
+        result = await asyncio.wait_for(
+            search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP, include_metadata=True),
+            timeout=_SEARCH_CONTEXT_TIMEOUT_SECONDS,
+        )
+        context = _format_search_context(result)
+    except Exception as exc:  # noqa: BLE001 - search is optional enrichment
+        logger.info(
+            f"Brand web-search enrichment skipped: {exc}",
+            event="website_to_brand.search_context_skipped",
+            data={"error": str(exc), "source_url": source_url},
+        )
+        return None
+
+    return context[:_SEARCH_CONTEXT_CHAR_CAP] if context else None
+
+
+def _build_brand_search_query(*, company_name_hint: str | None, source_url: str) -> str:
+    parsed = urlparse(source_url)
+    domain = (parsed.hostname or "").removeprefix("www.")
+    subject = company_name_hint or domain or source_url
+    domain_clause = f" Domain: {domain}." if domain else ""
+    return (
+        f"Find the company profile for {subject}. Official website: {source_url}.{domain_clause} "
+        "Return the exact company name, what it does, target customers, core product or service, "
+        "value proposition, official social profiles, and high-signal company pages. "
+        "Prefer official/company-owned and reputable sources. "
+        "Avoid similarly named companies."
+    )
+
+
+def _format_search_context(result: Any) -> str | None:
+    if not isinstance(result, dict):
+        return None
+    results = result.get("results")
+    if not isinstance(results, list):
+        return None
+
+    sections: list[str] = []
+    for raw in results[:_SEARCH_CONTEXT_RESULT_CAP]:
+        if isinstance(raw, dict):
+            content = str(raw.get("content") or "").strip()
+            metadata_value = raw.get("metadata")
+            metadata = metadata_value if isinstance(metadata_value, dict) else {}
+            title = str(metadata.get("source_title") or "").strip()
+            source_url = str(metadata.get("source_url") or "").strip()
+        else:
+            content = str(raw or "").strip()
+            title = ""
+            source_url = ""
+
+        if not content:
+            continue
+
+        header_parts = [part for part in (title, source_url) if part]
+        if header_parts:
+            sections.append(f"Source: {' | '.join(header_parts)}\n{content}")
+        else:
+            sections.append(content)
+
+    return "\n\n".join(sections).strip() or None
+
+
+async def _extract_profile_with_llm(
+    text: str,
+    color_hexes: list[str],
+    *,
+    company_name_hint: str | None = None,
+    typography_hints: list[TypographyStyleSuggestion] | None = None,
+    web_context: str | None = None,
+    social_links: list[BrandLinkSuggestion] | None = None,
+    company_links: list[BrandLinkSuggestion] | None = None,
+    hero_image_url: str | None = None,
+    design_tokens: DesignTokensSuggestion | None = None,
+) -> BrandSuggestion:
     """Single structured-output LLM call to fill BrandSuggestion fields."""
-    if not text.strip() and not color_hexes:
-        return BrandSuggestion()
+    fallback = BrandSuggestion(
+        typography=typography_hints or [],
+        social_links=social_links or [],
+        company_links=company_links or [],
+        hero_image_url=hero_image_url,
+        design_tokens=design_tokens or DesignTokensSuggestion(),
+    )
+    if (
+        not text.strip()
+        and not color_hexes
+        and not typography_hints
+        and not web_context
+        and not social_links
+        and not company_links
+        and not hero_image_url
+        and not _has_design_token_values(design_tokens)
+    ):
+        return fallback
 
     from config.settings import DEFAULT_TITLE_LLM_MODEL
 
     user_content = text or "(page text unavailable)"
+    if web_context:
+        user_content += "\n\nExternal web-search context for identity/overview/official links only:\n" + web_context
+    if company_name_hint:
+        user_content += f"\n\nLikely company name from website metadata/domain: {company_name_hint}"
     if color_hexes:
         user_content += "\n\nCSS color hex sample (first-seen order):\n" + ", ".join(color_hexes)
+    if typography_hints:
+        user_content += "\n\nTypography hints from HTML/CSS:\n" + "\n".join(
+            f"- {hint.family}: role={hint.role}, weights={', '.join(hint.weights)}" for hint in typography_hints
+        )
+    if social_links or company_links:
+        link_lines = [
+            *(f"- Social: {link.label} — {link.url}" for link in social_links or []),
+            *(f"- Company: {link.label} — {link.url}" for link in company_links or []),
+        ]
+        user_content += "\n\nOfficial links extracted from the website:\n" + "\n".join(link_lines)
+    if hero_image_url:
+        user_content += f"\n\nHero image candidate from website metadata/HTML:\n{hero_image_url}"
+    if design_tokens is not None and _has_design_token_values(design_tokens):
+        user_content += "\n\nCSS design token hints:\n" + json.dumps(design_tokens.model_dump(), separators=(",", ":"))
 
     llm = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
     response = await llm.create_chat_completion(
@@ -661,7 +1715,7 @@ async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandS
 
     raw = _extract_response_text(response)
     if not raw:
-        return BrandSuggestion()
+        return fallback
 
     try:
         payload = json.loads(raw)
@@ -671,20 +1725,51 @@ async def _extract_profile_with_llm(text: str, color_hexes: list[str]) -> BrandS
             event="website_to_brand.parse_failed",
             data={"error": str(exc)},
         )
-        return BrandSuggestion()
+        return fallback
 
     if isinstance(payload, dict):
         _sanitize_brand_payload(payload)
 
     try:
-        return BrandSuggestion.model_validate(payload)
+        suggestion = BrandSuggestion.model_validate(payload)
     except ValueError as exc:
         logger.warning(
             "LLM returned malformed BrandSuggestion JSON; returning empty suggestion",
             event="website_to_brand.parse_failed",
             data={"error": str(exc)},
         )
-        return BrandSuggestion()
+        return fallback
+    return _with_deterministic_enrichment(
+        suggestion,
+        typography_hints=typography_hints,
+        social_links=social_links,
+        company_links=company_links,
+        hero_image_url=hero_image_url,
+        design_tokens=design_tokens,
+    )
+
+
+def _with_deterministic_enrichment(
+    suggestion: BrandSuggestion,
+    *,
+    typography_hints: list[TypographyStyleSuggestion] | None,
+    social_links: list[BrandLinkSuggestion] | None,
+    company_links: list[BrandLinkSuggestion] | None,
+    hero_image_url: str | None,
+    design_tokens: DesignTokensSuggestion | None,
+) -> BrandSuggestion:
+    updates: dict[str, Any] = {}
+    if not suggestion.typography and typography_hints:
+        updates["typography"] = typography_hints
+    if not suggestion.social_links and social_links:
+        updates["social_links"] = social_links
+    if not suggestion.company_links and company_links:
+        updates["company_links"] = company_links
+    if not suggestion.hero_image_url and hero_image_url:
+        updates["hero_image_url"] = hero_image_url
+    if not _has_design_token_values(suggestion.design_tokens) and _has_design_token_values(design_tokens):
+        updates["design_tokens"] = design_tokens
+    return suggestion.model_copy(update=updates) if updates else suggestion
 
 
 def _is_well_formed_hex(value: Any) -> bool:
@@ -756,6 +1841,60 @@ def _sanitize_brand_payload(payload: dict[str, Any]) -> None:
             and isinstance(h.get("weight"), str)
         ]
 
+    for key in ("social_links", "company_links"):
+        links = payload.get(key)
+        if isinstance(links, list):
+            payload[key] = [
+                {"label": item["label"].strip()[:80], "url": item["url"].strip()[:2048]}
+                for item in links
+                if isinstance(item, dict)
+                and isinstance(item.get("label"), str)
+                and item["label"].strip()
+                and isinstance(item.get("url"), str)
+                and _is_http_url(item["url"])
+            ]
+
+    hero_image_url = payload.get("hero_image_url")
+    if hero_image_url is not None and not (isinstance(hero_image_url, str) and _is_http_url(hero_image_url)):
+        payload["hero_image_url"] = None
+
+    payload["design_tokens"] = _sanitize_design_tokens_payload(payload.get("design_tokens"))
+
+
+def _is_http_url(value: str) -> bool:
+    parsed = urlparse(value.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _sanitize_design_tokens_payload(value: Any) -> dict[str, list[int] | list[str]]:
+    if not isinstance(value, dict):
+        return {"radius_px": [], "spacing_px": [], "shadow_tokens": []}
+
+    def int_values(raw: Any, *, limit: int) -> list[int]:
+        if not isinstance(raw, list):
+            return []
+        values: list[int] = []
+        for item in raw:
+            if isinstance(item, bool):
+                continue
+            try:
+                integer = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= integer <= 256 and integer not in values:
+                values.append(integer)
+            if len(values) >= limit:
+                break
+        return values
+
+    raw_shadows = value.get("shadow_tokens")
+    shadows = raw_shadows if isinstance(raw_shadows, list) else []
+    return {
+        "radius_px": int_values(value.get("radius_px"), limit=8),
+        "spacing_px": int_values(value.get("spacing_px"), limit=12),
+        "shadow_tokens": [shadow.strip()[:240] for shadow in shadows if isinstance(shadow, str) and shadow.strip()][:8],
+    }
+
 
 def _extract_response_text(response: Any) -> str:
     """Pull the assistant message content out of a LiteLLM response object."""
@@ -771,10 +1910,12 @@ def _extract_response_text(response: Any) -> str:
 
 __all__ = [
     "BrandAssetSuggestion",
+    "BrandLinkSuggestion",
     "BrandSuggestion",
     "ColorBlendStopSuggestion",
     "ColorBlendSuggestion",
     "ColorRoleSuggestion",
+    "DesignTokensSuggestion",
     "HierarchyLevelSuggestion",
     "TypographyStyleSuggestion",
     "UnsafeUrlError",

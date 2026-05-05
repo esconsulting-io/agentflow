@@ -37,8 +37,10 @@ from framework.services.tenant_config_service import (
 )
 from framework.services.website_to_brand import (
     BrandAssetSuggestion,
+    BrandLinkSuggestion,
     BrandSuggestion,
     ColorRoleSuggestion,
+    DesignTokensSuggestion,
     WebsiteSuggestion,
 )
 
@@ -78,7 +80,10 @@ async def _wipe_state() -> None:
                 "company_name = NULL, overview = NULL, "
                 "colors = '[]'::jsonb, color_blends = '[]'::jsonb, "
                 "color_usage_rules = '[]'::jsonb, typography = '[]'::jsonb, "
-                "hierarchy = '[]'::jsonb, updated_by_user_id = NULL "
+                "hierarchy = '[]'::jsonb, social_links = '[]'::jsonb, "
+                "company_links = '[]'::jsonb, hero_image_url = NULL, "
+                'design_tokens = \'{"radius_px":[],"spacing_px":[],"shadow_tokens":[]}\'::jsonb, '
+                "updated_by_user_id = NULL "
                 "WHERE id = CAST(:id AS UUID)"
             ),
             {"id": PROFILE_SINGLETON},
@@ -130,6 +135,10 @@ async def test_get_returns_empty_singleton(admin_client):
     assert body["color_usage_rules"] == []
     assert body["typography"] == []
     assert body["hierarchy"] == []
+    assert body["social_links"] == []
+    assert body["company_links"] == []
+    assert body["hero_image_url"] is None
+    assert body["design_tokens"] == {"radius_px": [], "spacing_px": [], "shadow_tokens": []}
 
 
 async def test_put_partial_update_persists_and_renders(admin_client):
@@ -155,14 +164,30 @@ async def test_put_partial_update_persists_and_renders(admin_client):
     assert body["color_blends"] == []
     assert body["typography"] == []
     assert body["hierarchy"] == []
+    assert body["social_links"] == []
+    assert body["company_links"] == []
+    assert body["hero_image_url"] is None
+    assert body["design_tokens"] == {"radius_px": [], "spacing_px": [], "shadow_tokens": []}
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        row = await session.execute(sa.text("SELECT body FROM skills WHERE name = 'brand' AND is_active = true"))
+        row = await session.execute(sa.text("SELECT id, body FROM skills WHERE name = 'brand' AND is_active = true"))
         skill_row = row.first()
+        file_rows = []
+        if skill_row is not None:
+            rendered = await session.execute(
+                sa.text("SELECT path, content FROM skill_files WHERE skill_id = CAST(:skill_id AS UUID) ORDER BY path"),
+                {"skill_id": str(skill_row[0])},
+            )
+            file_rows = rendered.all()
     assert skill_row is not None, "brand skill row missing after profile update"
-    assert "Acme Corp" in skill_row[0], "Rendered body should interpolate company_name"
-    assert "Acme builds delightful" in skill_row[0], "Rendered body should embed the overview"
+    assert "Brand Asset Creation" in skill_row[1], "Rendered body should keep the base brand skill"
+    rendered_files = dict(file_rows)
+    assert "references/company-context.md" in rendered_files
+    assert "Acme Corp" in rendered_files["references/company-context.md"]
+    assert "Acme builds delightful" in rendered_files["references/company-context.md"]
+    assert "references/visual-identity.md" in rendered_files
+    assert "#81FBA5" in rendered_files["references/visual-identity.md"]
 
 
 async def test_reset_clears_profile(admin_client):
@@ -180,6 +205,24 @@ async def test_unknown_field_silently_dropped(admin_client):
     assert resp.status_code == 200, resp.text
     # Legacy ``tagline`` no longer exists on the schema and should not appear in the response.
     assert "tagline" not in resp.json()
+
+
+async def test_put_rejects_non_http_web_signal_urls(admin_client):
+    async with admin_client as client:
+        resp = await client.put(
+            "/api/v1/brand-profile",
+            json={"social_links": [{"label": "Bad", "url": "javascript:alert(1)"}]},
+        )
+    assert resp.status_code == 422
+
+
+async def test_put_rejects_out_of_range_design_tokens(admin_client):
+    async with admin_client as client:
+        resp = await client.put(
+            "/api/v1/brand-profile",
+            json={"design_tokens": {"radius_px": [-1], "spacing_px": [999], "shadow_tokens": ["x"]}},
+        )
+    assert resp.status_code == 422
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +318,10 @@ async def test_regenerate_overwrites_profile(admin_client):
             company_name="Acme",
             overview="Acme builds delightful things for delighted humans.",
             colors=[ColorRoleSuggestion(role="key", name="Brand Blue", hex="#1F2AFF")],
+            social_links=[BrandLinkSuggestion(label="LinkedIn", url="https://linkedin.com/company/acme")],
+            company_links=[BrandLinkSuggestion(label="About", url="https://example.com/about")],
+            hero_image_url="https://example.com/hero.png",
+            design_tokens=DesignTokensSuggestion(radius_px=[8], spacing_px=[16], shadow_tokens=[]),
         ),
         assets=BrandAssetSuggestion(
             favicon_url="https://example.com/favicon.ico",
@@ -305,6 +352,10 @@ async def test_regenerate_overwrites_profile(admin_client):
     assert body["colors"] == [
         {"role": "key", "name": "Brand Blue", "hex": "#1F2AFF", "description": None},
     ]
+    assert body["social_links"] == [{"label": "LinkedIn", "url": "https://linkedin.com/company/acme"}]
+    assert body["company_links"] == [{"label": "About", "url": "https://example.com/about"}]
+    assert body["hero_image_url"] == "https://example.com/hero.png"
+    assert body["design_tokens"] == {"radius_px": [8], "spacing_px": [16], "shadow_tokens": []}
 
     db = await get_database()
     async with db.async_session_factory() as session:

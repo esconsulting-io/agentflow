@@ -7,6 +7,10 @@ templates against the tenant's structured ``brand_profile`` row and the
 ``tenant_config`` brand-asset URLs, producing concrete markdown that gets
 upserted into ``skills.body`` + ``skill_files`` like any static skill.
 
+The top-level skill is always rendered. Support files are rendered only when
+there is tenant-specific data for them, which keeps the default Brand skill
+useful without filling the catalog with empty placeholder references.
+
 Rendering uses Jinja2's ``SandboxedEnvironment`` because the templates ship
 in operator-controlled code, not user content — the sandbox is belt-and-suspenders
 in case a future template includes user-provided fragments.
@@ -14,14 +18,30 @@ in case a future template includes user-provided fragments.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from jinja2 import Environment
 from jinja2.sandbox import SandboxedEnvironment
 
+from framework.services.brand_value_utils import has_brand_value
 from framework.skills.defaults import SkillDefault
 
 _env: Environment | None = None
+
+_COMPANY_REFERENCE_PROFILE_FIELDS = ("company_name", "overview", "social_links", "company_links", "hero_image_url")
+_COMPANY_REFERENCE_ASSET_FIELDS = ("website_url",)
+_VISUAL_REFERENCE_PROFILE_FIELDS = (
+    "colors",
+    "color_blends",
+    "color_usage_rules",
+    "typography",
+    "hierarchy",
+    "design_tokens",
+)
+_VISUAL_REFERENCE_ASSET_FIELDS = ("logo_url", "icon_url", "favicon_url")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MARKDOWN_INLINE_ESCAPE_RE = re.compile(r"([\\`*_{}\[\]<>|])")
 
 
 def _default_filter(value: Any, default_value: str = "", boolean: bool = False) -> Any:
@@ -44,6 +64,28 @@ def _default_filter(value: Any, default_value: str = "", boolean: bool = False) 
     return value
 
 
+def _plain_text(value: Any) -> str:
+    from jinja2.runtime import Undefined
+
+    if isinstance(value, Undefined) or value is None:
+        return ""
+    return _CONTROL_CHARS_RE.sub("", str(value))
+
+
+def _brand_inline_filter(value: Any) -> str:
+    """Render tenant/website-derived text as inert inline markdown data."""
+    text = re.sub(r"\s+", " ", _plain_text(value)).strip()
+    return _MARKDOWN_INLINE_ESCAPE_RE.sub(r"\\\1", text)
+
+
+def _brand_block_filter(value: Any) -> str:
+    """Render tenant/website-derived prose as quoted data, not instructions."""
+    text = _plain_text(value).strip()
+    if not text:
+        return ""
+    return "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
+
+
 def _get_env() -> Environment:
     global _env
     if _env is None:
@@ -57,7 +99,30 @@ def _get_env() -> Environment:
         # ``None`` as missing (see _default_filter).
         _env.filters["default"] = _default_filter
         _env.filters["d"] = _default_filter
+        _env.filters["brand_inline"] = _brand_inline_filter
+        _env.filters["brand_block"] = _brand_block_filter
     return _env
+
+
+def _has_any(fields: tuple[str, ...], values: dict[str, Any]) -> bool:
+    return any(has_brand_value(values.get(field)) for field in fields)
+
+
+def _has_company_reference_data(profile: dict[str, Any], assets: dict[str, Any]) -> bool:
+    return _has_any(_COMPANY_REFERENCE_PROFILE_FIELDS, profile) or _has_any(_COMPANY_REFERENCE_ASSET_FIELDS, assets)
+
+
+def _has_visual_reference_data(profile: dict[str, Any], assets: dict[str, Any]) -> bool:
+    return _has_any(_VISUAL_REFERENCE_PROFILE_FIELDS, profile) or _has_any(_VISUAL_REFERENCE_ASSET_FIELDS, assets)
+
+
+def _should_render_file(path: str, profile: dict[str, Any], assets: dict[str, Any]) -> bool:
+    normalized = path.replace("\\", "/")
+    if normalized == "references/company-context.md":
+        return _has_company_reference_data(profile, assets)
+    if normalized == "references/visual-identity.md":
+        return _has_visual_reference_data(profile, assets)
+    return _has_company_reference_data(profile, assets) or _has_visual_reference_data(profile, assets)
 
 
 def render_brand_skill(
@@ -80,5 +145,9 @@ def render_brand_skill(
     context = {"profile": profile or {}, "assets": assets or {}}
 
     rendered_body = env.from_string(default.body).render(**context)
-    rendered_files = {path: env.from_string(content).render(**context) for path, content in default.files.items()}
+    rendered_files = {
+        path: env.from_string(content).render(**context)
+        for path, content in default.files.items()
+        if _should_render_file(path, context["profile"], context["assets"])
+    }
     return rendered_body, rendered_files
