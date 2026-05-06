@@ -5,11 +5,31 @@ from fastapi.testclient import TestClient  # type: ignore
 import pytest
 
 from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.database.connection import set_current_tenant
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _auth_user_override():
+    async def _current_user():
+        set_current_tenant("test")
+        return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name="test")
+
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = _current_user
+    try:
+        yield
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
+        set_current_tenant(None)
 
 
 def _zip_bytes(name: str, content: str) -> bytes:
@@ -120,6 +140,18 @@ def test_preview_with_zip():
     assert "files" in body["preview"] and isinstance(body["preview"]["files"], list)
     # Supported strategies present
     assert "supported_strategies" in body["preview"]
+
+
+def test_preview_rejects_unsafe_zip_member():
+    zbytes = _zip_bytes("../evil.txt", "nope")
+    files = [
+        ("files", ("archive.zip", zbytes, "application/zip")),
+    ]
+
+    resp = client.post("/api/v1/knowledge-bases/preview", files=files)
+
+    assert resp.status_code == 400
+    assert "Unsafe zip entry path" in resp.text
 
 
 def test_create_kb_invalid_multi_vector_fields_type_returns_400():

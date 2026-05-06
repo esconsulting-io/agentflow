@@ -907,6 +907,34 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
         app.dependency_overrides.pop(get_current_user, None)
 
 
+async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_user: Auth0User):
+    async def _noop_validate_kb_config(**_kwargs):
+        return None
+
+    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w") as zip_file:
+        zip_file.writestr("../evil.txt", "nope")
+    zip_payload = zip_buffer.getvalue()
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/knowledge-bases",
+                files=[("files", ("bundle.zip", zip_payload, "application/zip"))],
+                data={"name": "unsafe-zip-kb", "description": "zip upload test", "vector_db_type": "pgvector"},
+            )
+
+        assert response.status_code == 400, response.text
+        assert "Unsafe zip entry path" in response.json()["detail"]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
 async def test_create_from_files_processes_only_supported_files_from_zip(monkeypatch, auth_user: Auth0User):
     async def _noop_validate_kb_config(**_kwargs):
         return None

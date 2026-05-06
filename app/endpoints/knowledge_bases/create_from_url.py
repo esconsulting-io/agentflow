@@ -5,10 +5,10 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
+import asyncio
 import contextlib
-import json
 
-from fastapi import Depends, Form, HTTPException
+from fastapi import BackgroundTasks, Depends, Form, HTTPException, Response
 import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases import logger, router
@@ -18,7 +18,9 @@ from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
     parse_multi_vector_fields,
+    parse_url_patterns,
     register_kb_in_registry,
+    resolve_overlap_percentage,
     validate_kb_config,
     validate_website_crawl_config,
 )
@@ -27,6 +29,8 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+
+_BACKGROUND_STATUS_SAVE_ATTEMPTS = 3
 
 
 async def _delete_failed_kb_record(
@@ -79,8 +83,86 @@ async def _delete_failed_kb_record(
         invalidate_tenant_prompt_block_cache(tenant_name)
 
 
+async def _mark_website_processing_status(kb, status: str, error: str | None = None) -> None:  # noqa: ANN001
+    previous_source_config = getattr(kb, "source_config", None)
+    source_config = dict(previous_source_config or {})
+    website_config = dict(source_config.get("website") or {})
+    website_config["processing_status"] = status
+    if error:
+        website_config["processing_error"] = error
+    else:
+        website_config.pop("processing_error", None)
+    source_config["website"] = website_config
+    kb.source_config = source_config
+    try:
+        await kb.save_to_database()
+    except Exception:
+        kb.source_config = previous_source_config
+        raise
+
+
+async def _try_mark_website_processing_status(kb, status: str, error: str | None = None) -> bool:  # noqa: ANN001
+    attempt = 1
+    while True:
+        try:
+            await _mark_website_processing_status(kb, status, error)
+            return True
+        except Exception as e:  # noqa: BLE001 — background task should keep post-processing moving
+            if attempt == _BACKGROUND_STATUS_SAVE_ATTEMPTS:
+                logger.error(
+                    f"Could not mark background URL KB '{kb.name}' as {status} after "
+                    f"{_BACKGROUND_STATUS_SAVE_ATTEMPTS} attempts: {e}",
+                    exc_info=True,
+                )
+                return False
+
+            logger.warning(f"Retrying background URL KB '{kb.name}' status update to {status} after error: {e}")
+            await asyncio.sleep(0.2 * attempt)
+            attempt += 1
+
+
+async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: ANN001
+    from framework.database.connection import tenant_context
+
+    async with tenant_context(tenant_name):
+        try:
+            await _mark_website_processing_status(kb, "processing")
+            await kb.initialize()
+        except UnsafeUrlError as e:
+            logger.warning(f"Background URL KB '{kb.name}' rejected during crawl: {e}")
+            try:
+                await _delete_failed_kb_record(kb.id, kb_name=kb.name, tenant_name=tenant_name)
+            except Exception as cleanup_error:  # noqa: BLE001 — leave a visible failed row if cleanup breaks
+                logger.error(
+                    f"Could not clean up rejected background URL KB '{kb.name}': {cleanup_error}",
+                    exc_info=True,
+                )
+                await _try_mark_website_processing_status(kb, "failed", str(e))
+        except Exception as e:  # noqa: BLE001 — background task must persist failure state
+            logger.error(f"Background URL KB '{kb.name}' failed: {e}", exc_info=True)
+            await _try_mark_website_processing_status(kb, "failed", str(e))
+        else:
+            if not await _try_mark_website_processing_status(kb, "completed"):
+                logger.error(
+                    f"Background URL KB '{kb.name}' indexed successfully but could not persist completed status"
+                )
+                return
+            try:
+                await register_kb_in_registry(kb)
+                await assign_kb_to_main_agent(kb.id)
+
+                from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+                invalidate_tenant_prompt_block_cache(tenant_name)
+            except Exception as e:  # noqa: BLE001 — post-crawl wiring is best-effort
+                logger.error(f"Background URL KB '{kb.name}' post-processing failed: {e}", exc_info=True)
+            logger.info(f"Background URL KB '{kb.name}' completed")
+
+
 @router.post("/create-from-url", status_code=201, response_model=KnowledgeBaseUrlCreateResponse)
 async def create_kb_from_url(
+    background_tasks: BackgroundTasks,
+    response: Response,
     # Basic configuration
     name: str = Form(...),
     description: str = Form(""),
@@ -94,6 +176,7 @@ async def create_kb_from_url(
     # Chunking configuration
     chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
     overlap_percentage: float = Form(0.125),
+    chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
     # Vector DB configuration
     vector_db_type: str = Form("pgvector"),
@@ -103,6 +186,7 @@ async def create_kb_from_url(
     crawl_delay: float = Form(1.0),
     exclude_patterns: str | None = Form(None),
     include_patterns: str | None = Form(None),
+    async_processing: bool = Form(False),
     # Advanced features
     enable_llm_enrichment: bool = Form(True),
     enrichment_schema: str | None = Form(None),
@@ -139,6 +223,24 @@ async def create_kb_from_url(
         except UnsafeUrlError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
+        overlap_percentage = resolve_overlap_percentage(
+            chunk_size=chunk_size,
+            overlap_percentage=overlap_percentage,
+            chunk_overlap=chunk_overlap,
+        )
+        validate_website_crawl_config(max_crawl_depth, max_crawl_pages, crawl_delay)
+        exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
+        include_list = parse_url_patterns(include_patterns, "include_patterns")
+
+        # Parse cheap request-shape fields before any database-backed validation.
+        tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
+        kb_meta = parse_json_field(kb_metadata, "kb_metadata")
+        parsed_enrichment_schema = (
+            parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
+        )
+        fields_list = parse_multi_vector_fields(multi_vector_fields)
+        default_field_alphas_map = parse_field_alphas(default_field_alphas)
+
         # Validate configuration
         await validate_kb_config(
             name=name,
@@ -146,39 +248,8 @@ async def create_kb_from_url(
             chunk_size=chunk_size,
             overlap_percentage=overlap_percentage,
             vector_db_type=vector_db_type,
+            chunking_strategy=chunking_strategy,
         )
-        validate_website_crawl_config(max_crawl_depth, max_crawl_pages, crawl_delay)
-
-        # Parse tags
-        tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-
-        # Parse include/exclude patterns
-        exclude_list = None
-        include_list = None
-
-        if exclude_patterns:
-            try:
-                exclude_list = json.loads(exclude_patterns)
-                if not isinstance(exclude_list, list):
-                    raise ValueError("exclude_patterns must be a JSON array")
-            except (ValueError, json.JSONDecodeError) as e:
-                raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}") from e
-
-        if include_patterns:
-            try:
-                include_list = json.loads(include_patterns)
-                if not isinstance(include_list, list):
-                    raise ValueError("include_patterns must be a JSON array")
-            except (ValueError, json.JSONDecodeError) as e:
-                raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}") from e
-
-        # Parse JSON fields
-        kb_meta = parse_json_field(kb_metadata, "kb_metadata")
-        parsed_enrichment_schema = (
-            parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
-        )
-        fields_list = parse_multi_vector_fields(multi_vector_fields)
-        default_field_alphas_map = parse_field_alphas(default_field_alphas)
 
         # Create KB instance
         kb = create_kb_instance(
@@ -222,8 +293,30 @@ async def create_kb_from_url(
             },
         )
 
-        # For websites, we process synchronously since crawling is typically fast
-        # Save to database and initialize
+        if async_processing:
+            kb.source_config = {
+                **(kb.source_config or {}),
+                "website": {
+                    **((kb.source_config or {}).get("website") or {}),
+                    "processing_status": "queued",
+                },
+            }
+            await kb.save_to_database()
+            background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
+            response.status_code = 202
+            logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
+            return {
+                "message": f"Knowledge base '{name}' queued for website crawling",
+                "id": kb.id,
+                "name": name,
+                "website_url": website_url,
+                "pages_crawled": 0,
+                "status": "processing",
+                "configuration": kb.to_dict(),
+                "source_type": "website",
+            }
+
+        # Process synchronously by default so the caller gets a fully indexed KB.
         try:
             await kb.save_to_database()
             await kb.initialize()

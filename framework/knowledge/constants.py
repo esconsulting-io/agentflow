@@ -13,6 +13,10 @@ config/chunking_defaults.yaml where applicable.
 # Default chunk size in tokens
 DEFAULT_CHUNK_SIZE = 1200
 
+# User-configurable chunk size bounds
+MIN_CONFIGURABLE_CHUNK_SIZE = 100
+MAX_CONFIGURABLE_CHUNK_SIZE = 10000
+
 # Maximum context characters for summaries/context windows
 DEFAULT_CONTEXT_MAX_CHARS = 320
 

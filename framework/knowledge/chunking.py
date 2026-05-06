@@ -1,6 +1,7 @@
 # pyright: reportOptionalMemberAccess=false
 from abc import ABC
 from enum import Enum
+import json
 import logging
 import os
 from typing import Any
@@ -19,7 +20,7 @@ import tiktoken
 import yaml
 
 from framework.knowledge.base.document import Document
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
@@ -97,6 +98,80 @@ class ChunkingStrategy(str, Enum):
     TOKEN = "token"
 
 
+_SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
+    {
+        "value": ChunkingStrategy.RECURSIVE.value,
+        "label": "Recursive",
+        "description": "General-purpose paragraph, sentence, and word splitting. Best default for mixed text.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.CHARACTER.value,
+        "label": "Character",
+        "description": "Fixed-size character windows with overlap. Useful for uniform logs, CSV, and plain text.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.SEMANTIC.value,
+        "label": "Semantic",
+        "description": (
+            "Embeddings-based semantic boundary detection when an embedder is supplied; otherwise recursive fallback."
+        ),
+        "available": SEMANTIC_CHUNKING_AVAILABLE,
+        "requires_embedder": True,
+    },
+    {
+        "value": ChunkingStrategy.MARKDOWN.value,
+        "label": "Markdown-aware",
+        "description": "Splits on Markdown headers first, then recursively splits oversized sections.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.HTML.value,
+        "label": "HTML-aware",
+        "description": "Splits on h1/h2/h3 structure first, then recursively splits oversized sections.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.CODE.value,
+        "label": "Code-aware",
+        "description": "Python-aware code splitting today. Other languages use the same conservative splitter.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.JSON.value,
+        "label": "JSON-aware",
+        "description": "Parses JSON and splits by object structure; invalid JSON falls back to recursive splitting.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.TOKEN.value,
+        "label": "Token-aware",
+        "description": "Uses token counts for LLM context limits while preserving text boundaries.",
+        "available": True,
+    },
+)
+
+
+def get_supported_chunking_strategies() -> list[dict[str, Any]]:
+    """Return UI/API metadata for every selectable chunking strategy."""
+    return [dict(item) for item in _SUPPORTED_CHUNKING_STRATEGIES]
+
+
+def parse_chunking_strategy(name: str | None) -> ChunkingStrategy | None:
+    """Parse a user-supplied chunking strategy, raising ValueError for invalid names."""
+    if name is None:
+        return None
+    normalized = str(name).strip().lower()
+    if not normalized or normalized == "auto":
+        return None
+    try:
+        return ChunkingStrategy(normalized)
+    except ValueError as exc:
+        valid = ", ".join(strategy.value for strategy in ChunkingStrategy)
+        raise ValueError(f"Invalid chunking_strategy '{name}'. Valid values: {valid}") from exc
+
+
 class LengthFunction(str, Enum):
     """How to measure chunk length."""
 
@@ -113,7 +188,7 @@ class ChunkingConfig(BaseModel):
     length_function: LengthFunction = LengthFunction.TOKEN
 
     # Size configuration
-    chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=100, le=8000)
+    chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=MIN_CONFIGURABLE_CHUNK_SIZE, le=MAX_CONFIGURABLE_CHUNK_SIZE)
     min_chunk_size: int = Field(default=100, ge=50)
     max_chunk_size: int = Field(default=2000, ge=500)
 
@@ -409,6 +484,48 @@ class RecursiveChunker(BaseChunker):
         return enhanced_docs
 
 
+class CharacterChunker(BaseChunker):
+    """Fixed-size character chunker with deterministic overlap."""
+
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
+        if not text:
+            return []
+
+        chunk_size = max(1, int(self.config.chunk_size))
+        overlap = min(max(0, self._calculate_overlap(chunk_size)), chunk_size - 1)
+        step = max(1, chunk_size - overlap)
+        source_file = (metadata or {}).get("source_file", "unknown")
+        chunks: list[tuple[int, str]] = []
+
+        start = 0
+        while start < len(text):
+            chunk = text[start : start + chunk_size]
+            if chunk.strip():
+                chunks.append((start, chunk))
+            if start + chunk_size >= len(text):
+                break
+            start += step
+
+        return [
+            EnhancedDocument(
+                id=f"{source_file}_{i}",
+                content=chunk,
+                metadata={
+                    **(metadata or {}),
+                    "chunk_strategy": "character",
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                    "chunk_position": start_position,
+                },
+                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
+                character_count=len(chunk),
+                chunk_index=i,
+                total_chunks=len(chunks),
+            )
+            for i, (start_position, chunk) in enumerate(chunks)
+        ]
+
+
 class SemanticChunker(BaseChunker):
     """Semantic chunking using embeddings.
 
@@ -609,16 +726,30 @@ class JsonChunker(BaseChunker):
     """Chunker for JSON documents."""
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
+        try:
+            json_data = json.loads(text)
+        except json.JSONDecodeError:
+            logger.warning("Invalid JSON passed to JsonChunker; falling back to recursive splitting.")
+            fallback_config = self.config.model_copy(update={"strategy": ChunkingStrategy.RECURSIVE})
+            return RecursiveChunker(fallback_config).chunk_text(text, metadata)
+
         splitter = RecursiveJsonSplitter()
-        chunks = splitter.split_text(json_data=text)
+        chunks = splitter.split_text(json_data=json_data)
 
         return [
             EnhancedDocument(
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk,
-                metadata={"chunk_strategy": "json", "chunk_index": i, **(metadata or {})},
+                metadata={
+                    **(metadata or {}),
+                    "chunk_strategy": "json",
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                },
                 token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                 character_count=len(chunk),
+                chunk_index=i,
+                total_chunks=len(chunks),
             )
             for i, chunk in enumerate(chunks)
         ]
@@ -727,9 +858,17 @@ class CodeChunker(BaseChunker):
             EnhancedDocument(
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk,
-                metadata={"chunk_strategy": "code", "language": language, "chunk_index": i, **(metadata or {})},
+                metadata={
+                    **(metadata or {}),
+                    "chunk_strategy": "code",
+                    "language": language,
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                },
                 token_count=self._count_tokens(chunk) if self._use_token_counting else None,
                 character_count=len(chunk),
+                chunk_index=i,
+                total_chunks=len(chunks),
             )
             for i, chunk in enumerate(chunks)
         ]
@@ -740,7 +879,7 @@ class DocumentSplitter:
 
     CHUNKERS = {
         ChunkingStrategy.RECURSIVE: RecursiveChunker,
-        ChunkingStrategy.CHARACTER: RecursiveChunker,  # Use recursive as base
+        ChunkingStrategy.CHARACTER: CharacterChunker,
         ChunkingStrategy.TOKEN: TokenAwareChunker,
         ChunkingStrategy.SEMANTIC: SemanticChunker,
         ChunkingStrategy.MARKDOWN: MarkdownChunker,
@@ -756,7 +895,7 @@ class DocumentSplitter:
 
         if chunker_class:
             if config.strategy == ChunkingStrategy.SEMANTIC:
-                if not SEMANTIC_CHUNKING_AVAILABLE:
+                if not SEMANTIC_CHUNKING_AVAILABLE or embedder is None:
                     return RecursiveChunker(config)
                 return SemanticChunker(config, embedder=embedder)
             return chunker_class(config)

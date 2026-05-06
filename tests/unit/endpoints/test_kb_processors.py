@@ -1,0 +1,108 @@
+import json
+import math
+
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints.knowledge_bases.processors import (
+    MAX_KB_CHUNK_SIZE,
+    parse_field_alphas,
+    parse_url_patterns,
+    resolve_overlap_percentage,
+    validate_chunking_parameters,
+    validate_chunking_strategy,
+    validate_kb_config,
+    validate_website_crawl_config,
+)
+
+
+def test_parse_url_patterns_trims_and_deduplicates() -> None:
+    payload = json.dumps([" docs ", "docs", "", "pricing"])
+
+    assert parse_url_patterns(payload, "include_patterns") == ["docs", "pricing"]
+
+
+def test_parse_url_patterns_rejects_excessive_patterns() -> None:
+    payload = json.dumps([f"p-{i}" for i in range(51)])
+
+    with pytest.raises(HTTPException) as exc:
+        parse_url_patterns(payload, "include_patterns")
+
+    assert exc.value.status_code == 400
+    assert "at most 50 patterns" in exc.value.detail
+
+
+def test_parse_url_patterns_allows_exact_pattern_limit() -> None:
+    payload = json.dumps([f"p-{i}" for i in range(50)])
+
+    assert parse_url_patterns(payload, "include_patterns") == [f"p-{i}" for i in range(50)]
+
+
+def test_parse_field_alphas_rejects_non_finite_numbers() -> None:
+    with pytest.raises(HTTPException) as exc:
+        parse_field_alphas('{"summary": NaN}')
+
+    assert exc.value.status_code == 400
+    assert "must be a number between 0 and 1" in exc.value.detail
+
+
+def test_overlap_and_crawl_config_reject_non_finite_numbers() -> None:
+    with pytest.raises(HTTPException):
+        resolve_overlap_percentage(chunk_size=1000, overlap_percentage=math.nan)
+
+    with pytest.raises(HTTPException):
+        validate_website_crawl_config(max_crawl_depth=1, max_crawl_pages=1, crawl_delay=math.inf)
+
+
+def test_website_crawl_config_allows_seed_only_without_delay() -> None:
+    validate_website_crawl_config(max_crawl_depth=0, max_crawl_pages=1, crawl_delay=0)
+
+
+def test_chunking_validation_matches_chunking_model_limits() -> None:
+    validate_chunking_parameters(
+        chunk_size=MAX_KB_CHUNK_SIZE,
+        overlap_percentage=0.15,
+        chunking_strategy="recursive",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        validate_chunking_parameters(
+            chunk_size=MAX_KB_CHUNK_SIZE + 1,
+            overlap_percentage=0.15,
+            chunking_strategy="recursive",
+        )
+
+    assert exc.value.status_code == 400
+    assert f"between 100 and {MAX_KB_CHUNK_SIZE}" in exc.value.detail
+
+
+def test_chunking_strategy_validation_rejects_unknown_values() -> None:
+    with pytest.raises(HTTPException) as exc:
+        validate_chunking_strategy("made-up")
+
+    assert exc.value.status_code == 400
+    assert "Invalid chunking_strategy" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _unexpected_lookup(_name: str):
+        raise AssertionError("duplicate lookup should not run before request-shape validation")
+
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.helpers.get_kb_by_name_from_database",
+        _unexpected_lookup,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await validate_kb_config(
+            name="kb",
+            description="",
+            chunk_size=1000,
+            overlap_percentage=0.15,
+            vector_db_type="pgvector",
+            chunking_strategy="made-up",
+        )
+
+    assert exc.value.status_code == 400
+    assert "Invalid chunking_strategy" in exc.value.detail

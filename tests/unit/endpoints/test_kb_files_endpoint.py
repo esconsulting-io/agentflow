@@ -23,6 +23,7 @@ class _FakeVectorDB:
                 "s3_key": "knowledge_bases/d4e5f6a7-b8c9-0123-defa-345678901234/palantir_competitive_landscape.md",
                 "file_hash": "abc123",
                 "chunk_count": 4,
+                "metadata_file_size": 2048,
                 "created_at": now,
                 "updated_at": now,
             }
@@ -56,6 +57,34 @@ class _FakeKBWithoutS3Key:
     vector_db_type = "pgvector"
     source_paths: list[str] = []
     vector_db = _FakeVectorDBWithoutS3Key()
+
+
+class _FakeWebsiteVectorDB:
+    async def list_documents(self) -> list[dict]:
+        now = datetime(2026, 5, 5, tzinfo=timezone.utc)
+        return [
+            {
+                "document_id": "https://example.com/pricing",
+                "source_file": "https://example.com/pricing",
+                "s3_key": None,
+                "file_hash": "website-hash",
+                "chunk_count": 3,
+                "content_length": 4096,
+                "indexed_size_bytes": 1234,
+                "source_type": "website",
+                "content_type": "text/html; charset=utf-8",
+                "created_at": now,
+                "updated_at": now,
+            }
+        ]
+
+
+class _FakeWebsiteKB:
+    _initialized = True
+    vector_db_type = "pgvector"
+    source_type = "website"
+    source_paths: list[str] = []
+    vector_db = _FakeWebsiteVectorDB()
 
 
 class _MissingS3:
@@ -96,7 +125,7 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
             "last_modified": "2026-04-27T00:00:00+00:00",
             "processing_status": "processed",
             "s3_status": "missing",
-            "size_bytes": 0,
+            "size_bytes": 2048,
             "size_mb": 0.0,
             "file_type": "MD",
         }
@@ -133,5 +162,40 @@ async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
             "size_bytes": 0,
             "size_mb": 0.0,
             "file_type": "UNKNOWN",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applicable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeWebsiteKB:
+        return _FakeWebsiteKB()
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
+
+    response = await files_endpoint.list_kb_files(
+        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        current_user=_auth_user(),
+    )
+
+    assert response == [
+        {
+            "filename": "pricing",
+            "filepath": "https://example.com/pricing",
+            "document_id": "https://example.com/pricing",
+            "s3_key": None,
+            "file_hash": "website-hash",
+            "chunk_count": 3,
+            "created_at": "2026-05-05T00:00:00+00:00",
+            "last_modified": "2026-05-05T00:00:00+00:00",
+            "processing_status": "processed",
+            "s3_status": "processed",
+            "size_bytes": 1234,
+            "size_mb": 0.0,
+            "file_type": "HTML",
+            "source_type": "website",
         }
     ]

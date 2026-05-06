@@ -9,9 +9,11 @@ from yarl import URL
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.processors import (
+    MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
     MAX_KB_CRAWL_DEPTH,
     MAX_KB_CRAWL_PAGES,
+    MIN_KB_CHUNK_SIZE,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -120,8 +122,8 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     icon: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    chunk_size: int | None = None
-    overlap_percentage: float | None = None
+    chunk_size: int | None = Field(default=None, ge=MIN_KB_CHUNK_SIZE, le=MAX_KB_CHUNK_SIZE)
+    overlap_percentage: float | None = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
 
     website_url: str | None = None
     max_crawl_depth: int | None = Field(default=None, ge=0, le=MAX_KB_CRAWL_DEPTH)

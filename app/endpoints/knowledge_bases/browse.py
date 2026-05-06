@@ -100,10 +100,18 @@ async def browse_kb_content(
                         params.append(sf_value)
                     count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (f"WHERE {where_sql}" if where_sql else "")
                     offset = (page - 1) * page_size
+                    order_sql = (
+                        "COALESCE(chunk_metadata->>'source_file', ''), "
+                        "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
+                        "THEN (chunk_metadata->>'chunk_number')::int ELSE 0 END, "
+                        "id"
+                    )
                     page_sql = (
                         f"SELECT id, content, chunk_metadata FROM {vdb.table_name} "
                         + (f"WHERE {where_sql} " if where_sql else "")
-                        + "ORDER BY id LIMIT $${limit}$$ OFFSET $${offset}$$"
+                        + "ORDER BY "
+                        + order_sql
+                        + " LIMIT $${limit}$$ OFFSET $${offset}$$"
                     )
                     async with vdb._pool.acquire() as conn:
                         total_count = await conn.fetchval(count_sql, *params)

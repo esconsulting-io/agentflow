@@ -17,6 +17,8 @@ import json
 import os
 import re
 from typing import Any, Literal
+from urllib.parse import urlparse
+import uuid
 
 import asyncpg
 
@@ -40,6 +42,39 @@ _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 def _vec_to_literal(vec: list[float] | Any) -> str:
     """Convert an embedding vector to a pgvector-compatible string literal."""
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
+
+
+def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
+    canonical_source = source_file or document_id
+    parsed = urlparse(canonical_source)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return canonical_source
+    return os.path.basename(canonical_source) or canonical_source
+
+
+def _document_uuid_for_source(
+    *,
+    kb_id: str,
+    source_file: str | None,
+    document_id: str,
+    chunks: list[Document],
+) -> str:
+    if chunks:
+        metadata = chunks[0].metadata or {}
+        if hasattr(metadata, "model_dump"):
+            metadata = metadata.model_dump()
+        elif not isinstance(metadata, dict):
+            with contextlib.suppress(TypeError, ValueError):
+                metadata = dict(metadata)
+        if isinstance(metadata, dict):
+            document_uuid = metadata.get("document_uuid")
+            if document_uuid:
+                cleaned_document_uuid = str(document_uuid).strip()
+                if cleaned_document_uuid:
+                    return cleaned_document_uuid
+
+    canonical_source = _canonical_document_uuid_source(source_file, document_id)
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex
 
 
 class PGVectorDB(BaseVectorDB, HybridSearchMixin):
@@ -585,12 +620,12 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         await self._bootstrap()
 
-        # Compute canonical document_uuid for all chunks
-        import uuid as _uuid
-
-        canonical_filename = os.path.basename(source_file) if source_file else document_id
-        canonical_key = f"{self.kb_id}/{canonical_filename}"
-        document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
+        document_uuid = _document_uuid_for_source(
+            kb_id=self.kb_id,
+            source_file=source_file,
+            document_id=document_id,
+            chunks=chunks,
+        )
         kb_id = self.kb_id  # Store for use in update loops
 
         normalized_document_id = document_id
@@ -838,6 +873,21 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     s3_key,
                     file_hash,
                     COUNT(*) as chunk_count,
+                    MAX(
+                        CASE
+                            WHEN (chunk_metadata->>'file_size') ~ '^[0-9]+$'
+                            THEN (chunk_metadata->>'file_size')::BIGINT
+                        END
+                    ) as metadata_file_size,
+                    MAX(
+                        CASE
+                            WHEN (chunk_metadata->>'content_length') ~ '^[0-9]+$'
+                            THEN (chunk_metadata->>'content_length')::BIGINT
+                        END
+                    ) as content_length,
+                    SUM(OCTET_LENGTH(COALESCE(content, '')))::BIGINT as indexed_size_bytes,
+                    MAX(NULLIF(chunk_metadata->>'source_type', '')) as source_type,
+                    MAX(NULLIF(chunk_metadata->>'content_type', '')) as content_type,
                     MIN(created_at) as created_at,
                     MAX(updated_at) as updated_at
                 FROM {self.table_name}
@@ -855,6 +905,11 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                     "s3_key": row["s3_key"],
                     "file_hash": row["file_hash"],
                     "chunk_count": row["chunk_count"],
+                    "metadata_file_size": row["metadata_file_size"],
+                    "content_length": row["content_length"],
+                    "indexed_size_bytes": row["indexed_size_bytes"],
+                    "source_type": row["source_type"],
+                    "content_type": row["content_type"],
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }

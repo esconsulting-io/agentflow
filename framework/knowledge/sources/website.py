@@ -202,6 +202,27 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         return "\n".join(text_parts).strip()
 
+    def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
+        """Extract normalized same-page links from already-fetched HTML."""
+        links: list[str] = []
+        seen: set[str] = set()
+
+        for link in soup.find_all("a", href=True):
+            href = link.get("href")
+            if not isinstance(href, str) or not href.strip():
+                continue
+
+            full_url = urljoin(base_url, href)
+            parsed = urlparse(full_url)
+            clean_url = parsed._replace(fragment="", query="").geturl()
+            if clean_url in seen:
+                continue
+
+            seen.add(clean_url)
+            links.append(clean_url)
+
+        return links
+
     async def _fetch_page_content(
         self,
         session: aiohttp.ClientSession,
@@ -228,10 +249,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 allowed_hosts=self.allowed_crawl_hosts,
                 allowed_netlocs=self.allowed_crawl_netlocs,
             )
+            response_url = str(response.url)
             if response.status != 200:
-                logger.warning(f"Failed to fetch {response.url}: HTTP {response.status}")
+                logger.warning(f"Failed to fetch {response_url}: HTTP {response.status}")
                 return "", {
-                    "url": response.url,
+                    "url": response_url,
                     "status_code": response.status,
                     "error": f"HTTP {response.status}",
                     "depth": 0,
@@ -240,10 +262,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             content = response.text
             soup = BeautifulSoup(content, "html.parser")
+            crawl_links = self._extract_links(soup, response_url)
 
             # Extract metadata
             metadata = {
-                "url": response.url,
+                "url": response_url,
                 "status_code": response.status,
                 "content_type": response.headers.get("content-type", ""),
                 "content_length": len(content),
@@ -262,10 +285,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 metadata["description"] = meta_description.get("content", "")
 
             # Extract main content
-            main_content = self._extract_main_content(soup, response.url)
+            main_content = self._extract_main_content(soup, response_url)
 
             # Add success indicator
             metadata["success"] = True
+            metadata["_crawl_links"] = crawl_links
 
             return main_content, metadata
 
@@ -311,7 +335,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 is_seed_url = current_depth == 0 and current_url == self.start_url
                 content, metadata = await self._fetch_page_content(session, current_url, raise_unsafe=is_seed_url)
                 metadata["depth"] = current_depth
-                fetched_url = metadata.get("url", current_url)
+                fetched_url = str(metadata.get("url") or current_url)
                 if fetched_url != current_url:
                     self.visited_urls.add(fetched_url)
 
@@ -324,43 +348,17 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                         }
                     )
 
+                crawl_links = metadata.pop("_crawl_links", [])
+
                 if content.strip():
                     results[fetched_url] = (content, metadata)
 
-                    # Only extract links if we haven't reached our page limit
-                    if len(results) < self.max_pages and current_depth < self.max_depth:
-                        try:
-                            safe_current_url = await assert_url_fetch_allowed(current_url)
-                            response = await fetch_text_with_safe_redirects(
-                                session,
-                                safe_current_url,
-                                timeout=self.timeout,
-                                allowed_hosts=self.allowed_crawl_hosts,
-                                allowed_netlocs=self.allowed_crawl_netlocs,
-                            )
-                            if response.status == 200:
-                                soup = BeautifulSoup(response.text, "html.parser")
-
-                                # Extract and queue new URLs
-                                for link in soup.find_all("a", href=True):
-                                    href = link["href"]
-                                    full_url = urljoin(response.url, href)
-
-                                    # Clean up the URL
-                                    parsed = urlparse(full_url)
-                                    clean_url = parsed._replace(fragment="", query="").geturl()
-
-                                    if self._should_crawl_url(clean_url, current_depth + 1):
-                                        self.urls_to_visit.append((clean_url, current_depth + 1))
-                        except Exception as e:  # noqa: BLE001 — link extraction; skip on parse errors
-                            logger.warning(f"Error extracting links from {current_url}: {e}")
-                            self.crawl_errors.append(
-                                {
-                                    "url": str(current_url),
-                                    "status_code": 0,
-                                    "error": f"link extraction failed: {e}",
-                                }
-                            )
+                # Queue links from any successfully fetched HTML, even when
+                # the page has no extractable main content.
+                if metadata.get("success") and len(results) < self.max_pages and current_depth < self.max_depth:
+                    for clean_url in crawl_links:
+                        if self._should_crawl_url(clean_url, current_depth + 1):
+                            self.urls_to_visit.append((clean_url, current_depth + 1))
 
                 # Rate limiting - add delay between requests
                 if self.urls_to_visit and self.delay_between_requests > 0:

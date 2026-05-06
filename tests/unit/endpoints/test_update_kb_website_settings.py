@@ -41,6 +41,8 @@ class _FakeUpdateKB:
         ({"crawl_delay": -0.1}, "crawl_delay"),
         ({"max_crawl_pages": 1.5}, "max_crawl_pages"),
         ({"website_url": "   "}, "website_url"),
+        ({"chunk_size": 10001}, "chunk_size"),
+        ({"overlap_percentage": 1.0}, "overlap_percentage"),
     ],
 )
 def test_update_request_rejects_invalid_payload(payload: dict[str, object], field: str) -> None:

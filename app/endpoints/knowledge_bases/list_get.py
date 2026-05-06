@@ -5,6 +5,12 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.file_metadata import (
+    derive_document_file_type,
+    first_document_metadata_int,
+    get_document_filename,
+    resolve_document_size_bytes,
+)
 from app.endpoints.knowledge_bases.helpers import (
     ensure_kb_connected,
     get_authorized_kb_from_database,
@@ -12,6 +18,31 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
+
+LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
+
+
+def _estimate_document_characters(doc: dict, *, size_bytes: int) -> int:
+    indexed_size = first_document_metadata_int(
+        doc,
+        "indexed_size_bytes",
+        "content_size_bytes",
+        allow_zero=False,
+    )
+    if indexed_size is not None:
+        return indexed_size
+
+    content_type = str(doc.get("content_type") or "").lower()
+    source_type = str(doc.get("source_type") or "").lower()
+    if size_bytes > 0 and (
+        content_type.startswith("text/")
+        or "html" in content_type
+        or source_type in {"html", "markdown", "text", "url", "website"}
+    ):
+        return size_bytes
+
+    chunk_count = first_document_metadata_int(doc, "chunk_count") or 0
+    return chunk_count * LEGACY_ESTIMATED_CHARS_PER_CHUNK
 
 
 @router.get("")
@@ -150,27 +181,38 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
         kb_stats = await kb.get_stats()
 
         files_data: list[dict] = []
-        total_size = 0
+        total_characters = 0
 
         if kb.vector_db_type == "pgvector" and kb._initialized:
             try:
-                from pathlib import Path as PathLibPath
-
                 documents = await kb.vector_db.list_documents()
                 for doc in documents:
-                    filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
-                    files_data.append(
-                        {
-                            "filename": filename,
-                            "filepath": doc["source_file"] or doc["document_id"],
-                            "document_id": doc["document_id"],
-                            "s3_key": doc.get("s3_key"),
-                            "file_hash": doc.get("file_hash"),
-                            "chunk_count": doc.get("chunk_count", 0),
-                            "size_bytes": 0,
-                        }
+                    filename = get_document_filename(doc)
+                    size_bytes = resolve_document_size_bytes(doc)
+                    filepath = doc.get("source_file") or doc.get("document_id") or filename
+                    document_id = doc.get("document_id") or filepath
+                    file_data = {
+                        "filename": filename,
+                        "filepath": filepath,
+                        "document_id": document_id,
+                        "s3_key": doc.get("s3_key"),
+                        "file_hash": doc.get("file_hash"),
+                        "chunk_count": doc.get("chunk_count", 0),
+                        "size_bytes": size_bytes,
+                        "file_type": derive_document_file_type(
+                            filename,
+                            doc,
+                            default_source_type=kb.source_type,
+                        ),
+                    }
+                    source_type = doc.get("source_type") or kb.source_type
+                    if source_type:
+                        file_data["source_type"] = source_type
+                    files_data.append(file_data)
+                    total_characters += _estimate_document_characters(
+                        doc,
+                        size_bytes=size_bytes,
                     )
-                    total_size += doc.get("chunk_count", 0) * 500
             except (RuntimeError, OSError) as e:
                 logger.error(f"Error getting files from PGVector for KB '{id}': {e}", exc_info=True)
         else:
@@ -185,7 +227,8 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                     logger.warning(f"Could not get file info for '{file_path}': {file_result}")
                 else:
                     files_data.append(file_result)
-                    total_size += file_result.get("size_bytes", 0)
+                    size_bytes = file_result.get("size_bytes", 0)
+                    total_characters += size_bytes
 
         total_chunks = kb_stats["total_chunks"]
         db = await get_database()
@@ -199,13 +242,13 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                 "chunk_count": total_chunks,
                 "created_at": kb_stats["created_at"],
                 "updated_at": kb_stats["updated_at"],
-                "agents": agents_map[kb.id],
+                "agents": agents_map.get(kb.id, []),
                 "files": files_data,
                 "processing_stats": {
                     "total_files": len(files_data),
                     "total_chunks": total_chunks,
-                    "total_characters": total_size,
-                    "total_words": total_size // 5,
+                    "total_characters": total_characters,
+                    "total_words": total_characters // 5,
                     "avg_chunk_size": kb.chunk_size,
                 },
                 "is_public": kb.is_public,

@@ -4,6 +4,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.file_metadata import (
+    derive_document_file_type,
+    get_document_filename,
+    resolve_document_size_bytes,
+)
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.services.s3_service import get_s3_service
@@ -22,16 +27,16 @@ async def _get_s3_file_size(
     *,
     s3_service,
     s3_key: str | None,
-) -> tuple[int, str]:
+) -> tuple[int | None, str]:
     if not s3_key:
-        return 0, "processed"
+        return None, "processed"
     try:
         s3_metadata = await s3_service.get_file_metadata(s3_key)
         return int(s3_metadata.get("size", 0) or 0), "uploaded"
     except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
         s3_status = _s3_error_status(e)
         logger.debug(f"Could not get S3 metadata for {s3_key}: {e}")
-        return 0, s3_status
+        return None, s3_status
 
 
 @router.get("/{id}/files")
@@ -52,18 +57,18 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                 s3_service = get_s3_service(current_user.tenant_name)
 
                 for doc in documents:
-                    # Get filename from source_file
-                    filename = PathLibPath(doc["source_file"]).name if doc["source_file"] else doc["document_id"]
-
-                    # Get file metadata from S3 if available
-                    size_bytes, s3_status = await _get_s3_file_size(
+                    filename = get_document_filename(doc)
+                    s3_size_bytes, s3_status = await _get_s3_file_size(
                         s3_service=s3_service,
                         s3_key=doc.get("s3_key"),
                     )
+                    size_bytes = resolve_document_size_bytes(doc, s3_size_bytes=s3_size_bytes)
                     size_mb = round(size_bytes / (1024 * 1024), 2)
-                    # Extract file type from extension
-                    suffix = PathLibPath(filename).suffix.lstrip(".")
-                    file_type = suffix.upper() if suffix else "UNKNOWN"
+                    file_type = derive_document_file_type(
+                        filename,
+                        doc,
+                        default_source_type=getattr(kb, "source_type", None),
+                    )
 
                     # Ensure last_modified is never null - use created_at as fallback, then empty string
                     last_modified = ""
@@ -72,23 +77,25 @@ async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(g
                     elif doc.get("created_at"):
                         last_modified = doc["created_at"].isoformat()
 
-                    files_data.append(
-                        {
-                            "filename": filename,
-                            "filepath": doc["source_file"] or doc["document_id"],
-                            "document_id": doc["document_id"],
-                            "s3_key": doc.get("s3_key"),
-                            "file_hash": doc.get("file_hash"),
-                            "chunk_count": doc.get("chunk_count", 0),
-                            "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
-                            "last_modified": last_modified,
-                            "processing_status": "processed",
-                            "s3_status": s3_status,
-                            "size_bytes": size_bytes,
-                            "size_mb": size_mb,
-                            "file_type": file_type,
-                        }
-                    )
+                    file_data = {
+                        "filename": filename,
+                        "filepath": doc.get("source_file") or doc.get("document_id") or filename,
+                        "document_id": doc.get("document_id") or doc.get("source_file") or filename,
+                        "s3_key": doc.get("s3_key"),
+                        "file_hash": doc.get("file_hash"),
+                        "chunk_count": doc.get("chunk_count", 0),
+                        "created_at": doc.get("created_at", "").isoformat() if doc.get("created_at") else "",
+                        "last_modified": last_modified,
+                        "processing_status": "processed",
+                        "s3_status": s3_status,
+                        "size_bytes": size_bytes,
+                        "size_mb": size_mb,
+                        "file_type": file_type,
+                    }
+                    source_type = doc.get("source_type") or getattr(kb, "source_type", None)
+                    if source_type:
+                        file_data["source_type"] = source_type
+                    files_data.append(file_data)
             except HTTPException:
                 raise
             except Exception as e:

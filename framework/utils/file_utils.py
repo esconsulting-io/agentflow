@@ -8,9 +8,11 @@ simplicity over extensibility - removing unnecessary service layer abstraction.
 import contextlib
 from datetime import datetime, timezone
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import stat
 from typing import Any
 import uuid
+import zipfile
 
 from fastapi import HTTPException, UploadFile
 
@@ -23,6 +25,9 @@ logger = get_logger()
 # File management configuration
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB per file
 MAX_TOTAL_SIZE = 500 * 1024 * 1024  # 500MB total per KB
+MAX_ZIP_ENTRIES = 1000
+MAX_ZIP_COMPRESSION_RATIO = 100
+INVALID_ZIP_ARCHIVE_DETAIL = "Invalid zip archive"
 SUPPORTED_FILE_TYPES = {
     # Text formats
     ".txt",
@@ -55,6 +60,136 @@ SUPPORTED_FILE_TYPES = {
     ".png",
     ".webp",
 }
+
+
+class ZipExtractionError(Exception):
+    """Archive validation failed before or during safe extraction."""
+
+    def __init__(self, detail: str, *, status_code: int = 400):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+def _validate_zip_member_path(member_name: str) -> PurePosixPath:
+    """Return a normalized zip member path or raise for unsafe archive entries."""
+    normalized = member_name.replace("\\", "/")
+    member_path = PurePosixPath(normalized)
+    parts = member_path.parts
+
+    if not parts or member_path.is_absolute():
+        raise ZipExtractionError(f"Unsafe zip entry path: {member_name}")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ZipExtractionError(f"Unsafe zip entry path: {member_name}")
+    if ":" in parts[0]:
+        raise ZipExtractionError(f"Unsafe zip entry path: {member_name}")
+
+    return member_path
+
+
+def safe_extract_zip(
+    zip_path: str | os.PathLike[str],
+    extract_dir: str | os.PathLike[str],
+    *,
+    allowed_extensions: set[str] | None = None,
+    max_entries: int = MAX_ZIP_ENTRIES,
+    max_total_size: int = MAX_TOTAL_SIZE,
+    max_file_size: int = MAX_FILE_SIZE,
+    max_compression_ratio: float = MAX_ZIP_COMPRESSION_RATIO,
+) -> list[Path]:
+    """Safely extract a zip archive and return extracted files.
+
+    This rejects path traversal, absolute paths, symlinks, and archive bombs before
+    writing files to disk. Unsupported extensions are skipped after path safety is
+    verified, matching the KB upload UX where mixed zip archives are allowed.
+    """
+    root = Path(extract_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    root_resolved = root.resolve()
+    extracted: list[Path] = []
+    total_size = 0
+    written_total_size = 0
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            members = archive.infolist()
+            if len(members) > max_entries:
+                raise ZipExtractionError(
+                    f"Zip archive contains more than {max_entries} entries",
+                    status_code=413,
+                )
+
+            for info in members:
+                member_path = _validate_zip_member_path(info.filename)
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise ZipExtractionError(f"Zip archive contains unsupported symlink: {info.filename}")
+                if info.is_dir():
+                    continue
+
+                target_path = (root / Path(*member_path.parts)).resolve()
+                try:
+                    target_path.relative_to(root_resolved)
+                except ValueError as e:
+                    raise ZipExtractionError(f"Unsafe zip entry path: {info.filename}") from e
+
+                if allowed_extensions is not None and target_path.suffix.lower() not in allowed_extensions:
+                    continue
+
+                if info.file_size > 0 and info.compress_size == 0:
+                    raise ZipExtractionError(f"Zip entry '{info.filename}' has invalid compressed size")
+                if (
+                    info.compress_size > 0
+                    and max_compression_ratio > 0
+                    and info.file_size / info.compress_size > max_compression_ratio
+                ):
+                    raise ZipExtractionError(
+                        f"Zip entry '{info.filename}' exceeds the compression ratio limit",
+                        status_code=413,
+                    )
+                if info.file_size > max_file_size:
+                    raise ZipExtractionError(
+                        f"Zip entry '{info.filename}' exceeds the {max_file_size // (1024 * 1024)}MB file limit",
+                        status_code=413,
+                    )
+
+                total_size += info.file_size
+                if total_size > max_total_size:
+                    raise ZipExtractionError(
+                        f"Zip archive exceeds the {max_total_size // (1024 * 1024)}MB total size limit",
+                        status_code=413,
+                    )
+
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                bytes_written = 0
+                try:
+                    with archive.open(info, "r") as src, open(target_path, "wb") as dst:
+                        while chunk := src.read(1024 * 1024):
+                            bytes_written += len(chunk)
+                            written_total_size += len(chunk)
+                            if bytes_written > max_file_size:
+                                raise ZipExtractionError(
+                                    f"Zip entry '{info.filename}' exceeds the "
+                                    f"{max_file_size // (1024 * 1024)}MB file limit",
+                                    status_code=413,
+                                )
+                            if written_total_size > max_total_size:
+                                raise ZipExtractionError(
+                                    f"Zip archive exceeds the {max_total_size // (1024 * 1024)}MB total size limit",
+                                    status_code=413,
+                                )
+                            dst.write(chunk)
+                    if bytes_written != info.file_size:
+                        raise ZipExtractionError(f"Zip entry '{info.filename}' size mismatch")
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        target_path.unlink()
+                    raise
+                extracted.append(target_path)
+    except zipfile.BadZipFile as e:
+        raise ZipExtractionError(INVALID_ZIP_ARCHIVE_DETAIL) from e
+
+    return extracted
 
 
 async def get_file_metadata(file_path: str) -> dict[str, Any]:

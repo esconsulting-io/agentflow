@@ -14,6 +14,7 @@ from framework.knowledge.chunking import (
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.utils.file_utils import safe_extract_zip
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -52,15 +53,10 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 temp_dir = tempfile.mkdtemp(prefix="kb_zip_")
                 self._temp_dirs.append(temp_dir)
 
-                with zipfile.ZipFile(path, "r") as zip_ref:
-                    zip_ref.extractall(temp_dir)
-
-                for root, _dirs, files in os.walk(temp_dir):
-                    for file in files:
-                        if file.startswith(".") or "__MACOSX" in root:
-                            continue
-                        file_path = os.path.join(root, file)
-                        expanded_paths.append(file_path)
+                for file_path in safe_extract_zip(path, temp_dir):
+                    if file_path.name.startswith(".") or "__MACOSX" in file_path.parts:
+                        continue
+                    expanded_paths.append(str(file_path))
             else:
                 expanded_paths.append(path)
 

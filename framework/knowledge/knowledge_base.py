@@ -20,7 +20,6 @@ Usage:
 
 import asyncio
 from collections.abc import Awaitable, Callable
-import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -272,6 +271,19 @@ class KnowledgeBase:
         """Calculate chunk overlap from overlap_percentage."""
         return int(self.chunk_size * self.overlap_percentage)
 
+    def _resolved_chunking_strategy(self) -> Any:
+        """Return the configured chunking strategy, falling back for stale persisted values."""
+        if not self.chunking_strategy:
+            return None
+
+        from framework.knowledge.chunking import parse_chunking_strategy
+
+        try:
+            return parse_chunking_strategy(self.chunking_strategy)
+        except ValueError as e:
+            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; falling back to recursive")
+            return None
+
     def _enrichment_source_kwargs(self) -> dict[str, Any]:
         """Common ``enrichment_schema`` + ``kb_metadata`` kwargs for source loaders.
 
@@ -291,14 +303,14 @@ class KnowledgeBase:
 
         # Convert strategy string to enum if provided
         strategy_enum = ChunkingStrategy.RECURSIVE  # Default
-        if self.chunking_strategy:
-            with contextlib.suppress(ValueError, KeyError):
-                strategy_enum = ChunkingStrategy(self.chunking_strategy)
+        parsed_strategy = self._resolved_chunking_strategy()
+        if parsed_strategy:
+            strategy_enum = parsed_strategy
 
         return ChunkingConfig(
             strategy=strategy_enum,
             chunk_size=self.chunk_size,
-            chunk_overlap=self.chunk_overlap,
+            overlap=self.chunk_overlap,
         )
 
     async def _is_cache_valid(self) -> bool:
@@ -382,25 +394,9 @@ class KnowledgeBase:
         chunking_config.chunk_size = self.chunk_size
         chunking_config.overlap = self.chunk_overlap  # KB stores as chunk_overlap, config uses overlap
         # Override strategy if provided
-        if self.chunking_strategy:
-            from framework.knowledge.chunking import ChunkingStrategy
-
-            strategy_map = {
-                "recursive": ChunkingStrategy.RECURSIVE,
-                "character": ChunkingStrategy.CHARACTER,
-                "semantic": ChunkingStrategy.SEMANTIC,
-                "markdown": ChunkingStrategy.MARKDOWN,
-                "html": ChunkingStrategy.HTML,
-                "code": ChunkingStrategy.CODE,
-                "json": ChunkingStrategy.JSON,
-                "token": ChunkingStrategy.TOKEN,
-            }
-            strategy_str = str(self.chunking_strategy).lower()
-            if strategy_str not in strategy_map:
-                raise ValueError(
-                    f"Invalid chunking strategy '{self.chunking_strategy}'. Valid: {list(strategy_map.keys())}"
-                )
-            chunking_config.strategy = strategy_map[strategy_str]
+        parsed_strategy = self._resolved_chunking_strategy()
+        if parsed_strategy:
+            chunking_config.strategy = parsed_strategy
 
         enrichment_kwargs = self._enrichment_source_kwargs()
 

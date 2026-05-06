@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from yarl import URL
 
 from framework.knowledge.chunking import get_document_type_config
 from framework.knowledge.sources.url_safety import UnsafeUrlError
@@ -14,7 +15,7 @@ class _Session:
 
 
 class _Response:
-    def __init__(self, url: str, text: str):
+    def __init__(self, url: object, text: str):
         self.status = 200
         self.url = url
         self.text = text
@@ -132,3 +133,128 @@ async def test_crawl_uses_configured_delay_between_requests(monkeypatch) -> None
     await source._crawl_website()
 
     assert observed_delays == [0.25]
+
+
+@pytest.mark.asyncio
+async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None:
+    async def _allow_url(url: str) -> str:
+        return url
+
+    calls: list[str] = []
+
+    async def _fetch_page(_session, url: str, **_kwargs):
+        calls.append(url)
+        if url.endswith("/pricing"):
+            return _Response(
+                url,
+                (
+                    "<html><title>Pricing</title><main><p>"
+                    "Enough page text for extraction from the pricing page."
+                    "</p></main></html>"
+                ),
+            )
+        return _Response(
+            url,
+            """
+            <html>
+              <title>Home</title>
+              <nav>
+                <a href="/pricing?ref=nav#plans">Pricing</a>
+              </nav>
+              <main>
+                <p>Enough page text for extraction from the starting page.</p>
+              </main>
+            </html>
+            """,
+        )
+
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+
+    source = WebsiteKnowledgeSource(
+        "https://example.test",
+        max_depth=1,
+        max_pages=2,
+        delay_between_requests=0,
+        chunking_config=get_document_type_config("website"),
+    )
+
+    results = await source._crawl_website()
+
+    assert calls == ["https://example.test", "https://example.test/pricing"]
+    assert set(results) == {"https://example.test", "https://example.test/pricing"}
+    assert all("_crawl_links" not in metadata for _, metadata in results.values())
+
+
+@pytest.mark.asyncio
+async def test_crawl_queues_links_when_fetched_page_has_no_main_content(monkeypatch) -> None:
+    async def _allow_url(url: str) -> str:
+        return url
+
+    async def _fetch_page(_session, url: str, **_kwargs):
+        if url.endswith("/pricing"):
+            return _Response(
+                url,
+                (
+                    "<html><title>Pricing</title><main><p>"
+                    "Enough page text for extraction from the pricing page."
+                    "</p></main></html>"
+                ),
+            )
+        return _Response(
+            url,
+            """
+            <html>
+              <nav><a href="/pricing"></a></nav>
+            </html>
+            """,
+        )
+
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+
+    source = WebsiteKnowledgeSource(
+        "https://example.test",
+        max_depth=1,
+        max_pages=1,
+        delay_between_requests=0,
+        chunking_config=get_document_type_config("website"),
+    )
+
+    results = await source._crawl_website()
+
+    assert set(results) == {"https://example.test/pricing"}
+
+
+@pytest.mark.asyncio
+async def test_crawl_normalizes_response_url_objects_to_strings(monkeypatch) -> None:
+    async def _allow_url(url: str) -> str:
+        return url
+
+    async def _fetch_page(_session, url: str, **_kwargs):
+        return _Response(
+            URL(url),
+            """
+            <html>
+              <title>Home</title>
+              <main>
+                <p>Enough page text for extraction from the starting page.</p>
+              </main>
+            </html>
+            """,
+        )
+
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+
+    source = WebsiteKnowledgeSource(
+        "https://example.test",
+        max_depth=0,
+        max_pages=1,
+        chunking_config=get_document_type_config("website"),
+    )
+
+    results = await source._crawl_website()
+
+    assert set(results) == {"https://example.test"}
+    assert results["https://example.test"][1]["url"] == "https://example.test"

@@ -1,10 +1,10 @@
-"""Regression: ``search_multiple_kbs`` must reject stale website KBs.
+"""Regression: ``search_multiple_kbs`` must reject unsearchable website KBs.
 
 The user-facing single-KB and multi-KB endpoints already enforced
 ``_raise_if_website_requires_refresh``. The agent-scoped catalog search and
-the runtime retrieval tool both reach searching via ``search_multiple_kbs``
-and used to skip the gate, letting agents return stale results while the UI
-told the user to refresh. This test pins the choke-point enforcement.
+the runtime retrieval tool both reach searching via ``search_multiple_kbs``.
+These tests pin that choke-point so stale, queued, and failed website indexes
+cannot leak partial or misleading search results.
 """
 
 from __future__ import annotations
@@ -21,13 +21,26 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _FakeKB:
-    def __init__(self, name: str, *, source_type: str = "file", needs_refresh: bool = False) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        source_type: str = "file",
+        needs_refresh: bool = False,
+        processing_status: str | None = None,
+        processing_error: str | None = None,
+    ) -> None:
         self.id = f"id-{name}"
         self.name = name
         self.source_type = source_type
         self.source_config: dict[str, Any] = {}
         if source_type == "website":
-            self.source_config = {"website": {"needs_refresh": needs_refresh}}
+            website_config: dict[str, Any] = {"needs_refresh": needs_refresh}
+            if processing_status:
+                website_config["processing_status"] = processing_status
+            if processing_error:
+                website_config["processing_error"] = processing_error
+            self.source_config = {"website": website_config}
         self._initialized = True
         self.search_calls = 0
 
@@ -77,6 +90,54 @@ async def test_search_multiple_kbs_lists_every_stale_website_kb() -> None:
     assert "beta" in exc_info.value.detail
     # The non-stale website KB should not be flagged.
     assert "'gamma'" not in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_search_multiple_kbs_blocks_processing_and_failed_website_kbs() -> None:
+    queued = _FakeKB("queued-site", source_type="website", processing_status="queued")
+    failed = _FakeKB(
+        "failed-site",
+        source_type="website",
+        processing_status="failed",
+        processing_error="crawl timed out",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_multiple_kbs(
+            knowledge_bases=[queued, failed],
+            params=SearchParams(query="x", top_k=3),
+            limit=3,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "queued-site" in exc_info.value.detail
+    assert "still processing" in exc_info.value.detail
+    assert "failed-site" in exc_info.value.detail
+    assert "crawl timed out" in exc_info.value.detail
+    assert queued.search_calls == 0
+    assert failed.search_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_search_multiple_kbs_compacts_failed_processing_errors() -> None:
+    failed = _FakeKB(
+        "failed-site",
+        source_type="website",
+        processing_status="failed",
+        processing_error=("crawl\n" + ("timed out " * 80)),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_multiple_kbs(
+            knowledge_bases=[failed],
+            params=SearchParams(query="x", top_k=3),
+            limit=3,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "\n" not in exc_info.value.detail
+    assert exc_info.value.detail.endswith("...")
+    assert len(exc_info.value.detail) < 340
 
 
 @pytest.mark.asyncio

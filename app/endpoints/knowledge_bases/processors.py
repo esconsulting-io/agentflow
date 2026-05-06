@@ -7,6 +7,7 @@ Reduces code duplication and centralizes business logic.
 
 import contextlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -15,27 +16,71 @@ from fastapi import HTTPException
 
 from app.endpoints.knowledge_bases import logger
 from framework.knowledge import kb_registry
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
-MAX_KB_CRAWL_DEPTH = 5
+MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
+MAX_KB_CHUNK_SIZE = MAX_CONFIGURABLE_CHUNK_SIZE
+MIN_KB_CRAWL_DEPTH = 0
+MAX_KB_CRAWL_DEPTH = 10
 MAX_KB_CRAWL_PAGES = 100
+MIN_KB_CRAWL_DELAY_SECONDS = 0.0
 MAX_KB_CRAWL_DELAY_SECONDS = 10.0
 
 
 def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, crawl_delay: float) -> None:
-    """Validate bounded website-crawl settings for synchronous KB ingestion."""
-    if max_crawl_depth < 0 or max_crawl_depth > MAX_KB_CRAWL_DEPTH:
-        raise HTTPException(status_code=400, detail=f"max_crawl_depth must be between 0 and {MAX_KB_CRAWL_DEPTH}")
+    """Validate website crawling controls shared by create and preview endpoints."""
+    if max_crawl_depth < MIN_KB_CRAWL_DEPTH or max_crawl_depth > MAX_KB_CRAWL_DEPTH:
+        raise HTTPException(
+            status_code=400, detail=f"max_crawl_depth must be between {MIN_KB_CRAWL_DEPTH} and {MAX_KB_CRAWL_DEPTH}"
+        )
     if max_crawl_pages < 1 or max_crawl_pages > MAX_KB_CRAWL_PAGES:
         raise HTTPException(status_code=400, detail=f"max_crawl_pages must be between 1 and {MAX_KB_CRAWL_PAGES}")
-    if crawl_delay < 0 or crawl_delay > MAX_KB_CRAWL_DELAY_SECONDS:
+    if (
+        not math.isfinite(crawl_delay)
+        or crawl_delay < MIN_KB_CRAWL_DELAY_SECONDS
+        or crawl_delay > MAX_KB_CRAWL_DELAY_SECONDS
+    ):
         raise HTTPException(
-            status_code=400, detail=f"crawl_delay must be between 0 and {MAX_KB_CRAWL_DELAY_SECONDS} seconds"
+            status_code=400,
+            detail=f"crawl_delay must be between {MIN_KB_CRAWL_DELAY_SECONDS:g} and "
+            f"{MAX_KB_CRAWL_DELAY_SECONDS:g} seconds",
         )
+
+
+def validate_chunking_strategy(chunking_strategy: str | None) -> None:
+    """Validate user-provided chunking strategy names before persistence."""
+    from framework.knowledge.chunking import parse_chunking_strategy
+
+    try:
+        parse_chunking_strategy(chunking_strategy)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def validate_chunking_parameters(
+    *,
+    chunk_size: int,
+    overlap_percentage: float,
+    chunking_strategy: str | None = None,
+) -> None:
+    """Validate chunking knobs shared by create and preview endpoints."""
+    if chunk_size < MIN_KB_CHUNK_SIZE or chunk_size > MAX_KB_CHUNK_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"chunk_size must be between {MIN_KB_CHUNK_SIZE} and {MAX_KB_CHUNK_SIZE}",
+        )
+
+    if not math.isfinite(overlap_percentage) or overlap_percentage < 0.0 or overlap_percentage >= 1.0:
+        raise HTTPException(
+            status_code=400,
+            detail="overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)",
+        )
+
+    validate_chunking_strategy(chunking_strategy)
 
 
 async def validate_kb_config(
@@ -44,6 +89,7 @@ async def validate_kb_config(
     chunk_size: int,
     overlap_percentage: float,
     vector_db_type: str,
+    chunking_strategy: str | None = None,
 ) -> None:
     """
     Validate KB configuration parameters.
@@ -54,6 +100,7 @@ async def validate_kb_config(
         chunk_size: Chunk size
         overlap_percentage: Overlap as percentage (0.0-1.0, e.g., 0.15 = 15%)
         vector_db_type: Vector DB type
+        chunking_strategy: Optional chunking strategy name
 
     Raises:
         HTTPException: If validation fails
@@ -75,6 +122,12 @@ async def validate_kb_config(
     if description and len(description) > 1000:
         raise HTTPException(status_code=400, detail="Description must be less than 1000 characters")
 
+    validate_chunking_parameters(
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        chunking_strategy=chunking_strategy,
+    )
+
     # Check for duplicate
     from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
 
@@ -82,19 +135,59 @@ async def validate_kb_config(
     if existing_kb:
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
 
-    # Chunk size validation
-    if chunk_size < 100 or chunk_size > 10000:
-        raise HTTPException(status_code=400, detail="chunk_size must be between 100 and 10000")
-
-    # Overlap percentage validation
-    if overlap_percentage < 0.0 or overlap_percentage >= 1.0:
-        raise HTTPException(
-            status_code=400, detail="overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)"
-        )
-
     # Vector DB validation (only pgvector supported)
     if vector_db_type != "pgvector":
         raise HTTPException(status_code=400, detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
+
+
+def resolve_overlap_percentage(
+    *,
+    chunk_size: int,
+    overlap_percentage: float,
+    chunk_overlap: int | None = None,
+) -> float:
+    """Normalize legacy char-based overlap into the percentage stored by KB config."""
+    if chunk_overlap is None:
+        if not math.isfinite(overlap_percentage):
+            raise HTTPException(status_code=400, detail="overlap_percentage must be a finite number")
+        return overlap_percentage
+
+    if chunk_size <= 0:
+        raise HTTPException(status_code=400, detail="chunk_size must be greater than 0")
+    if chunk_overlap < 0:
+        raise HTTPException(status_code=400, detail="chunk_overlap must be greater than or equal to 0")
+
+    return min(0.95, chunk_overlap / chunk_size)
+
+
+def parse_url_patterns(patterns: str | None, field_name: str) -> list[str] | None:
+    """Parse include/exclude URL pattern lists sent as JSON arrays."""
+    if not patterns:
+        return None
+
+    try:
+        parsed = json.loads(patterns)
+    except json.JSONDecodeError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name} JSON: {e}") from e
+
+    if not isinstance(parsed, list):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a JSON array")
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, str):
+            raise HTTPException(status_code=400, detail=f"{field_name} must only contain strings")
+        value = item.strip()
+        if len(value) > 200:
+            raise HTTPException(status_code=400, detail=f"{field_name} values must be 200 characters or less")
+        if value and value not in seen:
+            if len(cleaned) >= 50:
+                raise HTTPException(status_code=400, detail=f"{field_name} may contain at most 50 patterns")
+            seen.add(value)
+            cleaned.append(value)
+
+    return cleaned or None
 
 
 def apply_adaptive_chunking_defaults(
@@ -398,7 +491,7 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
     for k, v in parsed.items():
         try:
             fv = float(v)
-            if fv < 0.0 or fv > 1.0:
+            if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
                 raise ValueError()
             result[str(k)] = fv
         except (ValueError, TypeError) as e:
@@ -509,12 +602,17 @@ async def register_kb_in_registry(kb: KnowledgeBase) -> None:
 
 __all__ = [
     "validate_kb_config",
+    "validate_chunking_parameters",
+    "validate_chunking_strategy",
     "apply_adaptive_chunking_defaults",
     "create_kb_instance",
     "process_and_index_kb",
     "parse_json_field",
     "parse_multi_vector_fields",
     "parse_field_alphas",
+    "resolve_overlap_percentage",
+    "parse_url_patterns",
+    "validate_website_crawl_config",
     "generate_kb_description_if_missing",
     "assign_kb_to_main_agent",
     "register_kb_in_registry",
