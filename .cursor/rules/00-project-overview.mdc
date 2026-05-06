@@ -46,6 +46,7 @@ framework/                 # Core framework
   vision/                  # Image analysis and processing
   attachments/             # Document parsing
   skills/                  # Skills framework registry
+  security/                # Shared redaction helpers for diagnostic/tool surfaces
   logging/                 # Enhanced structured logging
   scheduling/              # Scheduled job management
   cancellation.py          # Cooperative cancellation manager
@@ -80,7 +81,7 @@ skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0056_simplify_brand_profile)
+migrations/versions/       # Alembic migrations (currently through 0058_brand_profile_web_enrichment)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)

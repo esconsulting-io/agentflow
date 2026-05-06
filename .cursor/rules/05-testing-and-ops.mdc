@@ -51,10 +51,13 @@ uv run python tests/runners/unified_test_runner.py --profile quick
 **Features/Environment**: `streaming`, `sub_agents`, `smoke`, `critical`, `mock_only`, `flaky`, `requires_llm`, `security`, `performance`, `regression`, `experimental`
 
 ### GitHub CI Behavior
-`.github/workflows/ci.yml` ignores docs/workflow/rules-only changes (`*.md`, `docs/**`, `.github/**`,
-`.cursor/**`). The lint job runs ruff only on changed Python files, while type checking is a Pyright regression gate
-with `BASELINE=0`. The test job starts Postgres with PGVector plus Redis, runs `alembic upgrade head`, verifies
-`main` imports, then delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true`.
+`.github/workflows/ci.yml` ignores Markdown/docs/rules-only changes (`*.md`, `**/*.md`, `docs/**`, `.cursor/**`).
+It does not ignore `.github/**`; PRs that change `.github/workflows/deploy.y*ml` or `.github/scripts/*` fail the
+`protected-deploy-files` job so deployment workflow/script edits follow the push ruleset. CI also verifies
+`uv.lock` freshness, runs a security job (inline secret scan, Safety, Bandit), lints and format-checks only changed
+Python files, and gates Pyright as a zero-error regression check with `BASELINE=0`. The test job starts PGVector
+Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
+delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
 `scripts/run_ci_tests.sh` is the blocking CI pytest selector. By default it runs `tests/` with
 `not real_api and not flaky and not slow and not very_slow and not live and not component`, emits JUnit and coverage
@@ -107,12 +110,15 @@ make clean                # Clean containers/volumes
 make test                 # Core tests
 make test-quick           # Quick feedback
 make test-ci              # CI-safe tests
+make test-ci-local        # CI test command without uv --locked wrapper
+make test-skip-policy     # Check unconditional pytest skip allowlist
 make test-verbose         # Verbose output
 
 # Code Quality
 make format               # Format code (ruff)
 make lint                 # Lint code (ruff)
 make type-check           # Type checking (pyright)
+make check-lock           # Verify uv.lock freshness
 make security-scan        # Docker Scout image vulnerability scan
 
 # Database
@@ -145,6 +151,7 @@ make health               # Health check
 make status               # Service status
 make urls                 # Show service URLs
 make monitor              # Monitor container resources
+make doctor               # Check local env, Docker, and health/readiness probes
 make debug                # Debug info
 ```
 
@@ -171,7 +178,7 @@ scripts/migrate_all_databases.sh
 ```
 
 ### Before Creating Migrations
-1. `git pull origin main`
+1. `git pull origin dev`
 2. `alembic heads` — must show single head
 3. If multiple heads, merge before creating new migration
 4. Always review auto-generated migrations
@@ -194,8 +201,11 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
 - `0054_skill_tags.py` adds `skills.tags` JSONB plus a GIN index for skill filtering; keep skill tag shape aligned with
   the kebab-case validation in `framework/skills/defaults.py` and `app/endpoints/skills.py`.
 - `0055_add_brand_profile_and_tenant_assets.py` and `0056_simplify_brand_profile.py` create the singleton
-  `brand_profile` table and tenant brand asset URL columns. The current brand profile shape is `company_name`,
-  `overview`, `primary_colors`, and `accent_colors`.
+  `brand_profile` table and tenant brand asset URL columns.
+- `0057_brand_profile_richer_schema.py` replaces flat `primary_colors` / `accent_colors` with richer JSONB profile
+  fields (`colors`, `color_blends`, `color_usage_rules`, `typography`, `hierarchy`) for the redesigned brand UI.
+- `0058_brand_profile_web_enrichment.py` adds website-derived enrichment fields: `social_links`, `company_links`,
+  `hero_image_url`, and `design_tokens`.
 
 ### Retrieval Surfaces
 Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.

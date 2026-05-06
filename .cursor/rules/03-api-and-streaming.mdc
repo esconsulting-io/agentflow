@@ -103,8 +103,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - `AGENTFLOW_STRUCTURED_ERRORS` enables stable API error fields (`code`, `message`, `request_id`, optional
   `details` / `retry_after_seconds`) while retaining FastAPI's historical `detail`; outside dev/test/local-style
   environments this is enabled by default.
-- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 128 MiB, `0` disables);
-  oversized bodies return `413` with `code="request_too_large"`.
+- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 16 MiB, `0` disables);
+  invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
   even on early middleware/handler failures.
 - KB search request models use strict validation: unknown fields are rejected, `filters_sql` is rejected in favor
@@ -114,7 +114,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 
 ## Tenant Brand APIs
 - `/api/v1/brand-profile` exposes the singleton structured brand profile (`company_name`, `overview`,
-  `primary_colors`, `accent_colors`); `GET` requires a user and `PUT` requires tenant-admin scope.
+  `colors`, `color_blends`, `color_usage_rules`, `typography`, `hierarchy`, `social_links`, `company_links`,
+  `hero_image_url`, and `design_tokens`); `GET` requires a user and `PUT` requires tenant-admin scope.
 - `/api/v1/brand-profile/regenerate` synchronously re-scrapes `tenant_config.website_url`, runs SSRF-safe extraction,
   and overwrites the profile; it returns `409` when no website URL is set, `400` for unsafe URLs, and `502` for
   upstream fetch/parser failures.

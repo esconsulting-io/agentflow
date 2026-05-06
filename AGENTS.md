@@ -33,6 +33,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=3.17.0` for `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`), so format messages inline and use `event=` / `data=` fields instead of `%`-style positional args.
+- **Diagnostics redaction**: Use `framework/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
@@ -72,6 +73,10 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 
 **Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
 block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
+
+**Company context**: `prompts/company_context/PROMPT.py` is a MainAgent-only, session-cached block that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
+
+**Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, preventing cross-agent skill probing by guessed names or ids.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 
@@ -114,7 +119,9 @@ make db-shell     # psql shell
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |
+| `tools/internal/load_skill.py` | Runtime skill loader scoped to the calling agent's assigned skill catalog |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
+| `framework/security/redaction.py` | Shared redaction helpers for tool errors and external diagnostics |
 | `framework/knowledge/knowledge_base.py` | Core KB implementation (~1626 lines) |
 | `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |
 | `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
