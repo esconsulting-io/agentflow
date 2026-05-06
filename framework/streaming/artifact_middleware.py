@@ -1507,7 +1507,7 @@ class ArtifactMiddleware:
                     artifact_type,
                     artifact.id,
                     content,
-                    artifact.state or {},
+                    terminal_state,
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(
@@ -1571,12 +1571,14 @@ class ArtifactMiddleware:
                 updated_by_part_id=self.message_id,
             )
             if artifact:
+                context_state = artifact.state or {}
                 if stream_status:
                     state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
                     await ArtifactService.update_artifact_state(
                         artifact_id=artifact.id,
                         state=state_update,
                     )
+                    context_state = state_update
                 has_renderable_payload, renderable_unit_count, renderable_unit_type = (
                     self._compute_artifact_render_meta(self.tag_type, content)
                 )
@@ -1584,7 +1586,7 @@ class ArtifactMiddleware:
                     self.tag_type,
                     artifact.id,
                     content,
-                    artifact.state or {},
+                    context_state,
                     cache_id=cache_id,
                 )
                 return self._emit_artifact_marker_if_changed(

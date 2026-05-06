@@ -118,7 +118,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
     assert result.content == "done"
 
 
-def test_processed_content_events_extracts_artifact_markers_from_visible_text():
+def test_processed_content_events_keeps_artifact_markers_in_visible_text():
     agent = Agent(name="ArtifactAgent")
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
 
@@ -127,24 +127,14 @@ def test_processed_content_events_extracts_artifact_markers_from_visible_text():
         "Before [artifact:draft_email:art_123:in_progress:true:2:field] after",
     )
 
-    assert visible == "Before  after"
+    assert visible == "Before [artifact:draft_email:art_123:in_progress:true:2:field] after"
     assert markers == ["[artifact:draft_email:art_123:in_progress:true:2:field]"]
     assert [event.type for event in events] == [
         EventType.DELTA,
-        EventType.ARTIFACT_STARTED,
+        EventType.DELTA,
         EventType.DELTA,
     ]
-    artifact_event = events[1]
-    assert artifact_event.content == {
-        "artifact_type": "draft_email",
-        "artifact_id": "art_123",
-        "status": "in_progress",
-        "stream_status": "in_progress",
-        "has_renderable_payload": True,
-        "renderable_unit_count": 2,
-        "renderable_unit_type": "field",
-        "conversation_id": "conv_1",
-    }
+    assert events[1].content == "[artifact:draft_email:art_123:in_progress:true:2:field]"
 
 
 @pytest.mark.asyncio
@@ -187,10 +177,10 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
         if event.type == EventType.DELTA and isinstance(event.content, dict) and "tool_calls" in event.content
     )
 
-    assert visible_text == "Before  after"
-    assert final_payload["final_response"] == "Before  after"
+    assert visible_text == f"Before {marker} after"
+    assert final_payload["final_response"] == f"Before {marker} after"
     assert final_payload["artifact_markers"] == [marker]
-    assert marker not in visible_text
+    assert marker in visible_text
 
 
 @pytest.mark.asyncio

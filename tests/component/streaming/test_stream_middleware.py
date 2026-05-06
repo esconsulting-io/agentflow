@@ -706,6 +706,7 @@ class TestStreamingArtifacts:
         created = []
         updated_states = []
         updated_contents = []
+        written_contexts = []
 
         async def fake_create_artifact(
             conversation_id: str,
@@ -745,6 +746,23 @@ class TestStreamingArtifacts:
             )
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
+        async def fake_write_artifact_context(
+            artifact_type: str,
+            artifact_id: str,
+            content: dict,
+            state: dict,
+            cache_id: str | None = None,
+        ):
+            written_contexts.append(
+                {
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "content": content,
+                    "state": state,
+                    "cache_id": cache_id,
+                }
+            )
+
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
             fake_create_artifact,
@@ -757,6 +775,7 @@ class TestStreamingArtifacts:
             "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
             fake_update_artifact_content,
         )
+        monkeypatch.setattr(middleware, "_write_artifact_context", fake_write_artifact_context)
 
         result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
         expected_unit_type = "item" if artifact_type == "draft_plan" else "field"
@@ -800,6 +819,7 @@ class TestStreamingArtifacts:
         assert any(s["state"].get("stream_status") == "executing" for s in updated_states)
         assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
+        assert written_contexts[-1]["state"].get("stream_status") == "complete"
         if artifact_type in {"slack_channel_history", "slack_thread_history"}:
             message = updated_contents[0]["content"]["messages"][0]
             assert message["parent_user_id"] == "U456"

@@ -100,12 +100,6 @@ _ARTIFACT_MARKER_PATTERN = re.compile(
     r"(?P<renderable_unit_type>[^:\]]+)"
     r"\]"
 )
-_ARTIFACT_EVENT_TYPE_BY_STATUS = {
-    "in_progress": EventType.ARTIFACT_STARTED,
-    "executing": EventType.ARTIFACT_PROGRESS,
-    "complete": EventType.ARTIFACT_COMPLETED,
-    "error": EventType.ARTIFACT_ERROR,
-}
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
 
@@ -1032,8 +1026,10 @@ class Agent(PromptMixin, Executable):
         await chain.record(response_metadata)
 
         # Final response uses the visible processed buffer. Artifact lifecycle
-        # markers have already become structured events and should not leak
-        # into stored assistant text or SDK-visible deltas.
+        # markers also stay in the text stream because the current SPA renders
+        # inline artifacts from RichContent markers, including after timeline
+        # refreshes from durable conversation parts. The structured artifact
+        # events are still emitted for future first-class event rendering.
         final_payload: dict[str, Any] = {
             "final_response": processed_buffer,
             "tool_calls": tool_calls_list,
@@ -1078,20 +1074,15 @@ class Agent(PromptMixin, Executable):
                     )
                 )
 
-            stream_status = match.group("stream_status")
+            marker_text = match.group(0)
+            visible_fragments.append(marker_text)
             events.append(
-                Event.artifact(
-                    _ARTIFACT_EVENT_TYPE_BY_STATUS[stream_status],
-                    context.call_id,
-                    artifact_type=match.group("artifact_type"),
-                    artifact_id=match.group("artifact_id"),
-                    stream_status=stream_status,
-                    has_renderable_payload=match.group("has_renderable_payload") == "true",
-                    renderable_unit_count=int(match.group("renderable_unit_count")),
-                    renderable_unit_type=match.group("renderable_unit_type"),
-                    conversation_id=context.conversation_id,
+                Event.delta(
+                    call_id=context.call_id,
+                    content=marker_text,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
+                    metadata=context.metadata,
                     seq=context.next_seq(),
                 )
             )

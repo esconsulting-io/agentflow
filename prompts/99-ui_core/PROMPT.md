@@ -8,7 +8,7 @@ description: Tables, charts, artifacts, mentions, and citations
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 **IDs belong inside XML components, not in prose.**
-Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative text. Every ID-bearing reference goes inside one of the XML components below (`<mention>`, `<cite>`, `<tasks>`, `<meetings>`, `<calendar>`, `<artifact>`, etc.) — the UI parser extracts IDs into structured fields and renders interactive cards. In plain prose, refer to entities by their human-readable name only ("Acme Corp", "Justin's 1:1 with Priya", "the Q4 renewal task"). Exception: the user explicitly asked for the ID.
+Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative text. Every ID-bearing reference goes inside one of the XML components below (`<mention>`, `<cite>`, `<tasks>`, `<meetings>`, `<calendar>`, etc.) — the UI parser extracts IDs into structured fields and renders interactive cards. In plain prose, refer to entities by their human-readable name only ("Acme Corp", "Justin's 1:1 with Priya", "the Q4 renewal task"). Exception: the user explicitly asked for the ID.
 
 **When to use:**
 - Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
@@ -65,7 +65,7 @@ Split example:
 `</split>`
 
 **Calendar View:**
-When search_meetings results include a `cache_id`, use the self-closing ref tag so the frontend renders the cached meetings instantly:
+When search_meetings results include a `cache_id`, use the self-closing ref tag so the runtime persists and renders the cached meetings:
 `<calendar start_date="2026-03-15" end_date="2026-03-21" view="week" ref="CACHE_ID" />`
 Without a cache_id (e.g. no tool call was made), use the content form — the frontend fetches meetings itself:
 `<calendar>{"start_date":"2026-03-15","end_date":"2026-03-21","view":"week"}</calendar>`
