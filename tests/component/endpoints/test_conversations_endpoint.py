@@ -394,6 +394,7 @@ def test_search_conversations_returns_normalized_query():
         "renewal",
         limit=5,
         user_id="auth0|user_test",
+        exclude_source=None,
         attention_user_id="auth0|user_test",
     )
 

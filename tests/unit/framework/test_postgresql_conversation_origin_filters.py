@@ -55,6 +55,19 @@ async def test_list_conversations_source_filters_use_promoted_column_with_metada
 
 
 @pytest.mark.asyncio
+async def test_list_conversations_can_exclude_multiple_sources() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(exclude_source="sidebar, day-at-a-glance")
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "coalesce(conversations.source" in sql
+    assert "NOT IN ('sidebar', 'day-at-a-glance')" in sql
+
+
+@pytest.mark.asyncio
 async def test_list_conversations_source_ref_filter_checks_promoted_and_legacy_metadata() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
@@ -77,9 +90,11 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="auth0|user_test")
+    await db.search_conversations("renewal", user_id="auth0|user_test", exclude_source="day-at-a-glance")
 
     sql = compile_postgresql_sql(session.statement)
+    assert "coalesce(conversations.source" in sql
+    assert "!= 'day-at-a-glance'" in sql
     assert "conversation_parts.parent_call_id IS NULL" in sql
     assert "conversation_parts.extra_metadata->>'ui_hidden'" in sql
     assert "conversation_parts.extra_metadata->>'hidden'" in sql

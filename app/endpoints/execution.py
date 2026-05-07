@@ -99,7 +99,7 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.prompts.system_context import conversation_summary_event, named_context_block
 from framework.services.access_control_service import require_conversation_access
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -565,6 +565,10 @@ def _conversation_creation_payload_from_request(
     if extra_metadata:
         metadata.update(extra_metadata)
     return metadata, source, source_id, source_metadata
+
+
+def _is_day_at_a_glance_source(source: str | None) -> bool:
+    return source == DAY_AT_A_GLANCE_SOURCE
 
 
 async def _ensure_conversation_exists(
@@ -1440,8 +1444,14 @@ async def chat_with_agent(
             )
 
             preloaded_last_response: tuple[str, str] | None = None
+            conversation_source = source
             if conversation is not None:
                 conv_meta = getattr(conversation, "metadata", None) or {}
+                conversation_source = (
+                    _clean_origin_string(getattr(conversation, "source", None))
+                    or _clean_origin_string(conv_meta.get("source"))
+                    or source
+                )
                 raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
                 deserialized = ConversationService._deserialize_last_response_state(raw_state)
                 if deserialized is not None:
@@ -1471,13 +1481,13 @@ async def chat_with_agent(
                         history.insert(0, summary_msg)
                         if seq_map is not None:
                             seq_map.insert(0, None)
-                    return is_new, history, seq_map, preloaded_last_response
+                    return is_new, history, seq_map, preloaded_last_response, conversation_source
                 except ValueError as e:
                     logger.warning(
                         f"Skipping canonical history for conversation {conversation_id!r} "
                         f"due to integrity validation: {e}"
                     )
-            return is_new, [], None, preloaded_last_response
+            return is_new, [], None, preloaded_last_response, conversation_source
 
         async def _resolve_context_refs():
             try:
@@ -1522,7 +1532,7 @@ async def chat_with_agent(
 
         async def _search_kb_with_authorized_history():
             """Start KB search as soon as access-checked history is available."""
-            _, conversation_history, _, _ = await asyncio.shield(history_task)
+            _, conversation_history, _, _, _ = await asyncio.shield(history_task)
             return await _with_timeout(
                 _search_kb(_conversation_history_for_query_rewrite(conversation_history)),
                 _GATHER_TIMEOUT_KB_SEARCH,
@@ -1578,7 +1588,9 @@ async def chat_with_agent(
             conversation_history,
             conversation_history_seq_map,
             preloaded_last_response,
+            conversation_source,
         ) = conv_history_result  # type: ignore[misc]
+        is_day_at_a_glance_run = _is_day_at_a_glance_source(conversation_source)
         context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
@@ -1716,7 +1728,7 @@ async def chat_with_agent(
         # Return response
         if request.stream:
             try:
-                if is_new_conversation:
+                if is_new_conversation and not is_day_at_a_glance_run:
                     fire_and_forget(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
@@ -1741,6 +1753,7 @@ async def chat_with_agent(
                         request_lock_key=_request_lock_key,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
+                        schedule_memory=not is_day_at_a_glance_run,
                     )
                     _conversation_run_finalized = True
 
@@ -1781,7 +1794,7 @@ async def chat_with_agent(
             )
             _conversation_run_finalized = True
             _execution_handed_off = True
-            if is_new_conversation:
+            if is_new_conversation and not is_day_at_a_glance_run:
                 fire_and_forget(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
@@ -1790,7 +1803,7 @@ async def chat_with_agent(
             # memory processing on a successful run. Failed/errored runs
             # leave the memory tier untouched so a partial or broken turn
             # doesn't seed misleading recollections.
-            if final_status == "completed":
+            if final_status == "completed" and not is_day_at_a_glance_run:
                 schedule_memory_creation(
                     conversation_id,
                     current_user.auth0_user_id,

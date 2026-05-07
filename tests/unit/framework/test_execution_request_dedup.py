@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
@@ -103,6 +104,7 @@ def _patch_common_chat_dependencies(
     attachment_error: Exception | None = None,
     runtime_kwargs_error: Exception | None = None,
     fake_agent: _FakeAgent | None = None,
+    ensure_conversation_result: tuple[bool, Any] | None = None,
 ):
     fake_agent = fake_agent or _FakeAgent()
 
@@ -110,6 +112,8 @@ def _patch_common_chat_dependencies(
         return {}, fake_agent
 
     async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
+        if ensure_conversation_result is not None:
+            return ensure_conversation_result
         return True, None
 
     async def _fake_fetch_user_profile():
@@ -235,6 +239,94 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     assert response == {"events": []}
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    fire_and_forget_mock = Mock(side_effect=_close_fire_and_forget)
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "fire_and_forget", fire_and_forget_mock)
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    fire_and_forget_mock.assert_not_called()
+    schedule_memory_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_existing_conversation_source_controls_day_at_a_glance_side_effects(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=(False, SimpleNamespace(source="playground", metadata={})),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    schedule_memory_mock.assert_called_once_with(
+        "conv-lock",
+        "test-user",
+        "syncly",
+        agent_id=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_day_at_a_glance_stream_hands_off_without_title_or_memory(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "create_sse_response", Mock(return_value={"stream": True}))
+
+    consume_detached_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod, "_consume_detached_chat_stream", consume_detached_mock)
+
+    scheduled: list[tuple[str, Any]] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append((description, coro))
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    assert [description for description, _ in scheduled] == ["detached chat execution conv-lock"]
+
+    await scheduled[0][1]
+
+    consume_detached_mock.assert_awaited_once()
+    assert consume_detached_mock.await_args.kwargs["schedule_memory"] is False
 
 
 @pytest.mark.asyncio

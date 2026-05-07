@@ -34,6 +34,8 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
+DAY_AT_A_GLANCE_SOURCE = "day-at-a-glance"
+
 
 def is_duplicate_conversation_part_error(exc: Exception) -> bool:
     """Return true when an exception chain points at an existing conversation part id."""
@@ -269,6 +271,7 @@ class ConversationService:
         limit: int = 20,
         user_id: str | None = None,
         attention_user_id: str | None = None,
+        exclude_source: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -277,6 +280,7 @@ class ConversationService:
             query,
             limit,
             user_id=user_id,
+            exclude_source=exclude_source,
             attention_user_id=resolved_attention_user_id,
         )
 

@@ -12,7 +12,7 @@ from framework import tool
 from framework.context.tool_context import get_user_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
 
 logger = get_logger()
 
@@ -229,6 +229,7 @@ async def search_past_conversations(query: str) -> dict[str, Any]:
         normalized_query,
         limit=_SEARCH_LIMIT,
         user_id=user_id,
+        exclude_source=DAY_AT_A_GLANCE_SOURCE,
     )
     if not candidates:
         return {"context": _EMPTY_CONTEXT}

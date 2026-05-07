@@ -1036,7 +1036,10 @@ async def list_all_conversations(
     all_users: bool = Query(False, description="Include conversations from all users in the tenant"),
     source_ref_id: str | None = Query(None, description="Filter by source_ref.playbookUuid in metadata"),
     source: str | None = Query(None, description="Filter by metadata.source (e.g. 'playground', 'sidebar')"),
-    exclude_source: str | None = Query(None, description="Exclude conversations with this metadata.source"),
+    exclude_source: str | None = Query(
+        None,
+        description="Exclude conversations with this metadata.source; comma-separate multiple sources",
+    ),
     attention_status: AttentionStatusQuery | None = Query(
         None,
         description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
@@ -1050,7 +1053,7 @@ async def list_all_conversations(
     conversations are created under account-owner identity, not the browsing user).
     Pass ``source_ref_id`` to filter to conversations created by a specific playbook.
     Pass ``source`` to include only conversations from a specific source.
-    Pass ``exclude_source`` to exclude conversations from a specific source.
+    Pass ``exclude_source`` to exclude conversations from one or more sources.
 
     Requires authentication.
     """
@@ -1106,6 +1109,10 @@ async def search_conversations(
     q: str = Query(..., min_length=1, description="Search text for titles and visible user/assistant messages"),
     current_user: Auth0User = Depends(get_conversation_principal),
     limit: int = Query(20, ge=1, le=100, description="Maximum number of conversations to return"),
+    exclude_source: str | None = Query(
+        None,
+        description="Exclude conversations with this metadata.source; comma-separate multiple sources",
+    ),
 ) -> ConversationSearchResponse:
     """Search the current user's conversation titles and flat chat history."""
     try:
@@ -1116,6 +1123,7 @@ async def search_conversations(
             normalized_query,
             limit=limit,
             user_id=current_user.auth0_user_id,
+            exclude_source=exclude_source,
             attention_user_id=current_user.auth0_user_id,
         )
         return ConversationSearchResponse(

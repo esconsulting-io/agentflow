@@ -217,6 +217,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
+        excluded_sources = [part.strip() for part in (exclude_source or "").split(",") if part.strip()]
 
         if user_id:
             filters.append(
@@ -246,8 +247,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         if source:
             filters.append(source_expr == source)
 
-        if exclude_source:
-            filters.append(or_(source_expr.is_(None), source_expr != exclude_source))
+        if len(excluded_sources) == 1:
+            filters.append(or_(source_expr.is_(None), source_expr != excluded_sources[0]))
+        elif excluded_sources:
+            filters.append(or_(source_expr.is_(None), ~source_expr.in_(excluded_sources)))
 
         if attention_status:
             filters.append(
@@ -2988,6 +2991,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int = 20,
         user_id: str | None = None,
         attention_user_id: str | None = None,
+        exclude_source: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
         try:
@@ -3019,7 +3023,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 ]
 
                 conditions = [
-                    *self._conversation_list_filters(user_id=normalized_user_id),
+                    *self._conversation_list_filters(user_id=normalized_user_id, exclude_source=exclude_source),
                     *token_conditions,
                 ]
 
