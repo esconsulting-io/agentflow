@@ -8,6 +8,7 @@ from typing import Any
 import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.llm.utils import extract_provider
 
 
 @dataclass
@@ -45,6 +46,10 @@ class ModelSpec:
     supports_vision: bool = False
 
 
+# LiteLLM route prefixes that map to a different application provider key.
+_PROVIDER_ALIASES = {"gemini": "google"}
+
+
 # Canonical model registry — one entry per model, keyed by provider-prefixed ID.
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
@@ -71,6 +76,8 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "Frontier model for agentic, coding, and professional workflows",
         ["none", "low", "medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": 0.0025},
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={"input": 0.005, "output": 0.0225, "cached": 0.0005, "cache_write": 0.005},
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -320,10 +327,6 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
         MODEL_REGISTRY[_bare] = _spec
 
 
-def _extract_provider(model: str, *, default: str | None = "openai") -> str | None:
-    return model.split("/", 1)[0] if "/" in model else default
-
-
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
     """Return the application/provider-key owner for a model.
 
@@ -334,7 +337,8 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
     spec = get_model_spec(model)
     if spec:
         return spec.provider
-    return _extract_provider(model, default=default)
+    provider = extract_provider(model, default=default)
+    return _PROVIDER_ALIASES.get(provider, provider) if provider else provider
 
 
 def get_supported_model_ids() -> list[str]:

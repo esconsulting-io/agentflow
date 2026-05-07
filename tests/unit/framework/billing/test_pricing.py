@@ -75,6 +75,18 @@ def test_gpt_55_long_context_pricing_threshold():
     assert result["total_cost_usd"] == pytest.approx(2.775, abs=1e-10)
 
 
+def test_gpt_54_long_context_pricing_threshold():
+    """GPT-5.4 has the same 272k long-context threshold as GPT-5.5."""
+    result = compute_cost(
+        model_name="openai/gpt-5.4",
+        input_tokens=273_000,
+        output_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(1.365, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.0225, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(1.3875, abs=1e-10)
+
+
 def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
     """Gemini 2.5 Flash cache reads are $0.03/M, not the old input/4 assumption."""
     result = compute_cost(
