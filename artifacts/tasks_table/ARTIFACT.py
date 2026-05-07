@@ -1,7 +1,20 @@
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from framework.artifacts import artifact
 from framework.artifacts.action_specs import EventAction
+
+
+class TaskActionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_uuid: str = Field(min_length=1)
+    task_name: str | None = None
+
+
+class TaskUpdatedSummary(TaskActionSummary):
+    fields_changed: list[str] = Field(default_factory=list)
 
 
 @artifact(
@@ -18,9 +31,9 @@ from framework.artifacts.action_specs import EventAction
     # routes them to the ``/action`` endpoint and away from the state-diff
     # path (``_write_action_context_if_transitioned``).
     actions={
-        "task_created": EventAction(),
-        "task_updated": EventAction(),
-        "task_deleted": EventAction(),
+        "task_created": EventAction(summary_schema=TaskActionSummary),
+        "task_updated": EventAction(summary_schema=TaskUpdatedSummary),
+        "task_deleted": EventAction(summary_schema=TaskActionSummary),
     },
     agent=["MainAgent"],
 )

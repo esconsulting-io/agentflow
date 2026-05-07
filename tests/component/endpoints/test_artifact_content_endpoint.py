@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints import _artifact_agent_automation, _artifact_scheduled_task, artifacts
 from app.middleware.auth0_middleware import Auth0User
@@ -1149,6 +1150,14 @@ def _tasks_table_spec():
 _TASKS_TABLE_EVENT_ACTIONS = frozenset({"task_created", "task_updated", "task_deleted"})
 
 
+class _TaskUpdatedSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_uuid: str = Field(min_length=1)
+    task_name: str | None = None
+    fields_changed: list[str] = Field(default_factory=list)
+
+
 def test_record_artifact_action_returns_404_when_artifact_missing():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -1362,6 +1371,64 @@ def test_record_artifact_action_writes_per_event_system_event_part():
         "task_name": "Follow up",
         "fields_changed": ["priority"],
     }
+
+
+def test_record_artifact_action_rejects_invalid_declared_event_summary():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_tt_1",
+        artifact_type="tasks_table",
+        content={"taskUuids": ["t1"]},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=_tasks_table_spec()),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=_TASKS_TABLE_EVENT_ACTIONS,
+        ),
+        patch.object(
+            artifacts,
+            "get_event_schema",
+            return_value=_TaskUpdatedSummary,
+        ),
+        patch.object(
+            artifacts,
+            "write_artifact_action_part",
+            new=AsyncMock(return_value="should_not_write"),
+        ) as write_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_tt_1/action",
+            json={
+                "actionName": "task_updated",
+                "eventId": "evt_42",
+                "summary": {"task_name": "Missing uuid"},
+            },
+        )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "declared schema" in detail["message"]
+    assert any("task_uuid" in str(error) for error in detail["errors"])
+    write_mock.assert_not_awaited()
 
 
 def test_record_artifact_action_requires_authentication():

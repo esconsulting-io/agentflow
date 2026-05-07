@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
 from app.endpoints import _artifact_agent_automation as _agent_auto, _artifact_scheduled_task as _sched
@@ -22,7 +22,7 @@ from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.preview import compute_artifact_preview
-from framework.artifacts.specs import get_event_actions
+from framework.artifacts.specs import get_event_actions, get_event_schema
 from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
@@ -157,6 +157,47 @@ class ArtifactActionResponse(BaseModel):
 
     ok: bool
     part_id: str
+
+
+def _validate_action_summary(
+    *,
+    artifact_type: str,
+    action_name: str,
+    summary: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate event-action summaries against their declared Pydantic schema."""
+    schema = get_event_schema(artifact_type, action_name)
+    if schema is None:
+        return summary
+
+    try:
+        model = schema.model_validate(summary)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": (
+                    f"Summary for action '{action_name}' on artifact type "
+                    f"'{artifact_type}' does not match its declared schema."
+                ),
+                "errors": exc.errors(),
+            },
+        ) from exc
+    return model.model_dump(mode="json")
+
+
+def _serialize_action_summary(summary: dict[str, Any]) -> str:
+    summary_text = json.dumps(summary, ensure_ascii=False, default=str)
+    summary_bytes = len(summary_text.encode("utf-8"))
+    if summary_bytes > _MAX_ACTION_SUMMARY_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Artifact action summary exceeds {_MAX_ACTION_SUMMARY_BYTES} bytes "
+                f"(received {summary_bytes}). Trim the payload."
+            ),
+        )
+    return summary_text
 
 
 class TaskAssigneeInput(BaseModel):
@@ -464,16 +505,14 @@ async def record_artifact_action(
             ),
         )
 
-    summary_text = json.dumps(body.summary, ensure_ascii=False, default=str)
-    summary_bytes = len(summary_text.encode("utf-8"))
-    if summary_bytes > _MAX_ACTION_SUMMARY_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=(
-                f"Artifact action summary exceeds {_MAX_ACTION_SUMMARY_BYTES} bytes "
-                f"(received {summary_bytes}). Trim the payload."
-            ),
-        )
+    summary = body.summary
+    _serialize_action_summary(summary)
+    summary = _validate_action_summary(
+        artifact_type=artifact.artifact_type,
+        action_name=body.action_name,
+        summary=summary,
+    )
+    summary_text = _serialize_action_summary(summary)
     part_id = await write_artifact_action_part(
         conversation_id=artifact.conversation_id,
         artifact_id=artifact.id,
