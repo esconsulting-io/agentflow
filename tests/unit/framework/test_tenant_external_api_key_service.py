@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -47,6 +49,18 @@ async def test_resolve_api_key_falls_back_to_platform_env_when_tenant_key_missin
 
 
 @pytest.mark.asyncio
+async def test_resolve_api_key_does_not_fall_back_when_tenant_key_lookup_fails(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._get_tenant_key = AsyncMock(side_effect=RuntimeError("tenant key cannot be decrypted"))
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+
+    with pytest.raises(RuntimeError, match="tenant key cannot be decrypted"):
+        await service.resolve_api_key("tenant-a", "perplexity")
+
+    service._get_tenant_key.assert_awaited_once_with("tenant-a", "perplexity")
+
+
+@pytest.mark.asyncio
 async def test_resolve_api_key_uses_platform_env_without_tenant(monkeypatch):
     service = TenantExternalApiKeyService()
     service._get_tenant_key = AsyncMock()
@@ -56,6 +70,60 @@ async def test_resolve_api_key_uses_platform_env_without_tenant(monkeypatch):
 
     assert resolved == "platform-theirstack"
     service._get_tenant_key.assert_not_awaited()
+
+
+class _TenantKeyQueryResult:
+    def __init__(self, config):
+        self._config = config
+
+    def scalar_one_or_none(self):
+        return self._config
+
+
+class _TenantKeySession:
+    def __init__(self, config):
+        self._config = config
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, _exc_type, _exc, _traceback):
+        return False
+
+    async def execute(self, _statement):
+        return _TenantKeyQueryResult(self._config)
+
+
+class _TenantKeyDatabase:
+    def __init__(self, config):
+        self._config = config
+
+    def async_session_factory(self):
+        return _TenantKeySession(self._config)
+
+
+class _BrokenEncryption:
+    def decrypt(self, _encrypted_api_key):
+        raise ValueError("invalid ciphertext")
+
+
+@pytest.mark.asyncio
+async def test_fetch_tenant_key_decryption_failure_fails_closed(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._encryption = _BrokenEncryption()
+    config = SimpleNamespace(encrypted_api_key="ciphertext")
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(_tenant_id):
+        yield _TenantKeyDatabase(config)
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+    service._database_for_tenant = fake_database_for_tenant
+
+    with pytest.raises(RuntimeError, match="could not be decrypted"):
+        await service.resolve_api_key("tenant-a", "perplexity")
+
+    assert service._key_cache == {}
 
 
 @pytest.mark.asyncio

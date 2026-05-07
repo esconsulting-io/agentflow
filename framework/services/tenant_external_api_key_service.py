@@ -2,7 +2,9 @@
 
 External tool keys use the same encrypted, tenant-database storage as BYO LLM
 keys, but their runtime policy is simpler: use a tenant key when present,
-otherwise fall back to the platform environment key.
+otherwise fall back to the platform environment key. Once a tenant key row
+exists, decryption failures fail closed instead of silently crossing over to
+platform credentials.
 """
 
 from collections import OrderedDict
@@ -214,7 +216,7 @@ class TenantExternalApiKeyService:
             del self._key_cache[cache_key]
 
     async def resolve_api_key(self, tenant_id: str | None, provider: str) -> str | None:
-        """Return tenant override key, else the platform environment key."""
+        """Return tenant override key, else the platform environment key when no tenant row exists."""
         normalized_provider = normalize_external_api_key_provider(provider)
         if tenant_id:
             tenant_key = await self._get_tenant_key(tenant_id, normalized_provider)
@@ -320,16 +322,21 @@ class TenantExternalApiKeyService:
                         return None
 
                     try:
-                        return self._get_encryption().decrypt(config.encrypted_api_key).strip() or None
+                        decrypted_key = self._get_encryption().decrypt(config.encrypted_api_key).strip()
                     except ValueError as exc:
-                        logger.warning(
-                            f"Cannot decrypt tenant external API key for {tenant_id}/{provider}: {exc}. "
-                            "Falling back to the platform key."
-                        )
-                        return None
+                        logger.error(f"Cannot decrypt tenant external API key for {tenant_id}/{provider}: {exc}")
+                        raise RuntimeError(
+                            f"Tenant external API key for {tenant_id}/{provider} could not be decrypted."
+                        ) from exc
                     except (TypeError, RuntimeError) as exc:
                         logger.error(f"Failed to decrypt external API key for {tenant_id}/{provider}: {exc}")
-                        return None
+                        raise RuntimeError(
+                            f"Tenant external API key for {tenant_id}/{provider} could not be decrypted."
+                        ) from exc
+
+                    if not decrypted_key:
+                        raise RuntimeError(f"Tenant external API key for {tenant_id}/{provider} is empty.")
+                    return decrypted_key
             except ProgrammingError as exc:
                 if "does not exist" in str(exc) or "llm_configurations" in str(exc).lower():
                     logger.debug(
