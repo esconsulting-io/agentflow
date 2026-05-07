@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import HTTPException
@@ -10,13 +9,17 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 from pydantic.alias_generators import to_camel
 
+from app.endpoints._artifact_action_helpers import (
+    RequireArtifact,
+    WriteActionContext,
+    apply_artifact_state_delta as _apply_state_delta,
+)
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
-from framework.services.artifact_service import ArtifactService
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -125,10 +128,6 @@ class AgentAutomationFromArtifactResponse(BaseModel):
     active: bool | None = None
     next_run_at: str | None = None
     route: str | None = None
-
-
-RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
-WriteActionContext = Callable[[ArtifactData, dict[str, Any], dict[str, Any]], Awaitable[None]]
 
 
 _DELETE_STATE_DELTA: dict[str, Any] = {
@@ -253,21 +252,6 @@ def _build_agent_automation_input(
             input_payload[key] = value
 
     return input_payload
-
-
-async def _apply_state_delta(
-    *,
-    artifact_id: str,
-    delta: dict[str, Any],
-    write_action_context: WriteActionContext,
-) -> None:
-    updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-        artifact_id,
-        delta,
-    )
-    if updated_artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    await write_action_context(updated_artifact, previous_state, updated_artifact.state)
 
 
 async def create_agent_automation(
