@@ -213,6 +213,15 @@ def parse_metadata_dict(metadata: Any) -> dict[str, Any] | None:
     return metadata if isinstance(metadata, dict) else None
 
 
+def _decode_json_column(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
 async def _fetch_serialized_items(session, job_id: str) -> list[dict[str, Any]]:
     result = await session.execute(
         sa.text(
@@ -395,6 +404,102 @@ async def mark_failed(job_id: str, error: str) -> bool:
         return (result.rowcount or 0) > 0
 
 
+async def mark_provider_batch_submitted(job_id: str, provider_metadata: dict[str, Any]) -> bool:
+    """Move a locally claimed job into external provider ownership."""
+    db = await get_database()
+    provider_payload = dict(provider_metadata)
+    provider_payload.setdefault("submitted_at", datetime.now(timezone.utc).isoformat())
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'submitted',
+                    metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at',
+                        '{provider_batch}',
+                        CAST(:provider_metadata AS jsonb),
+                        true
+                    )
+                WHERE id = :job_id
+                  AND status = 'processing'
+                """
+            ),
+            {"job_id": job_id, "provider_metadata": json.dumps(provider_payload)},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def update_provider_batch_metadata(job_id: str, provider_metadata: dict[str, Any]) -> bool:
+    """Merge fresh provider-batch metadata while the job is submitted."""
+    db = await get_database()
+    payload = dict(provider_metadata)
+    payload["last_polled_at"] = datetime.now(timezone.utc).isoformat()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET metadata = jsonb_set(
+                    COALESCE(metadata, '{}'::jsonb),
+                    '{provider_batch}',
+                    COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
+                    true
+                )
+                WHERE id = :job_id
+                  AND status = 'submitted'
+                """
+            ),
+            {"job_id": job_id, "provider_metadata": json.dumps(payload)},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def mark_provider_batch_completed(job_id: str) -> bool:
+    """Mark an externally submitted provider batch as completed."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'completed',
+                    completed_at = :now,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                WHERE id = :job_id
+                  AND status = 'submitted'
+                """
+            ),
+            {"job_id": job_id, "now": datetime.now(timezone.utc)},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def mark_provider_batch_failed(job_id: str, error: str) -> bool:
+    """Mark an externally submitted provider batch as failed."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'failed',
+                    error = :error,
+                    completed_at = :now,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                WHERE id = :job_id
+                  AND status = 'submitted'
+                """
+            ),
+            {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
 async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
     """Mark job cancelled and cancel any pending items."""
     db = await get_database()
@@ -411,7 +516,7 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                         completed_at = :now,
                         metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
                     WHERE id = :job_id
-                      AND status IN ('queued', 'processing')
+                      AND status IN ('queued', 'processing', 'submitted')
                     """
                 ),
                 {"job_id": job_id, "error": cancel_reason, "now": now},
@@ -610,8 +715,8 @@ async def get_results(
 
     records: list[dict[str, Any]] = []
     for row in rows:
-        item_data = row.item_data if isinstance(row.item_data, dict) else json.loads(row.item_data)
-        result_data = row.result if isinstance(row.result, dict) else json.loads(row.result) if row.result else None
+        item_data = _decode_json_column(row.item_data)
+        result_data = _decode_json_column(row.result) if row.result is not None else None
         records.append(
             {
                 "index": row.item_index,
@@ -747,6 +852,47 @@ async def get_pending_jobs(
                 job["metadata"] = parse_metadata_dict(job.get("metadata")) or {}
             jobs.append(job)
 
+        return jobs
+
+
+async def get_submitted_provider_jobs(
+    tenant_id: str | None = None,
+    limit: int = 10,
+    include_request_payload: bool = True,
+) -> list[dict[str, Any]]:
+    """Fetch provider-batch jobs accepted by an external provider and awaiting polling."""
+    clauses = ["status = 'submitted'", "metadata ? 'provider_batch'"]
+    params: dict[str, Any] = {"limit": limit}
+    if tenant_id is not None:
+        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
+        params["tenant_id"] = tenant_id
+    where_clause = " AND ".join(clauses)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE {where_clause}
+                ORDER BY COALESCE((metadata->'provider_batch'->>'last_polled_at')::timestamptz, started_at, created_at)
+                LIMIT :limit
+                """
+            ),
+            params,
+        )
+
+        jobs: list[dict[str, Any]] = []
+        for row in result.fetchall():
+            job = dict(row._mapping)
+            if include_request_payload:
+                job = await _attach_request_payload(session, job)
+            else:
+                job["metadata"] = parse_metadata_dict(job.get("metadata")) or {}
+            jobs.append(job)
         return jobs
 
 
@@ -1146,9 +1292,13 @@ __all__ = [
     "delete_job",
     "find_job_by_idempotency_key",
     "get_pending_items",
+    "get_submitted_provider_jobs",
     "mark_processing",
     "mark_completed",
     "mark_failed",
+    "mark_provider_batch_completed",
+    "mark_provider_batch_failed",
+    "mark_provider_batch_submitted",
     "mark_cancelled",
     "save_results",
     "get_status",
@@ -1159,4 +1309,5 @@ __all__ = [
     "recover_stale_async_jobs",
     "recover_stale_batch_jobs",
     "refresh_processing_lease",
+    "update_provider_batch_metadata",
 ]

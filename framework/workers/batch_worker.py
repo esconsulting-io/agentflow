@@ -17,12 +17,19 @@ from typing import Any
 
 from framework.batch.job_store import (
     get_pending_jobs,
+    get_submitted_provider_jobs,
     mark_failed,
     mark_processing,
     recover_stale_async_jobs,
     recover_stale_batch_jobs,
 )
-from framework.batch.processor import process_async_job, process_batch_job
+from framework.batch.processor import (
+    poll_submitted_provider_batch_job,
+    process_async_job,
+    process_batch_job,
+    process_provider_batch_submission,
+)
+from framework.batch.provider_batches import is_provider_batch_request
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.workers.base import PollingWorker, TenantWorker
@@ -146,6 +153,21 @@ class BatchJobWorker(PollingWorker):
                     extra={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
                 )
 
+            submitted_jobs = await get_submitted_provider_jobs(tenant_id=self.tenant, include_request_payload=False)
+            for job in submitted_jobs:
+                try:
+                    await self._poll_provider_job(job)
+                except Exception as exc:
+                    logger.error(
+                        f"Submitted provider batch job failed in worker polling: {exc}",
+                        exc_info=True,
+                        extra={"job_id": job.get("id"), "tenant": self.tenant, "error": str(exc)},
+                    )
+                    _metrics.increment(
+                        "worker.batch.provider_jobs_poll_failed",
+                        tags=[f"tenant:{self.tenant}", "reason:error"],
+                    )
+
             # Get pending jobs for this tenant
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
@@ -255,6 +277,13 @@ class BatchJobWorker(PollingWorker):
                     "Dispatched async job as background task",
                     extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
+            elif isinstance(request_payload, dict) and is_provider_batch_request(request_payload):
+                await process_provider_batch_submission(
+                    job_id=job_id,
+                    request_payload=request_payload,
+                    tenant_id=self.tenant,
+                )
+                _metrics.increment("worker.batch.provider_jobs_submitted", tags=[f"tenant:{self.tenant}"])
             else:
                 await process_batch_job(
                     job_id=job_id,
@@ -271,6 +300,23 @@ class BatchJobWorker(PollingWorker):
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
             await self._mark_dispatch_failed(job_id, str(exc))
+
+    async def _poll_provider_job(self, job: dict[str, Any]) -> None:
+        job_id = job.get("id")
+        if not job_id:
+            logger.error("Submitted provider batch job missing id, skipping")
+            return
+        metadata = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
+        request_payload = job.get("request_payload")
+        if not isinstance(request_payload, dict):
+            config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+            request_payload = dict(config)
+        await poll_submitted_provider_batch_job(
+            job_id=job_id,
+            request_payload=request_payload,
+            metadata=metadata,
+            tenant_id=self.tenant,
+        )
 
 
 class SingleBatchJobWorker(TenantWorker):

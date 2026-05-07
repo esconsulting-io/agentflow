@@ -5,7 +5,7 @@ Shared Pydantic models for batch operation requests and job management.
 """
 
 import ipaddress
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -101,6 +101,10 @@ class CompletionRequest(BaseModel):
     """General-purpose completion request for completion and batch operations."""
 
     items: list[OperationItemModel]
+    execution_mode: Literal["local", "provider_batch"] = Field(
+        default="local",
+        description="Use local concurrent completions or a discounted provider Batch API job.",
+    )
     operation: str | None = Field(default=None, description="Optional semantic label")
     system_prompt: str | None = None
     user_prompt_template: str | None = None
@@ -181,14 +185,14 @@ class CompletionRequest(BaseModel):
         response_format = self.response_format
 
         # Classification: triggers either when an explicit category list is
-        # given (typed batch API) or when the caller signals
-        # `operation="label"` (the sync `/completions/label` endpoint, which
-        # also accepts free-form labels with no `categories`).
+        # given (typed batch API) or when the caller signals a label-style
+        # operation. The sync `/completions/label` endpoint uses `label`; API
+        # AI enrichment also maps `category`, `purpose`, and `severity` here.
         # Each default below is applied independently rather than gated on
         # `not system_prompt`. A custom `system_prompt` shouldn't quietly
         # drop the JSON `response_format` default — losing the structured
         # output guarantee silently was the bug behind the previous gating.
-        is_label_operation = self.operation == "label"
+        is_label_operation = self.operation in {"label", "category", "purpose", "severity"}
         if (self.categories or is_label_operation) and not self.template:
             if not system_prompt:
                 if self.categories:
@@ -278,6 +282,49 @@ class CompletionRequest(BaseModel):
                     [field.name for field in schema.fields],
                 )
 
+        if self.operation == "sentiment" and not self.template:
+            if not system_prompt:
+                system_prompt = (
+                    "You are a sentiment analysis assistant. Return only JSON with a sentiment label, "
+                    "a numeric score from -1 to 1, and confidence from 0 to 1."
+                )
+            if not user_template:
+                user_template = "Analyze the sentiment of this content:\n\n{content}"
+            if not response_format:
+                response_format = strict_json_schema(
+                    "sentiment_score",
+                    {
+                        "sentiment": {"type": "string", "enum": ["negative", "neutral", "positive"]},
+                        "score": {"type": "number"},
+                        "confidence": {"type": "number"},
+                    },
+                    ["sentiment", "score", "confidence"],
+                )
+
+        if self.operation == "boolean" and not self.template:
+            if not system_prompt:
+                system_prompt = "You are a precise boolean classifier. Return only JSON."
+            if not user_template:
+                user_template = "{content}\n\nAnswer the requested question as true or false."
+            if not response_format:
+                response_format = strict_json_schema(
+                    "boolean_classification",
+                    {"value": {"type": "boolean"}, "confidence": {"type": "number"}},
+                    ["value", "confidence"],
+                )
+
+        if self.operation == "numeric" and not self.template:
+            if not system_prompt:
+                system_prompt = "You are a precise numeric extraction assistant. Return only JSON."
+            if not user_template:
+                user_template = "{content}\n\nExtract the requested numeric value."
+            if not response_format:
+                response_format = strict_json_schema(
+                    "numeric_extraction",
+                    {"value": {"type": "number"}, "confidence": {"type": "number"}},
+                    ["value", "confidence"],
+                )
+
         return system_prompt, user_template, response_format
 
     def to_config(self) -> OperationConfig:
@@ -316,7 +363,7 @@ class JobStatusResponse(BaseModel):
     """Response model for batch job status."""
 
     id: str = Field(..., description="Unique job identifier")
-    status: str = Field(..., description="Job status: queued, processing, completed, failed, cancelled")
+    status: str = Field(..., description="Job status: queued, processing, submitted, completed, failed, cancelled")
     progress: dict[str, Any] = Field(..., description="Progress information with processed/total/percent")
     created_by_user_id: str | None = Field(None, description="User who created the job")
     created_at: str | None = Field(None, description="ISO timestamp when job was created")

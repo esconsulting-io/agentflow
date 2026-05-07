@@ -25,10 +25,20 @@ from framework.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
+    mark_provider_batch_completed,
+    mark_provider_batch_failed,
+    mark_provider_batch_submitted,
     refresh_processing_lease,
     save_results,
+    update_provider_batch_metadata,
 )
 from framework.batch.models import CompletionRequest
+from framework.batch.provider_batches import (
+    ProviderBatchError,
+    cancel_provider_batch,
+    poll_provider_batch,
+    submit_provider_batch,
+)
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import clear_context, get_user_id, set_full_context
 from framework.database.connection import get_database
@@ -409,6 +419,171 @@ async def process_batch_job(
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat_task
         await deregister_call(batch_call_id)
+
+
+async def process_provider_batch_submission(
+    job_id: str,
+    request_payload: dict[str, Any],
+    tenant_id: str | None,
+) -> None:
+    """Submit a queued completion job to a provider Batch API and release local ownership."""
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping provider batch submission because job is not queued",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
+        return
+    pending_items = await get_pending_items(job_id)
+    if not pending_items:
+        await mark_failed(job_id, "Provider batch has no pending items to submit")
+        return
+    payload = dict(request_payload)
+    payload["items"] = [item.data for item in pending_items]
+    request = _completion_request_with_fallback_item(None, payload)
+    try:
+        submission = await submit_provider_batch(job_id=job_id, request=request, tenant_id=tenant_id)
+        submitted = await mark_provider_batch_submitted(job_id, submission.provider_metadata)
+        if not submitted:
+            current = await get_status(job_id)
+            current_status = current.get("status") if current else None
+            if current_status == "cancelled":
+                with contextlib.suppress(Exception):
+                    await cancel_provider_batch(
+                        provider_metadata=submission.provider_metadata,
+                        tenant_id=tenant_id,
+                    )
+            logger.warning(
+                "Provider batch was accepted but job did not move to submitted",
+                extra={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
+            )
+            return
+        logger.info(
+            "Submitted provider batch job",
+            extra={
+                "job_id": job_id,
+                "tenant_id": tenant_id,
+                "provider": submission.provider_metadata.get("provider"),
+                "provider_batch_id": submission.provider_metadata.get("provider_batch_id"),
+            },
+        )
+    except Exception as exc:
+        logger.error(
+            f"Provider batch submission failed for job {job_id}: {exc}",
+            exc_info=True,
+            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        await mark_failed(job_id, str(exc))
+        with contextlib.suppress(Exception):
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+
+
+async def poll_submitted_provider_batch_job(
+    job_id: str,
+    request_payload: dict[str, Any],
+    metadata: dict[str, Any],
+    tenant_id: str | None,
+) -> None:
+    """Poll a provider-owned batch job and hydrate item results when terminal."""
+    provider_metadata = metadata.get("provider_batch") if isinstance(metadata.get("provider_batch"), dict) else {}
+    if not provider_metadata:
+        await mark_provider_batch_failed(job_id, "Provider batch metadata is missing")
+        return
+
+    request: CompletionRequest | None = None
+    try:
+        request = _completion_request_with_fallback_item(None, request_payload)
+        poll_result = await poll_provider_batch(
+            request=request,
+            provider_metadata=provider_metadata,
+            tenant_id=tenant_id,
+        )
+        if poll_result.provider_metadata:
+            await update_provider_batch_metadata(job_id, poll_result.provider_metadata)
+        if not poll_result.is_terminal:
+            return
+
+        terminal_status = poll_result.terminal_status or "failed"
+        if terminal_status == "completed":
+            merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
+            expected_count = _provider_batch_item_count(merged_metadata)
+            _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
+            if poll_result.item_results:
+                await save_results(job_id, poll_result.item_results)
+            completed = await mark_provider_batch_completed(job_id)
+            if completed:
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+            return
+        if poll_result.item_results:
+            await save_results(job_id, poll_result.item_results)
+        if terminal_status == "cancelled":
+            cancelled = await mark_cancelled(job_id, poll_result.error or "Provider batch was cancelled")
+            if cancelled:
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
+            return
+
+        error = poll_result.error or "Provider batch failed"
+        failed = await mark_provider_batch_failed(job_id, error)
+        if failed:
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+    except ProviderBatchError as exc:
+        logger.error(
+            f"Provider batch polling failed for job {job_id}: {exc}",
+            exc_info=True,
+            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        failed = await mark_provider_batch_failed(job_id, str(exc))
+        if failed and request is not None:
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+    except Exception as exc:
+        logger.error(
+            f"Provider batch polling failed unexpectedly for job {job_id}: {exc}",
+            exc_info=True,
+            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        failed = await mark_provider_batch_failed(job_id, str(exc))
+        if failed and request is not None:
+            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+
+
+def _provider_batch_item_count(provider_metadata: dict[str, Any]) -> int | None:
+    raw_count = provider_metadata.get("item_count")
+    if raw_count is None:
+        return None
+    try:
+        count = int(raw_count)
+    except (TypeError, ValueError):
+        return None
+    return count if count >= 0 else None
+
+
+def _validate_provider_item_results(
+    job_id: str,
+    item_results: list[dict[str, Any]],
+    expected_count: int | None,
+) -> None:
+    seen_indexes: set[int] = set()
+    for result in item_results:
+        index = result.get("index")
+        if not isinstance(index, int) or index < 0:
+            raise ProviderBatchError(f"Provider batch {job_id} returned invalid item index {index!r}")
+        if expected_count is not None and index >= expected_count:
+            raise ProviderBatchError(
+                f"Provider batch {job_id} returned item index {index} outside expected range 0-{expected_count - 1}"
+            )
+        if index in seen_indexes:
+            raise ProviderBatchError(f"Provider batch {job_id} returned duplicate item index {index}")
+        seen_indexes.add(index)
+
+    if expected_count is None or len(seen_indexes) == expected_count:
+        return
+
+    missing = sorted(set(range(expected_count)) - seen_indexes)
+    sample = missing[:10]
+    suffix = "" if len(missing) <= len(sample) else f" and {len(missing) - len(sample)} more"
+    raise ProviderBatchError(
+        f"Provider batch {job_id} returned incomplete item results; missing indexes: {sample}{suffix}"
+    )
 
 
 def _normalize_background_timeout_seconds(value: Any) -> float:
@@ -1635,6 +1810,8 @@ async def process_kb_ingest_job(
 
 __all__ = [
     "process_batch_job",
+    "process_provider_batch_submission",
+    "poll_submitted_provider_batch_job",
     "process_async_job",
     "process_sub_agent_job",
     "process_tool_job",

@@ -22,6 +22,10 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
             new=AsyncMock(return_value=0),
         ) as recover_async_mock,
         patch(
+            "framework.workers.batch_worker.get_submitted_provider_jobs",
+            new=AsyncMock(return_value=[]),
+        ) as get_submitted_provider_jobs_mock,
+        patch(
             "framework.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_pending_jobs_mock,
@@ -30,6 +34,41 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
 
     recover_batch_mock.assert_awaited_once_with(tenant_id="tenant_a")
     recover_async_mock.assert_awaited_once_with(tenant_id="tenant_a")
+    get_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
+    get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_continues_after_provider_poll_failure():
+    worker = BatchJobWorker(tenant="tenant_a")
+    submitted_jobs = [{"id": "submitted_1"}, {"id": "submitted_2"}]
+
+    with (
+        patch(
+            "framework.workers.batch_worker.recover_stale_batch_jobs",
+            new=AsyncMock(return_value=0),
+        ),
+        patch(
+            "framework.workers.batch_worker.recover_stale_async_jobs",
+            new=AsyncMock(return_value=0),
+        ),
+        patch(
+            "framework.workers.batch_worker.get_submitted_provider_jobs",
+            new=AsyncMock(return_value=submitted_jobs),
+        ),
+        patch.object(
+            worker,
+            "_poll_provider_job",
+            new=AsyncMock(side_effect=[RuntimeError("poll failed"), None]),
+        ) as poll_provider_mock,
+        patch(
+            "framework.workers.batch_worker.get_pending_jobs",
+            new=AsyncMock(return_value=[]),
+        ) as get_pending_jobs_mock,
+    ):
+        await worker.poll()
+
+    assert poll_provider_mock.await_count == 2
     get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
 
 

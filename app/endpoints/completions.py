@@ -37,6 +37,11 @@ from framework.batch.models import (
     OperationItemModel,
     OperationJobResponse,
 )
+from framework.batch.provider_batches import (
+    ProviderBatchError,
+    is_provider_batch_request,
+    validate_provider_batch_request,
+)
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 
@@ -98,6 +103,11 @@ async def _submit_async_request(
     del background_tasks
     tenant = _tenant_id(current_user)
     user_id = _user_id(current_user)
+    if is_provider_batch_request(request):
+        try:
+            await validate_provider_batch_request(request, tenant)
+        except (ProviderBatchError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if idempotency_key:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,

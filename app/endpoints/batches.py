@@ -30,6 +30,7 @@ from framework.batch.models import (
     JobStatusResponse,
     OperationJobResponse,
 )
+from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
 
@@ -281,7 +282,7 @@ async def cancel_batch(
     batch_id: str,
     current_user: Auth0User = Depends(get_current_user),
 ) -> dict[str, object]:
-    """Request cancellation for a queued or processing batch job."""
+    """Request cancellation for a queued, processing, or submitted batch job."""
     job = await get_status(batch_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -305,13 +306,27 @@ async def cancel_batch(
             detail=f"Cannot cancel batch job in terminal state '{current_status}'",
         )
 
+    metadata_dict = parse_metadata_dict(job.get("metadata"))
+    provider_metadata = metadata_dict.get("provider_batch") if isinstance(metadata_dict, dict) else None
+    if current_status == "submitted" and isinstance(provider_metadata, dict):
+        try:
+            await cancel_provider_batch(provider_metadata=provider_metadata, tenant_id=current_user.tenant_name)
+        except ProviderBatchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.error(
+                "Provider batch cancellation failed",
+                exc_info=True,
+                extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id, "error": str(exc)},
+            )
+            raise HTTPException(status_code=502, detail="Provider batch cancellation failed") from exc
+
     await cancel_call(
         f"batch_{batch_id}",
         tenant=current_user.tenant_name,
         user_id=current_user.auth0_user_id,
     )
 
-    metadata_dict = parse_metadata_dict(job.get("metadata"))
     tool_call_id = None
     if isinstance(metadata_dict, dict):
         config = metadata_dict.get("config")
@@ -355,7 +370,7 @@ async def delete_batch(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
-    if str(job.get("status") or "") in {"queued", "processing"}:
+    if str(job.get("status") or "") in {"queued", "processing", "submitted"}:
         raise HTTPException(status_code=409, detail="Cancel the batch before deleting it")
     deleted = await delete_job(batch_id)
     if not deleted:
