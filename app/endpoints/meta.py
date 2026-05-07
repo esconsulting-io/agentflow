@@ -15,8 +15,7 @@ from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids, supports_vision
-from framework.llm.utils import extract_provider
+from framework.llm.model_registry import get_model_provider, get_model_spec, get_supported_model_ids, supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -99,7 +98,7 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
         model_info: dict = {
             "id": model_str,
             "name": spec.name,
-            "provider": extract_provider(model_str, default="unknown"),
+            "provider": get_model_provider(model_str, default="unknown"),
             "description": spec.description or f"{spec.name} model",
             "capabilities": {
                 "contextWindow": spec.context_window,

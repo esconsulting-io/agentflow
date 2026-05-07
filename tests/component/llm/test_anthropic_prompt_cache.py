@@ -32,7 +32,7 @@ def test_is_anthropic_model_matches_provider_prefix():
 def test_is_anthropic_model_rejects_other_providers_and_non_strings():
     assert _is_anthropic_model("openai/gpt-5.4") is False
     assert _is_anthropic_model("xai/grok-4") is False
-    assert _is_anthropic_model("google/gemini-2.5-pro") is False
+    assert _is_anthropic_model("gemini/gemini-2.5-pro") is False
     assert _is_anthropic_model(None) is False
     assert _is_anthropic_model(123) is False  # type: ignore[arg-type]
 

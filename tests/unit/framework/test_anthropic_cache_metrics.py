@@ -165,7 +165,7 @@ def test_non_anthropic_provider_is_not_anthropic_model():
     mis-report Anthropic hit rate."""
     assert _is_anthropic_model("openai/gpt-5.4") is False
     assert _is_anthropic_model("xai/grok-4") is False
-    assert _is_anthropic_model("google/gemini-2.5-pro") is False
+    assert _is_anthropic_model("gemini/gemini-2.5-pro") is False
     # Plain model name with no provider prefix defaults to OpenAI — still not Anthropic.
     assert _is_anthropic_model("gpt-5.4") is False
     # Anthropic-prefixed models DO classify.

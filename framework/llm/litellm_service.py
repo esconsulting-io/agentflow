@@ -69,6 +69,7 @@ from framework.llm.http_client import install_shared_http_client
 from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import (
     get_model_context_window,
+    get_model_provider,
     get_model_spec,
     map_reasoning_effort_for_model,
     normalize_temperature_for_model,
@@ -784,7 +785,7 @@ async def record_llm_usage_event(
         "agent_name": _resolve_usage_agent_name(context),
         "conversation_id": getattr(context, "conversation_id", None),
         "call_id": getattr(context, "call_id", None),
-        "provider": extract_provider(model),
+        "provider": get_model_provider(model),
         "model_name": model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -1580,9 +1581,9 @@ class LiteLLMService:
     LiteLLM service implementation supporting 100+ LLM providers.
 
     Drop-in replacement for OpenAICompletionService with multi-provider support:
-    - OpenAI: openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.4-nano
+    - OpenAI: openai/gpt-5.5, openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.4-nano
     - Anthropic: anthropic/claude-sonnet-4-5-20250929, anthropic/claude-haiku-4-5-20251101
-    - Google: google/gemini-2.5-pro, google/gemini-2.5-flash
+    - Google: gemini/gemini-3.1-pro-preview, gemini/gemini-2.5-flash
     - xAI: xai/grok-4, xai/grok-3
     - And many more...
     """
@@ -2196,7 +2197,7 @@ class LiteLLMService:
         }
 
         # --- LLMObs instrumentation (mirrors create_response pattern) ---
-        _cc_model_provider = extract_provider(target_model)
+        _cc_model_provider = get_model_provider(target_model)
         _cc_llmobs_prompt = build_prompt_metadata(
             messages=normalized_messages,
             model=target_model,
@@ -3215,7 +3216,7 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
-        llmobs_model_provider = extract_provider(target_model)
+        llmobs_model_provider = get_model_provider(target_model)
         llmobs_prompt = build_prompt_metadata(
             messages=normalized_messages,
             model=target_model,

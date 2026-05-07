@@ -16,14 +16,15 @@ Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 - Anthropic: ``cached`` (read) == input / 10; ``cache_write`` == input * 1.25.
 - OpenAI:    ``cached`` == input / 10; cache creation is auto, priced at input.
 - xAI:       ``cached`` == input / 4; cache creation is auto, priced at input.
-- Google:    Gemini context-cache read == input / 4; creation priced at input.
+- Google:    Gemini context-cache read pricing varies by model/tier; creation
+             is treated as input for the per-call compute path.
 """
 
 from typing import TypedDict
 
 from framework.llm.model_registry import get_model_spec
 
-PRICING_VERSION = "2026-04-23"
+PRICING_VERSION = "2026-05-07"
 
 
 class CostBreakdown(TypedDict):
@@ -74,6 +75,13 @@ def compute_cost(
     if spec is None or spec.cost_per_1k_tokens is None:
         raise KeyError(f"No pricing for model: {model_name!r}")
     rates = spec.cost_per_1k_tokens
+    billable_input_tokens = input_tokens + cached_tokens + cache_write_tokens
+    if (
+        spec.long_context_token_threshold is not None
+        and spec.long_context_cost_per_1k_tokens is not None
+        and billable_input_tokens > spec.long_context_token_threshold
+    ):
+        rates = spec.long_context_cost_per_1k_tokens
 
     input_cost = (input_tokens / 1000) * rates["input"]
     output_cost = (output_tokens / 1000) * rates["output"]

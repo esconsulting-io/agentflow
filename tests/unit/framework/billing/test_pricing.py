@@ -49,6 +49,56 @@ def test_cached_tokens_use_cached_rate_not_input_rate():
     assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
 
 
+def test_gpt_55_standard_pricing_known_math():
+    """GPT-5.5 standard tier: $5 input / $30 output / $0.50 cached per 1M."""
+    result = compute_cost(
+        model_name="openai/gpt-5.5",
+        input_tokens=1_000,
+        output_tokens=1_000,
+        cached_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(0.005, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.0005, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.0355, abs=1e-10)
+
+
+def test_gpt_55_long_context_pricing_threshold():
+    """GPT-5.5 switches to the long-context tier above 272k billable input tokens."""
+    result = compute_cost(
+        model_name="openai/gpt-5.5",
+        input_tokens=273_000,
+        output_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(2.73, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.045, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(2.775, abs=1e-10)
+
+
+def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
+    """Gemini 2.5 Flash cache reads are $0.03/M, not the old input/4 assumption."""
+    result = compute_cost(
+        model_name="gemini/gemini-2.5-flash",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=1_000_000,
+    )
+    assert result["cached_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+
+
+def test_gemini_25_pro_long_context_pricing_threshold():
+    """Gemini 2.5 Pro switches tiers above 200k billable input tokens."""
+    result = compute_cost(
+        model_name="gemini/gemini-2.5-pro",
+        input_tokens=201_000,
+        output_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(0.5025, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.015, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.5175, abs=1e-10)
+
+
 def test_cache_write_tokens_billed_at_anthropic_premium():
     """Anthropic cache writes bill at 1.25x input — collapsing to input would
     under-bill by 25% on the write portion (and collapsing to cached-read

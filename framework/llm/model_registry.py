@@ -30,6 +30,11 @@ class ModelSpec:
     #                    input; other providers price at input rate with no
     #                    premium, and typically report 0 tokens here anyway)
     cost_per_1k_tokens: dict[str, float] | None = None
+    # Optional alternate rate table for providers with prompt-length pricing tiers.
+    # When present, billing switches to these rates if billable input tokens exceed
+    # long_context_token_threshold.
+    long_context_token_threshold: int | None = None
+    long_context_cost_per_1k_tokens: dict[str, float] | None = None
     # Optional max output token limit (UI hint; model/runtime may enforce differently)
     max_tokens: int | None = None
     # Temperature configuration (set min=max to enforce a fixed temperature)
@@ -43,7 +48,22 @@ class ModelSpec:
 # Canonical model registry — one entry per model, keyed by provider-prefixed ID.
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
-    # === OpenAI GPT-5.4 Series ===
+    # === OpenAI GPT-5.5 / GPT-5.4 Series ===
+    "openai/gpt-5.5": ModelSpec(
+        "GPT-5.5",
+        1050000,
+        "openai",
+        "OpenAI's best model for agents, coding, and long-context professional work",
+        ["none", "low", "medium", "high", "xhigh"],
+        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": 0.005},
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={"input": 0.01, "output": 0.045, "cached": 0.001, "cache_write": 0.01},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+    ),
     "openai/gpt-5.4": ModelSpec(
         "GPT-5.4",
         1050000,
@@ -219,59 +239,79 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
     ),
     # === Google Gemini 2.5+ ===
-    "google/gemini-3-pro-preview": ModelSpec(
-        "Gemini 3 Pro Preview",
+    "gemini/gemini-3.1-pro-preview": ModelSpec(
+        "Gemini 3.1 Pro Preview",
         1048576,
         "google",
-        "Google's most powerful model for multimodal understanding",
-        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0005, "cache_write": 0.002},
-        max_tokens=8192,
+        "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
+        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.002},
+        long_context_token_threshold=200000,
+        long_context_cost_per_1k_tokens={"input": 0.004, "output": 0.018, "cached": 0.0004, "cache_write": 0.004},
+        max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
     ),
-    "google/gemini-3-flash-preview": ModelSpec(
+    "gemini/gemini-3-flash-preview": ModelSpec(
         "Gemini 3 Flash Preview",
         1048576,
         "google",
         "Fast Gemini 3 with superior search and grounding",
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.003, "cached": 0.000125, "cache_write": 0.0005},
-        max_tokens=8192,
+        cost_per_1k_tokens={"input": 0.0005, "output": 0.003, "cached": 0.00005, "cache_write": 0.0005},
+        max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
     ),
-    "google/gemini-2.5-pro": ModelSpec(
+    "gemini/gemini-3.1-flash-lite-preview": ModelSpec(
+        "Gemini 3.1 Flash-Lite Preview",
+        1048576,
+        "google",
+        "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
+        cost_per_1k_tokens={"input": 0.00025, "output": 0.0015, "cached": 0.000025, "cache_write": 0.00025},
+        max_tokens=65536,
+        default_temperature=0.7,
+        supports_vision=True,
+    ),
+    "gemini/gemini-2.5-pro": ModelSpec(
         "Gemini 2.5 Pro",
         1048576,
         "google",
         "Google's state-of-the-art multipurpose model",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.01, "cached": 0.0003125, "cache_write": 0.00125},
-        max_tokens=8192,
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.01, "cached": 0.000125, "cache_write": 0.00125},
+        long_context_token_threshold=200000,
+        long_context_cost_per_1k_tokens={
+            "input": 0.0025,
+            "output": 0.015,
+            "cached": 0.00025,
+            "cache_write": 0.0025,
+        },
+        max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
     ),
-    "google/gemini-2.5-flash": ModelSpec(
+    "gemini/gemini-2.5-flash": ModelSpec(
         "Gemini 2.5 Flash",
         1048576,
         "google",
         "Hybrid reasoning model with 1M context and thinking budgets",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0025, "cached": 0.000075, "cache_write": 0.0003},
-        max_tokens=8192,
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.0025, "cached": 0.00003, "cache_write": 0.0003},
+        max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
     ),
-    "google/gemini-2.5-flash-lite": ModelSpec(
+    "gemini/gemini-2.5-flash-lite": ModelSpec(
         "Gemini 2.5 Flash-Lite",
         1048576,
         "google",
         "Most cost-effective Gemini model for scale",
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.0004, "cached": 0.000025, "cache_write": 0.0001},
-        max_tokens=8192,
+        cost_per_1k_tokens={"input": 0.0001, "output": 0.0004, "cached": 0.00001, "cache_write": 0.0001},
+        max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
     ),
 }
 
-# Build the lookup registry: both "provider/model" and bare "model" keys point to the same ModelSpec.
+# Build the lookup registry: both canonical "provider/model" and bare "model"
+# keys point to the same ModelSpec.
 MODEL_REGISTRY: dict[str, ModelSpec] = {}
 for _key, _spec in _CANONICAL_REGISTRY.items():
     MODEL_REGISTRY[_key] = _spec
@@ -280,9 +320,26 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
         MODEL_REGISTRY[_bare] = _spec
 
 
+def _extract_provider(model: str, *, default: str | None = "openai") -> str | None:
+    return model.split("/", 1)[0] if "/" in model else default
+
+
+def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
+    """Return the application/provider-key owner for a model.
+
+    For most models this matches the LiteLLM prefix. Gemini is the exception:
+    LiteLLM routes through ``gemini/...`` while tenant keys and provider config
+    are stored as ``google``.
+    """
+    spec = get_model_spec(model)
+    if spec:
+        return spec.provider
+    return _extract_provider(model, default=default)
+
+
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
-    return [key for key in MODEL_REGISTRY if "/" in key]
+    return list(_CANONICAL_REGISTRY.keys())
 
 
 def is_supported_model(model: object) -> bool:
@@ -293,7 +350,7 @@ def is_supported_model(model: object) -> bool:
         return False
     if "/" not in model:
         return False
-    return model in MODEL_REGISTRY
+    return model in _CANONICAL_REGISTRY
 
 
 def supports_vision(model: str) -> bool:
@@ -321,14 +378,10 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
-    # Try exact match (handles both "provider/model" and bare "model" keys)
+    # Try exact match (handles canonical provider/model and bare model keys).
     spec = MODEL_REGISTRY.get(model)
     if spec:
         return spec
-
-    # If provider-prefixed, try bare name
-    if "/" in model:
-        return MODEL_REGISTRY.get(model.split("/", 1)[1])
 
     return None
 
@@ -418,13 +471,14 @@ def get_context_info(messages: list, model: str | None = None) -> dict[str, Any]
     Raises:
         RuntimeError: If LiteLLM token counting fails
     """
-    tokens_used, context_window, usage_percentage = get_context_window_usage(messages, model)
+    target_model = model or DEFAULT_AGENT_LLM_MODEL
+    tokens_used, context_window, usage_percentage = get_context_window_usage(messages, target_model)
 
     return {
         "tokens_used": tokens_used,
         "context_window_size": context_window,
         "context_usage_percentage": usage_percentage,
-        "model": model or DEFAULT_AGENT_LLM_MODEL,
+        "model": target_model,
         "has_context_limit": context_window is not None,
     }
 
@@ -439,14 +493,7 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     if effort is None:
         return None
 
-    normalized_model = model
-    if "/" in model:
-        spec = MODEL_REGISTRY.get(model)
-        if not spec:
-            normalized_model = model.split("/", 1)[1]
-            spec = MODEL_REGISTRY.get(normalized_model)
-    else:
-        spec = MODEL_REGISTRY.get(model)
+    spec = get_model_spec(model)
 
     if spec is not None and spec.supported_reasoning_efforts is None and spec.provider in ("openai", "xai"):
         return None

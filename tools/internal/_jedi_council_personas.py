@@ -25,9 +25,9 @@ JEDI_ROSTER: list[str] = [
 # prefer provider diversity where possible.
 MODEL_POOL: list[str] = [
     "anthropic/claude-opus-4-6",
-    "openai/gpt-5.4",
+    "openai/gpt-5.5",
     "xai/grok-4",
-    "google/gemini-3-pro-preview",
+    "gemini/gemini-3.1-pro-preview",
     "anthropic/claude-sonnet-4-5-20250929",
 ]
 
@@ -37,8 +37,8 @@ MODEL_POOL: list[str] = [
 # single run; the fallback only kicks in if the primary is unreachable.
 SYNTHESIZER_MODELS: list[str] = [
     "anthropic/claude-opus-4-6",
-    "openai/gpt-5.4",
-    "google/gemini-3-pro-preview",
+    "openai/gpt-5.5",
+    "gemini/gemini-3.1-pro-preview",
 ]
 
 # Casting model cascade — same fallback behavior. The casting call is short
@@ -47,7 +47,7 @@ SYNTHESIZER_MODELS: list[str] = [
 CASTING_MODELS: list[str] = [
     "anthropic/claude-sonnet-4-5-20250929",
     "openai/gpt-5.4-mini",
-    "google/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash",
 ]
 
 # POV examples shown to the casting LLM — it picks or invents a POV per Jedi

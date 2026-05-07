@@ -250,11 +250,15 @@ class TestSupportedModels:
         """Known models return True; unknown models return False."""
         supported_models = get_supported_model_ids()
 
+        assert "openai/gpt-5.5" in supported_models
         assert "openai/gpt-5.4" in supported_models
         assert "openai/gpt-5.4-mini" in supported_models
+        assert "gemini/gemini-2.5-flash" in supported_models
+        assert "google/gemini-2.5-flash" not in supported_models
         assert len(supported_models) > 0
         assert all(isinstance(m, str) for m in supported_models)
 
+        assert is_supported_model("openai/gpt-5.5") is True
         assert is_supported_model("openai/gpt-5.4") is True
         assert is_supported_model("invalid-model-xyz-123") is False
 

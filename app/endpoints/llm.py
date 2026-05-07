@@ -32,9 +32,8 @@ from config.settings import (
 )
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
-from framework.llm.model_registry import get_model_spec, supports_vision
+from framework.llm.model_registry import get_model_provider, get_model_spec, supports_vision
 from framework.llm.response_formats import strict_json_schema
-from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -920,7 +919,7 @@ async def get_llm_model_options(current_user: Auth0User = Depends(get_current_pr
 
     options: list[BYOModelOption] = []
     for model_id in get_supported_byo_model_ids():
-        provider = extract_provider(model_id, default="unknown")
+        provider = get_model_provider(model_id, default="unknown")
         spec = get_model_spec(model_id)
         category = "embedding" if "embedding" in model_id else "chat"
         options.append(
@@ -959,7 +958,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     test_models = {
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251101",
-        "google": "google/gemini-2.5-flash",
+        "google": "gemini/gemini-2.5-flash",
         "xai": "xai/grok-3",
     }
 

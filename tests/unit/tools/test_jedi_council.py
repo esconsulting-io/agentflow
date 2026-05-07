@@ -172,7 +172,7 @@ async def test_bounds_clamping():
             {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
             {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
             {"name": "Master Kenobi", "pov": "c", "model": "xai/grok-4"},
-            {"name": "Master Ahsoka Tano", "pov": "d", "model": "google/gemini-3-pro-preview"},
+            {"name": "Master Ahsoka Tano", "pov": "d", "model": "gemini/gemini-3.1-pro-preview"},
             {
                 "name": "Master Luminara",
                 "pov": "e",
@@ -408,17 +408,19 @@ async def test_per_jedi_fallback_gives_up_after_full_chain():
 
 async def test_fallback_chain_prefers_cross_provider():
     """``_build_jedi_fallback_chain`` puts a different provider immediately after the primary."""
-    from tools.internal.jedi_council import _build_jedi_fallback_chain
+    from tools.internal.jedi_council import _build_jedi_fallback_chain, _provider_of
 
     chain = _build_jedi_fallback_chain("anthropic/claude-opus-4-6")
     assert chain[0] == "anthropic/claude-opus-4-6"
     assert len(chain) == 3
     # Slot 1 must be non-Anthropic (provider diversity wins when possible).
     assert not chain[1].startswith("anthropic/")
+    assert _provider_of("gemini/gemini-3.1-pro-preview") == "google"
 
 
 async def test_personas_helpers():
     """Pure-logic sanity check on the personas module."""
+    from framework.llm.model_registry import get_model_provider
     from tools.internal._jedi_council_personas import (
         JEDI_ROSTER,
         MODEL_POOL,
@@ -429,10 +431,8 @@ async def test_personas_helpers():
 
     assert len(JEDI_ROSTER) >= 5
     assert len(set(JEDI_ROSTER)) == len(JEDI_ROSTER), "roster must have no duplicates"
-    assert any("anthropic" in m for m in MODEL_POOL)
-    assert any("openai" in m for m in MODEL_POOL)
-    assert any("xai" in m for m in MODEL_POOL)
-    assert any("google" in m for m in MODEL_POOL)
+    providers = {get_model_provider(model, default="") for model in MODEL_POOL}
+    assert {"anthropic", "openai", "xai", "google"}.issubset(providers)
 
     assert round_status_pool(1, 3) is ROUND_OPENING_STATUS_LINES
     assert round_status_pool(3, 3) is ROUND_FINAL_STATUS_LINES

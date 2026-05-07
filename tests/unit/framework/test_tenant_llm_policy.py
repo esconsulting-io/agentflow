@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.llm.model_registry import get_model_provider
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantModelPolicy,
@@ -15,7 +16,9 @@ from framework.services.tenant_llm_service import (
 def _byo_policy(*, allowed: set[str], defaults: dict[str, str] | None = None) -> TenantModelPolicy:
     return TenantModelPolicy(
         mode="byo",
-        configured_providers=frozenset(model.split("/", 1)[0] for model in allowed),
+        configured_providers=frozenset(
+            provider for model in allowed if (provider := get_model_provider(model, default=""))
+        ),
         allowed_models=frozenset(allowed),
         default_models=defaults or {},
     )
@@ -66,8 +69,8 @@ async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=_byo_policy(
-            allowed={"google/gemini-2.5-flash"},
-            defaults={"chat": "google/gemini-2.5-flash"},
+            allowed={"gemini/gemini-2.5-flash"},
+            defaults={"chat": "gemini/gemini-2.5-flash"},
         )
     )
 
@@ -77,7 +80,7 @@ async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
         use_case="chat",
     )
 
-    assert resolved.model == "google/gemini-2.5-flash"
+    assert resolved.model == "gemini/gemini-2.5-flash"
     assert resolved.was_remapped is True
 
 
@@ -114,6 +117,11 @@ def test_normalize_default_models_allows_provider_locked_embedding_model() -> No
     )
 
     assert defaults == {"embedding": "openai/text-embedding-3-small"}
+
+
+def test_normalize_model_list_rejects_old_google_gemini_model_ids() -> None:
+    with pytest.raises(ValueError, match="Unsupported model"):
+        TenantLLMService._normalize_model_list(["google/gemini-2.5-flash"], "google")
 
 
 @pytest.mark.asyncio

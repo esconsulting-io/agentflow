@@ -32,7 +32,7 @@ class TestExtractProvider:
     def test_with_provider_prefix(self):
         assert extract_provider("openai/gpt-4o") == "openai"
         assert extract_provider("anthropic/claude-sonnet-4-20250514") == "anthropic"
-        assert extract_provider("google/gemini-pro") == "google"
+        assert extract_provider("gemini/gemini-pro") == "gemini"
         assert extract_provider("xai/grok-2") == "xai"
 
     def test_without_prefix_returns_default(self):
@@ -100,7 +100,7 @@ class TestResolveApiKey:
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
 
         with patch.dict("os.environ", {"GEMINI_API_KEY": "AIza-local-gemini"}):
-            result = await service.resolve_api_key("tenant-abc", "google/gemini-2.5-flash")
+            result = await service.resolve_api_key("tenant-abc", "gemini/gemini-2.5-flash")
 
         assert result == "AIza-local-gemini"
 
@@ -129,12 +129,12 @@ class TestResolveApiKey:
         result = await service.resolve_api_key("tenant-abc", "cohere/rerank-english-v3.0")
         assert result is None
 
-    async def test_provider_extracted_from_model_string(self, service):
-        """Provider is correctly extracted from model string."""
+    async def test_provider_resolved_from_supported_model_string(self, service):
+        """Gemini LiteLLM routes still resolve the tenant key provider as Google."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._get_tenant_key = AsyncMock(return_value="sk-key")
 
-        await service.resolve_api_key("t1", "google/gemini-pro")
+        await service.resolve_api_key("t1", "gemini/gemini-2.5-flash")
         service._get_tenant_key.assert_awaited_with("t1", "google")
 
     async def test_provider_defaults_to_openai_without_slash(self, service):

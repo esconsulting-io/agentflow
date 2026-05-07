@@ -34,6 +34,7 @@ from typing import Any
 from agents.jedi_agent import JediAgent
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
+from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactService
@@ -278,8 +279,8 @@ def _extract_error_message(error_event: Any) -> str:
 
 
 def _provider_of(model_id: str) -> str:
-    """Return the provider prefix of a model id (``anthropic``, ``openai``, …)."""
-    return model_id.split("/", 1)[0] if "/" in model_id else ""
+    """Return the application-level provider for a registry model id."""
+    return get_model_provider(model_id, default="") or ""
 
 
 def _build_jedi_fallback_chain(primary_model: str) -> list[str]:

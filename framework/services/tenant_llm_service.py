@@ -29,8 +29,11 @@ from config.settings import (
 )
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
-from framework.llm.model_registry import get_supported_model_ids, supports_vision
-from framework.llm.utils import extract_provider
+from framework.llm.model_registry import (
+    get_model_provider,
+    get_supported_model_ids,
+    supports_vision,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.secrets_manager import SecretsManagerService
 from framework.utils.datetime_utils import utc_now_naive
@@ -185,7 +188,7 @@ class TenantLLMService:
 
     @staticmethod
     def _model_matches_provider(model: str, provider: str) -> bool:
-        return "/" in model and extract_provider(model, default="") == provider
+        return "/" in model and get_model_provider(model, default="") == provider
 
     @staticmethod
     def _normalize_model_list(models: list[str] | None, provider: str) -> list[str]:
@@ -218,8 +221,8 @@ class TenantLLMService:
             if model not in allowed_models:
                 raise ValueError(f"Default model {model!r} for {use_case!r} must also be in allowed_models")
             if use_case in PROVIDER_LOCKED_USE_CASES:
-                expected_provider = extract_provider(DEFAULT_MODELS_BY_USE_CASE.get(use_case, ""), default="")
-                actual_provider = extract_provider(model, default="")
+                expected_provider = get_model_provider(DEFAULT_MODELS_BY_USE_CASE.get(use_case, ""), default="")
+                actual_provider = get_model_provider(model, default="")
                 if expected_provider and actual_provider != expected_provider:
                     raise ValueError(
                         f"Default model {model!r} for provider-locked use case {use_case!r} "
@@ -376,7 +379,7 @@ class TenantLLMService:
         """
         if not tenant_id:
             return None
-        provider = extract_provider(model)
+        provider = get_model_provider(model)
         api_key = await self.get_api_key(tenant_id, provider)
         if api_key:
             return api_key
@@ -485,9 +488,9 @@ class TenantLLMService:
             for use_case, platform_default in DEFAULT_MODELS_BY_USE_CASE.items():
                 if not platform_default or use_case in default_models:
                     continue
-                provider = extract_provider(platform_default, default="")
+                provider = get_model_provider(platform_default, default="")
                 candidate = next(
-                    (model for model in sorted(allowed_models) if extract_provider(model, default="") == provider),
+                    (model for model in sorted(allowed_models) if get_model_provider(model, default="") == provider),
                     None,
                 )
                 if candidate:
@@ -516,14 +519,16 @@ class TenantLLMService:
         require_vision: bool = False,
     ) -> ResolvedTenantModel:
         """Resolve the effective model under the tenant's model policy."""
+        requested = model.strip()
         if not tenant_id:
-            return ResolvedTenantModel(model=model, policy=TenantModelPolicy("platform", frozenset(), frozenset(), {}))
+            return ResolvedTenantModel(
+                model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset(), {})
+            )
 
         policy = await self.get_model_policy(tenant_id)
         if not policy.uses_byo:
-            return ResolvedTenantModel(model=model, policy=policy)
+            return ResolvedTenantModel(model=requested, policy=policy)
 
-        requested = model.strip()
         if requested in policy.allowed_models and (not require_vision or supports_vision(requested)):
             return ResolvedTenantModel(model=requested, policy=policy)
 
@@ -541,11 +546,11 @@ class TenantLLMService:
         if default_model:
             candidates.append(default_model)
         if normalized_use_case in PROVIDER_LOCKED_USE_CASES:
-            requested_provider = extract_provider(requested, default="")
+            requested_provider = get_model_provider(requested, default="")
             candidates.extend(
                 model
                 for model in sorted(policy.allowed_models)
-                if extract_provider(model, default="") == requested_provider
+                if get_model_provider(model, default="") == requested_provider
             )
         else:
             candidates.extend(sorted(policy.allowed_models))
