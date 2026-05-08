@@ -3,6 +3,7 @@
 import io
 
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches
 import pytest
 
@@ -33,6 +34,11 @@ def _all_text(doc: Document) -> str:
 def _embedded_image_count(doc: Document) -> int:
     """Count inline picture references in the document body."""
     return len(doc.inline_shapes)
+
+
+def _hyperlink_targets(doc: Document) -> list[str]:
+    """Return external hyperlink targets registered in the DOCX package."""
+    return [rel.target_ref for rel in doc.part.rels.values() if rel.reltype == RT.HYPERLINK]
 
 
 @pytest.fixture
@@ -176,12 +182,33 @@ class TestMarkdownToDocx:
         doc = _load_docx(await markdown_to_docx(md))
         text = _all_text(doc)
         assert "example" in text
+        assert _hyperlink_targets(doc) == ["https://example.com"]
+        paragraph_xml = doc.paragraphs[0]._p.xml
+        assert 'w:color w:val="0563C1"' in paragraph_xml
+        assert 'w:u w:val="single"' in paragraph_xml
+
+    async def test_list_link_is_clickable_and_styled(self, stub_attachment_fetch):
+        md = "- Read [the filing](https://example.com/filing)"
+        doc = _load_docx(await markdown_to_docx(md))
+
+        assert _hyperlink_targets(doc) == ["https://example.com/filing"]
+        assert "the filing" in _all_text(doc)
+        paragraph_xml = doc.paragraphs[0]._p.xml
+        assert 'w:color w:val="0563C1"' in paragraph_xml
+        assert 'w:u w:val="single"' in paragraph_xml
 
     async def test_nested_list(self, stub_attachment_fetch):
         md = "- Parent\n  - Child"
         doc = _load_docx(await markdown_to_docx(md))
         list_paras = [p for p in doc.paragraphs if "List Bullet" in (p.style.name or "")]
         assert len(list_paras) >= 2
+
+    async def test_nested_list_preserves_text_order_around_sublists(self, stub_attachment_fetch):
+        md = "<ul><li>Before<ul><li>Child</li></ul>After</li></ul>"
+        doc = _load_docx(await markdown_to_docx(md))
+
+        texts = [" ".join(p.text.split()) for p in doc.paragraphs if p.text.strip()]
+        assert texts[:3] == ["Before", "Child", "After"]
 
     async def test_chart_block_without_file_id_renders_placeholder(self, stub_attachment_fetch):
         md = 'Before chart.\n\n```chart\n{"type":"bar","series":[{"data":[1,2]}]}\n```\n\nAfter chart.'

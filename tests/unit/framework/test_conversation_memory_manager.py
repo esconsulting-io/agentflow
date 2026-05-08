@@ -232,6 +232,134 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
+    checkpoint_store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=50,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=llm,
+    )
+    conv_id = "conv_manual_under_limit"
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+
+    untouched = await manager.manage_conversation_history(
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
+    )
+    assert untouched == history
+    assert llm.prompts == []
+
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
+        summarize_even_if_under_limit=True,
+    )
+    assert len(llm.prompts) == 1
+    _assert_conversation_summary_event(pruned[1])
+    assert checkpoint_store[conv_id]["covered_until_seq"] == 3
+
+    reused = await manager.manage_conversation_history(
+        history,
+        conversation_id=conv_id,
+        seq_map=_seq_map_for(history),
+        summarize_even_if_under_limit=True,
+    )
+    assert len(llm.prompts) == 1
+    assert reused[1]["content"] == pruned[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
+    checkpoint_store: dict[str, dict] = {
+        "conv_manual_stale": {
+            "summary_text": "prior summary",
+            "covered_until_seq": 3,
+            "max_conversation_messages": 4,
+            "target_conversation_messages": 2,
+            "preserve_recent_turns": 1,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            target_conversation_messages=2,
+            preserve_recent_turns=1,
+        ),
+        llm_service=llm,
+    )
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+        ("assistant", "a3"),
+        ("user", "u4"),
+    )
+
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_manual_stale",
+        seq_map=_seq_map_for(history),
+        summarize_even_if_under_limit=True,
+        allow_background_checkpoint_refresh=False,
+    )
+
+    assert len(llm.prompts) == 1
+    assert "Existing summary:\nprior summary" in llm.prompts[0]
+    assert "User: u3" in llm.prompts[0]
+    assert "User: u1" not in llm.prompts[0]
+    _assert_conversation_summary_event(pruned[1])
+    assert checkpoint_store["conv_manual_stale"]["summary_text"] == "summary-1"
+    assert checkpoint_store["conv_manual_stale"]["covered_until_seq"] == 5
+
+
+@pytest.mark.asyncio
 async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     """Without seq_map, checkpoint is neither loaded nor persisted."""
 

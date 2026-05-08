@@ -15,9 +15,27 @@ class _EmptyResult:
         return []
 
 
+class _MappingResult:
+    def __init__(self, row: dict[str, Any]) -> None:
+        self._row = row
+
+    def mappings(self) -> _MappingResult:
+        return self
+
+    def one(self) -> dict[str, Any]:
+        return self._row
+
+
+class _RowcountResult:
+    def __init__(self, rowcount: int) -> None:
+        self.rowcount = rowcount
+
+
 class _FakeSession:
-    def __init__(self) -> None:
+    def __init__(self, results: list[Any] | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.results = results or []
+        self.committed = False
 
     async def __aenter__(self) -> _FakeSession:
         return self
@@ -27,7 +45,12 @@ class _FakeSession:
 
     async def execute(self, stmt: Any, params: dict[str, Any]) -> _EmptyResult:
         self.calls.append({"stmt": stmt, "params": params})
+        if self.results:
+            return self.results.pop(0)
         return _EmptyResult()
+
+    async def commit(self) -> None:
+        self.committed = True
 
 
 class _FakeDatabase:
@@ -67,3 +90,41 @@ async def test_get_pending_jobs_uses_typed_tenant_predicate_when_scoped(monkeypa
     assert "metadata->>'tenant_id' = CAST(:tenant_id AS text)" in sql
     assert ":tenant_id IS NULL" not in sql
     assert session.calls[0]["params"] == {"tenant_id": "tenant-a", "limit": 10}
+
+
+@pytest.mark.asyncio
+async def test_create_job_rejects_unsupported_creation_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    monkeypatch.setattr(job_store, "get_database", get_database)
+
+    with pytest.raises(ValueError, match="Unsupported batch job creation status"):
+        await job_store.create_job(
+            "job-1",
+            "auth0|user",
+            [{"content": "hello"}],
+            job_store.JobMetadata(operation="conversation_compression", tenant_id="tenant-a"),
+            status_at_creation="completed",
+        )
+
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_batch_jobs_fails_self_managed_jobs_before_requeue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(results=[_MappingResult({"failed_count": 2, "failed_item_count": 4}), _RowcountResult(3)])
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+
+    recovered = await job_store.recover_stale_batch_jobs(tenant_id="tenant-a", stale_after_seconds=10)
+
+    assert recovered == 5
+    assert session.committed is True
+    assert len(session.calls) == 2
+    managed_sql = str(session.calls[0]["stmt"])
+    requeue_sql = str(session.calls[1]["stmt"])
+    assert "metadata->'config'->>'managed_by' = :managed_by" in managed_sql
+    assert "COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by" in requeue_sql
+    assert session.calls[0]["params"]["managed_by"] == job_store.SELF_MANAGED_JOB_MARKER
+    assert session.calls[1]["params"]["managed_by"] == job_store.SELF_MANAGED_JOB_MARKER
+    assert session.calls[0]["params"]["tenant_id"] == "tenant-a"

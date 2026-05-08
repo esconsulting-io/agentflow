@@ -19,10 +19,13 @@ import asyncio
 import io
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup, NavigableString, Tag  # pyright: ignore[reportPrivateImportUsage]
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 import markdown
 
@@ -60,6 +63,7 @@ _ATTACHMENT_URI_PREFIX = "attachment://"
 _DEFAULT_IMAGE_WIDTH = Inches(6.0)
 
 _PLACEHOLDER_TEXT = "[Chart preview not available — open this report in the browser to populate before re-exporting.]"
+_SAFE_HYPERLINK_SCHEMES = ("http://", "https://", "mailto:", "tel:")
 
 
 async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: str | None = None) -> bytes:
@@ -284,7 +288,7 @@ def _walk(
         elif tag == "a":
             if paragraph is None:
                 paragraph = doc.add_paragraph()
-            paragraph.add_run(_get_text(child))
+            _add_hyperlink(paragraph, _get_text(child), child.get("href"))
 
         elif tag == "br":
             if paragraph is not None:
@@ -387,19 +391,117 @@ def _add_list(list_tag: Tag, doc: Document, ordered: bool, level: int = 0) -> No
     style = styles[min(level, len(styles) - 1)]
 
     for li in list_tag.find_all("li", recursive=False):
-        text = ""
+        paragraph: Paragraph | None = None
+        has_inline_content = False
+
+        def ensure_paragraph() -> Paragraph:
+            nonlocal paragraph, has_inline_content
+            if paragraph is None:
+                paragraph = cast("Paragraph", doc.add_paragraph(style=style))
+                has_inline_content = False
+            assert paragraph is not None
+            return paragraph
+
+        def close_empty_paragraph() -> None:
+            nonlocal paragraph, has_inline_content
+            if paragraph is not None and not has_inline_content:
+                paragraph._element.getparent().remove(paragraph._element)
+            paragraph = None
+            has_inline_content = False
+
         for child in li.children:
             if isinstance(child, NavigableString):
-                text += str(child)
-            elif isinstance(child, Tag) and child.name in ("ul", "ol"):
+                text = str(child)
                 if text.strip():
-                    doc.add_paragraph(text.strip(), style=style)
-                    text = ""
+                    ensure_paragraph().add_run(text)
+                    has_inline_content = True
+            elif isinstance(child, Tag) and child.name in ("ul", "ol"):
+                close_empty_paragraph()
                 _add_list(child, doc, ordered=(child.name == "ol"), level=level + 1)
             else:
-                text += _get_text(child)
-        if text.strip():
-            doc.add_paragraph(text.strip(), style=style)
+                has_inline_content = _append_inline(child, ensure_paragraph()) or has_inline_content
+        close_empty_paragraph()
+
+
+def _append_inline(node: Tag | NavigableString, paragraph: Paragraph) -> bool:
+    """Append inline HTML content to an existing paragraph."""
+    if isinstance(node, NavigableString):
+        text = str(node)
+        if not text.strip():
+            return False
+        paragraph.add_run(text)
+        return True
+
+    if not isinstance(node, Tag):
+        return False
+
+    tag = node.name
+    text = _get_text(node)
+
+    if tag in ("strong", "b"):
+        run = paragraph.add_run(text)
+        run.bold = True
+        return bool(text)
+
+    if tag in ("em", "i"):
+        run = paragraph.add_run(text)
+        run.italic = True
+        return bool(text)
+
+    if tag == "code":
+        run = paragraph.add_run(text)
+        run.font.name = "Courier New"
+        run.font.size = Pt(9)
+        return bool(text)
+
+    if tag == "a":
+        _add_hyperlink(paragraph, text, node.get("href"))
+        return bool(text)
+
+    if tag == "br":
+        paragraph.add_run("\n")
+        return True
+
+    appended = False
+    for child in node.children:
+        appended = _append_inline(child, paragraph) or appended
+    return appended
+
+
+def _add_hyperlink(paragraph: Paragraph, text: str, href: Any) -> None:
+    """Add a visibly-styled external hyperlink, or plain text for unsafe hrefs."""
+    if not text:
+        return
+    if not isinstance(href, str):
+        paragraph.add_run(text)
+        return
+
+    url = href.strip()
+    if not url.lower().startswith(_SAFE_HYPERLINK_SCHEMES):
+        paragraph.add_run(text)
+        return
+
+    rel_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), rel_id)
+
+    run = OxmlElement("w:r")
+    run_props = OxmlElement("w:rPr")
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "0563C1")
+    underline = OxmlElement("w:u")
+    underline.set(qn("w:val"), "single")
+    run_props.append(color)
+    run_props.append(underline)
+    run.append(run_props)
+
+    text_node = OxmlElement("w:t")
+    if text[:1].isspace() or text[-1:].isspace():
+        text_node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    text_node.text = text
+    run.append(text_node)
+    hyperlink.append(run)
+    paragraph._p.append(hyperlink)
 
 
 def _add_table(table_tag: Tag, doc: Document) -> None:

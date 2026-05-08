@@ -21,6 +21,7 @@ logger = get_logger()
 ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
+SELF_MANAGED_JOB_MARKER = "request_task"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
 
 
@@ -121,10 +122,21 @@ async def create_job(
     user_id: str | None,
     items: Iterable[dict[str, Any]],
     metadata: JobMetadata,
+    *,
+    status_at_creation: str = "queued",
 ) -> None:
     """Insert a job row and associated items."""
 
+    if status_at_creation not in {"queued", "processing"}:
+        raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
+
     item_list = list(items)
+    now = datetime.now(timezone.utc)
+    started_at = now if status_at_creation == "processing" else None
+    metadata_payload = json.loads(metadata.to_json())
+    if status_at_creation == "processing":
+        metadata_payload["processing_lease_at"] = now.isoformat()
+    metadata_json = json.dumps(metadata_payload)
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -139,24 +151,28 @@ async def create_job(
                         total_items,
                         processed_items,
                         metadata,
-                        created_at
+                        created_at,
+                        started_at
                     ) VALUES (
                         :job_id,
                         :user_id,
-                        'queued',
+                        :status,
                         :total,
                         0,
                         :metadata,
-                        :created
+                        :created,
+                        :started_at
                     )
                     """
                 ),
                 {
                     "job_id": job_id,
                     "user_id": user_id,
+                    "status": status_at_creation,
                     "total": len(item_list),
-                    "metadata": metadata.to_json(),
-                    "created": datetime.now(timezone.utc),
+                    "metadata": metadata_json,
+                    "created": now,
+                    "started_at": started_at,
                 },
             )
 
@@ -959,16 +975,61 @@ async def recover_stale_batch_jobs(
     tenant_id: str | None = None,
     stale_after_seconds: int = 1800,
 ) -> int:
-    """Reset non-async batch jobs stuck in 'processing' beyond the threshold back to 'queued'.
+    """Recover non-async batch jobs stuck in 'processing' beyond the threshold.
 
     Covers the case where a worker crashes after mark_processing but before
-    completing the job. Async jobs (tool_async/sub_agent_async) have their own
+    completing the job. Self-managed request-task jobs are terminally failed
+    because the batch worker cannot safely replay them; worker-owned jobs are
+    reset to 'queued'. Async jobs (tool_async/sub_agent_async) have their own
     recovery path in recover_stale_async_jobs.
     """
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    now = datetime.now(timezone.utc)
+    managed_error = "Background job did not report completion before the stale timeout"
     db = await get_database()
     async with db.async_session_factory() as session:
         tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id else ""
+        managed_result = await session.execute(
+            sa.text(
+                f"""
+                WITH stale_jobs AS (
+                    UPDATE batch_jobs
+                    SET status = 'failed',
+                        error = :managed_error,
+                        processed_items = total_items,
+                        completed_at = :now,
+                        metadata = COALESCE(metadata, '{{}}'::jsonb) - 'processing_lease_at'
+                    WHERE status = 'processing'
+                      AND started_at IS NOT NULL
+                      AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
+                      AND metadata->'config'->>'managed_by' = :managed_by
+                      {tenant_clause}
+                    RETURNING id
+                ), failed_items AS (
+                    UPDATE batch_job_items
+                    SET status = 'failed',
+                        error = :managed_error,
+                        processed_at = :now
+                    WHERE job_id IN (SELECT id FROM stale_jobs)
+                      AND status IN ('pending', 'processing')
+                    RETURNING job_id
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM stale_jobs) AS failed_count,
+                    (SELECT COUNT(*) FROM failed_items) AS failed_item_count
+                """
+            ),
+            {
+                "cutoff": cutoff,
+                "now": now,
+                "managed_error": managed_error,
+                "managed_by": SELF_MANAGED_JOB_MARKER,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
+            },
+        )
+        managed_counts = managed_result.mappings().one()
+        failed_managed = int(managed_counts["failed_count"] or 0)
+        failed_managed_items = int(managed_counts["failed_item_count"] or 0)
         result = await session.execute(
             sa.text(
                 f"""
@@ -981,16 +1042,24 @@ async def recover_stale_batch_jobs(
                   AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                   AND (metadata->>'operation' IS NULL
                        OR metadata->>'operation' NOT IN ('tool_async', 'sub_agent_async'))
+                  AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
                   {tenant_clause}
                 """
             ),
-            {"cutoff": cutoff, **({"tenant_id": tenant_id} if tenant_id else {})},
+            {
+                "cutoff": cutoff,
+                "managed_by": SELF_MANAGED_JOB_MARKER,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
+            },
         )
-        recovered = result.rowcount
+        recovered = int(result.rowcount or 0)
         await session.commit()
-    if recovered:
-        logger.info(f"Recovered {recovered} stale batch job(s) for tenant {tenant_id or 'all'}")
-    return recovered
+    if recovered or failed_managed:
+        logger.info(
+            f"Recovered {recovered} stale batch job(s) and failed {failed_managed} self-managed "
+            f"background job(s) with {failed_managed_items} item(s) for tenant {tenant_id or 'all'}"
+        )
+    return recovered + failed_managed
 
 
 async def recover_stale_async_jobs(
@@ -1278,6 +1347,7 @@ __all__ = [
     "ASYNC_JOB_OPERATIONS",
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
+    "SELF_MANAGED_JOB_MARKER",
     "JobMetadata",
     "PendingJobItem",
     "is_running_async_job_status",

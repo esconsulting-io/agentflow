@@ -115,6 +115,8 @@ class ConversationMemoryManager:
         persist_checkpoint: bool = True,
         force_refresh_summary: bool = False,
         allow_background_cold_start: bool = False,
+        summarize_even_if_under_limit: bool = False,
+        allow_background_checkpoint_refresh: bool = True,
     ) -> list[dict[str, Any]]:
         """
         Prepare LLM-ready history from full conversation history.
@@ -135,6 +137,15 @@ class ConversationMemoryManager:
                 first summary off the critical path. The next turn will hit
                 the checkpoint fast path. Defaults to False so existing call
                 sites keep their synchronous semantics.
+            summarize_even_if_under_limit: Build or refresh the summary even
+                when the raw message count is still under the automatic
+                compaction threshold. Useful for explicit user actions such as
+                "Summarize Chat History" without forcing a full checkpoint
+                rebuild when a reusable checkpoint already exists.
+            allow_background_checkpoint_refresh: When an existing checkpoint is
+                stale, return it immediately and refresh it off the critical
+                path. Disable this for explicit durable compaction jobs that
+                must not report completion until the checkpoint is current.
         """
         if not history:
             return history
@@ -148,6 +159,8 @@ class ConversationMemoryManager:
                     persist_checkpoint=True,
                     force_refresh_summary=force_refresh_summary,
                     allow_background_cold_start=allow_background_cold_start,
+                    summarize_even_if_under_limit=summarize_even_if_under_limit,
+                    allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
                 )
 
         return await self._manage_history_core(
@@ -157,6 +170,8 @@ class ConversationMemoryManager:
             persist_checkpoint=persist_checkpoint,
             force_refresh_summary=force_refresh_summary,
             allow_background_cold_start=allow_background_cold_start,
+            summarize_even_if_under_limit=summarize_even_if_under_limit,
+            allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
         )
 
     async def _manage_history_core(
@@ -168,8 +183,14 @@ class ConversationMemoryManager:
         persist_checkpoint: bool,
         force_refresh_summary: bool,
         allow_background_cold_start: bool = False,
+        summarize_even_if_under_limit: bool = False,
+        allow_background_checkpoint_refresh: bool = True,
     ) -> list[dict[str, Any]]:
-        if len(history) <= self.config.max_conversation_messages and not force_refresh_summary:
+        if (
+            len(history) <= self.config.max_conversation_messages
+            and not force_refresh_summary
+            and not summarize_even_if_under_limit
+        ):
             return history
 
         system_msgs: list[dict[str, Any]] = []
@@ -228,7 +249,8 @@ class ConversationMemoryManager:
             covered_count = self._count_messages_covered_by_seq(
                 conversation_seqs, existing_checkpoint.covered_until_seq
             )
-            if covered_count < target_covered_count:
+            checkpoint_is_stale = covered_count < target_covered_count
+            if checkpoint_is_stale and allow_background_checkpoint_refresh:
                 # Stale but usable — return immediately, update in background
                 summary_msg = {
                     "role": MessageRole.USER,
@@ -259,13 +281,17 @@ class ConversationMemoryManager:
                     }
                     return system_msgs + [summary_msg, gap_notice] + recent_msgs
                 return system_msgs + [summary_msg] + recent_msgs
-            elif covered_count >= target_covered_count:
+            if not checkpoint_is_stale:
                 # Checkpoint is current — use it directly
                 summary_msg = {
                     "role": MessageRole.USER,
                     "content": conversation_summary_event(existing_checkpoint.summary_text),
                 }
                 return system_msgs + [summary_msg] + recent_msgs
+
+            # Stale checkpoint + disabled background refresh is the manual
+            # compaction path: keep going so the synchronous summary below
+            # covers the requested message range before returning success.
 
         # Cold-start path: no usable checkpoint, not a forced refresh, caller
         # opted in, and we have a conversation to persist against. Return tail

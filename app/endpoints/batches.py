@@ -5,6 +5,7 @@ Batch job management endpoints
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -15,6 +16,7 @@ from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.job_store import (
+    ASYNC_JOB_TERMINAL_STATUSES,
     count_results,
     delete_job,
     get_results,
@@ -33,6 +35,7 @@ from framework.batch.models import (
 from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
 router = APIRouter(
     prefix="/batches",
@@ -41,11 +44,17 @@ router = APIRouter(
 logger = get_logger()
 
 BATCH_OUTPUT_FORMATS = ("json", "jsonl", "csv")
+BATCH_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 1.0
+BATCH_STREAM_TERMINAL_STATUSES = ASYNC_JOB_TERMINAL_STATUSES
 
 
 def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
-    """Fail closed unless the batch row belongs to the authenticated user."""
+    """Fail closed unless the batch row belongs to the user and, when present, tenant."""
     if job.get("created_by_user_id") != current_user.auth0_user_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+    metadata = parse_metadata_dict(job.get("metadata"))
+    tenant_id = metadata.get("tenant_id") if metadata else None
+    if tenant_id is not None and tenant_id != current_user.tenant_name:
         raise HTTPException(status_code=404, detail="Job not found")
 
 
@@ -61,6 +70,7 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
     if isinstance(config, dict):
         public_config = dict(config)
         public_config.pop("webhook_secret", None)
+        public_config.pop("managed_by", None)
         public["config"] = public_config
     return public
 
@@ -219,6 +229,90 @@ async def get_batch_status(
     _require_batch_owner(job, current_user)
 
     return _to_status_response(job)
+
+
+async def _batch_status_events(batch_id: str, *, current_user: Auth0User, poll_interval: float):
+    last_signature: tuple[str, int, int, str | None, str | None] | None = None
+    while True:
+        job = await get_status(batch_id)
+        if not job:
+            yield {
+                "type": "batch.status",
+                "job": None,
+                "status": "missing",
+                "message": "Job not found",
+            }
+            return
+
+        try:
+            _require_batch_owner(job, current_user)
+        except HTTPException:
+            yield {
+                "type": "batch.status",
+                "job": None,
+                "status": "missing",
+                "message": "Job not found",
+            }
+            return
+
+        signature = (
+            str(job.get("status") or ""),
+            int(job.get("processed_items") or 0),
+            int(job.get("total_items") or 0),
+            job.get("completed_at").isoformat() if job.get("completed_at") else None,
+            str(job.get("error") or "") or None,
+        )
+        if signature != last_signature:
+            response = _to_status_response(job)
+            yield {
+                "type": "batch.status",
+                "job": response.model_dump(),
+                "status": response.status,
+            }
+            last_signature = signature
+
+        if str(job.get("status") or "") in BATCH_STREAM_TERMINAL_STATUSES:
+            return
+        await asyncio.sleep(poll_interval)
+
+
+@router.get("/{batch_id}/stream")
+async def stream_batch_status(
+    batch_id: str,
+    poll_interval: float = Query(
+        BATCH_STREAM_DEFAULT_POLL_INTERVAL_SECONDS,
+        ge=0.2,
+        le=5.0,
+        description="Seconds between durable job status checks",
+    ),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Stream durable batch/background job status until it reaches a terminal state."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
+
+    if not await try_acquire_sse_slot(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    ):
+        raise HTTPException(status_code=503, detail="SSE connection limit reached")
+
+    # Slot ownership transfers to create_sse_response on success. Until then,
+    # any setup failure must release the slot here.
+    slot_handed_off = False
+    try:
+        response = create_sse_response(
+            _batch_status_events(batch_id, current_user=current_user, poll_interval=poll_interval),
+            cancel_on_disconnect=False,
+            release_sse_slot_on_close=True,
+        )
+        slot_handed_off = True
+        return response
+    finally:
+        if not slot_handed_off:
+            release_sse_slot()
 
 
 @router.get(

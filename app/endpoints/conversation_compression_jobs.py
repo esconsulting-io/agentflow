@@ -1,0 +1,240 @@
+"""Durable background-job helpers for manual conversation compression."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import re
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+
+from framework.batch.job_store import (
+    ASYNC_JOB_TERMINAL_STATUSES,
+    SELF_MANAGED_JOB_MARKER,
+    JobMetadata,
+    create_job,
+    delete_job,
+    find_job_by_idempotency_key,
+    mark_completed as mark_batch_job_completed,
+    mark_failed as mark_batch_job_failed,
+    save_results as save_batch_job_results,
+)
+
+MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"
+MANUAL_COMPRESSION_JOB_PREFIX = "manual_conversation_compression"
+
+_CONVERSATION_SUMMARY_RE = re.compile(r"<conversation_summary>\s*(.*?)\s*</conversation_summary>", re.DOTALL)
+
+
+def _conversation_summary_text_from_message(message: dict[str, Any] | None) -> str | None:
+    if not message:
+        return None
+    content = message.get("content")
+    if not isinstance(content, str):
+        return None
+    match = _CONVERSATION_SUMMARY_RE.search(content)
+    if match:
+        return match.group(1).strip()
+    return content.strip() or None
+
+
+def conversation_compression_result(
+    *,
+    conversation_id: str,
+    original_message_count: int,
+    pruned: list[dict[str, Any]],
+    checkpoint: dict[str, Any] | None,
+) -> dict[str, Any]:
+    summary_msg = next(
+        (m for m in pruned if isinstance(m.get("content"), str) and "<conversation_summary>" in m["content"]),
+        None,
+    )
+    messages_dropped = original_message_count - len(pruned)
+    summary_created = summary_msg is not None
+    summary_text = _conversation_summary_text_from_message(summary_msg)
+    checkpoint_summary_text = (
+        str(checkpoint.get("summary_text") or "").strip() if isinstance(checkpoint, dict) else None
+    )
+    checkpoint_persisted = isinstance(checkpoint, dict) and (
+        not summary_created or checkpoint_summary_text == summary_text
+    )
+    message = None
+    if summary_created and checkpoint_persisted:
+        status = "summarized"
+    elif summary_created:
+        status = "failed"
+        message = "Chat history summary was generated but could not be saved"
+    elif messages_dropped > 0:
+        status = "failed"
+        message = "Chat history summarization failed"
+    else:
+        status = "not_needed"
+
+    result = {
+        "conversation_id": conversation_id,
+        "status": status,
+        "original_message_count": original_message_count,
+        "compressed_message_count": len(pruned),
+        "summary_created": summary_created,
+        "summary_text": summary_text,
+        "messages_dropped": messages_dropped,
+        "checkpoint_persisted": checkpoint_persisted,
+        "checkpoint_covered_until_seq": checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None,
+        "checkpoint_updated_at": checkpoint.get("updated_at") if isinstance(checkpoint, dict) else None,
+    }
+    if message:
+        result["message"] = message
+    return result
+
+
+def manual_compression_idempotency_key(conversation_id: str) -> str:
+    return f"{MANUAL_COMPRESSION_JOB_OPERATION}:{conversation_id}"
+
+
+def manual_compression_job_id(*, tenant_id: str, user_id: str, conversation_id: str) -> str:
+    safe_conversation_id = re.sub(r"[^A-Za-z0-9_.:-]+", "_", conversation_id).strip("_") or "conversation"
+    digest = hashlib.sha256(f"{tenant_id}:{user_id}:{conversation_id}".encode()).hexdigest()[:24]
+    prefix = f"{MANUAL_COMPRESSION_JOB_PREFIX}:"
+    suffix = f":{digest}"
+    max_safe_length = max(1, 255 - len(prefix) - len(suffix))
+    return f"{prefix}{safe_conversation_id[:max_safe_length]}{suffix}"
+
+
+def manual_compression_job_payload(job_id: str) -> dict[str, str]:
+    return {
+        "id": job_id,
+        "status_url": f"/api/v1/batches/{job_id}",
+        "stream_url": f"/api/v1/batches/{job_id}/stream",
+    }
+
+
+def _manual_compression_running_detail(job_id: str) -> dict[str, Any]:
+    return {
+        "message": "Chat history summarization is already running for this conversation",
+        "background_job_id": job_id,
+        "background_job": manual_compression_job_payload(job_id),
+    }
+
+
+def _manual_compression_running_error(job_id: str) -> HTTPException:
+    return HTTPException(status_code=409, detail=_manual_compression_running_detail(job_id))
+
+
+async def prepare_manual_compression_job(
+    *,
+    job_id: str,
+    tenant_id: str,
+    user_id: str,
+    conversation_id: str,
+    agent_id: str,
+) -> None:
+    idempotency_key = manual_compression_idempotency_key(conversation_id)
+    existing = await find_job_by_idempotency_key(
+        user_id=user_id,
+        tenant_id=tenant_id,
+        idempotency_key=idempotency_key,
+    )
+    if existing:
+        existing_status = str(existing.get("status") or "")
+        if existing_status in {"queued", "processing"}:
+            existing_job_id = str(existing.get("id") or job_id)
+            raise _manual_compression_running_error(existing_job_id)
+        if existing_status in ASYNC_JOB_TERMINAL_STATUSES:
+            await delete_job(str(existing["id"]))
+
+    metadata = JobMetadata(
+        operation=MANUAL_COMPRESSION_JOB_OPERATION,
+        tenant_id=tenant_id,
+        idempotency_key=idempotency_key,
+        config={
+            "conversation_id": conversation_id,
+            "agent_id": agent_id,
+            "title": "Summarizing chat history",
+            "description": "Compressing older messages while preserving recent context",
+            "managed_by": SELF_MANAGED_JOB_MARKER,
+        },
+    )
+
+    job_items = [{"conversation_id": conversation_id, "agent_id": agent_id}]
+
+    async def _create_job_row() -> None:
+        await create_job(
+            job_id,
+            user_id,
+            job_items,
+            metadata,
+            status_at_creation="processing",
+        )
+
+    try:
+        await _create_job_row()
+    except IntegrityError as exc:
+        existing = await find_job_by_idempotency_key(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            idempotency_key=idempotency_key,
+        )
+        if not existing:
+            raise
+
+        existing_job_id = str(existing.get("id") or job_id)
+        existing_status = str(existing.get("status") or "")
+        if existing_status in ASYNC_JOB_TERMINAL_STATUSES:
+            await delete_job(existing_job_id)
+            try:
+                await _create_job_row()
+            except IntegrityError as retry_exc:
+                retry_existing = await find_job_by_idempotency_key(
+                    user_id=user_id,
+                    tenant_id=tenant_id,
+                    idempotency_key=idempotency_key,
+                )
+                retry_existing_job_id = str(retry_existing.get("id") or job_id) if retry_existing else job_id
+                raise _manual_compression_running_error(retry_existing_job_id) from retry_exc
+            return
+
+        raise _manual_compression_running_error(existing_job_id) from exc
+
+
+async def finish_manual_compression_job(job_id: str, result: dict[str, Any]) -> None:
+    status = str(result.get("status") or "")
+    success = status not in {"failed"}
+    await save_batch_job_results(
+        job_id,
+        [
+            {
+                "index": 0,
+                "success": success,
+                "result": result if success else None,
+                "error": None if success else result.get("message") or "Chat history summarization failed",
+            }
+        ],
+    )
+    if success:
+        await mark_batch_job_completed(job_id)
+    else:
+        await mark_batch_job_failed(job_id, result.get("message") or "Chat history summarization failed")
+
+
+async def fail_manual_compression_job(job_id: str, exc: BaseException) -> None:
+    message = str(exc) or type(exc).__name__
+    await save_batch_job_results(
+        job_id,
+        [
+            {
+                "index": 0,
+                "success": False,
+                "result": None,
+                "error": message,
+            }
+        ],
+    )
+    await mark_batch_job_failed(job_id, message)
+
+
+async def fail_manual_compression_job_best_effort(job_id: str, exc: BaseException) -> None:
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        await fail_manual_compression_job(job_id, exc)

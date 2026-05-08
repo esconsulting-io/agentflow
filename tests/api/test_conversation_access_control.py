@@ -36,6 +36,10 @@ def _unexpected_sync_call(*_args, **_kwargs):
     raise AssertionError("endpoint started streaming before access control")
 
 
+def _assert_conversation_not_found(response_json: dict):
+    assert response_json["detail"] == "Conversation not found"
+
+
 @pytest.mark.parametrize(
     ("method", "path", "json_body", "patch_blockers"),
     [
@@ -100,7 +104,7 @@ async def test_conversations_endpoints_require_conversation_access(
         response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Conversation not found"}
+    _assert_conversation_not_found(response.json())
     assert access_checks == [("conv-123", "auth0|test-user")]
 
 
@@ -194,7 +198,7 @@ async def test_agent_conversation_endpoints_require_conversation_access(
         response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Conversation not found"}
+    _assert_conversation_not_found(response.json())
     assert access_checks == [("conv-123", "auth0|test-user")]
 
 
@@ -218,5 +222,5 @@ async def test_agent_compress_endpoint_requires_conversation_access(_auth_overri
         )
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Conversation not found"}
+    _assert_conversation_not_found(response.json())
     assert access_checks == [("conv-123", "auth0|test-user")]

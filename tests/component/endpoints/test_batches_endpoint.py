@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from io import BytesIO
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 import pytest
@@ -36,8 +36,14 @@ def _job(owner_id: str | None = "auth0|owner") -> dict:
         "started_at": None,
         "completed_at": None,
         "error": None,
-        "metadata": None,
+        "metadata": {"tenant_id": "tenant-a"},
     }
+
+
+def _job_with_tenant(tenant_id: str, owner_id: str | None = "auth0|owner") -> dict:
+    job = _job(owner_id)
+    job["metadata"] = {"tenant_id": tenant_id}
+    return job
 
 
 @pytest.mark.asyncio
@@ -56,6 +62,30 @@ async def test_get_batch_status_hides_non_owner_job():
 async def test_get_batch_status_hides_missing_owner_job():
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(None))),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.get_batch_status("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Job not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [None, {"operation": "legacy"}])
+async def test_get_batch_status_allows_legacy_owner_job_without_tenant_metadata(metadata):
+    job = _job("auth0|owner")
+    job["metadata"] = metadata
+    with patch.object(batches, "get_status", new=AsyncMock(return_value=job)):
+        response = await batches.get_batch_status("batch-1", current_user=_user())
+
+    assert response.id == "batch-1"
+    assert response.created_by_user_id == "auth0|owner"
+
+
+@pytest.mark.asyncio
+async def test_get_batch_status_hides_same_user_job_from_other_tenant():
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
         pytest.raises(HTTPException) as exc_info,
     ):
         await batches.get_batch_status("batch-1", current_user=_user())
@@ -88,14 +118,93 @@ async def test_get_batch_status_allows_owner():
 
 
 @pytest.mark.asyncio
+async def test_stream_batch_status_emits_initial_and_terminal_statuses():
+    processing = _job("auth0|owner")
+    processing["status"] = "processing"
+    processing["started_at"] = datetime(2026, 4, 25, 0, 1, tzinfo=UTC)
+    completed = _job("auth0|owner")
+    completed["status"] = "completed"
+    completed["completed_at"] = datetime(2026, 4, 25, 0, 2, tzinfo=UTC)
+    get_status = AsyncMock(side_effect=[processing, processing, completed])
+    acquire_slot = AsyncMock(return_value=True)
+
+    def _create_sse_response(event_generator, **kwargs):
+        assert kwargs["cancel_on_disconnect"] is False
+        assert kwargs["release_sse_slot_on_close"] is True
+        return event_generator
+
+    with (
+        patch.object(batches, "get_status", new=get_status),
+        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        patch.object(batches, "create_sse_response", new=_create_sse_response),
+    ):
+        stream = await batches.stream_batch_status("batch-1", poll_interval=0.001, current_user=_user())
+        events = [event async for event in stream]
+
+    acquire_slot.assert_awaited_once_with(tenant_id="tenant-a", user_id="auth0|owner")
+    assert [event["status"] for event in events] == ["processing", "completed"]
+    assert events[0]["type"] == "batch.status"
+    assert events[0]["job"]["progress"] == {"processed": 1, "total": 1, "percent": 100.0}
+
+
+@pytest.mark.asyncio
+async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
+    acquire_slot = AsyncMock(return_value=True)
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|someone_else"))),
+        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.stream_batch_status("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 404
+    acquire_slot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot():
+    acquire_slot = AsyncMock(return_value=True)
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
+        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await batches.stream_batch_status("batch-1", current_user=_user())
+
+    assert exc_info.value.status_code == 404
+    acquire_slot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails():
+    release_slot = Mock()
+
+    def _raise_create_sse_response(_event_generator, **_kwargs):
+        raise RuntimeError("response setup failed")
+
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(batches, "release_sse_slot", new=release_slot),
+        patch.object(batches, "create_sse_response", new=_raise_create_sse_response),
+        pytest.raises(RuntimeError, match="response setup failed"),
+    ):
+        await batches.stream_batch_status("batch-1", current_user=_user())
+
+    release_slot.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job = _job("auth0|owner")
     job["metadata"] = {
+        "tenant_id": "tenant-a",
         "operation": "label",
         "processing_lease_at": "2026-04-25T00:00:00+00:00",
         "config": {
             "webhook_url": "https://example.com/webhooks/agentflow/batches",
             "webhook_secret": "whsec_private",
+            "managed_by": "request_task",
         },
     }
 
@@ -103,6 +212,7 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
         response = await batches.get_batch_status("batch-1", current_user=_user())
 
     assert response.metadata == {
+        "tenant_id": "tenant-a",
         "operation": "label",
         "config": {"webhook_url": "https://example.com/webhooks/agentflow/batches"},
     }
@@ -163,8 +273,8 @@ async def test_upload_batch_file_reuses_canonical_file_upload_handler():
 @pytest.mark.asyncio
 async def test_get_batch_output_includes_pagination_metadata():
     results = [
-        {"index": 2, "success": True, "result": {"label": "Support"}},
-        {"index": 3, "success": True, "result": {"label": "Sales"}},
+        {"index": 2, "status": "completed", "result": {"label": "Support"}},
+        {"index": 3, "status": "completed", "result": {"label": "Sales"}},
     ]
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
@@ -193,7 +303,7 @@ async def test_get_batch_output_advances_cursor_by_actual_page_size():
     The cursor must advance by `len(results)`, not by the requested `limit`,
     or the next request would skip the gap left by the missing rows.
     """
-    results = [{"index": 0, "success": True, "result": {"label": "Support"}}]
+    results = [{"index": 0, "status": "completed", "result": {"label": "Support"}}]
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
         patch.object(batches, "get_results", new=AsyncMock(return_value=results)),
