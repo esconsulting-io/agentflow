@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 from starlette.datastructures import Headers
 
@@ -69,4 +71,38 @@ async def test_vapi_machine_principal_can_only_read_delegated_user_calls():
     assert not await vapi_webhook._caller_can_access_call(
         state,
         _principal(user_id="auth0|other", principal_type="machine"),
+    )
+
+
+async def test_lookup_call_by_phone_scopes_non_admin_to_current_user(monkeypatch):
+    find_active_by_phone = AsyncMock(return_value=None)
+    monkeypatch.setattr(vapi_webhook, "_is_tenant_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(vapi_webhook, "find_active_by_phone", find_active_by_phone)
+
+    await vapi_webhook.lookup_call_by_phone(
+        "+15551234567",
+        current_user=_principal(user_id="auth0|caller"),
+    )
+
+    find_active_by_phone.assert_awaited_once_with(
+        "+15551234567",
+        tenant_id="syncly",
+        user_id="auth0|caller",
+    )
+
+
+async def test_lookup_call_by_phone_allows_tenant_admin_scope(monkeypatch):
+    find_active_by_phone = AsyncMock(return_value=None)
+    monkeypatch.setattr(vapi_webhook, "_is_tenant_admin", AsyncMock(return_value=True))
+    monkeypatch.setattr(vapi_webhook, "find_active_by_phone", find_active_by_phone)
+
+    await vapi_webhook.lookup_call_by_phone(
+        "+15551234567",
+        current_user=_principal(user_id="auth0|admin"),
+    )
+
+    find_active_by_phone.assert_awaited_once_with(
+        "+15551234567",
+        tenant_id="syncly",
+        user_id=None,
     )

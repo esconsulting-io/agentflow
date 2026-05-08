@@ -155,10 +155,11 @@ async def lookup_call_by_phone(
     current_user: Auth0User = Depends(get_current_user),
 ) -> JSONResponse:
     """Find the most recent call to a phone number. Used by the frontend before vapi_call_id is known."""
+    is_tenant_admin = await _is_tenant_admin(current_user)
     state = await find_active_by_phone(
         phone_number,
         tenant_id=current_user.tenant_name,
-        user_id=None if _is_tenant_admin(current_user) else current_user.auth0_user_id,
+        user_id=None if is_tenant_admin else current_user.auth0_user_id,
     )
     if not state:
         return JSONResponse(status_code=404, content={"error": "No call found for this number"})

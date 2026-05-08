@@ -115,13 +115,14 @@ async def save_as_file(
     if not tenant:
         raise ToolError("Tenant context is required to save attachments.", tool_name=_TOOL_NAME)
 
-    conversation_id = kwargs.get("conversation_id")
-    if not conversation_id:
+    raw_conversation_id = kwargs.get("conversation_id")
+    if not isinstance(raw_conversation_id, str) or not raw_conversation_id.strip():
         raise ToolError(f"{_TOOL_NAME} requires a conversation context.", tool_name=_TOOL_NAME)
+    conversation_id = raw_conversation_id.strip()
 
     if cleaned_ref.startswith("art_"):
         content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
-            cleaned_ref, format, tenant=tenant
+            cleaned_ref, format, conversation_id=conversation_id, tenant=tenant
         )
         source = _source_tag("art_", artifact_type, format)
     elif cleaned_ref.startswith("cr_"):
@@ -159,12 +160,20 @@ async def save_as_file(
     return SavedFileResult(**result).model_dump()
 
 
-async def _build_from_artifact(artifact_id: str, fmt: str, *, tenant: str) -> tuple[bytes, str, str, str]:
+async def _build_from_artifact(
+    artifact_id: str,
+    fmt: str,
+    *,
+    conversation_id: str,
+    tenant: str,
+) -> tuple[bytes, str, str, str]:
     """Resolve an art_xxx ref. Returns (bytes, filename, content_type, artifact_type)."""
     from framework.services.artifact_service import ArtifactService
 
     artifact = await ArtifactService.get_artifact(artifact_id)
     if not artifact:
+        raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
+    if artifact.conversation_id != conversation_id:
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
 
     artifact_type = artifact.artifact_type

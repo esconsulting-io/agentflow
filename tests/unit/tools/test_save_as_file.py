@@ -121,11 +121,16 @@ def memory_attachments(monkeypatch: pytest.MonkeyPatch) -> tuple[_MemoryS3, _Mem
 # ----- test helpers -----------------------------------------------------------
 
 
-def _make_artifact(artifact_type: str, content: dict[str, Any]) -> ArtifactData:
+def _make_artifact(
+    artifact_type: str,
+    content: dict[str, Any],
+    *,
+    conversation_id: str = "conv-test",
+) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         id=f"art_{artifact_type}_test",
-        conversation_id="conv-test",
+        conversation_id=conversation_id,
         artifact_type=artifact_type,
         content=content,
         state={},
@@ -358,6 +363,28 @@ async def test_unknown_artifact_id_raises_no_upload(
     ):
         await save_as_file_module.save_as_file(
             ref="art_missing",
+            format="docx",
+            conversation_id="conv-test",
+        )
+
+    s3, db = memory_attachments
+    assert s3.objects == {}
+    assert db.rows == {}
+
+
+async def test_artifact_from_another_conversation_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("report", {"title": "Private", "content": "secret"}, conversation_id="conv-other")
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        pytest.raises(ToolError, match="Artifact 'art_report_test' not found"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_report_test",
             format="docx",
             conversation_id="conv-test",
         )
