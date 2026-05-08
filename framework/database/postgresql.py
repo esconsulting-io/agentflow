@@ -1740,6 +1740,37 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update artifact state {artifact_id}: {e}")
             raise
 
+    async def update_artifact_state_if_matches(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        """Update artifact state under lock only if expected current state values still match."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
+                if not db_artifact:
+                    return None, {}, False
+
+                previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+                matches = all(previous_state.get(key) == value for key, value in expected_state.items())
+                if not matches:
+                    return self._artifact_to_data(db_artifact), previous_state, False
+
+                db_artifact.state = {**previous_state, **state}
+                db_artifact.updated_at = utc_now_aware()
+
+                await session.commit()
+                return self._artifact_to_data(db_artifact), previous_state, True
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to conditionally update artifact state {artifact_id}: {e}")
+            raise
+
     async def _update_artifact_state_locked(
         self,
         artifact_id: str,

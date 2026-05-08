@@ -882,6 +882,16 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def update_artifact_state_if_matches(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+    ) -> tuple["ArtifactData | None", dict[str, Any], bool]:
+        """Update artifact state only when selected current state values match."""
+        pass
+
+    @abstractmethod
     async def update_artifact_content(
         self,
         artifact_id: str,

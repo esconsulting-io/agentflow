@@ -332,6 +332,18 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     fake_registry = SimpleNamespace(get_agent_by_name=AsyncMock(return_value=fake_main_agent))
     mock_db = SimpleNamespace(get_parts_by_call_id=AsyncMock(return_value=[]))
     payload = _journey_chat_payload()
+    payload["config"] = {
+        "prompt_template": "Write a follow-up for {{primary_object.name}}",
+        "selected_tools": [" calendar.search ", "records.search", ""],
+        "knowledge_bases": ["kb_sales"],
+        "skills": ["brand"],
+        "artifacts": ["report"],
+        "voice": "Friendly",
+        "style": "balanced",
+        "model": "gpt-5.4",
+        "enable_planning": True,
+        "verbose": True,
+    }
     runtime_call_id = journey_webhook._journey_chat_call_id(payload["correlationId"])
 
     with (
@@ -381,6 +393,10 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
             "collect_events_to_json",
             new=AsyncMock(return_value=[]),
         ),
+        patch.object(journey_webhook, "set_knowledge_bases") as set_knowledge_bases_mock,
+        patch.object(journey_webhook, "set_skills") as set_skills_mock,
+        patch.object(journey_webhook, "set_artifacts") as set_artifacts_mock,
+        patch.object(journey_webhook, "set_personalization") as set_personalization_mock,
     ):
         response = client.post("/internal/journey/chat", json=payload)
 
@@ -402,7 +418,22 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     fake_main_agent.run.assert_called_once()
     run_kwargs = fake_main_agent.run.call_args.kwargs
     assert run_kwargs["stream"] is False
+    assert run_kwargs["verbose"] is True
+    assert run_kwargs["model"] == "gpt-5.4"
+    assert run_kwargs["enable_planning"] is True
+    assert run_kwargs["selected_tools"] == ["calendar.search", "records.search"]
     assert run_kwargs["request_context"]["user_company"] == "tenant-a"
     assert "context" not in run_kwargs["request_context"].get("runtime_prompt_blocks", {})
     assert "<primary_object" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
     assert "Ada &lt;Lovelace&gt;" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
+    set_knowledge_bases_mock.assert_called_once_with(["kb_sales"])
+    set_skills_mock.assert_called_once_with(["brand"])
+    set_artifacts_mock.assert_called_once_with(["report"])
+    set_personalization_mock.assert_called_once_with(
+        {
+            "voice": "friendly",
+            "style": "balanced",
+            "customInstructions": "",
+            "aboutUser": "",
+        }
+    )

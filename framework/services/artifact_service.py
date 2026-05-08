@@ -130,6 +130,22 @@ class ArtifactService:
         return artifact, previous
 
     @staticmethod
+    async def update_artifact_state_if_matches(
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        """Update artifact state only when selected current state values match."""
+        db = await get_database()
+        artifact, previous, updated = await db.update_artifact_state_if_matches(
+            artifact_id,
+            state,
+            expected_state,
+        )
+        await ArtifactService._sync_review_marker(artifact if updated else None)
+        return artifact, previous, updated
+
+    @staticmethod
     async def update_artifact_state_for_user(
         artifact_id: str,
         state: dict[str, Any],
