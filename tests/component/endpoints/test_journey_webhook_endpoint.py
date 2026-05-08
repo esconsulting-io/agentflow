@@ -160,7 +160,7 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=["history"]),
+            new=AsyncMock(return_value=(["history"], [41])),
         ),
     ):
         response = client.post(
@@ -189,6 +189,8 @@ def test_execute_scheduled_task_runs_agent_with_hidden_seed_part():
     assert run_kwargs["call_id"].startswith("scheduled_task_")
     assert run_kwargs["message_id"].startswith("msg_schedtask_")
     assert run_kwargs["conversation_history"] == ["history"]
+    assert run_kwargs["conversation_history_seq_map"] == [41]
+    assert run_kwargs["history_preloaded"] is True
 
 
 def test_execute_scheduled_task_rejects_payload_tenant_mismatch():
@@ -364,6 +366,10 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
             "add_user_message_part",
             new=AsyncMock(),
         ),
+        patch(
+            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            new=AsyncMock(return_value=([{"role": "assistant", "content": "Earlier context"}], [9])),
+        ),
         patch.object(
             journey_webhook.ConversationService,
             "get_conversation_parts",
@@ -418,6 +424,9 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     fake_main_agent.run.assert_called_once()
     run_kwargs = fake_main_agent.run.call_args.kwargs
     assert run_kwargs["stream"] is False
+    assert run_kwargs["conversation_history"] == [{"role": "assistant", "content": "Earlier context"}]
+    assert run_kwargs["conversation_history_seq_map"] == [9]
+    assert run_kwargs["history_preloaded"] is True
     assert run_kwargs["verbose"] is True
     assert run_kwargs["model"] == "gpt-5.4"
     assert run_kwargs["enable_planning"] is True

@@ -1,6 +1,7 @@
 from typing import Any
 
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.state_models import DraftAgentAutomationState
 
 
 @artifact(
@@ -8,6 +9,8 @@ from framework.artifacts import StateAction, artifact
     label="Automation",
     icon="automation",
     actions={"automation_created": StateAction(), "deleted": StateAction()},
+    state_schema=DraftAgentAutomationState,
+    backend_actions=("create", "pause", "resume", "delete"),
     requires_review=True,
     review_resolves_on=["automation_created", "deleted"],
     streaming_status="Composing",

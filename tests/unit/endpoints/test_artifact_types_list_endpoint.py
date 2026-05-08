@@ -99,3 +99,20 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
     assert response["body"] == ""
     assert response["name"] == "tasks_table"
+
+
+@pytest.mark.asyncio
+async def test_manifest_endpoint_returns_generated_artifact_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
+    expected = [
+        {
+            "type": "draft_agent_automation",
+            "display": "Agent Automation Draft",
+            "actions": ["create"],
+            "state": {},
+            "preview": True,
+        }
+    ]
+
+    monkeypatch.setattr(artifact_types_endpoint, "artifact_manifests", lambda: expected)
+
+    assert await artifact_types_endpoint.get_artifact_type_manifests() == expected

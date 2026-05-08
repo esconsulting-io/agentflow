@@ -43,15 +43,23 @@ def isolated_registries():
     so stray registrations don't leak between cases.
     """
     from framework.artifacts.defaults import _DEFAULTS
-    from framework.artifacts.specs import _CONTENT_SCHEMAS, _EVENT_ACTIONS, _EVENT_SCHEMAS
+    from framework.artifacts.specs import (
+        _CONTENT_SCHEMAS,
+        _EVENT_ACTIONS,
+        _EVENT_FOLLOW_UP_ACTIONS,
+        _EVENT_SCHEMAS,
+        _STATE_SCHEMAS,
+    )
     from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
     saved_summarizers = dict(_SUMMARIZERS)
     saved_strict = set(_STRICT_TYPES)
     saved_defaults = dict(_DEFAULTS)
     saved_event_actions = dict(_EVENT_ACTIONS)
+    saved_event_follow_up_actions = dict(_EVENT_FOLLOW_UP_ACTIONS)
     saved_event_schemas = {k: dict(v) for k, v in _EVENT_SCHEMAS.items()}
     saved_content_schemas = dict(_CONTENT_SCHEMAS)
+    saved_state_schemas = dict(_STATE_SCHEMAS)
     saved_discovered_modules = {
         name: mod for name, mod in sys.modules.items() if name.startswith("framework.artifacts._discovered.")
     }
@@ -66,10 +74,14 @@ def isolated_registries():
     _DEFAULTS.update(saved_defaults)
     _EVENT_ACTIONS.clear()
     _EVENT_ACTIONS.update(saved_event_actions)
+    _EVENT_FOLLOW_UP_ACTIONS.clear()
+    _EVENT_FOLLOW_UP_ACTIONS.update(saved_event_follow_up_actions)
     _EVENT_SCHEMAS.clear()
     _EVENT_SCHEMAS.update(saved_event_schemas)
     _CONTENT_SCHEMAS.clear()
     _CONTENT_SCHEMAS.update(saved_content_schemas)
+    _STATE_SCHEMAS.clear()
+    _STATE_SCHEMAS.update(saved_state_schemas)
     for name in list(sys.modules):
         if name.startswith("framework.artifacts._discovered.") and name not in saved_discovered_modules:
             del sys.modules[name]

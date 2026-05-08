@@ -1532,6 +1532,16 @@ def _resolve_logo_url(
             if src:
                 return _absolute_http_url(base_url, str(src))
 
+    for attr_name, attr_value in (
+        ("property", "og:image"),
+        ("property", "og:image:secure_url"),
+        ("name", "twitter:image"),
+        ("name", "image"),
+    ):
+        logo_url = _absolute_http_url(base_url, _meta_content(soup, attr_name, attr_value) or "")
+        if logo_url:
+            return logo_url
+
     return None
 
 

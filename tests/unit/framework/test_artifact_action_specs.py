@@ -4,7 +4,8 @@ Verifies that:
   - state-triggered actions land in ``ArtifactDefault.actions`` (the DB-facing
     flat dict) with the correct timestamp key,
   - event-triggered actions are registered to the in-memory
-    ``_EVENT_ACTIONS`` / ``_EVENT_SCHEMAS`` tables, NOT into the DB dict,
+    ``_EVENT_ACTIONS`` / ``_EVENT_SCHEMAS`` / ``_EVENT_FOLLOW_UP_ACTIONS``
+    tables, NOT into the DB dict,
   - content schemas are registered to ``_CONTENT_SCHEMAS``,
   - the decorator rejects malformed shapes loudly.
 """
@@ -20,11 +21,19 @@ from framework.artifacts import (
     artifact,
     get_all_schemas,
     get_content_schema,
+    get_event_action_triggers_follow_up,
     get_event_actions,
     get_event_schema,
+    get_state_schema,
 )
 from framework.artifacts.defaults import _DEFAULTS
-from framework.artifacts.specs import _CONTENT_SCHEMAS, _EVENT_ACTIONS, _EVENT_SCHEMAS
+from framework.artifacts.specs import (
+    _CONTENT_SCHEMAS,
+    _EVENT_ACTIONS,
+    _EVENT_FOLLOW_UP_ACTIONS,
+    _EVENT_SCHEMAS,
+    _STATE_SCHEMAS,
+)
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -36,8 +45,10 @@ def _teardown(type_name: str) -> None:
     _SUMMARIZERS.pop(type_name, None)
     _STRICT_TYPES.discard(type_name)
     _EVENT_ACTIONS.pop(type_name, None)
+    _EVENT_FOLLOW_UP_ACTIONS.pop(type_name, None)
     _EVENT_SCHEMAS.pop(type_name, None)
     _CONTENT_SCHEMAS.pop(type_name, None)
+    _STATE_SCHEMAS.pop(type_name, None)
 
 
 def test_state_action_registers_into_defaults_actions_dict():
@@ -94,6 +105,7 @@ def test_event_action_skips_defaults_actions_dict():
         assert _DEFAULTS[type_name].actions == {}
         # In-memory registry has the event name.
         assert get_event_actions(type_name) == frozenset({"row_updated"})
+        assert get_event_action_triggers_follow_up(type_name, "row_updated") is False
     finally:
         _teardown(type_name)
 
@@ -185,6 +197,28 @@ def test_event_action_summary_schema_registers():
         _teardown(type_name)
 
 
+def test_event_action_follow_up_metadata_registers():
+    type_name = "test_event_follow_up"
+    try:
+
+        @artifact(
+            artifact_type=type_name,
+            label="Test",
+            actions={
+                "choice_selected": EventAction(triggers_follow_up=True),
+                "field_changed": EventAction(),
+            },
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        assert get_event_action_triggers_follow_up(type_name, "choice_selected") is True
+        assert get_event_action_triggers_follow_up(type_name, "field_changed") is False
+        assert get_event_action_triggers_follow_up(type_name, "unknown") is False
+    finally:
+        _teardown(type_name)
+
+
 def test_content_schema_registers():
     type_name = "test_content_schema"
 
@@ -202,15 +236,42 @@ def test_content_schema_registers():
         _teardown(type_name)
 
 
+def test_state_schema_and_backend_actions_register():
+    type_name = "test_state_schema"
+
+    class MyState(BaseModel):
+        status: str = "draft"
+
+    try:
+
+        @artifact(
+            type=type_name,
+            label="Test",
+            state_schema=MyState,
+            backend_actions=("create", "delete"),
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        assert get_state_schema(type_name) is MyState
+        assert _DEFAULTS[type_name].backend_actions == ("create", "delete")
+    finally:
+        _teardown(type_name)
+
+
 def test_get_all_schemas_aggregates_types_with_schemas():
     type_name_a = "test_schema_a"
     type_name_b = "test_schema_b"
+    type_name_c = "test_schema_c"
 
     class ContentA(BaseModel):
         a: str
 
     class EventB(BaseModel):
         b: int
+
+    class StateC(BaseModel):
+        c: bool = False
 
     try:
 
@@ -226,6 +287,10 @@ def test_get_all_schemas_aggregates_types_with_schemas():
         def summarize_b(content):
             return {}
 
+        @artifact(artifact_type=type_name_c, label="C", state_schema=StateC)
+        def summarize_c(content):
+            return {}
+
         schemas = get_all_schemas()
         assert type_name_a in schemas
         assert "content" in schemas[type_name_a]
@@ -233,9 +298,13 @@ def test_get_all_schemas_aggregates_types_with_schemas():
         assert type_name_b in schemas
         assert "events" in schemas[type_name_b]
         assert "ev" in schemas[type_name_b]["events"]
+        assert type_name_c in schemas
+        assert "state" in schemas[type_name_c]
+        assert schemas[type_name_c]["state"]["properties"]["c"]["type"] == "boolean"
     finally:
         _teardown(type_name_a)
         _teardown(type_name_b)
+        _teardown(type_name_c)
 
 
 def test_tasks_table_declares_event_summary_schemas():

@@ -31,6 +31,8 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
 from framework.artifacts.defaults import ArtifactAutoOpen, ArtifactDefault, ArtifactProgressUpdate, register_default
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
@@ -50,12 +52,23 @@ _DISPLAY_MODE_VALUES = {"panel", "canvas", "inline"}
 
 # In-memory registries populated at import time by ``@artifact``. These are
 # the source of truth for the per-event contract (event action names + their
-# summary schemas) and for the content schema of the artifact's ``content``
+# summary schemas + follow-up behavior) and for the content schema of the artifact's ``content``
 # dict. None of this is persisted to the per-tenant ``artifacts`` table —
 # the contract is code-owned, not tenant-configurable.
 _EVENT_ACTIONS: dict[str, frozenset[str]] = {}
 _EVENT_SCHEMAS: dict[str, dict[str, type[BaseModel]]] = {}
+_EVENT_FOLLOW_UP_ACTIONS: dict[str, frozenset[str]] = {}
 _CONTENT_SCHEMAS: dict[str, type[BaseModel]] = {}
+_STATE_SCHEMAS: dict[str, type[BaseModel]] = {}
+
+
+class ArtifactStateValidationError(ValueError):
+    """Raised when artifact runtime state does not match its declared schema."""
+
+    def __init__(self, type_name: str, errors: list[dict[str, object]]) -> None:
+        self.type_name = type_name
+        self.errors = errors
+        super().__init__(f"State for artifact type '{type_name}' does not match its declared schema.")
 
 
 def get_event_actions(type_name: str) -> frozenset[str]:
@@ -68,9 +81,35 @@ def get_event_schema(type_name: str, action_name: str) -> type[BaseModel] | None
     return _EVENT_SCHEMAS.get(type_name, {}).get(action_name)
 
 
+def get_event_action_triggers_follow_up(type_name: str, action_name: str) -> bool:
+    """Whether a declared event action should prompt an immediate follow-up."""
+    return action_name in _EVENT_FOLLOW_UP_ACTIONS.get(type_name, frozenset())
+
+
 def get_content_schema(type_name: str) -> type[BaseModel] | None:
     """Pydantic model describing the artifact's ``content`` dict, if declared."""
     return _CONTENT_SCHEMAS.get(type_name)
+
+
+def get_state_schema(type_name: str) -> type[BaseModel] | None:
+    """Pydantic model describing the artifact's runtime ``state`` dict, if declared."""
+    return _STATE_SCHEMAS.get(type_name)
+
+
+def normalize_artifact_state(type_name: str, state: dict) -> dict:
+    """Validate and normalize an artifact state dict through its declared schema.
+
+    Unknown artifact types, or types without a state schema, pass through unchanged.
+    Schema-owning artifacts get one place to define defaults, accepted literals,
+    aliases, and legacy-field compatibility.
+    """
+    schema = get_state_schema(type_name)
+    if schema is None:
+        return state
+    try:
+        return schema.model_validate(state).model_dump(mode="json")
+    except ValidationError as exc:
+        raise ArtifactStateValidationError(type_name, exc.errors()) from exc
 
 
 def get_all_schemas() -> dict[str, dict]:
@@ -92,6 +131,8 @@ def get_all_schemas() -> dict[str, dict]:
     result: dict[str, dict] = {}
     for type_name, content_schema in _CONTENT_SCHEMAS.items():
         result.setdefault(type_name, {})["content"] = content_schema.model_json_schema()
+    for type_name, state_schema in _STATE_SCHEMAS.items():
+        result.setdefault(type_name, {})["state"] = state_schema.model_json_schema()
     for type_name, events in _EVENT_SCHEMAS.items():
         result.setdefault(type_name, {})["events"] = {
             name: schema.model_json_schema() for name, schema in events.items()
@@ -111,6 +152,7 @@ def artifact(
     requires_review: bool = False,
     review_resolves_on: Sequence[str] = (),
     content_schema: type[BaseModel] | None = None,
+    state_schema: type[BaseModel] | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
     auto_open: ArtifactAutoOpen = "on_complete",
@@ -118,6 +160,7 @@ def artifact(
     stream_result: bool = True,
     progress_updates: Sequence[ArtifactProgressUpdate | tuple[str, str] | dict[str, str]] = (),
     progress_update_interval_bytes: int = 1600,
+    backend_actions: Sequence[str] = (),
     description: str = "",
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -133,8 +176,10 @@ def artifact(
     ``actions`` maps action names to their spec:
       - ``StateAction(timestamp_key=...)`` fires on ``PATCH /state``
         falsy→truthy transitions (single slot per artifact/action).
-      - ``EventAction(summary_schema=...)`` fires per-event via
-        ``POST /artifacts/{id}/action`` (one slot per ``event_id``).
+      - ``EventAction(summary_schema=..., triggers_follow_up=True)`` fires
+        per-event via ``POST /artifacts/{id}/action`` (one slot per
+        ``event_id``), optionally asking the backend to start a follow-up agent
+        message after the action is recorded.
     The two kinds coexist in one dict; mix freely.
 
     ``requires_review`` marks per-conversation artifact instances that should
@@ -153,6 +198,14 @@ def artifact(
     ``content_schema`` and each ``EventAction.summary_schema`` are in-memory
     only (not persisted) because their contract is code-owned, not
     tenant-configurable.
+
+    ``state_schema`` is the same code-owned contract for an artifact instance's
+    runtime state. It gives action endpoints and generic ``PATCH /state`` callers
+    a typed, testable transition surface instead of ad hoc dict keys.
+
+    ``backend_actions`` names actions handled by specialized backend routes
+    rather than the generic state/event endpoints. They appear in generated
+    manifests so dev docs reflect the complete action surface.
 
     ``stream_progress`` and ``progress_updates`` declare artifact-generation
     progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
@@ -195,6 +248,7 @@ def artifact(
     state_actions: dict[str, str | None] = {}
     event_action_names: set[str] = set()
     event_schemas: dict[str, type[BaseModel]] = {}
+    event_follow_up_actions: set[str] = set()
     for action_name, spec in (actions or {}).items():
         if not _NAME_PATTERN.match(action_name):
             raise ValueError(
@@ -206,6 +260,8 @@ def artifact(
             event_action_names.add(action_name)
             if spec.summary_schema is not None:
                 event_schemas[action_name] = spec.summary_schema
+            if spec.triggers_follow_up:
+                event_follow_up_actions.add(action_name)
         else:
             raise TypeError(
                 f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must be StateAction(...) or "
@@ -232,6 +288,9 @@ def artifact(
 
     default_agents = normalize_agents(agent)
     normalized_progress_updates = tuple(_normalize_progress_update(type_name, update) for update in progress_updates)
+    normalized_backend_actions = tuple(
+        _normalize_action_name(type_name, action, field_name="backend_actions") for action in backend_actions
+    )
 
     def decorator(fn: Summarizer) -> Summarizer:
         existing = _SUMMARIZERS.get(type_name)
@@ -247,8 +306,12 @@ def artifact(
             _EVENT_ACTIONS[type_name] = frozenset(event_action_names)
         if event_schemas:
             _EVENT_SCHEMAS[type_name] = dict(event_schemas)
+        if event_follow_up_actions:
+            _EVENT_FOLLOW_UP_ACTIONS[type_name] = frozenset(event_follow_up_actions)
         if content_schema is not None:
             _CONTENT_SCHEMAS[type_name] = content_schema
+        if state_schema is not None:
+            _STATE_SCHEMAS[type_name] = state_schema
         register_default(
             ArtifactDefault(
                 name=type_name,
@@ -270,11 +333,22 @@ def artifact(
                 progress_update_interval_bytes=progress_update_interval_bytes,
                 summarizer_name=type_name,
                 default_agents=default_agents,
+                backend_actions=normalized_backend_actions,
             )
         )
         return fn
 
     return decorator
+
+
+def _normalize_action_name(type_name: str, action_name: str, *, field_name: str) -> str:
+    normalized = str(action_name).strip()
+    if not _NAME_PATTERN.match(normalized):
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) {field_name} entry {action_name!r} must match "
+            f"{_NAME_PATTERN.pattern}."
+        )
+    return normalized
 
 
 def _normalize_progress_update(
@@ -338,9 +412,12 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
 
 
 __all__ = [
+    "ArtifactStateValidationError",
     "artifact",
     "get_all_schemas",
     "get_content_schema",
     "get_event_actions",
     "get_event_schema",
+    "get_state_schema",
+    "normalize_artifact_state",
 ]

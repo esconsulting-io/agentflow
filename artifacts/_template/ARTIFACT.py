@@ -15,9 +15,13 @@ To add a new artifact:
   5. Declare ``actions`` as a dict keyed by action name. Use
      ``StateAction(timestamp_key="...")`` for flags that fire on
      ``PATCH /state`` transitions (e.g. ``sent``) and
-     ``EventAction(summary_schema=...)`` for multi-event actions that
-     post to ``/artifacts/{id}/action`` (e.g. ``task_updated``).
-  6. Write the teaching prompt the LLM should see when it considers emitting
+     ``EventAction(summary_schema=..., triggers_follow_up=True)`` for
+     multi-event actions that post to ``/artifacts/{id}/action``
+     (e.g. ``choice_selected``).
+  6. Declare ``state_schema`` when the artifact has user/action state. Keep
+     lifecycle fields typed there instead of scattering raw dict keys through
+     endpoints.
+  7. Write the teaching prompt the LLM should see when it considers emitting
      this artifact. Two equivalent options:
        - **``PROMPT.md`` alongside this file** (recommended for multi-line
          content) — cleaner to author, syntax-highlighted in editors, and
@@ -25,9 +29,9 @@ To add a new artifact:
        - **Docstring on ``summarize``** (below) — used when no ``PROMPT.md``
          is found. Handy for short one-liners.
      Either way, ``available_artifacts`` renders it verbatim.
-  7. Replace the function body with a summarizer that maps the artifact's
+  8. Replace the function body with a summarizer that maps the artifact's
      validated content to a compact preview dict for message history.
-  8. Build the frontend component at
+  9. Build the frontend component at
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/components/MyTypeTag.vue``
      and add the component import to ``ACTION_ARTIFACT_REGISTRY`` in
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/registry.ts``.
@@ -58,6 +62,12 @@ class MyTypeEventSummary(BaseModel):
     field_changed: str
 
 
+class MyTypeState(BaseModel):
+    """Shape of the artifact's runtime ``state`` dict."""
+
+    completed: bool = False
+
+
 @artifact(
     artifact_type="my_type",  # MUST match the folder name once renamed.
     label="My Type",
@@ -72,10 +82,12 @@ class MyTypeEventSummary(BaseModel):
     #     ArtifactProgressUpdate(phase="drafting", status="Drafting..."),
     # ),
     content_schema=MyTypeContent,
+    state_schema=MyTypeState,
     actions={
         # Pick the trigger that fits each action:
         #   "sent": StateAction(timestamp_key="sent_at"),
         #   "item_added": EventAction(summary_schema=MyTypeEventSummary),
+        #   "choice_selected": EventAction(summary_schema=MyTypeEventSummary, triggers_follow_up=True),
     },
     agent=["MainAgent"],
 )

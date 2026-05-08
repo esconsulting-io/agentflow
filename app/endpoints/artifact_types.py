@@ -21,6 +21,7 @@ from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.defaults import get_artifact_runtime_config
+from framework.artifacts.manifest import artifact_manifests
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
@@ -194,6 +195,16 @@ async def get_artifact_type_schemas() -> dict[str, dict]:
     payloads before posting to ``/artifacts/{id}/action``.
     """
     return get_all_schemas()
+
+
+@router.get(
+    "/artifact-types/manifest",
+    summary="Get Generated Artifact Manifests",
+    dependencies=[Depends(get_current_user)],
+)
+async def get_artifact_type_manifests() -> list[dict]:
+    """Return code-generated artifact manifests for dev tooling and docs."""
+    return artifact_manifests()
 
 
 @router.get(

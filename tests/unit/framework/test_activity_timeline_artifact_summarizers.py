@@ -8,11 +8,23 @@ These tests lock the behavior introduced by the shared helper used by:
 
 from __future__ import annotations
 
+import sys
+from types import ModuleType
+
 from artifacts import _activity_timeline_shared
-from artifacts.account_activity_timeline import ARTIFACT as account_artifact
-from artifacts.contact_activity_timeline import ARTIFACT as contact_artifact
-from artifacts.opportunity_activity_timeline import ARTIFACT as opportunity_artifact
+from framework.artifacts.defaults import load_artifact_defaults
 from framework.tools.result_summarizers import _REGISTRY
+
+load_artifact_defaults()
+
+
+def _discovered_artifact_module(type_name: str) -> ModuleType:
+    return sys.modules[f"framework.artifacts._discovered.{type_name}"]
+
+
+account_artifact = _discovered_artifact_module("account_activity_timeline")
+contact_artifact = _discovered_artifact_module("contact_activity_timeline")
+opportunity_artifact = _discovered_artifact_module("opportunity_activity_timeline")
 
 
 def test_shared_summarizer_builds_compact_preview_with_explicit_total() -> None:

@@ -17,6 +17,7 @@ import pytest
 
 from framework.artifacts import compute_artifact_preview, validate_preview
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 
 # Load framework artifact defaults at import time so ``_DEFAULTS`` is populated
 # before ``@pytest.mark.parametrize`` evaluates its list below.
@@ -60,58 +61,14 @@ def test_compute_artifact_preview_returns_none_for_unknown_type():
     assert compute_artifact_preview("unknown_type_xyz", {"foo": "bar"}) is None
 
 
-_MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
-    # Minimum fields each summarizer reads. Keep this fixture hand-maintained
-    # rather than introspecting the summarizer — the point is to verify each
-    # artifact's preview survives realistic content.
-    "draft_email": {"to": "a@b.com", "subject": "Hi", "body": "body"},
-    "draft_meeting_invite": {
-        "name": "Kickoff",
-        "startDateTime": "2026-01-01T00:00:00Z",
-        "endDateTime": "2026-01-01T01:00:00Z",
-    },
-    "draft_slack_message": {"channel": "#general", "text": "hello"},
-    "draft_task": {"name": "Follow up"},
-    "draft_scheduled_task": {
-        "name": "Weekly review",
-        "scheduleKind": "RECURRING",
-        "schedule": "0 9 * * 1",
-    },
-    "draft_agent_automation": {
-        "name": "Daily summary",
-        "instructions": "Summarize my day.",
-        "schedule": "0 8 * * 1-5",
-        "timezone": "America/New_York",
-    },
-    "draft_plan": {"title": "My plan", "steps": [{"content": "step 1"}]},
-    "report": {"title": "Report title", "content": "# heading"},
-    "account_summary": {"account_name": "Acme", "summary": "..."},
-    "account_health": {"risk_level": "low", "health_score": 80},
-    "account_recommendations": {"recommendations": [{"title": "rec", "type": "t"}]},
-    "company_news": {"company_name": "Acme", "summary": "news"},
-    "churn_likelihood": {"risk_band": "low", "churn_score": 12},
-    "calendar": {"meetings": []},
-    "records_table": {"object_type": "accounts", "records": []},
-    "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
-    "jedi_council_debate": {"question": "Should we?", "cast": [], "turns": []},
-    "magazine": {"title": "Quarterly Magazine", "html": "<!doctype html><html><body>Highlights</body></html>"},
-    "slack_channel_history": {"messages": []},
-    "slack_thread_history": {"messages": []},
-    "account_activity_timeline": {"items": [], "total": 0},
-    "contact_activity_timeline": {"items": [], "total": 0},
-    "opportunity_activity_timeline": {"items": [], "total": 0},
-    "tasks_table": {"taskUuids": ["t-1"], "title": "My tasks"},
-}
-
-
 @pytest.mark.parametrize(
     "artifact_type",
-    sorted(t for t in _MINIMAL_CONTENT_BY_TYPE if t in _DEFAULTS),
+    sorted(t for t in MINIMAL_CONTENT_BY_TYPE if t in _DEFAULTS),
 )
 def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     """Contract test: every framework-registered artifact summarizer returns
     a preview dict with a non-empty ``title`` when given minimal content."""
-    content = _MINIMAL_CONTENT_BY_TYPE[artifact_type]
+    content = MINIMAL_CONTENT_BY_TYPE[artifact_type]
     preview = compute_artifact_preview(artifact_type, content)
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for minimal content"
     assert "title" in preview
@@ -209,7 +166,7 @@ def test_every_registered_artifact_is_covered_by_this_test():
     """Meta-contract: if you add a new artifact and forget to add minimal
     content for it here, this test tells you to."""
     registered = set(_DEFAULTS.keys())
-    covered = set(_MINIMAL_CONTENT_BY_TYPE.keys())
+    covered = set(MINIMAL_CONTENT_BY_TYPE.keys())
     uncovered = registered - covered
     assert not uncovered, (
         f"New artifact(s) {sorted(uncovered)!r} have no entry in "

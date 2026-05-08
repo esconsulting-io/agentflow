@@ -1,0 +1,46 @@
+"""Shared artifact contract fixtures used by preview and endpoint tests."""
+
+from __future__ import annotations
+
+MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
+    "draft_email": {"to": "a@b.com", "subject": "Hi", "body": "body"},
+    "draft_meeting_invite": {
+        "name": "Kickoff",
+        "startDateTime": "2026-01-01T00:00:00Z",
+        "endDateTime": "2026-01-01T01:00:00Z",
+    },
+    "draft_slack_message": {"channel": "#general", "text": "hello"},
+    "draft_task": {"name": "Follow up"},
+    "draft_scheduled_task": {
+        "name": "Weekly review",
+        "scheduleKind": "RECURRING",
+        "schedule": "0 9 * * 1",
+    },
+    "draft_agent_automation": {
+        "name": "Daily summary",
+        "instructions": "Summarize my day.",
+        "schedule": "0 8 * * 1-5",
+        "timezone": "America/New_York",
+    },
+    "draft_plan": {"title": "My plan", "steps": [{"content": "step 1"}]},
+    "report": {"title": "Report title", "content": "# heading"},
+    "account_summary": {"account_name": "Acme", "summary": "..."},
+    "account_health": {"risk_level": "low", "health_score": 80},
+    "account_recommendations": {"recommendations": [{"title": "rec", "type": "t"}]},
+    "company_news": {"company_name": "Acme", "summary": "news"},
+    "churn_likelihood": {"risk_band": "low", "churn_score": 12},
+    "calendar": {"meetings": []},
+    "records_table": {"object_type": "accounts", "records": []},
+    "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
+    "jedi_council_debate": {"question": "Should we?", "cast": [], "turns": []},
+    "magazine": {"title": "Quarterly Magazine", "html": "<!doctype html><html><body>Highlights</body></html>"},
+    "slack_channel_history": {"messages": []},
+    "slack_thread_history": {"messages": []},
+    "account_activity_timeline": {"items": [], "total": 0},
+    "contact_activity_timeline": {"items": [], "total": 0},
+    "opportunity_activity_timeline": {"items": [], "total": 0},
+    "tasks_table": {"taskUuids": ["t-1"], "title": "My tasks"},
+}
+
+
+__all__ = ["MINIMAL_CONTENT_BY_TYPE"]

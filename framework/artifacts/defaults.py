@@ -78,6 +78,7 @@ class ArtifactDefault:
     progress_update_interval_bytes: int = 1600
     summarizer_name: str | None = None
     default_agents: list[str] = field(default_factory=list)
+    backend_actions: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def id(self) -> str:

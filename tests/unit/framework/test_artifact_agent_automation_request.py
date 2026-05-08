@@ -51,3 +51,14 @@ def test_agent_automation_request_omits_empty_optional_lists():
     )
 
     assert body.selected_tools is None
+
+
+def test_agent_automation_request_rejects_malformed_selected_tools():
+    with pytest.raises(ValueError, match="selected_tools"):
+        CreateAgentAutomationFromArtifactRequest(
+            name="Morning brief",
+            instructions="Summarize my day.",
+            schedule="0 8 * * 1-5",
+            timezone="America/New_York",
+            selectedTools=["calendar.search", 123],
+        )

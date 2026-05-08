@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, ValidationInfo, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import (
@@ -18,6 +18,7 @@ from app.endpoints._artifact_action_helpers import (
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.middleware.auth0_middleware import Auth0User
+from framework.artifacts.state_models import DraftAgentAutomationState
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -189,10 +190,12 @@ class CreateAgentAutomationFromArtifactRequest(BaseModel):
 
     @field_validator("selected_tools", "knowledge_bases", "skills", "artifacts", mode="before")
     @classmethod
-    def _strip_optional_list(cls, value: Any) -> Any:
+    def _strip_optional_list(cls, value: Any, info: ValidationInfo) -> Any:
         if not isinstance(value, list):
             return value
-        normalized = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        if any(not isinstance(item, str) for item in value):
+            raise ValueError(f"'{info.field_name}' entries must be strings")
+        normalized = [item.strip() for item in value if item.strip()]
         return normalized or None
 
 
@@ -218,17 +221,18 @@ class AgentAutomationFromArtifactResponse(BaseModel):
 
 
 _DELETE_STATE_DELTA: dict[str, Any] = {
+    "automation_id": None,
+    "status": "deleted",
     "automation_created": False,
     "automation_creating": False,
     "automation_creating_at": None,
     "automation_create_failed_at": None,
     "deleted": True,
     "active": False,
-    "journey_uuid": None,
-    "trigger_uuid": None,
+    "trigger_id": None,
     "next_run_at": None,
     "route": None,
-    "status": None,
+    "backend_status": None,
     "active_version": None,
 }
 
@@ -273,7 +277,7 @@ async def _mark_creation_started(artifact_id: str) -> None:
     )
     if updated_artifact is None:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    if _state_journey_uuid(previous_state) is not None:
+    if _state_automation_id(previous_state) is not None:
         await ArtifactService.update_artifact_state(
             artifact_id,
             {
@@ -343,16 +347,21 @@ def _require_draft_agent_automation_artifact(artifact: ArtifactData, artifact_id
         )
 
 
-def _artifact_journey_uuid(artifact: ArtifactData) -> str | None:
-    state = artifact.state if isinstance(artifact.state, dict) else {}
-    return _state_journey_uuid(state)
-
-
-def _state_journey_uuid(state: dict[str, Any]) -> str | None:
-    value = state.get("journey_uuid")
+def _clean_state_id(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     return value.strip()
+
+
+def _automation_state_from_artifact(artifact: ArtifactData, artifact_id: str) -> DraftAgentAutomationState:
+    try:
+        return DraftAgentAutomationState.from_artifact(artifact)
+    except ValidationError:
+        raise HTTPException(status_code=400, detail=f"Artifact {artifact_id} has invalid automation state") from None
+
+
+def _state_automation_id(state: dict[str, Any]) -> str | None:
+    return _clean_state_id(state.get("automation_id"))
 
 
 def _playbook_route(journey_uuid: str | None) -> str | None:
@@ -399,20 +408,29 @@ def _automation_from_parts(
     }
 
 
-def _automation_state_update(automation: dict[str, Any]) -> dict[str, Any]:
+def _automation_state_update(
+    automation: dict[str, Any],
+    *,
+    current_state: DraftAgentAutomationState | None = None,
+) -> dict[str, Any]:
+    active = bool(automation.get("active"))
+    active_version = automation.get("activeVersion")
+    if active_version is None and current_state is not None:
+        active_version = current_state.active_version
     return {
+        "automation_id": automation.get("journeyUuid"),
+        "status": "active" if active else "paused",
         "automation_created": True,
         "automation_creating": False,
         "automation_creating_at": None,
         "automation_create_failed_at": None,
         "deleted": False,
-        "journey_uuid": automation.get("journeyUuid"),
-        "trigger_uuid": automation.get("triggerUuid"),
-        "active": bool(automation.get("active")),
+        "active": active,
+        "trigger_id": automation.get("triggerUuid"),
         "next_run_at": automation.get("nextExecutionAt"),
         "route": automation.get("route"),
-        "status": automation.get("status"),
-        "active_version": automation.get("activeVersion"),
+        "backend_status": automation.get("status"),
+        "active_version": active_version,
     }
 
 
@@ -770,19 +788,19 @@ async def create_agent_automation(
             await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
             _require_draft_agent_automation_artifact(artifact, artifact_id)
 
-            if _artifact_journey_uuid(artifact) is not None:
+            current_state = _automation_state_from_artifact(artifact, artifact_id)
+            if _clean_state_id(current_state.automation_id) is not None:
                 raise HTTPException(status_code=400, detail="Artifact already has an automation")
 
-            artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
-            if artifact_state.get("automation_creating") and not _automation_creating_is_stale(artifact_state):
+            if current_state.automation_creating and not _automation_creating_is_stale(current_state.to_delta()):
                 return _automation_response(
                     success=False,
                     error="Automation creation is already in progress for this draft",
                 )
-            if artifact_state.get("automation_creating"):
+            if current_state.automation_creating:
                 logger.warning(
                     f"Stale automation creation state for artifact_id={artifact_id} "
-                    f"(automation_creating_at={artifact_state.get('automation_creating_at')}), allowing retry"
+                    f"(automation_creating_at={current_state.automation_creating_at}), allowing retry"
                 )
 
             try:
@@ -853,7 +871,8 @@ async def toggle_agent_automation(
     await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
-    journey_uuid = _artifact_journey_uuid(artifact)
+    current_state = _automation_state_from_artifact(artifact, artifact_id)
+    journey_uuid = _clean_state_id(current_state.automation_id)
     if journey_uuid is None:
         raise HTTPException(status_code=400, detail="Artifact does not have an automation to toggle")
 
@@ -886,7 +905,7 @@ async def toggle_agent_automation(
         automation = _automation_from_parts(journey=journey, trigger=toggled_trigger)
         await _apply_state_delta(
             artifact_id=artifact_id,
-            delta=_automation_state_update(automation),
+            delta=_automation_state_update(automation, current_state=current_state),
             write_action_context=write_action_context,
         )
         return _automation_response(
@@ -924,7 +943,7 @@ async def delete_agent_automation(
     await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
-    journey_uuid = _artifact_journey_uuid(artifact)
+    journey_uuid = _clean_state_id(_automation_state_from_artifact(artifact, artifact_id).automation_id)
     if journey_uuid is None:
         await _apply_state_delta(
             artifact_id=artifact_id,

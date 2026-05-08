@@ -30,8 +30,10 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
+from framework.services.agent_follow_up_service import remove_seed_part_from_history
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.utils.tool_selection import normalize_selected_tools_override
 
 logger = get_logger()
 router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
@@ -287,11 +289,8 @@ def _build_agent_run_kwargs(config: dict[str, Any]) -> dict[str, Any]:
         if val is not None:
             run_kwargs[key] = val
 
-    selected_tools = config.get("selected_tools")
-    if isinstance(selected_tools, list) and selected_tools:
-        normalized_tools = [item.strip() for item in selected_tools if isinstance(item, str) and item.strip()]
-        if normalized_tools:
-            run_kwargs["selected_tools"] = normalized_tools
+    if normalized_tools := normalize_selected_tools_override(config.get("selected_tools")):
+        run_kwargs["selected_tools"] = normalized_tools
 
     return run_kwargs
 
@@ -483,6 +482,14 @@ async def execute_journey_agentflow_chat(
                 error="Conversation belongs to a different user",
             )
 
+        from framework.agents.agent import Agent
+
+        history, history_seq_map = await Agent._rebuild_llm_history_from_parts(
+            conversation_id,
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
         initial_seq = await ConversationService.reserve_seq_block(conversation_id)
         try:
             await ConversationService.add_user_message_part(
@@ -500,6 +507,12 @@ async def execute_journey_agentflow_chat(
         except Exception as exc:
             if not is_duplicate_conversation_part_error(exc):
                 raise
+            history, history_seq_map = await remove_seed_part_from_history(
+                conversation_id=conversation_id,
+                seed_part_id=message_id,
+                history=history,
+                history_seq_map=history_seq_map,
+            )
 
         request_context = _build_journey_request_context(payload)
 
@@ -532,7 +545,9 @@ async def execute_journey_agentflow_chat(
                     call_id=runtime_call_id,
                     conversation_id=conversation_id,
                     message_id=message_id,
-                    conversation_history=[],
+                    conversation_history=history,
+                    conversation_history_seq_map=history_seq_map,
+                    history_preloaded=True,
                     initial_seq=initial_seq + 1,
                     request_context=request_context,
                     **run_kwargs,
@@ -696,6 +711,12 @@ async def execute_scheduled_task(
                 error=f"Agent {conversation.agent_id} not found",
             )
 
+        history, history_seq_map = await Agent._rebuild_llm_history_from_parts(
+            conversation_id,
+            parent_call_id=None,
+            include_seq_map=True,
+        )
+
         initial_seq = await ConversationService.reserve_seq_block(
             conversation_id,
             block_size=2,
@@ -717,11 +738,12 @@ async def execute_scheduled_task(
         except Exception as exc:
             if not is_duplicate_conversation_part_error(exc):
                 raise
-
-        history = await Agent._rebuild_llm_history_from_parts(
-            conversation_id,
-            parent_call_id=None,
-        )
+            history, history_seq_map = await remove_seed_part_from_history(
+                conversation_id=conversation_id,
+                seed_part_id=seed_part_id,
+                history=history,
+                history_seq_map=history_seq_map,
+            )
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(tenant_name)
@@ -737,6 +759,8 @@ async def execute_scheduled_task(
                     conversation_id=conversation_id,
                     message_id=seed_part_id,
                     conversation_history=history,
+                    conversation_history_seq_map=history_seq_map,
+                    history_preloaded=True,
                     initial_seq=initial_seq + 1,
                 )
             ),

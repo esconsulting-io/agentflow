@@ -1,55 +1,15 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
 from framework.batch.processor import _trigger_agent_background_followup
 
 
-class _FakeAgent:
-    def __init__(self) -> None:
-        self.run_calls: list[dict] = []
-
-    async def run(self, **kwargs):  # type: ignore[override]
-        self.run_calls.append(kwargs)
-        if False:
-            yield None
-
-
 @pytest.mark.asyncio
-async def test_background_followup_continues_when_seed_part_already_exists():
-    fake_agent = _FakeAgent()
-    duplicate_error = IntegrityError(
-        statement="INSERT INTO conversation_parts ...",
-        params={"part_id": "msg_bg_job_123"},
-        orig=Exception('duplicate key value violates unique constraint "conversation_parts_pkey"'),
-    )
-
-    with (
-        patch(
-            "framework.batch.processor.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
-        ),
-        patch(
-            "framework.agents.agent_factory.AgentFactory.create_from_db",
-            new=AsyncMock(return_value=fake_agent),
-        ),
-        patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=[]),
-        ),
-        patch(
-            "framework.batch.processor.ConversationService.reserve_seq_block",
-            new=AsyncMock(return_value=10),
-        ),
-        patch(
-            "framework.batch.processor.ConversationService.add_user_message_part",
-            new=AsyncMock(side_effect=duplicate_error),
-        ),
-    ):
+async def test_background_followup_uses_shared_runner_with_idempotent_seed():
+    with patch("framework.batch.processor.trigger_agent_follow_up", new=AsyncMock()) as follow_up_mock:
         await _trigger_agent_background_followup(
             job_id="job_123",
             conversation_id="conv_123",
@@ -62,34 +22,27 @@ async def test_background_followup_continues_when_seed_part_already_exists():
             trigger_display="Background tool completed",
         )
 
-    assert len(fake_agent.run_calls) == 1
-    assert fake_agent.run_calls[0]["message_id"] == "msg_bg_job_123"
-    assert fake_agent.run_calls[0]["initial_seq"] == 11
+    follow_up_mock.assert_awaited_once()
+    kwargs = follow_up_mock.await_args.kwargs
+    assert kwargs["conversation_id"] == "conv_123"
+    assert kwargs["seed_part_id"] == "msg_bg_job_123"
+    assert kwargs["trigger_type"] == "background_tool"
+    assert kwargs["trigger_display"] == "Background tool completed"
+    assert kwargs["call_id_prefix"] == "agent_bg_followup"
+    assert kwargs["run_on_duplicate_seed"] is True
+    assert kwargs["run_kwargs"] == {
+        "selected_tools": [],
+        "enable_planning": False,
+        "enable_reflection": False,
+    }
+    assert "- status: completed" in kwargs["prompt"]
 
 
 @pytest.mark.asyncio
-async def test_background_followup_re_raises_non_duplicate_insert_errors():
-    fake_agent = _FakeAgent()
-
+async def test_background_followup_propagates_shared_runner_errors():
     with (
         patch(
-            "framework.batch.processor.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
-        ),
-        patch(
-            "framework.agents.agent_factory.AgentFactory.create_from_db",
-            new=AsyncMock(return_value=fake_agent),
-        ),
-        patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=[]),
-        ),
-        patch(
-            "framework.batch.processor.ConversationService.reserve_seq_block",
-            new=AsyncMock(return_value=10),
-        ),
-        patch(
-            "framework.batch.processor.ConversationService.add_user_message_part",
+            "framework.batch.processor.trigger_agent_follow_up",
             new=AsyncMock(side_effect=RuntimeError("database unavailable")),
         ),
         pytest.raises(RuntimeError, match="database unavailable"),

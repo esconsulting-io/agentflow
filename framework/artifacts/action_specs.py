@@ -18,7 +18,9 @@ transition and per-event mutations.
 
 ``EventAction`` accepts an optional Pydantic ``summary_schema`` that the
 ``/action`` endpoint uses to validate incoming payloads, and the
-``/artifacts/schemas`` endpoint emits for frontend consumption.
+``/artifacts/schemas`` endpoint emits for frontend consumption. It can also
+declare ``triggers_follow_up=True`` when recording the event should cause the
+backend to start a follow-up agent message.
 """
 
 from __future__ import annotations
@@ -53,9 +55,15 @@ class EventAction:
     publishes it so frontends can generate types or runtime guards. Leaving
     it unset accepts any JSON-serializable dict — useful for rapid
     prototyping but gives up the type contract.
+
+    ``triggers_follow_up`` is the wake-up contract: the event is still
+    recorded as durable conversation context, and the backend also starts a
+    follow-up agent message after the action succeeds. Existing artifacts
+    default to context-only behavior.
     """
 
     summary_schema: type[BaseModel] | None = None
+    triggers_follow_up: bool = False
 
 
 ActionSpec = StateAction | EventAction

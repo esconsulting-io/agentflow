@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from framework.artifacts.specs import normalize_artifact_state
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
@@ -1761,7 +1762,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not matches:
                     return self._artifact_to_data(db_artifact), previous_state, False
 
-                db_artifact.state = {**previous_state, **state}
+                db_artifact.state = self._merge_artifact_state(
+                    db_artifact.artifact_type,
+                    previous_state,
+                    state,
+                )
                 db_artifact.updated_at = utc_now_aware()
 
                 await session.commit()
@@ -1787,11 +1792,23 @@ class PostgreSQLDatabase(DatabaseInterface):
             previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
 
             # Lock and merge in one transaction so concurrent PATCHes serialize.
-            db_artifact.state = {**previous_state, **state}
+            db_artifact.state = self._merge_artifact_state(
+                db_artifact.artifact_type,
+                previous_state,
+                state,
+            )
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
 
             await session.commit()
             return self._artifact_to_data(db_artifact), previous_state
+
+    @staticmethod
+    def _merge_artifact_state(
+        artifact_type: str,
+        previous_state: dict[str, Any],
+        state: dict[str, Any],
+    ) -> dict[str, Any]:
+        return normalize_artifact_state(artifact_type, {**previous_state, **state})
 
     async def update_artifact_content(
         self,

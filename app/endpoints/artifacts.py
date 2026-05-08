@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
-from app.endpoints import _artifact_agent_automation as _agent_auto, _artifact_scheduled_task as _sched
+from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -21,8 +21,14 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user, securit
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
+from framework.artifacts.follow_up import artifact_action_follow_up_part_id, trigger_artifact_action_follow_up
 from framework.artifacts.preview import compute_artifact_preview
-from framework.artifacts.specs import get_event_actions, get_event_schema
+from framework.artifacts.specs import (
+    ArtifactStateValidationError,
+    get_event_action_triggers_follow_up,
+    get_event_actions,
+    get_event_schema,
+)
 from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
@@ -30,6 +36,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
 from framework.services.artifact_service import ArtifactService
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -157,6 +164,8 @@ class ArtifactActionResponse(BaseModel):
 
     ok: bool
     part_id: str
+    triggers_follow_up: bool = False
+    follow_up_part_id: str | None = None
 
 
 def _validate_action_summary(
@@ -198,6 +207,40 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
             ),
         )
     return summary_text
+
+
+def _queue_artifact_action_follow_up(
+    *,
+    conversation_id: str,
+    artifact_id: str,
+    artifact_type: str,
+    label: str,
+    action_name: str,
+    event_id: str,
+    action_part_id: str,
+    summary: dict[str, Any],
+) -> str:
+    """Queue a background agent response for an action that asks for one."""
+    seed_part_id = artifact_action_follow_up_part_id(
+        artifact_id=artifact_id,
+        action_name=action_name,
+        event_id=event_id,
+    )
+    fire_and_forget(
+        trigger_artifact_action_follow_up(
+            conversation_id=conversation_id,
+            artifact_id=artifact_id,
+            artifact_type=artifact_type,
+            label=label,
+            action_name=action_name,
+            event_id=event_id,
+            action_part_id=action_part_id,
+            summary=summary,
+            seed_part_id=seed_part_id,
+        ),
+        description=f"artifact action follow-up ({artifact_type}.{action_name})",
+    )
+    return seed_part_id
 
 
 class TaskAssigneeInput(BaseModel):
@@ -442,11 +485,20 @@ async def update_artifact_state(
       "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
-    artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
-        artifact_id=artifact_id,
-        state=body.state,
-        user_id=current_user.auth0_user_id,
-    )
+    try:
+        artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
+            artifact_id=artifact_id,
+            state=body.state,
+            user_id=current_user.auth0_user_id,
+        )
+    except ArtifactStateValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": str(exc),
+                "errors": exc.errors,
+            },
+        ) from exc
 
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -456,11 +508,12 @@ async def update_artifact_state(
     return _artifact_to_response(artifact)
 
 
-@router.post("/{artifact_id}/action", response_model=ArtifactActionResponse)
+@router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
 async def record_artifact_action(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactActionRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ArtifactActionResponse:
     """Record a user action against a multi-event artifact.
 
@@ -525,7 +578,27 @@ async def record_artifact_action(
     )
     await resolve_review_marker_for_action(artifact, body.action_name)
 
-    return ArtifactActionResponse(ok=True, part_id=part_id)
+    triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
+    follow_up_part_id = None
+    if triggers_follow_up:
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        follow_up_part_id = _queue_artifact_action_follow_up(
+            conversation_id=artifact.conversation_id,
+            artifact_id=artifact.id,
+            artifact_type=artifact.artifact_type,
+            label=spec.label,
+            action_name=body.action_name,
+            event_id=body.event_id,
+            action_part_id=part_id,
+            summary=summary,
+        )
+
+    return ArtifactActionResponse(
+        ok=True,
+        part_id=part_id,
+        triggers_follow_up=triggers_follow_up,
+        follow_up_part_id=follow_up_part_id,
+    )
 
 
 @router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
@@ -1011,123 +1084,4 @@ async def schedule_meeting_from_artifact(
                 _SCHEDULE_MEETING_LOCKS.pop(artifact_id, None)
 
 
-@router.post(
-    "/{artifact_id}/scheduled-task",
-    response_model=_sched.ScheduledTaskFromArtifactResponse,
-)
-async def upsert_scheduled_task_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _sched.UpsertScheduledTaskFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Create or update a scheduled task from a draft_scheduled_task artifact."""
-    return await _sched.upsert_scheduled_task(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
-
-
-@router.post(
-    "/{artifact_id}/scheduled-task/active",
-    response_model=_sched.ScheduledTaskFromArtifactResponse,
-)
-async def toggle_scheduled_task_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _sched.ToggleScheduledTaskActiveRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Toggle scheduled task active state from a draft_scheduled_task artifact."""
-    return await _sched.toggle_scheduled_task(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
-
-
-@router.delete(
-    "/{artifact_id}/scheduled-task",
-    response_model=_sched.ScheduledTaskFromArtifactResponse,
-)
-async def delete_scheduled_task_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Delete a scheduled task from a draft_scheduled_task artifact."""
-    return await _sched.delete_scheduled_task(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
-
-
-@router.post(
-    "/{artifact_id}/agent-automation",
-    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-)
-async def create_agent_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _agent_auto.CreateAgentAutomationFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Create an Agent Playbook automation from a draft_agent_automation artifact."""
-    return await _agent_auto.create_agent_automation(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
-
-
-@router.post(
-    "/{artifact_id}/agent-automation/active",
-    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-)
-async def toggle_agent_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _agent_auto.ToggleAgentAutomationActiveRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Toggle an Agent Playbook automation active state from its artifact."""
-    return await _agent_auto.toggle_agent_automation(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
-
-
-@router.delete(
-    "/{artifact_id}/agent-automation",
-    response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-)
-async def delete_agent_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Delete an Agent Playbook automation from its artifact."""
-    return await _agent_auto.delete_agent_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=_require_artifact,
-        write_action_context=_write_action_context_if_transitioned,
-    )
+register_artifact_action_routes(router)

@@ -49,9 +49,10 @@ from framework.knowledge.sources.url_safety import (
 )
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
-from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
+from framework.services.agent_follow_up_service import trigger_agent_follow_up
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
@@ -766,16 +767,6 @@ async def _trigger_agent_background_followup(
     Callers may supply followup_prompt to override the default template (e.g. sleep
     wake-ups use a different prompt structure than tool/sub-agent completions).
     """
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation or not conversation.agent_id:
-        raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for background follow-up.")
-
-    from framework.agents.agent import Agent
-    from framework.agents.agent_factory import AgentFactory
-
-    agent = await AgentFactory.create_from_db(conversation.agent_id)
-    history = await Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None)
-
     if followup_prompt is None:
         status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
         followup_prompt = (
@@ -788,50 +779,21 @@ async def _trigger_agent_background_followup(
             "Respond to the user with a concise, helpful update and any clear next step. "
             "Do not dump raw JSON."
         )
-    history.append({"role": MessageRole.USER, "content": followup_prompt})
 
-    initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
-    user_part_id = f"msg_bg_{job_id}"
-    try:
-        await ConversationService.add_user_message_part(
-            conversation_id=conversation_id,
-            content=followup_prompt,
-            seq=initial_seq,
-            part_id=user_part_id,
-            extra_metadata={
-                "ui_hidden": True,
-                "trigger_type": trigger_type,
-                "trigger_display": trigger_display,
-            },
-        )
-    except Exception as exc:
-        if not is_duplicate_conversation_part_error(exc):
-            raise
-        logger.info(
-            "Background follow-up seed part already exists; continuing idempotently",
-            extra={
-                "conversation_id": conversation_id,
-                "job_id": job_id,
-                "part_id": user_part_id,
-            },
-        )
-    initial_seq += 1
-    call_id = build_call_id("agent_bg_followup")
-    event_stream = agent.run(
-        input=followup_prompt,
-        stream=False,
-        verbose=False,
-        call_id=call_id,
+    await trigger_agent_follow_up(
         conversation_id=conversation_id,
-        message_id=user_part_id,
-        conversation_history=history,
-        initial_seq=initial_seq,
-        selected_tools=[],
-        enable_planning=False,
-        enable_reflection=False,
+        prompt=followup_prompt,
+        seed_part_id=f"msg_bg_{job_id}",
+        trigger_type=trigger_type,
+        trigger_display=trigger_display,
+        call_id_prefix="agent_bg_followup",
+        run_on_duplicate_seed=True,
+        run_kwargs={
+            "selected_tools": [],
+            "enable_planning": False,
+            "enable_reflection": False,
+        },
     )
-    async for _event in event_stream:
-        pass
 
 
 async def _resolve_scheduled_sleep_origin(

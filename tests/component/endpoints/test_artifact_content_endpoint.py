@@ -1005,17 +1005,18 @@ def test_create_agent_automation_from_artifact_persists_automation_state_and_omi
     assert update_state_mock.await_args_list[1].args == (
         "art_auto_new",
         {
+            "automation_id": "journey_auto_123",
+            "status": "active",
             "automation_created": True,
             "automation_creating": False,
             "automation_creating_at": None,
             "automation_create_failed_at": None,
             "deleted": False,
-            "journey_uuid": "journey_auto_123",
-            "trigger_uuid": "trigger_auto_123",
             "active": True,
+            "trigger_id": "trigger_auto_123",
             "next_run_at": "2026-03-09T13:00:00Z",
             "route": "/agentic-playbooks/journey_auto_123",
-            "status": "ACTIVE",
+            "backend_status": "ACTIVE",
             "active_version": 1,
         },
     )
@@ -1658,7 +1659,7 @@ def test_toggle_agent_automation_does_not_fall_back_to_unowned_schedule_trigger(
         artifact_id="art_auto_missing_owned_trigger",
         artifact_type="draft_agent_automation",
         content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"journey_uuid": "journey_auto_123", "active": True},
+        state={"automation_id": "journey_auto_123", "active": True},
     )
 
     with (
@@ -1702,6 +1703,47 @@ def test_toggle_agent_automation_does_not_fall_back_to_unowned_schedule_trigger(
     execute_graphql_mock.assert_awaited_once()
 
 
+def test_agent_automation_blank_automation_id_is_missing():
+    assert _artifact_agent_automation._clean_state_id("  ") is None
+
+
+def test_toggle_agent_automation_rejects_invalid_artifact_state_without_backend_call():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_auto_invalid_state",
+        artifact_type="draft_agent_automation",
+        content={"name": "Daily summary", "instructions": "Summarize my day."},
+        state={"journey_uuid": "journey_auto_123", "trigger_uuid": "trigger_auto_123"},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            _artifact_agent_automation,
+            "execute_graphql",
+            new=AsyncMock(),
+        ) as execute_graphql_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_auto_invalid_state/agent-automation/active",
+            json={"active": False},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Artifact art_auto_invalid_state has invalid automation state"
+    execute_graphql_mock.assert_not_awaited()
+
+
 def test_toggle_and_delete_agent_automation_from_artifact():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -1709,7 +1751,7 @@ def test_toggle_and_delete_agent_automation_from_artifact():
         artifact_id="art_auto_existing",
         artifact_type="draft_agent_automation",
         content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"journey_uuid": "journey_auto_123", "active": True},
+        state={"automation_id": "journey_auto_123", "active": True, "active_version": 1},
     )
 
     with (
@@ -1800,18 +1842,22 @@ def test_toggle_and_delete_agent_automation_from_artifact():
     assert execute_graphql_mock.await_args_list[3].args[2] == {"uuid": "journey_auto_123"}
     update_state_calls = [call.args for call in update_state_mock.await_args_list]
     assert update_state_calls[0][1]["active"] is False
+    assert update_state_calls[0][1]["status"] == "paused"
+    assert update_state_calls[0][1]["backend_status"] == "ACTIVE"
+    assert update_state_calls[0][1]["active_version"] == 1
     assert update_state_calls[1][1] == {
+        "automation_id": None,
+        "status": "deleted",
         "automation_created": False,
         "automation_creating": False,
         "automation_creating_at": None,
         "automation_create_failed_at": None,
         "deleted": True,
         "active": False,
-        "journey_uuid": None,
-        "trigger_uuid": None,
+        "trigger_id": None,
         "next_run_at": None,
         "route": None,
-        "status": None,
+        "backend_status": None,
         "active_version": None,
     }
 
@@ -2049,6 +2095,7 @@ def test_record_artifact_action_writes_per_event_system_event_part():
     assert response.json() == {
         "ok": True,
         "part_id": "ctx_action_art_tt_1_task_updated_evt_42",
+        "triggers_follow_up": False,
     }
     acl_mock.assert_awaited_once_with("conv_123", "auth0|user_123")
     write_mock.assert_awaited_once()
