@@ -49,12 +49,14 @@ BATCH_STREAM_TERMINAL_STATUSES = ASYNC_JOB_TERMINAL_STATUSES
 
 
 def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
-    """Fail closed unless the batch row belongs to the user and, when present, tenant."""
+    """Require matching owner and reject cross-tenant rows when tenant metadata is present."""
     if job.get("created_by_user_id") != current_user.auth0_user_id:
         raise HTTPException(status_code=404, detail="Job not found")
     metadata = parse_metadata_dict(job.get("metadata"))
     tenant_id = metadata.get("tenant_id") if metadata else None
-    if tenant_id is not None and tenant_id != current_user.tenant_name:
+    if tenant_id is None:
+        return
+    if tenant_id != current_user.tenant_name:
         raise HTTPException(status_code=404, detail="Job not found")
 
 

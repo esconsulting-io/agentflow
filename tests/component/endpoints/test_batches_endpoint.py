@@ -71,8 +71,8 @@ async def test_get_batch_status_hides_missing_owner_job():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("metadata", [None, {"operation": "legacy"}])
-async def test_get_batch_status_allows_legacy_owner_job_without_tenant_metadata(metadata):
+@pytest.mark.parametrize("metadata", [None, {"operation": "metadata-without-tenant"}])
+async def test_get_batch_status_allows_owner_job_without_tenant_metadata(metadata):
     job = _job("auth0|owner")
     job["metadata"] = metadata
     with patch.object(batches, "get_status", new=AsyncMock(return_value=job)):

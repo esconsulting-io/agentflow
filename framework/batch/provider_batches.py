@@ -25,6 +25,7 @@ PROVIDER_BATCH_EXECUTION_MODE = "provider_batch"
 LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure", "vertex_ai"})
 NATIVE_BATCH_PROVIDERS = frozenset({"anthropic", "xai", "google"})
 SUPPORTED_PROVIDER_BATCH_PROVIDERS = LITELLM_BATCH_PROVIDERS | NATIVE_BATCH_PROVIDERS
+TENANT_API_KEY_PROVIDERS = frozenset({"openai", "anthropic", "xai", "google"})
 PROVIDER_BATCH_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _XAI_COMPLETED_STATUSES = frozenset({"completed", "succeeded"})
 _XAI_FAILED_STATUSES = frozenset({"failed", "expired"})
@@ -931,12 +932,13 @@ async def _litellm_auth_kwargs(provider: str, model: str, tenant_id: str | None)
 
 
 async def _api_key_for_provider(provider: str, model: str, tenant_id: str | None) -> str | None:
-    if tenant_id:
+    if tenant_id and provider in TENANT_API_KEY_PROVIDERS:
         api_key = await resolve_tenant_api_key(tenant_id, model)
         if api_key:
             return api_key
     env_name = {
         "openai": "OPENAI_API_KEY",
+        "azure": "AZURE_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",
         "xai": "XAI_API_KEY",
         "google": "GEMINI_API_KEY",

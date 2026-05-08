@@ -1532,6 +1532,14 @@ def _resolve_logo_url(
             if src:
                 return _absolute_http_url(base_url, str(src))
 
+    for raw_url in _semantic_field_url_values(
+        semantic_metadata or {},
+        ("og:image", "og:image:secure_url", "image"),
+    ):
+        logo_url = _absolute_http_url(base_url, raw_url)
+        if logo_url:
+            return logo_url
+
     for attr_name, attr_value in (
         ("property", "og:image"),
         ("property", "og:image:secure_url"),

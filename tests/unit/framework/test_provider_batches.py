@@ -277,21 +277,50 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
     ]
 
 
-async def test_litellm_auth_kwargs_uses_tenant_key_for_litellm_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_litellm_auth_kwargs_uses_tenant_key_for_tenant_managed_providers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def _resolve_tenant_api_key(tenant_id: str, model: str) -> str:
         assert tenant_id == "tenant-a"
-        assert model == "azure/gpt-4.1-mini"
-        return "tenant-azure-key"
+        assert model == "openai/gpt-4.1-mini"
+        return "tenant-openai-key"
 
     monkeypatch.setattr(provider_batches, "resolve_tenant_api_key", _resolve_tenant_api_key)
 
     kwargs = await provider_batches._litellm_auth_kwargs(
-        provider="azure",
-        model="azure/gpt-4.1-mini",
+        provider="openai",
+        model="openai/gpt-4.1-mini",
         tenant_id="tenant-a",
     )
 
-    assert kwargs == {"api_key": "tenant-azure-key"}
+    assert kwargs == {"api_key": "tenant-openai-key"}
+
+
+async def test_litellm_auth_kwargs_leaves_external_litellm_providers_to_litellm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _resolve_tenant_api_key(_tenant_id: str, _model: str) -> str:
+        raise AssertionError("Azure and Vertex are not tenant BYO-key providers")
+
+    monkeypatch.delenv("AZURE_API_KEY", raising=False)
+    monkeypatch.setattr(provider_batches, "resolve_tenant_api_key", _resolve_tenant_api_key)
+
+    assert (
+        await provider_batches._litellm_auth_kwargs(
+            provider="azure",
+            model="azure/gpt-4.1-mini",
+            tenant_id="tenant-a",
+        )
+        == {}
+    )
+    assert (
+        await provider_batches._litellm_auth_kwargs(
+            provider="vertex_ai",
+            model="vertex_ai/gemini-2.5-flash",
+            tenant_id="tenant-a",
+        )
+        == {}
+    )
 
 
 async def test_xai_submission_uses_documented_file_batch_shape(monkeypatch: pytest.MonkeyPatch) -> None:
