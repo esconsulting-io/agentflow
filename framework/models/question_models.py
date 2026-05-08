@@ -8,9 +8,18 @@ from datetime import datetime, timezone
 from typing import TypeAlias
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 QuestionAnswer: TypeAlias = str | list[str]
+
+
+def _normalize_non_blank_text(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("must be a string")
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("must not be blank")
+    return normalized
 
 
 class QuestionOption(BaseModel):
@@ -19,15 +28,40 @@ class QuestionOption(BaseModel):
     id: str = Field(..., min_length=1)
     label: str = Field(..., min_length=1)
 
+    @field_validator("id", "label")
+    @classmethod
+    def normalize_non_blank_text(cls, value: str) -> str:
+        return _normalize_non_blank_text(value)
+
 
 class QuestionItem(BaseModel):
     """Structured question payload presented to the user."""
 
     id: str = Field(..., min_length=1)
     prompt: str = Field(..., min_length=1)
-    options: list[QuestionOption] = Field(..., min_length=2)
+    options: list[QuestionOption] = Field(default_factory=list)
     allow_multiple: bool = False
     allow_freeform: bool = False
+
+    @field_validator("id", "prompt")
+    @classmethod
+    def normalize_non_blank_text(cls, value: str) -> str:
+        return _normalize_non_blank_text(value)
+
+    @model_validator(mode="after")
+    def validate_question_shape(self) -> QuestionItem:
+        seen_option_ids: set[str] = set()
+        duplicate_option_ids: set[str] = set()
+        for option in self.options:
+            if option.id in seen_option_ids:
+                duplicate_option_ids.add(option.id)
+            else:
+                seen_option_ids.add(option.id)
+        if duplicate_option_ids:
+            raise ValueError(f"option ids must be unique; duplicates: {sorted(duplicate_option_ids)}")
+        if not self.allow_freeform and len(self.options) < 2:
+            raise ValueError("choice questions require at least 2 options unless allow_freeform is true")
+        return self
 
 
 class QuestionRequest(BaseModel):

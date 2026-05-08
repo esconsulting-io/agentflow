@@ -1,12 +1,14 @@
 import asyncio
+import contextvars
 import json
+import threading
 import time
 import uuid
 import warnings
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
 from framework.exceptions import ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.clean_validation import (
@@ -272,6 +274,107 @@ async def test_cancelled_error_propagates_out_of_run():
 
 
 @pytest.mark.asyncio
+async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_sync_tool() -> dict[str, bool]:
+        started.set()
+        release.wait(timeout=5.0)
+        return {"released": release.is_set()}
+
+    tool = Tool(
+        name=f"sync_cancel_{uuid.uuid4().hex}",
+        description="sync cancel",
+        func=blocking_sync_tool,
+    )
+    token = asyncio.Event()
+
+    async def consume():
+        return [
+            event
+            async for event in tool.run(
+                input=json.dumps({}),
+                stream=False,
+                verbose=False,
+                cancellation_token=token,
+            )
+        ]
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+
+    began_cancel = time.monotonic()
+    token.set()
+    events = await asyncio.wait_for(task, timeout=0.5)
+    release.set()
+    await asyncio.sleep(0.05)
+
+    assert time.monotonic() - began_cancel < 0.5
+    assert any(
+        event.type == EventType.ERROR and event.content["error_type"] == "OperationCancelled" for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_sync_tool_thread_receives_caller_contextvars():
+    marker = contextvars.ContextVar("sync_tool_marker", default="unset")
+
+    def contextvar_probe() -> dict[str, str]:
+        return {"marker": marker.get()}
+
+    tool = Tool(
+        name=f"sync_contextvars_{uuid.uuid4().hex}",
+        description="sync contextvars",
+        func=contextvar_probe,
+    )
+    marker.set("caller-value")
+
+    events = [event async for event in tool.run(input=json.dumps({}), stream=False, verbose=False)]
+
+    assert any(
+        event.type == EventType.END
+        and isinstance(event.content, dict)
+        and event.content.get("result") == {"marker": "caller-value"}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_sync_tool_thread_preserves_request_cache_mutations():
+    clear_context()
+    request_cache = ensure_request_cache()
+
+    def request_cache_probe() -> dict[str, bool]:
+        tool_cache = ensure_request_cache()
+        tool_cache["sync_tool_probe"] = "seen"
+        return {"same_cache": tool_cache is request_cache}
+
+    tool = Tool(
+        name=f"sync_request_cache_{uuid.uuid4().hex}",
+        description="sync request cache",
+        func=request_cache_probe,
+    )
+
+    try:
+        events = [event async for event in tool.run(input=json.dumps({}), stream=False, verbose=False)]
+    finally:
+        clear_context()
+
+    assert request_cache["sync_tool_probe"] == "seen"
+    assert any(
+        event.type == EventType.END
+        and isinstance(event.content, dict)
+        and event.content.get("result") == {"same_cache": True}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
 async def test_async_generator_tool_forwards_event_chunks_directly():
     async def question_stream():
         yield Event(
@@ -465,6 +568,116 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
         e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("status") == "answered"
         for e in events
     )
+
+
+def test_ask_question_schema_allows_freeform_questions_without_options():
+    from tools.internal import ask_question as ask_question_module
+
+    schema = ask_question_module.ask_question.get().input_schema_openai
+    question_schema = schema["properties"]["questions"]["items"]
+
+    assert schema["required"] == ["questions"]
+    assert question_schema["required"] == ["id", "prompt"]
+    assert "options" in question_schema["properties"]
+    assert "options" not in question_schema["required"]
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_accepts_freeform_without_options(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    captured_questions = []
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            captured_questions.extend(request.questions)
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"account": "Acme Corp"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, _request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "account",
+                "prompt": "Which account?",
+                "allow_freeform": True,
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content["questions"][0]["options"] == []
+    assert captured_questions[0].allow_freeform is True
+    assert captured_questions[0].options == []
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+
+
+@pytest.mark.asyncio
+async def test_ask_question_tool_normalizes_single_freeform_placeholder_option(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):
+            response_future = asyncio.get_running_loop().create_future()
+            response_future.set_result(
+                ask_question_module.QuestionResponse(
+                    request_id=request.id,
+                    responder="unit-test",
+                    answers={"account": "Acme Corp"},
+                )
+            )
+            return response_future
+
+        async def cancel_request(self, _request_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "account",
+                "prompt": "Which account?",
+                "options": [{"id": "freeform", "label": "Type the account name"}],
+                "allow_freeform": True,
+            }
+        ]
+    }
+
+    events = []
+    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        events.append(event)
+
+    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content["questions"][0]["options"] == []
+    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid:
 - `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output
 - `email`: required `id` (`email_id` from tool output); include `subject`, `message_id`, `from`, `snippet` when available
-- `meeting`: required `id`; include `name`, `start_time` when available; do not include `summary`/`description`
+- `meeting`: required `id`/`uuid`; include `name` and `start_time` when available (copy `startDateTime` from meeting tools); `end_time` and `timezone` are optional; do not invent missing fields or include `summary`/`description`
 - `kb`: required `id`; include `file` (KB/source label), `chunk_index` when available
 - `file`: required `id`; include `file` (source_file path), `chunk_index` when available
 - `conversation`: required `id` (conversation_id from tool output); include `title`, `created_at`, `updated_at` when available

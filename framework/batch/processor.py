@@ -47,6 +47,7 @@ from framework.knowledge.sources.url_safety import (
     UnsafeUrlError,
     assert_url_fetch_allowed,
 )
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -1568,6 +1569,7 @@ async def process_sub_agent_job(
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
+        model = normalize_supported_model_id(model, field_name="background sub-agent model override")
         runner = _sub_agent_runner(
             sub_agent,
             message=raw_args,
@@ -1634,6 +1636,7 @@ async def process_tool_job(
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
+        model = normalize_supported_model_id(model, field_name="background tool model override")
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
             "call_id": tool_call_id,

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+from pydantic import BaseModel, ValidationError
 import pytest
 
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.llm.model_registry import (
+    SupportedModelId,
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,
     is_supported_model,
+    normalize_llm_config,
+    normalize_supported_model_id,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -31,6 +36,10 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
         "cached": 0.001,
         "cache_write": 0.01,
     }
+
+
+def test_default_agent_model_is_supported() -> None:
+    assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
 
 
 def test_gpt_54_keeps_current_long_context_pricing() -> None:
@@ -63,3 +72,38 @@ def test_old_google_gemini_model_ids_are_not_supported() -> None:
     assert get_model_spec("google/gemini-2.5-flash") is None
     assert get_model_spec("gemini/gemini-3-pro-preview") is None
     assert get_model_spec("gemini/gemini-3.1-flash-lite") is None
+
+
+def test_normalize_supported_model_id_rejects_stringified_null() -> None:
+    assert normalize_supported_model_id(None) is None
+    assert normalize_supported_model_id(" openai/gpt-5.4 ") == "openai/gpt-5.4"
+
+    with pytest.raises(ValueError, match="Unsupported model override 'null'"):
+        normalize_supported_model_id("null", field_name="model override")
+
+
+def test_normalize_llm_config_validates_model_ids() -> None:
+    assert normalize_llm_config({"model": " openai/gpt-5.4-mini ", "temperature": 0.7, "max_tokens": None}) == {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.7,
+    }
+
+    with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
+        normalize_llm_config({"model": "null"})
+
+    with pytest.raises(ValueError, match="llm_config.model is required"):
+        normalize_llm_config({"model": None})
+
+
+def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
+    class Request(BaseModel):
+        model: SupportedModelId | None = None
+
+    assert Request(model="openai/gpt-5.4").model == "openai/gpt-5.4"
+
+    model_schema = Request.model_json_schema()["properties"]["model"]
+    enum_values = next(option["enum"] for option in model_schema["anyOf"] if "enum" in option)
+    assert enum_values == get_supported_model_ids()
+
+    with pytest.raises(ValidationError, match="Unsupported model 'gpt-4.1'"):
+        Request(model="gpt-4.1")

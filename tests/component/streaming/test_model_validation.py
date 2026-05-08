@@ -61,7 +61,7 @@ class TestModelValidation:
 
         error_message = str(exc_info.value)
         assert "Unsupported model" in error_message
-        assert "Supported models are:" in error_message
+        assert "Supported models:" in error_message
         # Error message should list at least one currently-supported model.
         supported = get_supported_model_ids()
         assert supported

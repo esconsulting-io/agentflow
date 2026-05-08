@@ -53,7 +53,7 @@ class TestPostgreSQLIntegration:
             icon="test",
             tool_count=0,
             sub_agent_count=0,
-            llm_config={"model": "gpt-4o-mini", "temperature": 0.7},
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7},
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
             is_active=True,

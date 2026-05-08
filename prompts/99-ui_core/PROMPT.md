@@ -66,10 +66,10 @@ Split example:
 
 **Calendar View:**
 When search_meetings results include a `cache_id`, use the self-closing ref tag so the runtime persists and renders the cached meetings:
-`<calendar start_date="2026-03-15" end_date="2026-03-21" view="week" ref="CACHE_ID" />`
+`<calendar start_date="YYYY-MM-DD" end_date="YYYY-MM-DD" view="week" ref="CACHE_ID" />`
 Without a cache_id (e.g. no tool call was made), use the content form — the frontend fetches meetings itself:
-`<calendar>{"start_date":"2026-03-15","end_date":"2026-03-21","view":"week"}</calendar>`
-Required: start_date, end_date. Optional: view (day|week|month, default week).
+`<calendar>{"start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","view":"week"}</calendar>`
+Required: start_date, end_date. Optional: view (day|week|month, default week). For unqualified requests, use the current system date to choose today/current week/current month; do not copy example dates.
 
 When the user asks about availability or scheduling, call `check_availability` first, then emit `<calendar>` with the free slots:
 `<calendar>{"start_date":"...","end_date":"...","view":"week","suggested_slots":[{"start":"ISO","end":"ISO","label":"Available"}],"booking_context":{"attendees":["email"],"title_suggestion":"Meeting title"}}</calendar>`
@@ -109,7 +109,7 @@ Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid:
 - `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output
 - `email`: required `id` (`email_id` from tool output); include `subject`, `message_id`, `from`, `snippet` when available
-- `meeting`: required `id`; include `name`, `start_time` when available; do not include `summary`/`description`
+- `meeting`: required `id`/`uuid`; include `name` and `start_time` when available (copy `startDateTime` from meeting tools); `end_time` and `timezone` are optional; do not invent missing fields or include `summary`/`description`
 - `kb`: required `id`; include `file` (KB/source label), `chunk_index` when available
 - `file`: required `id`; include `file` (source_file path), `chunk_index` when available
 - `conversation`: required `id` (conversation_id from tool output); include `title`, `created_at`, `updated_at` when available

@@ -95,6 +95,12 @@ class TestSubAgentCapabilityParameters:
         assert matching_tools[0].approval_config.enabled is True
         assert matching_tools[0].approval_config.timeout_seconds == 120
 
+    def test_sub_agent_default_schema_hides_model_control_from_llm(self):
+        sub = CapabilitySubAgentForTest()
+
+        assert "model" in sub.args_schema.model_fields
+        assert "model" not in sub.input_schema_openai["properties"]
+
     def test_sub_agent_rejects_parent_agents_alias(self):
         """Sub-agent parent topology has exactly one spelling: parents."""
         with pytest.raises(TypeError, match="parent_agents"):
@@ -131,10 +137,10 @@ class TestSubAgentCapabilityParameters:
         assert issubclass(sub.args_schema, TypedHandoffInput)
         schema = sub.input_schema_openai
         assert schema["required"] == ["account_id", "action"]
+        assert "model" in sub.args_schema.model_fields
         assert set(schema["properties"]) == {
             "account_id",
             "action",
-            "model",
             "temperature",
             "reasoning_effort",
             "voice",

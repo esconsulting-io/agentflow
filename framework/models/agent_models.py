@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -18,6 +18,7 @@ from config.settings import (
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
 )
+from framework.llm.model_registry import normalize_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
 
@@ -73,6 +74,7 @@ class AgentConfig(BaseAgentInfo):
 
     # Agent configuration fields
     llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
+    _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
@@ -103,9 +105,19 @@ class AgentConfig(BaseAgentInfo):
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
+    @field_validator("llm_config", mode="before")
+    @classmethod
+    def validate_llm_config(cls, value: Any) -> dict[str, Any]:
+        return normalize_llm_config(value)
+
     def model_post_init(self, __context: Any) -> None:
+        explicitly_set_fields = set(self.model_fields_set)
+        if "llm_config" in explicitly_set_fields:
+            self._explicit_llm_config_keys = frozenset(self.llm_config)
+        self.llm_config = {**DEFAULT_AGENT_LLM_CONFIG, **self.llm_config}
         self.voice = normalize_voice(self.voice)
         self.style = normalize_style(self.style)
+        self.__pydantic_fields_set__ = explicitly_set_fields
 
     @classmethod
     def merge(
@@ -134,7 +146,9 @@ class AgentConfig(BaseAgentInfo):
             merged.update(base.model_dump(exclude_none=True))
 
         if override is not None:
-            for k, v in override.model_dump(exclude_none=True).items():
+            for k, v in override.model_dump(exclude_none=True, exclude_unset=True).items():
+                if k == "llm_config" and isinstance(v, dict):
+                    v = {key: v[key] for key in override._explicit_llm_config_keys if key in v}
                 if k == "llm_config" and k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
                     merged[k] = {**merged[k], **v}
                 else:

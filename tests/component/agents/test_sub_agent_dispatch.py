@@ -442,6 +442,79 @@ async def test_dispatch_validates_sub_agent_schema_before_calling_sub_agent():
     assert "Invalid sub-agent input" in error.content["error_message"]
 
 
+async def _execute_model_override_capture(
+    *,
+    tool_args: dict[str, object] | None = None,
+    model: str | None = None,
+    request_context: dict[str, object] | None = None,
+) -> tuple[list[Event], _CaptureRunKwargsSubAgent]:
+    master = Agent(name="ModelOverrideDispatchMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="ModelOverrideDispatchSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_model_override_1",
+            "type": "function",
+            "function": {
+                "name": "ModelOverrideDispatchSub",
+                "arguments": json.dumps({"message": "go", **(tool_args or {})}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            model=model,
+            request_context=request_context,
+        )
+    ]
+    return events, sub
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("llm_supplied_model", ["gpt-4.1", "openai/gpt-5.5"])
+async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_supplied_model: str):
+    events, sub = await _execute_model_override_capture(
+        tool_args={"model": llm_supplied_model},
+        model="openai/gpt-5.4",
+    )
+
+    assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
+    assert sub.run_kwargs["model"] == "openai/gpt-5.4"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_invalid_request_context_sub_agent_model_override():
+    events, sub = await _execute_model_override_capture(request_context={"sub_agent_model": "null"})
+
+    error = next(event for event in events if event.type == EventType.ERROR)
+    assert "Invalid sub-agent model override" in error.content["error_message"]
+    assert "'null'" in error.content["error_message"]
+    assert sub.run_kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_invalid_parent_model_override():
+    with pytest.raises(ValueError, match="Unsupported model override 'null'"):
+        await _execute_model_override_capture(model="null")
+
+
 @pytest.mark.asyncio
 async def test_dispatch_preserves_explicit_null_typed_sub_agent_fields_without_control_noise():
     master = Agent(name="NullableHandoffMaster", description="t")

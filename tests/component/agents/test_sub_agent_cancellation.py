@@ -19,7 +19,10 @@ whether cancellation reaches the child within a tight window.
 """
 
 import asyncio
+import json
+import threading
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,7 +34,9 @@ from framework.cancellation import (
     deregister_call,
     register_call,
 )
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, ExecutionContext
+from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = [
@@ -76,6 +81,43 @@ class _PollingSubAgent(SubAgent):
         except OperationCancelled:
             self.observed_cancelled = True
             raise
+
+
+class _SyncToolCallingSubAgent(SubAgent):
+    def __init__(self):
+        super().__init__(
+            name="SyncToolCallingSub",
+            description="calls a sync blocking tool",
+            enable_planning=False,
+            enable_reflection=False,
+            max_turns=4,
+        )
+        self.chat_calls = 0
+
+    async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
+        self.chat_calls += 1
+        if self.chat_calls > 1:
+            raise AssertionError("Sub-agent should not request another LLM turn after cancellation")
+        yield Event.delta(
+            call_id=context.call_id,
+            content={
+                "final_response": "Starting lookup.",
+                "tool_calls": [
+                    {
+                        "id": "sub_sync_tool_call",
+                        "type": "function",
+                        "function": {
+                            "name": "blocking_lookup",
+                            "arguments": '{"query":"test"}',
+                        },
+                    }
+                ],
+            },
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -162,3 +204,63 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
     # the autouse fixture's post-test clear isn't racing against live state.
     for call_id in list(ACTIVE_CALLS):
         await deregister_call(call_id)
+
+
+@pytest.mark.asyncio
+async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_waiting():
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_lookup(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
+        started.set()
+        release.wait(timeout=5.0)
+        return {"released": release.is_set()}
+
+    sub = _SyncToolCallingSubAgent()
+    sub.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
+    sub.register_tool(
+        Tool(
+            name="blocking_lookup",
+            description="Sync blocking lookup",
+            func=blocking_lookup,
+            secure_execution=False,
+        )
+    )
+    parent_token = asyncio.Event()
+    parent_call_id = build_call_id("parent")
+    conversation_history: list[dict] = []
+
+    async def _consume():
+        return [
+            event
+            async for event in sub.execute_as_tool(
+                message="go",
+                parent_call_id=parent_call_id,
+                root_call_id=parent_call_id,
+                cancellation_token=parent_token,
+                conversation_history=conversation_history,
+            )
+        ]
+
+    task = asyncio.create_task(_consume())
+    for _ in range(100):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+
+    started_cancel = time.monotonic()
+    parent_token.set()
+    events = await asyncio.wait_for(task, timeout=0.5)
+    release.set()
+    await asyncio.sleep(0.05)
+
+    assert time.monotonic() - started_cancel < 0.5
+    assert sub.chat_calls == 1
+    assert any(
+        event.content.get("error_type") == "OperationCancelled" for event in events if isinstance(event.content, dict)
+    )
+    tool_messages = [message for message in conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "sub_sync_tool_call"
+    assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"

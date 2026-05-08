@@ -49,6 +49,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledg
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService, fold_thinking_delta
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -812,8 +813,8 @@ class Agent(PromptMixin, Executable):
         )
 
         llm_config = self.config.llm_config.copy()
-        if model:
-            llm_config["model"] = model
+        if model is not None:
+            llm_config["model"] = normalize_supported_model_id(model, field_name="model override")
         if temperature is not None:
             llm_config["temperature"] = temperature
         self._validate_llm_config(llm_config)
@@ -1585,7 +1586,10 @@ class Agent(PromptMixin, Executable):
                 f"history={len(context.conversation_history)})"
             )
 
-        current_model = model or self.config.llm_config.get("model")
+        normalized_model = (
+            normalize_supported_model_id(model, field_name="model override") if model is not None else None
+        )
+        current_model = normalized_model or self.config.llm_config.get("model")
         response_chain = ResponseChainManager(context=context, provider=_resolve_provider(current_model))
 
         # Seed from endpoint-preloaded row so response_chain.load() can skip its DB lookup.
@@ -1661,7 +1665,7 @@ class Agent(PromptMixin, Executable):
         )
 
         chat_kwargs: dict[str, Any] = {
-            "model": model,
+            "model": normalized_model,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "top_p": top_p,
@@ -1807,6 +1811,8 @@ class Agent(PromptMixin, Executable):
                 return
 
         if not ts.completed and ts.turn >= run_state.max_turns:
+            if context.cancellation_token and context.cancellation_token.is_set():
+                raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
 
@@ -2051,7 +2057,11 @@ class Agent(PromptMixin, Executable):
             reasoning_effort=kw.get("reasoning_effort"),
             request_context=run_state.request_context,
         ):
+            if context.cancellation_token and context.cancellation_token.is_set():
+                continue
             yield tool_event
+        if context.cancellation_token and context.cancellation_token.is_set():
+            raise OperationCancelled(context.call_id)
 
         # Force a no-tools final turn if context window is nearly full.
         usage_pct = context.get_llm_metrics().get("context_usage_percentage")

@@ -6,6 +6,7 @@ from typing import Any, Final
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import DEFAULT_PERSONALIZATION, normalize_personalization_update
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
@@ -26,6 +27,10 @@ _SENTINEL: Final[object] = object()
 _SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
 _SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process (local fallback)
 _REMOVED_CAPABILITY_SETTINGS: Final[frozenset[str]] = frozenset({"enableRetrieval"})
+MODEL_SETTING_FIELDS: Final[frozenset[str]] = frozenset(
+    {"selectedModel", "pinnedDefaultModel", "backgroundModel", "subAgentModel"}
+)
+NULLABLE_MODEL_SETTING_FIELDS: Final[frozenset[str]] = frozenset({"pinnedDefaultModel", "subAgentModel"})
 
 _settings_cache = SharedCache(
     cache_name="user_settings",
@@ -62,6 +67,29 @@ DEFAULT_SETTINGS = {
     "tools": {"selectedTools": []},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},
 }
+
+
+def normalize_model_settings(model_settings: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """Normalize known model setting values, preserving unrelated settings."""
+    normalized = dict(model_settings)
+    for key in MODEL_SETTING_FIELDS:
+        if key not in normalized:
+            continue
+        value = normalized[key]
+        if value is None:
+            if key in NULLABLE_MODEL_SETTING_FIELDS:
+                continue
+            if strict:
+                normalize_supported_model_id(value, field_name=f"settings.model.{key}", allow_none=False)
+            normalized.pop(key, None)
+            continue
+        try:
+            normalized[key] = normalize_supported_model_id(value, field_name=f"settings.model.{key}")
+        except ValueError:
+            if strict:
+                raise
+            normalized.pop(key, None)
+    return normalized
 
 
 class SettingsService:
@@ -138,13 +166,14 @@ class SettingsService:
             Updated merged settings
         """
         tenant = self._require_tenant_context("update_user_settings")
+        incoming_settings = self._normalize_settings(settings, strict_model_settings=True)
         try:
             db = await get_database()
             # Get existing user settings
             existing = await db.get_user_settings(user_id)
 
             existing_settings = self._normalize_settings(existing.settings) if existing else {}
-            updated_settings = self._deep_merge(existing_settings, self._normalize_settings(settings))
+            updated_settings = self._deep_merge(existing_settings, incoming_settings)
 
             # Upsert to database
             await db.upsert_user_settings(user_id, updated_settings)
@@ -158,7 +187,7 @@ class SettingsService:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                merged = self._deep_merge(DEFAULT_SETTINGS, self._normalize_settings(settings))
+                merged = self._deep_merge(DEFAULT_SETTINGS, incoming_settings)
             else:
                 logger.error(f"Error updating user settings for {user_id}: {e}")
                 raise
@@ -208,12 +237,20 @@ class SettingsService:
         return self._deep_merge(DEFAULT_SETTINGS, {})
 
     @staticmethod
-    def _normalize_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    def _normalize_settings(settings: dict[str, Any], *, strict_model_settings: bool = False) -> dict[str, Any]:
         normalized = SettingsService._deep_merge(settings, {})
         capabilities = normalized.get("capabilities")
         if isinstance(capabilities, dict):
             for key in _REMOVED_CAPABILITY_SETTINGS:
                 capabilities.pop(key, None)
+        model_settings = normalized.get("model")
+        if model_settings is not None:
+            if not isinstance(model_settings, dict):
+                if strict_model_settings:
+                    raise ValueError("settings.model must be an object")
+                normalized.pop("model", None)
+            else:
+                normalized["model"] = normalize_model_settings(model_settings, strict=strict_model_settings)
         personalization = normalized.get("personalization")
         if isinstance(personalization, dict):
             normalized["personalization"] = normalize_personalization_update(personalization)

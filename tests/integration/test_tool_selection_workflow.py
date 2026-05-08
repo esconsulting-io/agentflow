@@ -30,7 +30,7 @@ class TestToolSelectionWorkflow:
             name="TestAgent",
             description="Test agent for tool selection",
             system_prompt="You are a test agent",
-            llm_config={"model": "gpt-4", "temperature": 0.7, "max_tokens": 1000},
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 1000},
         )
         self.agent._llm_service = MockLLMService()
 
@@ -338,7 +338,7 @@ class TestRealToolSelectionScenarios:
             name="MixedToolAgent",
             description="Agent with internal and external tools",
             system_prompt="You have access to various tools",
-            llm_config={"model": "gpt-4", "temperature": 0.5},
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.5},
         )
         agent._llm_service = MockLLMService()
 

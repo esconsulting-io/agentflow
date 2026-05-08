@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -132,7 +133,10 @@ def _build_request_context(
     model_settings = user_settings.get("model", {})
     sub_agent_model = model_settings.get("subAgentModel")
     if sub_agent_model is not None:
-        request_context["sub_agent_model"] = sub_agent_model
+        request_context["sub_agent_model"] = normalize_supported_model_id(
+            sub_agent_model,
+            field_name="settings.model.subAgentModel",
+        )
     sub_agent_reasoning_effort = model_settings.get("subAgentReasoningEffort")
     if sub_agent_reasoning_effort is not None:
         request_context["sub_agent_reasoning_effort"] = sub_agent_reasoning_effort

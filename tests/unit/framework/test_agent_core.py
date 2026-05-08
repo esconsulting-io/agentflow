@@ -215,14 +215,65 @@ class TestAgentConfiguration:
 
     def test_llm_config_override(self, full_test_environment):  # noqa: ARG002
         """Test LLM configuration override."""
-        custom_config = {"model": "gpt-4", "temperature": 0.7, "max_tokens": 1000}
+        custom_config = {"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 1000}
 
         agent = Agent(name="TestAgent", llm_config=custom_config)
 
         # Access through config
-        assert agent.config.llm_config["model"] == "gpt-4"
+        assert agent.config.llm_config["model"] == "openai/gpt-5.4-mini"
         assert agent.config.llm_config["temperature"] == 0.7
         assert agent.config.llm_config["max_tokens"] == 1000
+
+    def test_empty_llm_config_uses_defaults(self, full_test_environment):  # noqa: ARG002
+        agent = Agent(name="TestAgent", llm_config={})
+
+        assert agent.config.llm_config["model"] == "openai/gpt-5.4"
+        assert agent.config.llm_config["temperature"] == 1.0
+
+    def test_partial_llm_config_preserves_base_model(self, full_test_environment):  # noqa: ARG002
+        base_config = AgentConfig(
+            name="TestAgent",
+            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+        )
+
+        agent = Agent(config=base_config, llm_config={"temperature": 0.7})
+
+        assert agent.config.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert agent.config.llm_config["temperature"] == 0.7
+
+    def test_unset_override_llm_config_does_not_replace_base_model(self, full_test_environment):  # noqa: ARG002
+        base_config = AgentConfig(
+            name="BaseAgent",
+            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+        )
+        override_config = AgentConfig(name="RenamedAgent")
+
+        merged = AgentConfig.merge(base_config, override_config)
+
+        assert merged.name == "RenamedAgent"
+        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert merged.llm_config["temperature"] == 0.3
+
+    def test_partial_agent_config_override_preserves_base_model(self, full_test_environment):  # noqa: ARG002
+        base_config = AgentConfig(
+            name="BaseAgent",
+            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+        )
+        override_config = AgentConfig(name="RenamedAgent", llm_config={"temperature": 0.7})
+
+        merged = AgentConfig.merge(base_config, override_config)
+
+        assert merged.name == "RenamedAgent"
+        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert merged.llm_config["temperature"] == 0.7
+
+    def test_stringified_null_llm_config_model_is_rejected(self, full_test_environment):  # noqa: ARG002
+        with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
+            Agent(name="TestAgent", llm_config={"model": "null"})
+
+    def test_non_object_llm_config_is_rejected(self, full_test_environment):  # noqa: ARG002
+        with pytest.raises(ValueError, match="llm_config must be an object"):
+            Agent(name="TestAgent", llm_config="")
 
     def test_system_prompt_configuration(self, full_test_environment):  # noqa: ARG002
         """Test system prompt configuration."""

@@ -8,7 +8,7 @@ interface. Set ``blocking=False`` at the call site to run in the background
 
 Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 - ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
-- tool-call ``args_schema`` (handoff payload plus model/temperature/reasoning/blocking controls)
+- tool-call ``args_schema`` (handoff payload plus temperature/reasoning/blocking controls)
 - ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
 - ``parent_agent_id`` for multi-agent attribution
 """
@@ -18,13 +18,13 @@ from collections.abc import AsyncIterator
 import copy
 from functools import cached_property
 import json
-from typing import Any
+from typing import Any, cast
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
-from framework.llm.model_registry import get_supported_model_ids
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext
@@ -36,6 +36,7 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking", "voice", "style"})
+_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model"})
 
 
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
@@ -160,16 +161,20 @@ class SubAgent(Agent):
         ``ToolManager`` (no fake-Tool wrapper).
         """
         custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
+        model_factory = cast(Any, create_model)
         if custom_input_model is not None:
             control_fields = {
                 name: field for name, field in _sub_agent_control_fields().items() if name in self.control_field_names
             }
             if not control_fields:
                 return custom_input_model
-            return create_model(
-                f"{custom_input_model.__name__}WithSubAgentControls",
-                __base__=custom_input_model,
-                **control_fields,
+            return cast(
+                type[BaseModel],
+                model_factory(
+                    f"{custom_input_model.__name__}WithSubAgentControls",
+                    __base__=custom_input_model,
+                    **control_fields,
+                ),
             )
 
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
@@ -183,12 +188,26 @@ class SubAgent(Agent):
             ),
             **_sub_agent_control_fields(),
         }
-        return create_model(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields)
+        return cast(
+            type[BaseModel],
+            model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
+        )
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:
         """OpenAI JSON-schema parameters block — same surface as ``Tool``."""
-        return get_parameter_schema_clean(self.args_schema)
+        schema = get_parameter_schema_clean(self.args_schema)
+        hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & self.control_field_names
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for field_name in hidden_fields:
+                properties.pop(field_name, None)
+
+        required = schema.get("required")
+        if isinstance(required, list):
+            schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
+
+        return schema
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -267,9 +286,7 @@ class SubAgent(Agent):
                 parent's cancel signal never reaches it.
         """
         if model is not None:
-            supported_models = set(get_supported_model_ids())
-            if model not in supported_models:
-                raise ValueError(f"Unsupported model override '{model}'. Supported models: {sorted(supported_models)}")
+            model = normalize_supported_model_id(model, field_name="sub-agent model override")
         if call_id is None:
             call_id = build_call_id("sub_agent")
         if root_call_id is None and parent_call_id is not None:

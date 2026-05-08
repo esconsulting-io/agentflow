@@ -3,9 +3,10 @@ Centralized registry of model specifications including context lengths and reaso
 """
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any, Mapping, TypeAlias
 
 import litellm
+from pydantic import BeforeValidator, Field
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.llm.utils import extract_provider
@@ -317,6 +318,8 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     ),
 }
 
+_SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
+
 # Build the lookup registry: both canonical "provider/model" and bare "model"
 # keys point to the same ModelSpec.
 MODEL_REGISTRY: dict[str, ModelSpec] = {}
@@ -343,7 +346,7 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
 
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
-    return list(_CANONICAL_REGISTRY.keys())
+    return list(_SUPPORTED_MODEL_ID_VALUES)
 
 
 def is_supported_model(model: object) -> bool:
@@ -355,6 +358,72 @@ def is_supported_model(model: object) -> bool:
     if "/" not in model:
         return False
     return model in _CANONICAL_REGISTRY
+
+
+def normalize_supported_model_id(
+    model: object,
+    *,
+    field_name: str = "model",
+    allow_none: bool = True,
+) -> str | None:
+    """Normalize and validate a model override against the public model allowlist.
+
+    JSON null should arrive as ``None`` and means "no override" when
+    ``allow_none`` is true. The literal strings "null"/"none"/"undefined" are
+    invalid model IDs; rejecting them catches client serialization bugs instead
+    of silently masking them as defaults.
+    """
+    if model is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name} is required and must be one of: {', '.join(get_supported_model_ids())}")
+    if not isinstance(model, str):
+        raise ValueError(
+            f"Unsupported {field_name} {model!r}. Supported models: {', '.join(get_supported_model_ids())}"
+        )
+
+    normalized = model.strip()
+    if is_supported_model(normalized):
+        return normalized
+
+    raise ValueError(
+        f"Unsupported {field_name} '{normalized}'. Supported models: {', '.join(get_supported_model_ids())}"
+    )
+
+
+def _validate_supported_model_id_for_schema(model: object) -> str:
+    normalized = normalize_supported_model_id(model, allow_none=False)
+    if normalized is None:
+        raise ValueError("model is required")
+    return normalized
+
+
+SupportedModelId: TypeAlias = Annotated[
+    str,
+    BeforeValidator(_validate_supported_model_id_for_schema),
+    Field(json_schema_extra={"enum": list(_SUPPORTED_MODEL_ID_VALUES)}),
+]
+
+
+def normalize_llm_config(
+    config: object,
+    *,
+    field_name: str = "llm_config",
+    defaults: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Normalize an LLM config object and validate any model id it contains."""
+    if not isinstance(config, dict):
+        raise ValueError(f"{field_name} must be an object")
+
+    normalized = {key: value for key, value in config.items() if value is not None}
+    if "model" in config:
+        normalized["model"] = normalize_supported_model_id(
+            config["model"],
+            field_name=f"{field_name}.model",
+            allow_none=False,
+        )
+
+    return {**dict(defaults or {}), **normalized}
 
 
 def supports_vision(model: str) -> bool:

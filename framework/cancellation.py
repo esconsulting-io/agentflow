@@ -12,10 +12,12 @@ that cancel their own stream without re-resolving the owner.
 """
 
 import asyncio
+from collections.abc import Awaitable
 import contextlib
 from dataclasses import dataclass
 import json
 import time
+from typing import TypeVar
 import uuid
 
 from config.settings import settings
@@ -59,6 +61,58 @@ class OperationCancelled(Exception):
     def __init__(self, call_id: str):
         self.call_id = call_id
         super().__init__(f"Operation {call_id} was cancelled")
+
+
+_T = TypeVar("_T")
+
+
+async def await_with_cancellation(
+    awaitable: Awaitable[_T],
+    *,
+    cancellation_token: asyncio.Event | None,
+    call_id: str,
+    timeout: float | None = None,
+) -> _T:
+    """Await work while racing it against a cooperative cancellation token."""
+    if cancellation_token is None:
+        if timeout is None:
+            return await awaitable
+        return await asyncio.wait_for(awaitable, timeout=timeout)
+
+    runner_task = asyncio.ensure_future(awaitable)
+    if cancellation_token.is_set():
+        runner_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await runner_task
+        raise OperationCancelled(call_id)
+
+    cancel_task = asyncio.create_task(cancellation_token.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            {runner_task, cancel_task},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if runner_task in done:
+            return await runner_task
+        if cancel_task in done:
+            runner_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await runner_task
+            raise OperationCancelled(call_id)
+
+        runner_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await runner_task
+        raise asyncio.TimeoutError
+    finally:
+        cancel_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cancel_task
+        if not runner_task.done():
+            runner_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await runner_task
 
 
 def _current_owner() -> tuple[str | None, str | None]:

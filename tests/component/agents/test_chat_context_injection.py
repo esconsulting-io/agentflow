@@ -110,7 +110,7 @@ class FakeAgent:
         self.name = name
         self._db_agent_id = "agent-db-id"
         self._config_overrides = {
-            "llm_config": {"model": "openai/gpt-4o", "temperature": 0.2},
+            "llm_config": {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
             "max_turns": 1,
         }
 

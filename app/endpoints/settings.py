@@ -10,11 +10,11 @@ Provides endpoints for:
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.logging.enhanced_logger import get_logger
-from framework.services.settings_service import get_settings_service
+from framework.services.settings_service import get_settings_service, normalize_model_settings
 
 logger = get_logger()
 
@@ -34,6 +34,18 @@ class SettingsUpdateRequest(BaseModel):
     """Request model for updating settings."""
 
     settings: dict[str, Any]
+
+    @field_validator("settings")
+    @classmethod
+    def validate_model_settings(cls, settings: dict[str, Any]) -> dict[str, Any]:
+        model_settings = settings.get("model")
+        if model_settings is None:
+            return settings
+        if not isinstance(model_settings, dict):
+            raise ValueError("'settings.model' must be an object")
+        normalized = dict(settings)
+        normalized["model"] = normalize_model_settings(model_settings, strict=True)
+        return normalized
 
 
 @router.get("", response_model=SettingsResponse)

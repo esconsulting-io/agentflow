@@ -78,9 +78,28 @@ class QuestionOptionPayload(TypedDict):
 class QuestionPayload(TypedDict):
     id: str
     prompt: str
-    options: list[QuestionOptionPayload]
+    options: NotRequired[list[QuestionOptionPayload]]
     allow_multiple: NotRequired[bool]
     allow_freeform: NotRequired[bool]
+
+
+_FREEFORM_PLACEHOLDER_OPTION_IDS = frozenset({"freeform", "free-form", "free_form", "custom", "other", "write-in"})
+
+
+def _normalize_question_payload(raw: Any) -> Any:
+    """Clean common LLM-facing shape mistakes before strict model validation."""
+    if not isinstance(raw, dict):
+        return raw
+
+    normalized = dict(raw)
+    options = normalized.get("options")
+    if normalized.get("allow_freeform") is True and isinstance(options, list) and len(options) == 1:
+        option = options[0]
+        if isinstance(option, dict):
+            option_id = option.get("id")
+            if isinstance(option_id, str) and option_id.strip().lower() in _FREEFORM_PLACEHOLDER_OPTION_IDS:
+                normalized["options"] = []
+    return normalized
 
 
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
@@ -94,7 +113,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     parsed: list[QuestionItem] = []
     for i, raw in enumerate(raw_questions):
         try:
-            parsed.append(QuestionItem.model_validate(raw))
+            parsed.append(QuestionItem.model_validate(_normalize_question_payload(raw)))
         except Exception as e:
             raise ToolError(
                 tool_name="ask_question",
@@ -111,7 +130,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",
     icon="document_text",
-    description=("Ask the user one or more structured multiple-choice questions and wait for a response."),
+    description=("Ask the user one or more structured choice or freeform questions and wait for a response."),
     show_prompt_to_user=True,
 )
 async def ask_question(
@@ -126,9 +145,11 @@ async def ask_question(
             Each item should include:
             - id: unique string id
             - prompt: the question text
-            - options: list of {id, label}
+            - options: optional list of real selectable {id, label} choices
             - allow_multiple: optional bool
             - allow_freeform: optional bool
+            Use allow_freeform=true with no options for text input questions.
+            Choice-only questions require at least two options.
             Never call this tool without the `questions` array.
 
     Remaining kwargs are framework-injected (call_id, conversation_id, etc.).

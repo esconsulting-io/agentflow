@@ -17,6 +17,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import get_database
+from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.personalization import normalize_style, normalize_voice
@@ -62,6 +63,11 @@ class SubAgentCreateRequest(BaseModel):
     def normalize_style_setting(cls, value: str) -> str:
         return normalize_style(value)
 
+    @field_validator("llm_config")
+    @classmethod
+    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return normalize_llm_config(value) if value is not None else None
+
 
 class SubAgentUpdateRequest(BaseModel):
     """Request model for updating a sub-agent."""
@@ -91,6 +97,11 @@ class SubAgentUpdateRequest(BaseModel):
     @classmethod
     def normalize_style_setting(cls, value: str | None) -> str | None:
         return normalize_style(value) if value is not None else None
+
+    @field_validator("llm_config")
+    @classmethod
+    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return normalize_llm_config(value) if value is not None else None
 
 
 class SubAgentResponse(BaseModel):

@@ -20,6 +20,7 @@ from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_c
 import uuid
 
 from framework.base_client import get_client, set_client_dependencies
+from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import get_user_id
 from framework.exceptions import (
     ToolError,
@@ -671,7 +672,12 @@ class Tool(Executable):
         async def execute_with_timeout():
             try:
                 # Use the unified executable-level timeout budget (default 300s).
-                return await asyncio.wait_for(execute_function(), timeout=float(self.timeout))
+                return await await_with_cancellation(
+                    execute_function(),
+                    cancellation_token=context.cancellation_token,
+                    call_id=context.call_id,
+                    timeout=float(self.timeout),
+                )
             except asyncio.TimeoutError as e:
                 raise ToolExecutionError(
                     message=f"Tool execution timed out after {self.timeout} seconds",
@@ -687,6 +693,8 @@ class Tool(Executable):
         if self._retry_config["retry_enabled"]:
             try:
                 return await RetryManager.execute_with_retry(execute_with_timeout, self._retry_config)
+            except (asyncio.CancelledError, OperationCancelled):
+                raise
             except Exception as e:
                 # Enhance error with context for LLM recovery
                 getattr(self, "_available_tools", None)
@@ -723,6 +731,8 @@ class Tool(Executable):
         else:
             try:
                 return await execute_with_timeout()
+            except OperationCancelled:
+                raise
             except asyncio.CancelledError:
                 raise
             except ToolError:
@@ -813,7 +823,8 @@ class Tool(Executable):
         runtime_kwargs: dict[str, Any] | None = None,
     ) -> Any:
         """Execute function directly (non-secure)."""
-        if not self.func:
+        func = self.func
+        if func is None:
             raise ValueError("No function available for direct execution")
 
         runtime_kwargs = runtime_kwargs or {}
@@ -851,8 +862,16 @@ class Tool(Executable):
 
         # Execute function (empty validated_args is harmless for **-unpacking)
         if self._is_async:
-            return await self.func(**validated_args) if self._has_params else await self.func()
-        return self.func(**validated_args) if self._has_params else self.func()
+            return await func(**validated_args) if self._has_params else await func()
+
+        def _call_sync_tool() -> Any:
+            return func(**validated_args) if self._has_params else func()
+
+        # Intentional: blocking sync tools must not pin the event loop, or
+        # cancellation/SSE heartbeats cannot complete until the function returns.
+        # asyncio.to_thread copies request ContextVars into the worker; tools
+        # should return state explicitly rather than mutating ContextVars.
+        return await asyncio.to_thread(_call_sync_tool)
 
     def _extract_function_name(self, code: str) -> str:
         """Extract function name from code."""
@@ -1344,6 +1363,8 @@ class Tool(Executable):
                 context,
                 runtime_kwargs=kwargs,
             )
+        except OperationCancelled:
+            raise
         except Exception as e:
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             raise

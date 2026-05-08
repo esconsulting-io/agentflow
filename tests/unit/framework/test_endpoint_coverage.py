@@ -23,8 +23,10 @@ from app.endpoints.shared import (
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
+    ToolGenerationRequest,
     recall_archival_for_memory_policy,
 )
+from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.tools.tool import Tool
 
@@ -140,6 +142,20 @@ class TestRemovedFieldsRejected:
         assert request.enable_planning is None
         assert request.enable_reflection is None
 
+    def test_chat_request_rejects_invalid_selected_model_setting(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        with pytest.raises(ValueError, match="Unsupported settings.model.selectedModel 'null'"):
+            _apply_user_setting_defaults(
+                request,
+                {"model": {"selectedModel": "null"}},
+                include_model=True,
+            )
+
     def test_memory_policy_is_strict_and_bounded(self):
         request = BaseAgentRequest(
             message="Test",
@@ -205,6 +221,13 @@ class TestRemovedFieldsRejected:
 class TestModelOverrideValidation:
     """Test model override and image_detail validation."""
 
+    def test_model_fields_advertise_supported_model_enum(self):
+        """Public request schemas should expose the same model allowlist they validate."""
+        for request_model in (BaseAgentRequest, SystemPromptPreviewRequest, ToolGenerationRequest):
+            model_schema = request_model.model_json_schema()["properties"]["model"]
+            enum_values = next(option["enum"] for option in model_schema["anyOf"] if "enum" in option)
+            assert enum_values == get_supported_model_ids()
+
     def test_valid_model_accepted_invalid_rejected(self):
         """Valid models pass; unsupported models raise ValueError."""
         valid_request = BaseAgentRequest(
@@ -222,6 +245,48 @@ class TestModelOverrideValidation:
                 message_id="msg-456",
                 model="claude-3",
             )
+
+        with pytest.raises(ValueError, match="Unsupported model 'null'"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                model="null",
+            )
+
+    def test_tool_generation_model_is_supported_model(self):
+        request = ToolGenerationRequest(specification="Build a calculator", model="openai/gpt-5.4-mini")
+        assert request.model == "openai/gpt-5.4-mini"
+
+        with pytest.raises(ValueError, match="Unsupported model"):
+            ToolGenerationRequest(specification="Build a calculator", model="gpt-4.1")
+
+    def test_agent_config_llm_config_model_is_supported_model(self):
+        request = AgentConfigUpdate(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
+        assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7}
+
+        with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
+            AgentConfigUpdate(llm_config={"model": "null"})
+
+        with pytest.raises(ValueError, match="llm_config.model is required"):
+            AgentConfigUpdate(llm_config={"model": None})
+
+    def test_sub_agent_llm_config_model_is_supported_model(self):
+        create_request = SubAgentCreateRequest(
+            name="Research helper",
+            description="Handles research",
+            llm_config={"model": " openai/gpt-5.4-mini "},
+        )
+        update_request = SubAgentUpdateRequest(llm_config={"model": " openai/gpt-5.4-mini "})
+
+        assert create_request.llm_config == {"model": "openai/gpt-5.4-mini"}
+        assert update_request.llm_config == {"model": "openai/gpt-5.4-mini"}
+
+        with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
+            SubAgentUpdateRequest(llm_config={"model": "null"})
+
+        with pytest.raises(ValueError, match="llm_config.model is required"):
+            SubAgentUpdateRequest(llm_config={"model": None})
 
     def test_image_detail_validation(self):
         """Valid image_detail values accepted; invalid rejected."""

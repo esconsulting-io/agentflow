@@ -17,11 +17,15 @@ from framework.tools.result_summarizers import register_cached_tool
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Account Health:**
-    `<account_health ref="CACHE_ID" />` — emit after `get_account_health` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
+    `<account_health ref="CACHE_ID" />` — emit after `get_account_health` returns. The tool result carries a
+    `cache_id`; the self-closing ref tag resolves to the full payload at render time.
+    If the summary is insufficient, call `get_cached_result(cache_id="CACHE_ID")`; still render with the same ref tag.
     To revise: add `id="art_xxx"` attribute.
     """
     risk_level = result.get("risk_level")
     health_score = result.get("health_score")
+    signals = result.get("signals") if isinstance(result.get("signals"), list) else []
+    risk_factors = result.get("risk_factors") if isinstance(result.get("risk_factors"), list) else []
     subtitle_parts = []
     if risk_level:
         subtitle_parts.append(f"{risk_level} risk")
@@ -33,8 +37,12 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "account_id": result.get("account_id"),
         "risk_level": risk_level,
         "health_score": health_score,
-        "signal_count": len(result.get("signals", [])),
-        "risk_factor_count": len(result.get("risk_factors", [])),
+        "assessment": result.get("assessment"),
+        "signals": signals,
+        "risk_factors": risk_factors,
+        "cached_at": result.get("cached_at"),
+        "signal_count": len(signals),
+        "risk_factor_count": len(risk_factors),
     }
 
 

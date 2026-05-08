@@ -144,6 +144,109 @@ async def test_removed_retrieval_setting_is_not_returned_or_persisted(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_unsupported_model_settings_fall_back_to_defaults(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+
+    svc, _stub_db = await _make_service(
+        monkeypatch,
+        override={
+            "model": {
+                "selectedModel": "gpt-4.1",
+                "pinnedDefaultModel": "gpt-4.1",
+                "backgroundModel": "gpt-4.1",
+                "subAgentModel": "gpt-4.1",
+            }
+        },
+    )
+
+    current = await svc.get_settings("user-1")
+
+    assert current["model"]["selectedModel"] == DEFAULT_SETTINGS["model"]["selectedModel"]
+    assert current["model"]["pinnedDefaultModel"] is None
+    assert current["model"]["backgroundModel"] == DEFAULT_SETTINGS["model"]["backgroundModel"]
+    assert current["model"]["subAgentModel"] == DEFAULT_SETTINGS["model"]["subAgentModel"]
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_unsupported_models(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    svc, stub_db = await _make_service(monkeypatch, override={})
+
+    with pytest.raises(ValueError, match="Unsupported settings.model.subAgentModel 'gpt-4.1'"):
+        await svc.update_user_settings(
+            "user-1",
+            {
+                "model": {
+                    "selectedModel": " openai/gpt-5.4 ",
+                    "subAgentModel": "gpt-4.1",
+                }
+            },
+        )
+
+    assert stub_db.upserts == []
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_non_object_model_settings(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    svc, stub_db = await _make_service(monkeypatch, override={})
+
+    with pytest.raises(ValueError, match="settings.model must be an object"):
+        await svc.update_user_settings("user-1", {"model": "null"})
+
+    assert stub_db.upserts == []
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_null_required_model_settings(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    svc, stub_db = await _make_service(monkeypatch, override={})
+
+    with pytest.raises(ValueError, match="settings.model.selectedModel is required"):
+        await svc.update_user_settings("user-1", {"model": {"selectedModel": None}})
+
+    assert stub_db.upserts == []
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_invalid_models_before_dev_fallback(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
+    get_database_mock = AsyncMock()
+    monkeypatch.setattr(settings_service_module, "get_database", get_database_mock)
+
+    svc = SettingsService()
+
+    with pytest.raises(ValueError, match="Unsupported settings.model.subAgentModel 'gpt-4.1'"):
+        await svc.update_user_settings("user-1", {"model": {"subAgentModel": "gpt-4.1"}})
+
+    get_database_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_dev_fallback_handles_database_errors(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(side_effect=RuntimeError("db down")))
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    svc = SettingsService()
+
+    merged = await svc.update_user_settings(
+        "user-1",
+        {"model": {"subAgentModel": " openai/gpt-5.4-mini "}},
+    )
+
+    assert merged["model"]["subAgentModel"] == "openai/gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
 async def test_reset_user_settings_writes_defaults_through_cache(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []

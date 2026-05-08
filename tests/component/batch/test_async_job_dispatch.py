@@ -283,6 +283,8 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         frequency_penalty=-0.25,
         presence_penalty=0.75,
         reasoning_effort="high",
+        voice=None,
+        style=None,
         request_context={"client_timezone": "UTC"},
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )

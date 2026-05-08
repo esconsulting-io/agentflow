@@ -105,6 +105,36 @@ def test_draft_agent_automation_preview_accepts_snake_case_run_immediately():
     assert preview["run_immediately"] is True
 
 
+def test_account_health_preview_includes_agent_context_details():
+    content = {
+        "account_id": "acct_123",
+        "risk_level": "high",
+        "health_score": 31,
+        "assessment": "Adoption has dropped and renewal sentiment is negative.",
+        "signals": [
+            {"name": "Usage", "value": "Down 22%", "status": "negative"},
+            {"name": "Exec engagement", "value": "No sponsor activity", "status": "warning"},
+        ],
+        "risk_factors": [
+            {"label": "Renewal in 30 days with no mutual plan", "severity": "high"},
+            {"label": "Support escalations increased", "severity": "medium"},
+        ],
+        "cached_at": "2026-05-07T12:00:00Z",
+    }
+
+    preview = compute_artifact_preview("account_health", content)
+
+    assert preview is not None
+    assert preview["title"] == "Account Health"
+    assert preview["subtitle"] == "high risk · score 31"
+    assert preview["assessment"] == content["assessment"]
+    assert preview["signals"] == content["signals"]
+    assert preview["risk_factors"] == content["risk_factors"]
+    assert preview["cached_at"] == content["cached_at"]
+    assert preview["signal_count"] == 2
+    assert preview["risk_factor_count"] == 2
+
+
 def test_records_table_preview_infers_object_type_from_records():
     preview = compute_artifact_preview(
         "records_table",

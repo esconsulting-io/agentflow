@@ -18,7 +18,7 @@ from app.schemas.knowledge_bases import RetrievalOptions
 # Import framework components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import normalize_style, normalize_voice
 from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
@@ -108,13 +108,6 @@ def _normalize_optional_id_list(v: list[str] | None, field_name: str) -> list[st
             raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
         normalized.append(item)
     return normalized
-
-
-def _validate_supported_model(value: str | None) -> str | None:
-    if value is not None and not is_supported_model(value):
-        supported_models = get_supported_model_ids()
-        raise ValueError(f"Unsupported model '{value}'. Supported models are: {', '.join(supported_models)}")
-    return value
 
 
 def _validate_image_detail_value(value: str | None) -> str | None:
@@ -478,7 +471,7 @@ class BaseAgentRequest(BaseModel):
     enable_reflection: bool | None = None
 
     # LLM overrides
-    model: str | None = None
+    model: SupportedModelId | None = None
     temperature: float | None = None
 
     # Fine-grained generation overrides
@@ -571,12 +564,6 @@ class BaseAgentRequest(BaseModel):
     def validate_session_context(cls, v: dict[str, Any] | None):
         """Keep client-provided page/selection context bounded before prompt rendering."""
         return _normalize_session_context(v)
-
-    @field_validator("model")
-    @classmethod
-    def validate_model(cls, v):
-        """Validate that model is a supported model."""
-        return _validate_supported_model(v)
 
     @field_validator("image_detail")
     @classmethod
@@ -771,7 +758,7 @@ class ToolGenerationRequest(BaseModel):
     inputs: list[dict[str, Any]] | None = None  # [{name, type, required, description}]
     output_structure: dict[str, Any] | None = None
     system_prompt: str | None = Field(default=None, max_length=TOOL_TEXT_MAX_CHARS)
-    model: str | None = None
+    model: SupportedModelId | None = None
     temperature: float | None = None
     # Visual/behavior cues
     name: str | None = Field(default=None, max_length=128)
@@ -899,6 +886,11 @@ class AgentConfigUpdate(BaseModel):
     def normalize_style_setting(cls, value: str | None) -> str | None:
         return normalize_style(value) if value is not None else None
 
+    @field_validator("llm_config")
+    @classmethod
+    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return normalize_llm_config(value) if value is not None else None
+
 
 # =============================================================================
 # PROMPT CONFIGURATION MODELS
@@ -938,7 +930,7 @@ class SystemPromptPreviewRequest(BaseModel):
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     context_refs: list[dict[str, str]] | None = None
-    model: str | None = None
+    model: SupportedModelId | None = None
     image_detail: str | None = "auto"
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None
@@ -964,12 +956,6 @@ class SystemPromptPreviewRequest(BaseModel):
     @classmethod
     def validate_session_context(cls, v: dict[str, Any] | None):
         return _normalize_session_context(v)
-
-    @field_validator("model")
-    @classmethod
-    def validate_model(cls, v):
-        """Validate that model is a supported model."""
-        return _validate_supported_model(v)
 
     @field_validator("image_detail")
     @classmethod

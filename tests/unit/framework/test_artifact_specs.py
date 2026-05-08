@@ -496,6 +496,7 @@ EXPECTED_ARTIFACTS = {
         "label": "Calendar",
         "icon": "calendar_month",
         "display_mode": "inline",
+        "auto_open": "never",
         "default_status": "Loaded",
         "streaming_status": "Loading",
         "supports_streaming": False,

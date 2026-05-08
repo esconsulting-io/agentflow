@@ -53,6 +53,11 @@ async def get_cached_result(
                 f"Artifact '{cache_id}' not found.",
                 tool_name="get_cached_result",
             )
+        if artifact.conversation_id != conversation_id:
+            raise ToolError(
+                f"Artifact '{cache_id}' not found in this conversation.",
+                tool_name="get_cached_result",
+            )
         return artifact.content if isinstance(artifact.content, dict) else {}
 
     cache = get_result_cache()

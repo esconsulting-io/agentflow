@@ -62,3 +62,73 @@ def test_get_settings_propagates_service_error_as_500():
         response = client.get("/settings")
 
     assert response.status_code == 500
+
+
+def test_update_settings_normalizes_supported_model_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    merged = {"model": {"subAgentModel": "openai/gpt-5.4-mini"}}
+    mock_svc = AsyncMock()
+    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch(
+            "/settings",
+            json={"settings": {"model": {"subAgentModel": " openai/gpt-5.4-mini "}}},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["settings"] == merged
+    mock_svc.update_user_settings.assert_awaited_once()
+    assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
+        "model": {"subAgentModel": "openai/gpt-5.4-mini"}
+    }
+
+
+def test_update_settings_rejects_unsupported_model_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    mock_svc = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch("/settings", json={"settings": {"model": {"subAgentModel": "gpt-4.1"}}})
+
+    assert response.status_code == 422
+    assert "Unsupported settings.model.subAgentModel" in response.text
+    mock_svc.update_user_settings.assert_not_called()
+
+
+def test_update_settings_rejects_null_required_model_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    mock_svc = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch("/settings", json={"settings": {"model": {"selectedModel": None}}})
+
+    assert response.status_code == 422
+    assert "settings.model.selectedModel is required" in response.text
+    mock_svc.update_user_settings.assert_not_called()
+
+
+def test_update_settings_allows_null_nullable_model_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    merged = {"model": {"pinnedDefaultModel": None, "subAgentModel": None}}
+    mock_svc = AsyncMock()
+    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch(
+            "/settings",
+            json={"settings": {"model": {"pinnedDefaultModel": None, "subAgentModel": None}}},
+        )
+
+    assert response.status_code == 200
+    assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
+        "model": {"pinnedDefaultModel": None, "subAgentModel": None}
+    }

@@ -92,6 +92,31 @@ class _OrderingToolManager(_FakeToolManager):
         return None
 
 
+class _HangingTool(_FakeTool):
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def run(self, **kwargs):
+        self.started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+
+class _HangingToolManager(_FakeToolManager):
+    def __init__(self, tool: _HangingTool):
+        self.tool = tool
+
+    def get_tool(self, name):
+        if name == "search_web":
+            return self.tool
+        return None
+
+
 def _outbox_payload(enqueue_mock):
     """Return the payload dict passed to the first ``enqueue_outbox`` await.
 
@@ -520,3 +545,114 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
     # as output_data (not the synthetic {"cancelled": True} which only applies when
     # the cancellation token is set but the result itself isn't an OperationCancelled).
     assert payload["output_data"]["error_type"] == "OperationCancelled"
+
+
+@pytest.mark.asyncio
+async def test_blocking_tool_is_interrupted_when_root_token_is_cancelled_mid_call():
+    tool = _HangingTool()
+    executor = ToolExecutor(
+        tool_manager=_HangingToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    token = asyncio.Event()
+    context = ExecutionContext(
+        call_id="agent_root_mid_cancel",
+        root_call_id="agent_root_mid_cancel",
+        conversation_id="conv_mid_cancel",
+        message_id="msg_mid_cancel",
+        cancellation_token=token,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_mid_cancel",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.start_execution_part",
+            new=AsyncMock(),
+        ),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_mid_cancel"),
+        ) as enqueue_mock,
+    ):
+        collect_task = asyncio.create_task(_collect_events())
+        await asyncio.wait_for(tool.started.wait(), timeout=1.0)
+
+        token.set()
+        events = await asyncio.wait_for(collect_task, timeout=1.0)
+
+    assert tool.cancelled.is_set()
+    assert any(
+        event.type == EventType.ERROR and event.content["error_type"] == "OperationCancelled" for event in events
+    )
+
+    payload = _outbox_payload(enqueue_mock)
+    assert payload["part_id"] == "tool_call_mid_cancel"
+    assert payload["status"] == "cancelled"
+    assert payload["output_data"]["error_type"] == "OperationCancelled"
+
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_adds_tool_results_for_calls_waiting_on_concurrency(monkeypatch):
+    monkeypatch.setattr("framework.agents.tool_executor.MAX_CONCURRENT_TOOLS", 1)
+    tool = _HangingTool()
+    executor = ToolExecutor(
+        tool_manager=_HangingToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    token = asyncio.Event()
+    context = ExecutionContext(
+        call_id="agent_root_batch_cancel",
+        root_call_id="agent_root_batch_cancel",
+        conversation_id="conv_batch_cancel",
+        message_id="msg_batch_cancel",
+        cancellation_token=token,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_batch_1",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"first","blocking":true}'},
+        },
+        {
+            "id": "tool_call_batch_2",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"second","blocking":true}'},
+        },
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    with (
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_batch")),
+    ):
+        collect_task = asyncio.create_task(_collect_events())
+        await asyncio.wait_for(tool.started.wait(), timeout=1.0)
+
+        token.set()
+        await asyncio.wait_for(collect_task, timeout=1.0)
+
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert {message["tool_call_id"] for message in tool_messages} == {"tool_call_batch_1", "tool_call_batch_2"}
+    assert all(json.loads(message["content"])["error_type"] == "OperationCancelled" for message in tool_messages)

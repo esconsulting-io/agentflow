@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import text
 
 from framework.database.connection import get_database
+from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.services.knowledge_base_assignments import (
@@ -153,6 +154,13 @@ class SubAgentService:
             current_metadata["tool_assignments"] = updates.pop("tool_assignments")
             updates["metadata"] = current_metadata
             updates["tool_count"] = len(current_metadata["tool_assignments"])
+
+        if "llm_config" in updates:
+            llm_config = updates["llm_config"]
+            if llm_config is None:
+                updates.pop("llm_config")
+            else:
+                updates["llm_config"] = normalize_llm_config(llm_config)
 
         if "icon_color" in updates or "animation_type" in updates:
             current_metadata = dict(updates.get("metadata") or agent.metadata or {})

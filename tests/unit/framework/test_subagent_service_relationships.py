@@ -63,12 +63,20 @@ class _FakeDB:
     def __init__(self, agents: dict[str, AgentConfig], edges: set[tuple[str, str]]):
         self.agents = agents
         self.session = _FakeSession(edges=edges, inserted_edges=[])
+        self.updates: list[tuple[str, dict[str, Any]]] = []
 
     def async_session_factory(self):
         return _SessionContext(self.session)
 
     async def get_agent(self, agent_id: str):
         return self.agents.get(agent_id)
+
+    async def update_agent(self, agent_id: str, updates: dict[str, Any]):
+        self.updates.append((agent_id, updates))
+        agent = self.agents.get(agent_id)
+        if agent is None:
+            return None
+        return agent.model_copy(update=updates)
 
 
 def _agent(agent_id: str, name: str) -> AgentConfig:
@@ -117,3 +125,16 @@ async def test_create_agent_relationship_rejects_cycles(fake_database):
         await SubAgentService._create_agent_relationship("a", "b")
 
     assert ("a", "b") not in fake_database.session.inserted_edges
+
+
+async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        implementation_type="user",
+    )
+
+    with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
+        await SubAgentService.update_sub_agent("user_child", {"llm_config": {"model": "null"}})
+
+    assert fake_database.updates == []

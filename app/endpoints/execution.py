@@ -90,7 +90,7 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
-from framework.llm.model_registry import is_supported_model
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.enums import FileType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
@@ -198,8 +198,8 @@ def _apply_user_setting_defaults(
     """Apply persisted per-user chat defaults unless the request overrides them."""
     if include_model and not request.model:
         selected_model = user_settings.get("model", {}).get("selectedModel")
-        if selected_model and is_supported_model(selected_model):
-            request.model = selected_model
+        if selected_model is not None:
+            request.model = normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
 
     general_settings = user_settings.get("general", {})
     if request.reasoning_effort is None:

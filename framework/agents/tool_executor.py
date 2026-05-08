@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ValidationError
 
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
-from framework.cancellation import OperationCancelled
+from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
@@ -50,6 +51,15 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 MAX_SUB_AGENT_DEPTH = 4
+
+
+def _sub_agent_model_override(model: Any, *, source: str, tool_name: str) -> str | None:
+    if model is None:
+        return None
+    try:
+        return normalize_supported_model_id(model, field_name=f"sub-agent model override from {source}")
+    except ValueError as exc:
+        raise ValueError(f"Invalid sub-agent model override for '{tool_name}' from {source}: {exc}") from exc
 
 
 def _is_live_stream_event(event: Event) -> bool:
@@ -298,7 +308,9 @@ class ToolExecutor:
         ensure_request_cache()
 
         # Store per-execute LLM overrides on self (ToolExecutor is single-use per _do()).
-        self._model_override = model
+        self._model_override = (
+            normalize_supported_model_id(model, field_name="model override") if model is not None else None
+        )
         self._temperature_override = temperature
         self._max_tokens_override = max_tokens
         self._top_p_override = top_p
@@ -425,6 +437,29 @@ class ToolExecutor:
                         "ToolExecutor tasks did not unwind within 5s after abort; "
                         "some tool-result messages may be missing"
                     )
+                request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
+                fallback_result = (
+                    {
+                        "error_message": "Operation cancelled by user request",
+                        "error_type": "OperationCancelled",
+                    }
+                    if request_cancelled
+                    else {
+                        "error_message": "Tool did not complete before the executor stopped waiting",
+                        "error_type": "ToolIncomplete",
+                    }
+                )
+                for tool_call in tool_calls:
+                    tool_call_id = tool_call.get("id")
+                    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                        continue
+                    if tool_call_id in batch.tool_results:
+                        continue
+                    batch.tool_results[tool_call_id] = {
+                        "tool_name": _tool_call_function_name(tool_call) or "<unknown>",
+                        "result": dict(fallback_result),
+                        "success": False,
+                    }
                 while not batch.event_queue.empty():
                     trailing = batch.event_queue.get_nowait()
                     if trailing is not None:
@@ -692,6 +727,11 @@ class ToolExecutor:
                 tool_name=tool_name,
                 raw_input=raw_args,
             )
+            sub_agent_control_field_names = (
+                getattr(tool_obj, "control_field_names", frozenset())
+                if is_sub_agent and tool_obj is not None
+                else frozenset()
+            )
             if is_sub_agent and tool_obj is not None:
                 try:
                     validated_sub_agent_args = tool_obj.args_schema.model_validate(tool_args)
@@ -699,7 +739,11 @@ class ToolExecutor:
                     raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
                 tool_args = _model_dump_json_preserving_explicit_none(validated_sub_agent_args)
                 raw_args = json.dumps(tool_args, ensure_ascii=False)
-            tool_blocking = tool_args.get("blocking", True)
+            tool_blocking = (
+                tool_args.get("blocking", True)
+                if not is_sub_agent or "blocking" in sub_agent_control_field_names
+                else True
+            )
             if not isinstance(tool_blocking, bool):
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
             if tool_obj is not None:
@@ -866,21 +910,30 @@ class ToolExecutor:
                     except (ValueError, TypeError, RuntimeError) as e:
                         _record_context_error(context, "sub-agent DB setup gather", e)
 
+                # The model control is intentionally hidden from the LLM-facing
+                # sub-agent schema. Honor only user/request-level defaults or
+                # the parent run override here.
                 sa_model_override = (
-                    tool_args.get("model")
-                    or (self._request_context or {}).get("sub_agent_model")
+                    _sub_agent_model_override(
+                        (self._request_context or {}).get("sub_agent_model"),
+                        source="request context",
+                        tool_name=tool_name,
+                    )
                     or self._model_override
                 )
-                sa_reasoning_effort = tool_args.get("reasoning_effort")
+                sa_reasoning_effort = (
+                    tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
+                )
                 if sa_reasoning_effort is None:
                     sa_reasoning_effort = (self._request_context or {}).get("sub_agent_reasoning_effort")
                 if sa_reasoning_effort is None:
                     sa_reasoning_effort = self._reasoning_effort
-                sa_temperature = tool_args.get("temperature")
+                sa_temperature = (
+                    tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
+                )
                 sa_temperature_override = sa_temperature if sa_temperature is not None else self._temperature_override
-                sa_control_field_names = getattr(sub_agent, "control_field_names", frozenset())
-                sa_voice_override = tool_args.get("voice") if "voice" in sa_control_field_names else None
-                sa_style_override = tool_args.get("style") if "style" in sa_control_field_names else None
+                sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
+                sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
 
                 logger.debug(
                     f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
@@ -996,7 +1049,12 @@ class ToolExecutor:
                 _event_timeout = _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
                 while True:
                     try:
-                        event = await asyncio.wait_for(_runner_iter.__anext__(), timeout=_event_timeout)
+                        event = await await_with_cancellation(
+                            _runner_iter.__anext__(),
+                            cancellation_token=context.cancellation_token,
+                            call_id=tool_call_id or context.call_id,
+                            timeout=_event_timeout,
+                        )
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
@@ -1142,6 +1200,36 @@ class ToolExecutor:
                     seq=terminal_part_seq,
                 )
                 await batch.event_queue.put(error_event)
+
+        except asyncio.CancelledError:
+            if context.cancellation_token and context.cancellation_token.is_set():
+                safe_call_id = tool_call_id or context.call_id
+                safe_tool_name = tool_name or "<unknown>"
+                terminal_error_result = {
+                    "error_message": "Operation cancelled by user request",
+                    "error_type": "OperationCancelled",
+                }
+                if tool_call_id:
+                    batch.tool_results[tool_call_id] = {
+                        "tool_name": safe_tool_name,
+                        "result": terminal_error_result,
+                        "success": False,
+                    }
+                terminal_part_seq = context.next_seq()
+                with contextlib.suppress(asyncio.QueueFull):
+                    batch.event_queue.put_nowait(
+                        Event.error(
+                            call_id=safe_call_id,
+                            error_message=terminal_error_result["error_message"],
+                            error_type=terminal_error_result["error_type"],
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=terminal_part_seq,
+                        )
+                    )
+                return
+            raise
 
         finally:
             # CancelledError (BaseException) bypasses `except Exception`,
