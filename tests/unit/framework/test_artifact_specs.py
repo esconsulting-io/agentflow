@@ -20,6 +20,16 @@ _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
 _summarize_magazine = get_summarizer("magazine")
 
+
+def test_inline_artifacts_do_not_auto_open_sidebar():
+    from framework.artifacts.defaults import _DEFAULTS
+
+    assert _DEFAULTS["calendar"].display_mode == "inline"
+    assert _DEFAULTS["calendar"].auto_open == "never"
+    assert _DEFAULTS["magazine"].display_mode == "inline"
+    assert _DEFAULTS["magazine"].auto_open == "never"
+
+
 # ---------------------------------------------------------------------------
 # _summarize_draft_email
 # ---------------------------------------------------------------------------

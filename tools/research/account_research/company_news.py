@@ -196,6 +196,7 @@ async def _company_news_stream(
                         "search_query": parsed.get("search_query", ""),
                         "provider": parsed.get("provider", "multi_source"),
                         "generated_at": generated_at or "",
+                        "cached_at": generated_at or "",
                         "cached": True,
                     }
                     return
@@ -290,6 +291,7 @@ async def _company_news_stream(
         "search_query": search_query,
         "provider": "multi_source",
         "generated_at": generated_at,
+        "cached_at": generated_at,
     }
 
 

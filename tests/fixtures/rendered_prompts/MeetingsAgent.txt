@@ -91,6 +91,7 @@ Choose the tag that matches the data type — available artifact tags are listed
 
 Other rules:
 - Emit `<records_table>` instead of `<table ref="..."/>` when the user asks to see a view of their accounts, opportunities, or contacts.
+- Emit `<tasks_table ref="..."/>` when the user asks to inspect or edit a task list in the sidebar; reserve `<tasks>[...]</tasks>` for short inline task cards.
 - Cache refs expire. Only reference cache_ids from the current conversation's recent tool results. If data was fetched much earlier, re-run the original tool for fresh results.
 - Do not tell the user the data is cached — just reference it naturally.
 </cached_results>

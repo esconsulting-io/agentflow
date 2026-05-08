@@ -29,6 +29,7 @@ from framework.streaming.artifact_middleware import (
     SELF_CLOSING_PATTERN,
     ArtifactMiddleware,
     _get_tag_open_pattern,
+    _tasks_table_payload_from_cache_ref,
 )
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
@@ -139,6 +140,37 @@ class TestPatternMatching:
             match = PARTIAL_TAG_PATTERN.search(text)
             assert match is not None, f"Pattern should match partial tag in: {text}"
             assert match.group(0) == expected
+
+    def test_tasks_table_cache_ref_payload_normalizes_list_tasks_result(self):
+        payload = _tasks_table_payload_from_cache_ref(
+            {
+                "tasks": {
+                    "data": [
+                        {"uuid": "task-1", "name": "Follow up"},
+                        {"uuid": " task-2 ", "name": "Prep renewal"},
+                        {"uuid": "", "name": "Skip blank"},
+                    ],
+                }
+            }
+        )
+
+        assert payload == {
+            "title": "Tasks",
+            "taskUuids": ["task-1", "task-2"],
+        }
+
+    def test_tasks_table_cache_ref_payload_normalizes_task_uuid_summary(self):
+        payload = _tasks_table_payload_from_cache_ref(
+            {
+                "title": "Saved tasks",
+                "task_uuids": ["task-1", " task-2 ", ""],
+            }
+        )
+
+        assert payload == {
+            "title": "Saved tasks",
+            "taskUuids": ["task-1", "task-2"],
+        }
 
 
 class TestMiddlewareBasics:

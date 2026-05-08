@@ -265,6 +265,32 @@ def test_tasks_table_declares_event_summary_schemas():
         updated_schema.model_validate({"task_name": "Missing uuid"})
 
 
+def test_recommendation_artifacts_declare_task_created_event_schema():
+    from framework.artifacts.defaults import load_artifact_defaults
+
+    load_artifact_defaults()
+
+    for artifact_type in ("account_recommendations", "account_summary"):
+        schema = get_event_schema(artifact_type, "task_created")
+
+        assert "task_created" in get_event_actions(artifact_type)
+        assert schema is not None
+        created = schema.model_validate(
+            {
+                "task_uuid": "task-1",
+                "task_name": "Follow up",
+                "recommendation_title": "Re-engage",
+                "recommendation_type": "follow_up",
+                "account_id": "acct-1",
+                "account_name": "Acme",
+            }
+        )
+        assert created.task_uuid == "task-1"
+
+        with pytest.raises(ValidationError):
+            schema.model_validate({"task_name": "Missing uuid"})
+
+
 def test_requires_review_requires_resolving_action():
     type_name = "test_review_missing_resolver"
     try:
@@ -328,6 +354,22 @@ def test_rejects_malformed_action_name():
                 artifact_type=type_name,
                 label="Test",
                 actions={"Bad Name": StateAction()},
+            )
+            def summarize(content):
+                return {}
+    finally:
+        _teardown(type_name)
+
+
+def test_rejects_unknown_display_mode():
+    type_name = "test_bad_display_mode"
+    try:
+        with pytest.raises(ValueError, match="display_mode must be one of"):
+
+            @artifact(
+                artifact_type=type_name,
+                label="Test",
+                display_mode="drawer",
             )
             def summarize(content):
                 return {}

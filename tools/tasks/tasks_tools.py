@@ -540,9 +540,11 @@ async def list_tasks(
     """
     Query tasks with flexible filtering options.
 
-    When the tool result includes a ``cache_id``, emit ``<tasks ref="CACHE_ID" />``
-    to display an interactive task list in the UI. Without a cache_id, wrap the
-    tasks array in ``<tasks>[...]</tasks>``.
+    When the user asks to inspect or edit the result in the sidebar, emit
+    ``<tasks_table ref="CACHE_ID" />`` if a ``cache_id`` is available, or
+    ``<tasks_table>{"taskUuids":["..."]}</tasks_table>`` using UUIDs from
+    ``tasks.data``. Use ``<tasks>[...]</tasks>`` only for a short inline task
+    card list in the chat transcript.
 
     Args:
         completed: Filter by completion status. false=incomplete, true=completed, null=all.

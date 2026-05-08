@@ -23,6 +23,7 @@ import re
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
+from framework.artifacts.task_payloads import normalize_tasks_table_payload
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
@@ -139,6 +140,17 @@ def _parse_html_attrs(attr_text: str) -> dict[str, str]:
 
 def _has_class_token(attrs: dict[str, str], token: str) -> bool:
     return token in attrs.get("class", "").split()
+
+
+def _tasks_table_payload_from_cache_ref(data: Any) -> Any:
+    """Normalize a cached ``list_tasks`` result for ``<tasks_table ref=... />``.
+
+    ``list_tasks`` caches the raw GraphQL response as ``{"tasks": {"data": [...]}}``,
+    while the persistent ``tasks_table`` artifact stores only ``taskUuids`` and
+    lets the UI fetch the live editable rows. Cache refs bridge those two
+    shapes so the model can use the same ref pattern as other artifacts.
+    """
+    return normalize_tasks_table_payload(data)
 
 
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
@@ -369,6 +381,8 @@ class ArtifactMiddleware:
                     parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
                 else:
                     is_artifact_type = tag_name in get_artifact_types()
+                    if tag_name == "tasks_table":
+                        data = _tasks_table_payload_from_cache_ref(data)
                     if is_artifact_type and isinstance(data, dict):
                         data = {**data, "_cache_id": cache_id}
                     data_json = json.dumps(data, default=str)

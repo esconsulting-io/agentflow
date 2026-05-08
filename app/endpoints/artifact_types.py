@@ -11,6 +11,7 @@ attach/detach via the ``agent_artifacts`` junction. Layout parallels
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -54,6 +55,7 @@ async def _require_artifact_type_admin(current_user: Auth0User) -> None:
 # uses clean; hyphens would force tag quoting and block Python identifier
 # pairing.
 _NAME_PATTERN = r"^[a-z0-9_]+$"
+ArtifactDisplayMode = Literal["panel", "canvas", "inline"]
 
 
 class ArtifactTypeCreateRequest(BaseModel):
@@ -68,7 +70,7 @@ class ArtifactTypeCreateRequest(BaseModel):
     requires_review: bool = False
     review_resolves_on: list[str] = Field(default_factory=list)
     supports_streaming: bool = True
-    display_mode: str = "panel"
+    display_mode: ArtifactDisplayMode = "panel"
     summarizer_name: str | None = None
 
 
@@ -83,7 +85,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
     requires_review: bool | None = None
     review_resolves_on: list[str] | None = None
     supports_streaming: bool | None = None
-    display_mode: str | None = None
+    display_mode: ArtifactDisplayMode | None = None
     summarizer_name: str | None = None
 
 

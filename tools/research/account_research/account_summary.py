@@ -212,6 +212,7 @@ async def _account_summary_stream(
                     "summary": parsed["summary"],
                     "recommendations": parsed["recommendations"],
                     "generated_at": generated_at or "",
+                    "cached_at": generated_at or "",
                     "cached": True,
                 }
                 return
@@ -280,4 +281,5 @@ async def _account_summary_stream(
         "summary": parsed["summary"],
         "recommendations": parsed["recommendations"],
         "generated_at": generated_at,
+        "cached_at": generated_at,
     }

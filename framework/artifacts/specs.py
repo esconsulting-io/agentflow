@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
+_DISPLAY_MODE_VALUES = {"panel", "canvas", "inline"}
 
 # In-memory registries populated at import time by ``@artifact``. These are
 # the source of truth for the per-event contract (event action names + their
@@ -177,6 +178,10 @@ def artifact(
     if auto_open not in _AUTO_OPEN_VALUES:
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) auto_open must be one of {sorted(_AUTO_OPEN_VALUES)!r}."
+        )
+    if display_mode not in _DISPLAY_MODE_VALUES:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) display_mode must be one of {sorted(_DISPLAY_MODE_VALUES)!r}."
         )
     if progress_update_interval_bytes <= 0:
         raise ValueError(

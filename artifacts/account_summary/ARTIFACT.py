@@ -1,5 +1,6 @@
 from typing import Any
 
+from artifacts._recommendation_task_actions import RECOMMENDATION_TASK_CREATED_ACTIONS
 from framework.artifacts import artifact
 from framework.tools.result_summarizers import register_cached_tool
 
@@ -20,6 +21,7 @@ from framework.tools.result_summarizers import register_cached_tool
     ),
     display_mode="panel",
     description="Structured account briefing with recommendations produced by the account_summary tool.",
+    actions=RECOMMENDATION_TASK_CREATED_ACTIONS,
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:

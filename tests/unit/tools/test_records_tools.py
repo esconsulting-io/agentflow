@@ -77,6 +77,77 @@ def test_search_records_schema_requires_objects():
 
 
 @pytest.mark.asyncio
+async def test_search_records_includes_object_type_when_results_are_unambiguous():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "searchSynclyAccounts": {
+                    "data": [
+                        {
+                            "accountId": "acct-nvidia",
+                            "accountName": "NVIDIA",
+                            "website": "nvidia.com",
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 10, "total": 1},
+                }
+            },
+            {
+                "searchSynclyContacts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 10, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await search_records(query="nvidia", objects=["accounts", "contacts"], limit=10)
+
+    assert result["object_type"] == "accounts"
+    assert result["object_types"] == ["accounts", "contacts"]
+    assert result["counts_by_object"] == {"accounts": 1}
+
+
+@pytest.mark.asyncio
+async def test_search_records_omits_object_type_for_mixed_results():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "searchSynclyAccounts": {
+                    "data": [
+                        {
+                            "accountId": "acct-adams",
+                            "accountName": "Adams Group",
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 10, "total": 1},
+                }
+            },
+            {
+                "searchSynclyOpportunities": {
+                    "data": [
+                        {
+                            "opportunityId": "opp-adams",
+                            "name": "Adams Renewal",
+                            "accountId": "acct-adams",
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 10, "total": 1},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await search_records(query="adams", objects=["accounts", "opportunities"], limit=10)
+
+    assert "object_type" not in result
+    assert result["object_types"] == ["accounts", "opportunities"]
+    assert result["counts_by_object"] == {"accounts": 1, "opportunities": 1}
+
+
+@pytest.mark.asyncio
 async def test_metadata_cache_reuses_metadata_within_request():
     mock_execute = AsyncMock(
         side_effect=[

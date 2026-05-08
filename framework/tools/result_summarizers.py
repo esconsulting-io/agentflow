@@ -11,6 +11,11 @@ import json
 import threading
 from typing import Any, NamedTuple
 
+from framework.artifacts.task_payloads import (
+    extract_task_pagination,
+    extract_task_rows,
+    extract_task_uuids,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.result_cache import get_result_cache
 
@@ -54,12 +59,57 @@ def _summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
+def _infer_record_object_type(result: dict[str, Any]) -> str:
+    object_type_raw = result.get("object_type")
+    if isinstance(object_type_raw, str) and object_type_raw.strip():
+        return object_type_raw.strip()
+
+    counts_by_object = result.get("counts_by_object")
+    if isinstance(counts_by_object, dict):
+        populated_types = [
+            object_type.strip()
+            for object_type, count in counts_by_object.items()
+            if isinstance(object_type, str) and object_type.strip() and count
+        ]
+        if len(populated_types) == 1:
+            return populated_types[0]
+
+    records = result.get("records")
+    if isinstance(records, list):
+        record_types = {
+            object_type.strip()
+            for record in records
+            if isinstance(record, dict)
+            and isinstance((object_type := record.get("object_type")), str)
+            and object_type.strip()
+        }
+        if len(record_types) == 1:
+            return next(iter(record_types))
+
+    return ""
+
+
+def _format_count_label(total: int, singular: str) -> str:
+    if total == 1:
+        return f"1 {singular}"
+    if singular.endswith("y") and len(singular) > 1 and singular[-2].lower() not in "aeiou":
+        return f"{total} {singular[:-1]}ies"
+    return f"{total} {singular}s"
+
+
 def _summarize_records(result: dict) -> dict:
     summary = _summarize_record_list(result, "records")
+    if "object_types" in result:
+        summary["object_types"] = result["object_types"]
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]
     if "pagination" in result:
         summary["pagination"] = result["pagination"]
+    object_type = _infer_record_object_type(result)
+    if object_type:
+        summary["object_type"] = object_type
+    summary["title"] = f"{str(object_type).title()} records" if object_type else "Records"
+    summary["subtitle"] = f"{summary['total']} total"
     return summary
 
 
@@ -72,13 +122,20 @@ def _summarize_meetings(result: dict) -> dict:
 
 
 def _summarize_tasks(result: dict) -> dict:
-    tasks = result.get("tasks") or {}
-    data = tasks.get("data") or []
-    total = tasks.get("pagination", {}).get("total", len(data))
+    pagination = extract_task_pagination(result)
+    data = extract_task_rows(result)
+    task_uuids = extract_task_uuids(result)
+    try:
+        total = int(pagination.get("total", len(data) or len(task_uuids)))
+    except (TypeError, ValueError):
+        total = len(data) or len(task_uuids)
     return {
+        "title": "Tasks",
+        "subtitle": _format_count_label(total, "task"),
         "total": total,
         "fields": list(data[0].keys()) if data else [],
         "preview": data[:3],
+        "task_uuids": task_uuids,
     }
 
 
@@ -86,15 +143,26 @@ def _summarize_threads(result: dict) -> dict:
     return _summarize_record_list(result, "threads")
 
 
-def _summarize_slack_messages(result: dict) -> dict:
+def _summarize_slack_messages(result: dict, *, title: str, item_label: str) -> dict:
     """Summarize Slack channel history or thread replies."""
     items = result.get("messages", [])
+    total = len(items)
     return {
-        "total": len(items),
+        "title": title,
+        "subtitle": _format_count_label(total, item_label),
+        "total": total,
         "has_more": result.get("has_more", False),
         "next_cursor": result.get("next_cursor"),
         "preview": items[:3],
     }
+
+
+def _summarize_slack_channel_history(result: dict) -> dict:
+    return _summarize_slack_messages(result, title="Slack channel history", item_label="message")
+
+
+def _summarize_slack_thread_history(result: dict) -> dict:
+    return _summarize_slack_messages(result, title="Slack thread history", item_label="reply")
 
 
 def _summarize_record_fields(result: dict) -> dict:
@@ -204,8 +272,8 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
     "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
     "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
-    "get_slack_channel_history": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
-    "get_slack_thread_replies": _CacheConfig(_summarize_slack_messages, "messages", TTL_REALTIME),
+    "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
+    "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
     "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
     "get_account_information": _CacheConfig(

@@ -487,6 +487,23 @@ def _normalize_object_types(
     return normalized
 
 
+def _infer_unambiguous_record_object_type(
+    requested_object_types: list[RecordObjectType],
+    records: list[dict[str, Any]],
+) -> RecordObjectType | None:
+    if len(requested_object_types) == 1:
+        return requested_object_types[0]
+
+    observed_object_types = {
+        object_type
+        for record in records
+        if (object_type := _coerce_record_object_type_or_none(record.get("object_type"))) is not None
+    }
+    if len(observed_object_types) == 1:
+        return next(iter(observed_object_types))
+    return None
+
+
 def _ensure_metadata_cache() -> dict[RecordObjectType, RecordMetadata]:
     request_cache = ensure_request_cache()
     cache = request_cache.get("records_metadata")
@@ -1379,11 +1396,16 @@ async def _search_records_impl(
         obj_type = record.get("object_type", "unknown")
         counts_by_object[obj_type] = counts_by_object.get(obj_type, 0) + 1
 
-    return {
+    response: dict[str, Any] = {
         "records": truncated,
         "count": len(truncated),
         "counts_by_object": counts_by_object,
+        "object_types": object_types,
     }
+    inferred_object_type = _infer_unambiguous_record_object_type(object_types, truncated)
+    if inferred_object_type is not None:
+        response["object_type"] = inferred_object_type
+    return response
 
 
 async def _list_records_impl(

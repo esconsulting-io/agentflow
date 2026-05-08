@@ -148,6 +148,63 @@ def test_draft_agent_automation_preview_accepts_snake_case_run_immediately():
     assert preview["run_immediately"] is True
 
 
+def test_records_table_preview_infers_object_type_from_records():
+    preview = compute_artifact_preview(
+        "records_table",
+        {
+            "records": [
+                {
+                    "id": "acct-nvidia",
+                    "object_type": "accounts",
+                    "display_name": "NVIDIA",
+                }
+            ],
+            "count": 1,
+        },
+    )
+
+    assert preview is not None
+    assert preview["object_type"] == "accounts"
+    assert preview["title"] == "Accounts records"
+    assert preview["subtitle"] == "1 total"
+
+
+def test_tasks_table_preview_accepts_cached_list_tasks_shape():
+    preview = compute_artifact_preview(
+        "tasks_table",
+        {
+            "title": "Renewal tasks",
+            "tasks": {
+                "data": [
+                    {"uuid": "task-1", "name": "Follow up"},
+                    {"uuid": " task-2 ", "name": "Prep renewal"},
+                    {"uuid": "", "name": "Skip blank"},
+                ]
+            },
+        },
+    )
+
+    assert preview is not None
+    assert preview["title"] == "Renewal tasks"
+    assert preview["subtitle"] == "2 tasks"
+    assert preview["task_uuids"] == ["task-1", "task-2"]
+
+
+def test_tasks_table_preview_accepts_cached_task_uuid_summary_shape():
+    preview = compute_artifact_preview(
+        "tasks_table",
+        {
+            "title": "Saved tasks",
+            "task_uuids": ["task-1", " task-2 ", ""],
+        },
+    )
+
+    assert preview is not None
+    assert preview["title"] == "Saved tasks"
+    assert preview["subtitle"] == "2 tasks"
+    assert preview["task_uuids"] == ["task-1", "task-2"]
+
+
 def test_every_registered_artifact_is_covered_by_this_test():
     """Meta-contract: if you add a new artifact and forget to add minimal
     content for it here, this test tells you to."""

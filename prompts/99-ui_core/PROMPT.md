@@ -41,8 +41,8 @@ Charts — all values are **comma-separated inline data** (not column names):
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
-Tasks: `<tasks>[{"uuid":"...","name":"...","dueAt":"ISO","completedAt":null,"priority":"medium","assignees":[...]}]</tasks>`
-Use `<tasks>` when displaying task results (single or list). The UI renders clickable task cards that open the full task sidebar.
+Inline task cards: `<tasks>[{"uuid":"...","name":"...","dueAt":"ISO","completedAt":null,"priority":"medium","assignees":[...]}]</tasks>`
+Use `<tasks>` only for a short chat transcript list. For an editable/sidebar task list, use the `tasks_table` artifact when it is available in your artifact catalog.
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 

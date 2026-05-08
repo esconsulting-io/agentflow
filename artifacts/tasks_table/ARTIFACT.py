@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import artifact
 from framework.artifacts.action_specs import EventAction
+from framework.artifacts.task_payloads import extract_task_uuids
 
 
 class TaskActionSummary(BaseModel):
@@ -38,8 +39,11 @@ class TaskUpdatedSummary(TaskActionSummary):
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    """**Tasks Table:** `<tasks_table title="...">{"taskUuids":["uuid",...]}</tasks_table>`
-    Required: taskUuids (non-empty array of existing task UUIDs). Optional: title.
+    """**Tasks Table:**
+    `<tasks_table ref="CACHE_ID" />` — emit after `list_tasks` returns a cache_id.
+    `<tasks_table title="...">{"taskUuids":["uuid",...]}</tasks_table>` — emit when
+    you already have the exact task UUIDs.
+    Required for direct payload: taskUuids (array of existing task UUIDs). Optional: title.
     Use this to show the user a live, editable view of an existing set of tasks they care
     about — not for drafting a single new task (use `<draft_task>` for that). Each task
     renders as a row with priority, due date, assignees, and record; the user can edit
@@ -47,8 +51,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     back as `<artifact_action>` events on the next turn so you can respond to what they did.
     To revise: add `id="art_xxx"` attribute.
     """
-    raw_uuids = content.get("taskUuids", [])
-    task_uuids = [u for u in raw_uuids if isinstance(u, str) and u.strip()] if isinstance(raw_uuids, list) else []
+    task_uuids = extract_task_uuids(content)
     raw_title = content.get("title")
     title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else "Tasks"
     count = len(task_uuids)

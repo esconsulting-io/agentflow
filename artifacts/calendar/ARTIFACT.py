@@ -11,6 +11,7 @@ from framework.artifacts import artifact
     streaming_status="Loading",
     supports_streaming=False,
     display_mode="inline",
+    auto_open="never",
     description="An interactive calendar view loaded from a tool result.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
