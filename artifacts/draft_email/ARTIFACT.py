@@ -25,10 +25,15 @@ _MAX_BODY_PREVIEW_CHARS = 16 * 1024
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent"],
 )
+# Keep recipient guidance aligned with skills/emails-agent-playbook/SKILL.md, which carries the fuller decision path.
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-    Required: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.
+    Required for send-ready drafts: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.
+    Recipient rule: use grounded email addresses; they do not need to exist as CRM contacts. A valid address
+    from the user, current draft, provided context, or thread is enough. If only a name/account/role is known,
+    resolve the address first (for example with `search_records(..., objects=["contacts"])`,
+    `get_contact_information`, or thread participants). If ambiguous, ask instead of guessing.
     For replies in an existing thread, include threading fields so the draft lands in the correct thread:
     - `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from email_threads or get_email)
     - `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` (messageId from get_email)

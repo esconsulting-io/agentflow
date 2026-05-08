@@ -65,9 +65,11 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
    - Use it only after a search or thread call has identified the exact email that matters.
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
 6. When composing an email, return structured content (to, subject, body) to the parent agent.
-   - For fresh outbound drafts: return to, subject, and body.
+   - For fresh outbound drafts: return grounded to, subject, and body.
    - For replies in an existing thread: include `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). The parent handles drafting or sending.
    - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `message_id` and `thread_id` fields.
+   - Valid emails from the caller or thread are enough, even without CRM contact records. If asked to add a recipient by name, account, or role, resolve the email first; otherwise ask instead of guessing.
+   - Suggest additional recipients only when account, opportunity, contact, or thread context makes the audience meaningfully better.
 
 ## Default Evidence Windows
 
@@ -109,6 +111,17 @@ Preferred path:
    - `search_records(query="Acme Corp", objects=["accounts"])` → returns account with `id`
    - Then use the resolved ID for email retrieval and optionally call `get_contact_information(contact_id=...)` or `get_account_information(account_id=...)` for rich context.
 3. If you have a concrete contact email address and just need email retrieval (not entity context), use `sender_email` or `recipient_email` directly without resolving an ID.
+
+### 0a) Decide whether to suggest additional recipients
+
+Suggest or add extra recipients only when the request benefits from broader stakeholder coverage: renewals, expansions, escalations, executive updates, introductions, handoffs, or follow-ups where ownership matters. Do not add people to simple logistics, sensitive replies, or personal notes unless the caller asks.
+
+Reasonable path:
+1. Start from the primary recipient and any known `account_id`, `opportunity_id`, or `contact_id`.
+2. Use `get_account_information`, `get_opportunity_information`, or `get_contact_information` for named roles such as executive buyer, champion, sponsor, owner, decision maker, or key contact.
+3. Check recent engagement with `email_threads(account_id=...)`, `emails(account_id=..., days=90, limit=10)`, or `get_thread_participants(...)` for the active thread.
+4. Add only grounded emails with a clear reason. Keep the primary recipient in `to`; put supporting stakeholders in `cc` unless the caller asked to address them directly.
+5. If the evidence is weak, do not populate the draft. Briefly suggest who the caller may want to include instead.
 
 ### 1) Summarize what has been discussed with an account or contact
 
@@ -224,6 +237,7 @@ Good examples:
 ## Output Requirements
 
 - Use `<draft_email>` only when recipients, subject, and body are grounded enough for a review-ready draft.
+- Put grounded recommended recipients directly in the draft's `to`/`cc` fields so the parent can render them in the email composer. CRM contact records are optional when the email address is already known.
 - When the user asks to revise an `art_*` draft already in the conversation, emit `<draft_email id="art_xxx">` with the full revised body. See the `Revising an Existing Draft` sections in `email-composition` and `email-reply-drafting` for the exact tag form. Re-emitting without the `id` creates a brand-new draft instead of updating the open composer panel.
 - For analysis requests, show the evidence first, then the recommendation.
 - Include the exact evidence window whenever you say there has been no recent contact, no reply, or no explicit next step.

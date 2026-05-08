@@ -21,12 +21,13 @@ Draft a review-ready email reply the sender can send without edits. Every claim,
 Before drafting, gather the context you need. If any of this context is already provided in your prompt (pre-compiled by the system), skip the corresponding tool call.
 
 1. **Get the email thread** — if not already provided, call `email_threads(record_id=...)` or `get_email(email_id=...)` to retrieve the conversation.
-2. **Look up the primary recipient** — call `get_contact_information(contact_id=...)` for their CRM profile, engagement history, and associated account. If you only have an email address, use `search_records(query="email@example.com", objects=["contacts"])` to resolve the contact ID first.
-3. **Look up the recipient's account** — call `get_account_information(account_id=...)` for open opportunities, support tickets, health status, key contacts, and engagement data.
-4. **Identify other thread participants** — call `get_thread_participants(thread_id=..., sender_email=..., primary_recipient_email=...)` to get names, titles, and accounts for other external participants in the thread.
-5. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meetingId=...)` for decisions, action items, and risks from that meeting.
-6. **Search for other recent emails with this account** — if broader account context would help (e.g., the reply involves something discussed in a different thread), call `emails(account_id=..., recipient_email=<sender_email>, days=30, limit=5)` or `emails(account_id=..., sender_email=<sender_email>, days=30, limit=5)` to find other threads you've been part of. Always include the sender's email as a filter so results are scoped to conversations the sender participated in.
-7. **Search knowledge bases** — if the reply involves product or process questions, call `retrieval(query=...)` against relevant knowledge bases.
+2. **Look up the primary recipient when useful** — if you need CRM context, call `get_contact_information(contact_id=...)`. If you only have an email and no contact ID, resolve it with `search_records(query="email@example.com", objects=["contacts"])`; if no record exists, you may still use the valid email for the draft.
+3. **Resolve added recipients** — use valid emails from the user, draft, or thread directly; CRM records are not required. If only a name, account, or role is known, resolve with `search_records(query=..., objects=["contacts"])`. Add extra recipients only when requested or clearly useful for stakeholder coverage; prefer `cc` for supporting stakeholders. If ambiguous, ask.
+4. **Look up the recipient's account** — call `get_account_information(account_id=...)` for open opportunities, support tickets, health status, key contacts, and engagement data.
+5. **Identify other thread participants** — call `get_thread_participants(thread_id=..., sender_email=..., primary_recipient_email=...)` to get names, titles, and accounts for other external participants in the thread.
+6. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meetingId=...)` for decisions, action items, and risks from that meeting.
+7. **Search for other recent emails with this account** — if broader account context would help (e.g., the reply involves something discussed in a different thread), call `emails(account_id=..., recipient_email=<sender_email>, days=30, limit=5)` or `emails(account_id=..., sender_email=<sender_email>, days=30, limit=5)` to find other threads you've been part of. Always include the sender's email as a filter so results are scoped to conversations the sender participated in.
+8. **Search knowledge bases** — if the reply involves product or process questions, call `retrieval(query=...)` against relevant knowledge bases.
 
 ## Standard Email Types
 
@@ -102,6 +103,7 @@ Write like a sharp CSM replying between meetings — direct, warm, and specific.
 ## Hallucination Prevention
 
 - Never invent names, titles, dates, times, action items, meeting details, or any factual detail.
+- Never invent recipient emails or widen the audience without explicit, draft, or thread-grounded support.
 - Never leave placeholders (`[name]`, `____`, `[Your Name]`). If details are missing, omit them or write around the gap.
 - Never claim a meeting happened or a commitment was made unless it is in the thread or from a tool result.
 - If `check_availability` was not called, do not propose specific times.
