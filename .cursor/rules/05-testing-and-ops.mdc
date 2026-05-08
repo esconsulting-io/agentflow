@@ -216,6 +216,15 @@ Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs
 when polling or messaging background tasks. Long chunks are bounded by a 30-minute timeout so stale-lease recovery can
 requeue work without leaving workers permanently blocked.
 
+`CompletionRequest.execution_mode` selects between local concurrent execution (`local`, the
+default) and discounted provider batches (`provider_batch`). Provider batches are owned by
+`framework/batch/provider_batches.py`: the worker submits to OpenAI/Azure/Vertex AI through
+LiteLLM Files+Batches, or to Anthropic / xAI / Google native HTTP APIs, then polls (terminal
+states `completed`, `failed`, `cancelled`, `expired`) before fanning results back into
+`batch_job_items`. Submitted-but-not-yet-terminal jobs use the `submitted` status; cancellation
+goes through `cancel_provider_batch` and deletion is blocked while the job is still
+`queued`/`processing`/`submitted`.
+
 ## Pre-Commit Hooks
 Configured in `.pre-commit-config.yaml` (14+ hooks):
 - **uv-lock** — enforces `uv.lock` freshness

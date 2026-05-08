@@ -167,7 +167,12 @@ from framework.context.entity_resolvers import entity_resolver
 async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
     ...
 ```
-Files in `framework/context/resolvers/*.py` are auto-imported on startup.
+Files in `framework/context/resolvers/*.py` are auto-imported on startup. Built-in resolvers
+cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails.py`), and
+`meetings` (`meetings.py`); the shared `_formatting.xml_attr` helper escapes model-visible
+XML-like attributes. The mention prompt blocks (`prompts/85-mentions/PROMPT.md`,
+`prompts/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
+`account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
 
@@ -199,6 +204,14 @@ Artifact type metadata is loaded from discovered `ARTIFACT.py` files and stored 
   invalidate both artifact parser cache and the `<available_artifacts>` prompt cache.
 
 Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
+
+Event actions can declare a Pydantic `summary_schema` via
+`EventAction(summary_schema=MyModel)`; `POST /api/v1/artifacts/{id}/action` validates the
+incoming `summary` payload against it (`get_event_schema(...)`) and returns HTTP `400` with the
+schema error list when the payload does not match. Summary payloads are also size-capped
+(`_MAX_ACTION_SUMMARY_BYTES`, HTTP `413` on overflow). `artifacts/tasks_table/ARTIFACT.py` is
+the current example, with `TaskActionSummary` / `TaskUpdatedSummary` models for
+`task_created`, `task_updated`, and `task_deleted`.
 
 ## Prompt Blocks (folder-per-item)
 Prompt blocks live in per-folder directories at the repo root:
@@ -299,11 +312,22 @@ Multi-provider abstraction via LiteLLM in `framework/llm/`:
 - `http_client.py` — shared HTTP/2 `httpx.AsyncClient`, provider connection prewarm, stale-client
   healing, and shutdown-safe prewarm cancellation/draining
 - `llm_protocol.py` — LLM service protocol definition
-- `model_registry.py` — available model management
+- `model_registry.py` — canonical `ModelSpec` registry; `get_model_provider(model)` returns the
+  application provider key (Gemini routes via the LiteLLM `gemini/...` prefix but reports as
+  `google` for tenant-key/provider-config purposes via the `_PROVIDER_ALIASES` table). `ModelSpec`
+  carries optional `long_context_token_threshold` + `long_context_cost_per_1k_tokens` for
+  prompt-length-tiered providers (GPT-5.4, GPT-5.5, Gemini 2.5 Pro, Gemini 3.1 Pro Preview).
 - `retry_manager.py` — intelligent retry with backoff
 - `batch_service.py` — batch LLM call processing
 - `task_executor.py` — LLM task execution
 - `response_formats.py` — structured response formatting
+
+Current canonical model IDs include `openai/gpt-5.5`, `openai/gpt-5.4` (+ `mini`/`nano`),
+`anthropic/claude-*`, `xai/grok-*`, and Google Gemini under the `gemini/...` route prefix
+(`gemini/gemini-3.1-pro-preview`, `gemini/gemini-3-flash-preview`,
+`gemini/gemini-3.1-flash-lite-preview`, `gemini/gemini-2.5-pro`, `gemini/gemini-2.5-flash`,
+`gemini/gemini-2.5-flash-lite`). Use `get_model_provider(model)` (not the raw prefix) when
+looking up tenant API keys or provider config.
 
 **Critical**: litellm is exact-pinned in `pyproject.toml`. Skip 1.82.7 and 1.82.8 — both were compromised in a supply chain attack (2026-03-24). Verify any bump target on PyPI / GitHub advisories before upgrading.
 
@@ -339,6 +363,9 @@ Service modules include:
 - `access_control_service.py` — access control
 - `slack_context_service.py` — Slack context integration
 - `tenant_llm_service.py` — per-tenant LLM configuration
+- `tenant_external_api_key_service.py` — per-tenant external (non-LLM) tool API key overrides;
+  falls through to the platform environment key only when no tenant row exists, and **fails closed**
+  (raises `RuntimeError`) when an existing tenant row cannot be decrypted or yields an empty value
 - `question_manager.py` — question workflows
 - `artifact_service.py` — artifact management
 - `bypass_manager.py` — bypass management

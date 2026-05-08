@@ -42,7 +42,7 @@ framework/                 # Core framework
   observability/           # DataDog APM metrics and tracing
   workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
   batch/                   # Batch processing: job store, processor
-  context/                 # Context assembly: CRM, knowledge, personalization, Slack resolvers
+  context/                 # Context assembly: CRM, knowledge, personalization, Slack/email/meeting mention resolvers
   vision/                  # Image analysis and processing
   attachments/             # Document parsing
   skills/                  # Skills framework registry

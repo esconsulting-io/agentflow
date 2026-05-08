@@ -126,6 +126,37 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill CRUD for
   `brand` returns `409`.
 
+## Batch & Completions APIs
+- `/api/v1/completions/*` and `/api/v1/batches/*` accept the same `CompletionRequest` model
+  (`framework/batch/models.py`) which carries `execution_mode: "local" | "provider_batch"`
+  (default `local`). `provider_batch` routes the job to a discounted provider Batch API via
+  `framework/batch/provider_batches.py`.
+- Provider Batch coverage (`SUPPORTED_PROVIDER_BATCH_PROVIDERS`): OpenAI / Azure / Vertex AI use
+  the LiteLLM Files+Batches plumbing (`LITELLM_BATCH_PROVIDERS`); Anthropic, xAI, and Google use
+  native HTTP integrations (`NATIVE_BATCH_PROVIDERS`). Validation runs on the
+  `_submit_async_request` path and rejects unsupported providers with HTTP `400`.
+- Batch jobs add a `submitted` lifecycle status while a provider batch is in flight. `DELETE
+  /batches/{id}` returns `409` if the job is still `queued`, `processing`, or `submitted`.
+  `POST /batches/{id}/cancel` cancels submitted provider batches via `cancel_provider_batch`
+  (HTTP `502` on provider failure) before releasing the local call.
+- Optional `webhook_url` / `webhook_secret` on the request fire an HMAC-signed completion webhook
+  when the batch finishes. Webhook hosts must be public (`framework/knowledge/sources/url_safety`
+  + DNS recheck on delivery); `webhook_secret` is redacted from any client-visible metadata.
+
+## Conversations API
+- `/api/v1/conversations` supports `source` and `exclude_source` query filters; both accept a
+  comma-separated list (e.g. `exclude_source=day-at-a-glance,playground`) and the SQL filter in
+  `framework/database/postgresql.py::_conversation_list_filters` switches between equality and
+  `NOT IN` based on list length.
+- `/api/v1/conversations/search` accepts the same `exclude_source` query parameter, plumbed
+  through `ConversationService.search_conversations`.
+- Day at a Glance runs (`source == "day-at-a-glance"`, exposed as
+  `framework.services.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
+  conversations: the chat handler in `app/endpoints/execution.py` skips title generation,
+  long-term memory creation, and conversation-run memory scheduling for these sessions, and
+  `tools/conversations/search_past_conversations.py` excludes them from past-conversation search
+  results.
+
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.
 - `/api/v1/admin/budget/users` lists or upserts per-user monthly LLM budget overrides; `null` means inherit `LLM_BUDGET_PER_USER`.
