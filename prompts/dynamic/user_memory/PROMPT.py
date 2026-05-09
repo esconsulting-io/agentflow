@@ -15,7 +15,7 @@ def _scope_key() -> str:
     return f"{get_user_id() or '-'}:{get_agent_id() or '-'}:uc={include_user_core}:ac={include_agent_core}"
 
 
-@prompt_block(name="user_memory", agent=[], ttl=600, scope_key=_scope_key)
+@prompt_block(name="user_memory", agents=[], ttl=600, scope_key=_scope_key)
 async def render() -> str:
     from framework.memory.memory_service import get_memory_block
 

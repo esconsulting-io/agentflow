@@ -23,7 +23,7 @@ from framework.services.brand_profile_service import get_tenant_overview
 
 
 @prompt_block(
-    agent=[MAIN_AGENT_NAME],
+    agents=[MAIN_AGENT_NAME],
     ttl=1800,
     category="context",
     configurable=True,

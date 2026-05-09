@@ -143,7 +143,7 @@ def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
     from framework.prompts.block_registry import prompt_block_registry, static_block
     from framework.prompts.discovery import discover_prompts
 
-    static_block("collision", "Framework body.", agent=["MainAgent"], category="core")
+    static_block("collision", "Framework body.", agents=["MainAgent"], category="core")
     _write_static_prompt_md(
         tmp_path, "collision", "agents: [MainAgent]\ndescription: customer\ncategory: core", "Customer body."
     )
@@ -181,7 +181,7 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
     from framework.prompts.block_registry import prompt_block_registry, static_block
     from framework.prompts.discovery import discover_prompts
 
-    static_block("framework_block", "Framework body.", agent=["MainAgent"], category="core")
+    static_block("framework_block", "Framework body.", agents=["MainAgent"], category="core")
     folder = _write_dynamic_prompt_py(
         tmp_path,
         "customer_alias",

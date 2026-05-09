@@ -178,7 +178,7 @@ async def test_create_static_prompt_block_uses_body(fake_db):
 
 @pytest.mark.asyncio
 async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
@@ -203,7 +203,7 @@ async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
 
 @pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_rejects_body(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
@@ -220,7 +220,7 @@ async def test_update_dynamic_prompt_block_rejects_body(fake_db):
 
 @pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
@@ -239,7 +239,7 @@ async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
 
 @pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_type_only_is_noop(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
@@ -268,7 +268,7 @@ async def test_get_static_db_prompt_block_includes_body(fake_db):
 
 @pytest.mark.asyncio
 async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
@@ -292,7 +292,7 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
 @pytest.mark.asyncio
 async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
-    @prompt_block(name="dynamic_context", agent=["MainAgent"])
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 

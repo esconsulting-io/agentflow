@@ -27,7 +27,7 @@ def _personalization_scope_key() -> str:
 
 @prompt_block(
     name="personalization",
-    agent=[MAIN_AGENT_NAME],
+    agents=[MAIN_AGENT_NAME],
     ttl=600,
     scope_key=_personalization_scope_key,
 )

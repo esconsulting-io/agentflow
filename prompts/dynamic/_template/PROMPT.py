@@ -2,10 +2,12 @@
 PROMPT.py — dynamic prompt block template (copy-from-template only).
 
 Copy this folder to prompts/dynamic/<your_block_name>/ and:
-1. Implement ``render()`` to return the body text the LLM should see.
-2. Add ``ctx: PromptContext`` if the rendered content needs request context.
-3. Set ``ttl=`` when the block can be cached across requests.
-4. Optionally restrict to one agent with ``agent=["YourAgent"]`` (omit for all).
+1. Uncomment the ``@prompt_block`` decorator below; while commented, this file
+   does nothing if imported directly outside of discovery.
+2. Implement ``render()`` to return the body text the LLM should see.
+3. Add ``ctx: PromptContext`` if the rendered content needs request context.
+4. Set ``ttl=`` when the block can be cached across requests.
+5. Optionally restrict to one agent with ``agents=["YourAgent"]`` (omit for all).
 
 AgentFlow validates, wraps, caches, orders, and injects the returned body.
 Raise ``PromptBlockEmpty`` to omit this block for the current request.
@@ -13,10 +15,16 @@ Raise ``PromptBlockEmpty`` to omit this block for the current request.
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
+from framework.prompts.block_registry import (  # noqa: F401 — used after uncommenting decorator
+    PromptBlockEmpty,
+    PromptContext,
+    prompt_block,
+)
 
 
-@prompt_block(scope="conversation", tags=["context"], ttl=300)
+# When copying this template, uncomment the decorator below and customize.
+#
+# @prompt_block(scope="conversation", tags=["context"], ttl=300)
 async def render(ctx: PromptContext) -> str:
     if not ctx.user_id:
         raise PromptBlockEmpty()

@@ -18,7 +18,7 @@ def _isolate_prompt_block_registry():
 def test_decorator_registers_with_explicit_name():
     from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    @prompt_block(name="explicit_block", agent=["MainAgent"])
+    @prompt_block(name="explicit_block", agents=["MainAgent"])
     async def render() -> str:
         return "hi"
 
@@ -30,7 +30,7 @@ def test_decorator_registers_with_explicit_name():
 def test_decorator_infers_name_from_function_when_missing():
     from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    @prompt_block(agent=["MainAgent"])
+    @prompt_block(agents=["MainAgent"])
     async def inferred_block() -> str:
         return "hi"
 
@@ -62,7 +62,7 @@ def test_decorator_accepts_none_name_as_infer_from_function():
 def test_name_is_trimmed():
     from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    @prompt_block(name="  padded_block  ", agent=None)
+    @prompt_block(name="  padded_block  ", agents=None)
     async def render() -> str:
         return ""
 
@@ -97,34 +97,34 @@ def test_duplicate_prompt_block_names_fail_loudly():
 def test_duplicate_static_prompt_block_names_fail_loudly_when_content_differs():
     from framework.prompts.block_registry import static_block
 
-    static_block("duplicate_static_block", "first", agent=["MainAgent"])
+    static_block("duplicate_static_block", "first", agents=["MainAgent"])
 
     with pytest.raises(ValueError, match="Duplicate prompt block registration"):
-        static_block("duplicate_static_block", "second", agent=["MainAgent"])
+        static_block("duplicate_static_block", "second", agents=["MainAgent"])
 
 
 def test_direct_import_falls_back_to_function_name():
     from framework.prompts.block_registry import prompt_block, prompt_block_registry
 
-    @prompt_block(agent=["MainAgent"])
+    @prompt_block(agents=["MainAgent"])
     async def direct_import_block() -> str:
         return "hi"
 
     assert prompt_block_registry.get_block("direct_import_block") is not None
 
 
-def test_prompt_block_rejects_string_agent_form():
+def test_prompt_block_rejects_string_agents_form():
     from framework.prompts.block_registry import prompt_block
 
     with pytest.raises(TypeError, match="must be list"):
 
-        @prompt_block(name="string_agent_block", agent="MainAgent")  # type: ignore[arg-type]
+        @prompt_block(name="string_agents_block", agents="MainAgent")  # type: ignore[arg-type]
         async def render() -> str:
             return ""
 
 
-def test_static_block_rejects_string_agent_form():
+def test_static_block_rejects_string_agents_form():
     from framework.prompts.block_registry import static_block
 
     with pytest.raises(TypeError, match="must be list"):
-        static_block("string_static_block", "body", agent="MainAgent")  # type: ignore[arg-type]
+        static_block("string_static_block", "body", agents="MainAgent")  # type: ignore[arg-type]

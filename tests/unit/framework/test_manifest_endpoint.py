@@ -29,7 +29,7 @@ def test_prompts_for_main_agent_includes_core_blocks() -> None:
 
 
 def test_prompts_for_unknown_agent_returns_globals_only() -> None:
-    """Agents not targeted by any name-specific block get only ``agent=[]`` globals."""
+    """Agents not targeted by any name-specific block get only ``agents=[]`` globals."""
     result = prompts("NotARealAgent")
     names = [b["name"] for b in result["static"]]
     assert "role" in names

@@ -180,7 +180,7 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 
 @prompt_block(
     name="crm_context",
-    agent=[MAIN_AGENT_NAME, "RecordsAgent"],
+    agents=[MAIN_AGENT_NAME, "RecordsAgent"],
     ttl=1800,
 )
 async def render() -> str:

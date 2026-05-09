@@ -1,7 +1,7 @@
 """
 Agent prompt block lookup — registry-driven.
 
-Each block declares its own ``agent=[...]`` targeting at registration time
+Each block declares its own ``agents=[...]`` targeting at registration time
 (via ``static_block``, ``@prompt_block``, or ``artifact(prompt=...)``).
 ``get_agent_blocks(name)`` computes that agent's base prompt block list from
 the registry rather than from a centralized literal. Block order follows each

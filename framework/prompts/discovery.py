@@ -154,7 +154,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
         static_block(
             name,
             body,
-            agent=raw_agents,
+            agents=raw_agents,
             category=category,
             order=final_order,
             description=description,

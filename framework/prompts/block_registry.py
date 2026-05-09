@@ -53,8 +53,8 @@ _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
 _MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
-_current_discovery_prompt_block_name: ContextVar[str | None] = ContextVar(
-    "current_discovery_prompt_block_name",
+_current_prompt_block_name: ContextVar[str | None] = ContextVar(
+    "current_prompt_block_name",
     default=None,
 )
 
@@ -150,19 +150,26 @@ def prompt_block_is_wrapped(name: str, body: str) -> bool:
 
 
 def wrap_prompt_block(name: str, body: str | None) -> str:
-    """Validate, trim, and wrap prompt block body text with ``<name>`` tags."""
+    """Validate, trim, and wrap prompt block body text with ``<name>`` tags.
+
+    Asymmetric strip: leading newlines are removed but leading spaces/tabs are
+    preserved so callers can emit intentionally-indented bodies (e.g.
+    ``"  outstanding: 7"``) and have the indentation survive wrapping. All
+    trailing whitespace (spaces, tabs, newlines) is cleaned so non-pipeline
+    builders that emit stray trailing whitespace do not leak it into output.
+    """
     tag = _validate_prompt_block_tag_name(name)
     if body is None:
         return ""
-    text = str(body).strip()
-    if not text:
+    text = str(body).lstrip("\r\n").rstrip()
+    if not text.strip():
         return ""
     if len(text) > _MAX_PROMPT_BLOCK_BODY_CHARS:
         raise ValueError(
             f"Prompt block {tag!r} body exceeds {_MAX_PROMPT_BLOCK_BODY_CHARS} characters ({len(text)} provided)"
         )
     if prompt_block_is_wrapped(tag, text):
-        return text
+        return text.strip()
     return f"<{tag}>\n{text}\n</{tag}>"
 
 
@@ -197,16 +204,26 @@ def prompt_block_is_preloadable(
 
 @contextlib.contextmanager
 def prompt_block_name_context(name: str):
-    """Temporarily provide the folder-derived prompt block name during discovery."""
-    token = _current_discovery_prompt_block_name.set(_validate_prompt_block_tag_name(name))
+    """Bind the current prompt block name for the duration of a call.
+
+    Used by discovery (folder name) and by the registry's builder runner so
+    helpers like ``framework.prompts.data.pipeline`` can auto-detect the block
+    name without every callsite passing it again.
+    """
+    token = _current_prompt_block_name.set(_validate_prompt_block_tag_name(name))
     try:
         yield
     finally:
-        _current_discovery_prompt_block_name.reset(token)
+        _current_prompt_block_name.reset(token)
 
 
-class SkipPromptBlockCache(Exception):
-    """Signal that a rendered dynamic block should be used but not cached.
+class SkipPromptBlockCache(BaseException):
+    """Control-flow signal: render this body but do NOT cache it.
+
+    Inherits from :class:`BaseException` so well-meaning ``except Exception:``
+    clauses in block builders cannot accidentally swallow the signal. Mirrors
+    Python's own control-flow exceptions (:class:`KeyboardInterrupt`,
+    :class:`SystemExit`, :class:`GeneratorExit`, :class:`StopIteration`).
 
     Builders should raise this only for narrow, recognized transient states
     where rendering can degrade gracefully but writing that degraded result
@@ -219,13 +236,14 @@ class SkipPromptBlockCache(Exception):
         self.reason = reason
 
 
-class PromptBlockEmpty(Exception):
-    """Signal that a dynamic block has no content for the current request.
+class PromptBlockEmpty(BaseException):
+    """Control-flow signal: omit this block from the rendered prompt.
 
-    Builders raise this to omit the block from the rendered prompt without
-    relying on a magic empty-string return. For cacheable blocks, an empty
-    entry is still written to the per-block cache so subsequent requests
-    short-circuit without re-running the builder.
+    Inherits from :class:`BaseException` so block builders that wrap their
+    work in ``except Exception:`` cannot accidentally swallow the signal.
+
+    For cacheable blocks, an empty entry is still written to the per-block
+    cache so subsequent requests short-circuit without re-running the builder.
     """
 
 
@@ -735,12 +753,13 @@ class PromptBlockRegistry:
         assert reg.builder is not None
         start = time.perf_counter()
         try:
-            if _builder_takes_prompt_context(reg.builder):
-                content = await reg.builder(PromptContext.current(agent_name=agent_name))
-            elif _builder_takes_agent_name(reg.builder):
-                content = await reg.builder(agent_name)
-            else:
-                content = await reg.builder()
+            with prompt_block_name_context(reg.name):
+                if _builder_takes_prompt_context(reg.builder):
+                    content = await reg.builder(PromptContext.current(agent_name=agent_name))
+                elif _builder_takes_agent_name(reg.builder):
+                    content = await reg.builder(agent_name)
+                else:
+                    content = await reg.builder()
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
             PromptBlockRegistry._emit_build_timing_metric(reg.name, agent_name, elapsed_ms)
@@ -905,27 +924,27 @@ def invalidate_prompt_block_cache(name: str, *, tenant_id: str | None = None) ->
     return prompt_block_registry.invalidate_block_cache(name, tenant_id=tenant_id)
 
 
-def _normalize_prompt_block_agents(agent: list[str] | None) -> list[str]:
-    """Validate and normalize ``agent`` for prompt block registrations.
+def _normalize_prompt_block_agents(agents: list[str] | None) -> list[str]:
+    """Validate and normalize ``agents`` for prompt block registrations.
 
     Prompt blocks accept ``list[str] | None`` only — the single-string form
-    is rejected so ``agent=["MainAgent"]`` is the one obvious shape across
+    is rejected so ``agents=["MainAgent"]`` is the one obvious shape across
     PROMPT.md frontmatter, ``@prompt_block`` decorators, and ``static_block``
     callsites.
     """
-    if isinstance(agent, str):
+    if isinstance(agents, str):
         raise TypeError(
-            "prompt block ``agent`` must be list[str] | None; got str. "
-            "Wrap single-agent values in a list, e.g. agent=['MainAgent']."
+            "prompt block ``agents`` must be list[str] | None; got str. "
+            "Wrap single-agent values in a list, e.g. agents=['MainAgent']."
         )
-    return normalize_agents(agent)
+    return normalize_agents(agents)
 
 
 def static_block(
     name: str,
     content: str,
     *,
-    agent: list[str] | None = None,
+    agents: list[str] | None = None,
     category: Category = "core",
     order: int | None = None,
     description: str = "",
@@ -936,7 +955,7 @@ def static_block(
     The returned string is the same content passed in, so block
     constants remain importable (``SOUL = static_block(...)``).
 
-    ``agent`` accepts ``list[str] | None``. ``None`` (or an empty list) means
+    ``agents`` accepts ``list[str] | None``. ``None`` (or an empty list) means
     "all agents." Pass a single-element list for one-agent targeting.
 
     Usage::
@@ -946,16 +965,16 @@ def static_block(
         ERROR_HANDLING = static_block(
             "error_handling",
             \"\"\"When a tool call fails, recover intelligently...\"\"\",
-            agent=["MainAgent"],
+            agents=["MainAgent"],
             category="capabilities",
             order=85,
         )
     """
-    agents = _normalize_prompt_block_agents(agent)
+    normalized_agents = _normalize_prompt_block_agents(agents)
     prompt_block_registry._register_static_block(
         name,
         content,
-        agents=agents,
+        agents=normalized_agents,
         category=category,
         order=order,
         description=description,
@@ -966,7 +985,7 @@ def static_block(
 def prompt_block(
     name: str | None = None,
     *,
-    agent: list[str] | None = None,
+    agents: list[str] | None = None,
     ttl: int | None = None,
     category: Category = "context",
     order: int | None = None,
@@ -985,7 +1004,7 @@ def prompt_block(
     the ``prompts/dynamic/<name>/PROMPT.py`` folder name; direct imports fall
     back to the decorated function name.
 
-    ``agent`` accepts ``list[str] | None``. ``None`` (or an empty list) means
+    ``agents`` accepts ``list[str] | None``. ``None`` (or an empty list) means
     "all agents." Pass a single-element list for one-agent targeting.
 
     If the decorated function has an ``agent_name`` parameter, the current
@@ -1005,13 +1024,11 @@ def prompt_block(
     """
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError("prompt_block(name=...) must be a non-empty string when provided")
-    agents = _normalize_prompt_block_agents(agent)
+    normalized_agents = _normalize_prompt_block_agents(agents)
     explicit_name = name.strip() if isinstance(name, str) else None
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
-        resolved = _validate_prompt_block_tag_name(
-            explicit_name or _current_discovery_prompt_block_name.get() or fn.__name__
-        )
+        resolved = _validate_prompt_block_tag_name(explicit_name or _current_prompt_block_name.get() or fn.__name__)
         if not inspect.iscoroutinefunction(fn):
             raise TypeError(
                 f"@prompt_block(name={resolved!r}) must decorate an async function. "
@@ -1019,7 +1036,7 @@ def prompt_block(
             )
         registration = PromptBlockRegistration(
             name=resolved,
-            agents=agents,
+            agents=normalized_agents,
             builder=fn,
             ttl=ttl,
             category=category,

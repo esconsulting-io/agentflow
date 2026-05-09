@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import pytest
 
-from framework.prompts.block_registry import PromptBlockRegistration
+from framework.prompts.block_registry import (
+    PromptBlockEmpty,
+    PromptBlockRegistration,
+    SkipPromptBlockCache,
+    wrap_prompt_block,
+)
 
 
 class TestCategoryValidation:
@@ -83,3 +88,74 @@ class TestNoCacheScopeKeyConflict:
                 no_cache=True,
                 scope_key=lambda: "scope",
             )
+
+
+class TestWrapPromptBlock:
+    def test_preserves_leading_indentation(self):
+        # Pipeline-rendered blocks emit "  outstanding: 7" with intentional
+        # two-space indentation; wrapping must not strip those spaces.
+        body = "  outstanding: 7\n  overdue: 2"
+        assert wrap_prompt_block("demo", body) == "<demo>\n  outstanding: 7\n  overdue: 2\n</demo>"
+
+    def test_normalizes_surrounding_newlines(self):
+        # Triple-quoted strings and Jinja templates often produce stray
+        # leading/trailing newlines — those should be cleaned up.
+        assert wrap_prompt_block("demo", "\n\nhello\n\n") == "<demo>\nhello\n</demo>"
+
+    def test_strips_crlf_line_endings(self):
+        # Templates pasted from Windows / CRLF sources have body bodies with
+        # trailing \r\n; the wrapper must strip the carriage return so it
+        # never leaks into the rendered prompt.
+        wrapped = wrap_prompt_block("demo", "\r\nhello\r\n")
+        assert wrapped == "<demo>\nhello\n</demo>"
+        assert "\r" not in wrapped
+
+    def test_strips_extraneous_surrounding_whitespace_when_already_wrapped(self):
+        """Already-wrapped body with extraneous surrounding spaces is normalized."""
+        assert wrap_prompt_block("name", "  <name>x</name>  ") == "<name>x</name>"
+
+    def test_preserves_interior_whitespace_when_already_wrapped(self):
+        """Already-wrapped body's interior content is unchanged by strip."""
+        assert wrap_prompt_block("name", "<name>\n  body\n</name>") == "<name>\n  body\n</name>"
+
+    def test_strips_trailing_whitespace_from_unwrapped_body(self):
+        """Non-pipeline builders that emit trailing whitespace get it cleaned before wrap."""
+        assert wrap_prompt_block("name", "data\t\t\n") == "<name>\ndata\n</name>"
+
+    def test_strips_trailing_whitespace_with_leading_indent_preserved(self):
+        """Asymmetric strip: leading indent preserved, trailing whitespace cleaned."""
+        assert wrap_prompt_block("name", "  outstanding: 7  \n") == "<name>\n  outstanding: 7\n</name>"
+
+
+class TestControlFlowSignals:
+    """``SkipPromptBlockCache`` and ``PromptBlockEmpty`` are control-flow signals.
+
+    They inherit from :class:`BaseException` so block builders that wrap their
+    work in ``except Exception:`` cannot accidentally swallow the signals.
+    """
+
+    def test_prompt_block_empty_not_caught_by_except_exception(self):
+        caught_as_exception = False
+        raised_through = False
+        try:
+            try:
+                raise PromptBlockEmpty()
+            except Exception:  # noqa: BLE001 — the blind catch is the behaviour under test
+                caught_as_exception = True
+        except PromptBlockEmpty:
+            raised_through = True
+        assert not caught_as_exception
+        assert raised_through
+
+    def test_skip_prompt_block_cache_not_caught_by_except_exception(self):
+        caught_as_exception = False
+        raised_through = False
+        try:
+            try:
+                raise SkipPromptBlockCache(content="x", reason="r")
+            except Exception:  # noqa: BLE001 — the blind catch is the behaviour under test
+                caught_as_exception = True
+        except SkipPromptBlockCache:
+            raised_through = True
+        assert not caught_as_exception
+        assert raised_through

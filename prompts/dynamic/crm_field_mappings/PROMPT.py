@@ -13,7 +13,7 @@ query GetMappings {
 
 @prompt_block(
     name="crm_field_mappings",
-    agent=["RecordsAgent"],
+    agents=["RecordsAgent"],
     ttl=3600,
 )
 async def render() -> str:

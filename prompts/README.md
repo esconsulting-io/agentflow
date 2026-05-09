@@ -58,7 +58,7 @@ copy-starters live alongside real blocks without registering.
 | Parameter | Type | Default | What it controls |
 |---|---|---|---|
 | `name` | `str \| None` | folder name | Canonical identifier; XML wrap tag. |
-| `agent` | `list[str] \| None` | `None` (all) | Which agents this block targets. List form only. |
+| `agents` | `list[str] \| None` | `None` (all) | Which agents this block targets. List form only. |
 | `ttl` | `int \| None` | 300 | Per-block cache lifetime, seconds. |
 | `category` | `"core" \| "capabilities" \| "context"` | `"context"` | Surface bucket in the prompt-config UI. |
 | `order` | `int \| None` | folder prefix | Render position. Smaller = earlier. |
@@ -74,8 +74,8 @@ copy-starters live alongside real blocks without registering.
 `message`, `mode`, and `scope` move together — set `scope` and the other two
 auto-derive sensibly. Override only when you need a non-default combination.
 
-`static_block(name, content, *, agent=..., category=..., order=..., description=...)`
-takes the same `agent`, `category`, `order`, `description` parameters.
+`static_block(name, content, *, agents=..., category=..., order=..., description=...)`
+takes the same `agents`, `category`, `order`, `description` parameters.
 
 ## Numeric prefix rubric (static blocks)
 
@@ -95,6 +95,64 @@ Pick a number inside the band that matches the block's purpose. Adjacent
 numbers (e.g. `26-`, `27-`) are fine; the only constraint is uniqueness within
 a subtree.
 
+## Pipeline helper for fetch+render blocks
+
+Most dynamic blocks share the same shape: fetch one or more values in
+parallel, skip the block when there's nothing to say, render a small
+template, and degrade gracefully when a dependency fails. The
+`framework.prompts.data` package collapses that pattern into a single
+declarative call.
+
+When to use it:
+
+- **Use `pipeline()`** when the block fetches data (GraphQL, computation,
+  multiple sources) and renders a body.
+- **Stay with plain `@prompt_block`** for context plucks, constant strings,
+  or anything that doesn't need parallel fetch + degrade-on-failure.
+
+Four building blocks:
+
+- `pipeline(sources, *, skip_when, render, on_failure, wrap, block_name)` —
+  runs sources via `asyncio.gather`, applies `skip_when`, renders the body
+  with Jinja2 (string template) or a callable, auto-wraps with the block's
+  XML tag, and raises `SkipPromptBlockCache` on partial failure.
+- `gql(query, *, operation_name, variables, path, tool_name)` — GraphQL
+  Source with dotted-path extraction. Missing paths raise `KeyError` (no
+  silent defaults).
+- `compute(fn)` — wraps a sync or async zero-arg callable as a Source.
+- `Source` — type alias for `Awaitable[Any]`. Anything awaitable is a Source.
+
+Example, from `prompts/dynamic/tasks_overview/PROMPT.py`. The hand-rolled
+form of the same block needs a per-source helper, an `asyncio.gather`
+call, two `BaseException` checks, two `logger.warning` calls, and manual
+`lines.append` + `SkipPromptBlockCache` plumbing. Routed through the
+pipeline:
+
+```python
+return await pipeline(
+    sources={
+        "outstanding": gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
+                           variables=..., path="tasks.pagination.total"),
+        "overdue":     gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
+                           variables=..., path="tasks.pagination.total"),
+    },
+    skip_when=lambda d: not d.outstanding,
+    render="""\
+  outstanding: {{ outstanding }}
+{%- if overdue %}
+  overdue: {{ overdue }}
+{%- endif %}""",
+)
+```
+
+`on_failure` defaults to `"degrade"` (recommended): replace failed values
+with `None`, render, raise `SkipPromptBlockCache` so the body is used this
+turn but not cached. Override to `"raise"` when you want the block to fail
+loud, or `"skip"` when partial data should omit the block entirely.
+
+See `prompts/dynamic/_template_pipeline/PROMPT.py` for a copy-ready
+exemplar.
+
 ## Empty state
 
 A dynamic builder that has nothing to say for the current request raises
@@ -103,7 +161,7 @@ A dynamic builder that has nothing to say for the current request raises
 ```python
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
-@prompt_block(name="my_block", agent=["MainAgent"], ttl=300)
+@prompt_block(name="my_block", agents=["MainAgent"], ttl=300)
 async def render() -> str:
     if not _has_data():
         raise PromptBlockEmpty()
@@ -140,13 +198,13 @@ See `framework/prompts/block_registry.py` for the full caching contract.
 
 These checks run at server startup, before any tenant work begins:
 
-- **Unknown agent name** — if any block declares `agent=["TypoAgentt"]` and
+- **Unknown agent name** — if any block declares `agents=["TypoAgentt"]` and
   `TypoAgentt` is not a registered agent implementation, startup logs a
   WARN with a `difflib` "did you mean" suggestion. Set
   `AGENTFLOW_STRICT_DISCOVERY=true` to escalate to a hard fail.
 - **Name collision** — two blocks registering under the same name from
   different source files raise. Re-imports of the same file are idempotent.
-- **Single-string `agent=`** — both `@prompt_block` and `static_block` reject
-  the legacy single-string form. Use `agent=["MainAgent"]`, not
-  `agent="MainAgent"`. YAML frontmatter likewise requires a list:
+- **Single-string `agents=`** — both `@prompt_block` and `static_block` reject
+  the legacy single-string form. Use `agents=["MainAgent"]`, not
+  `agents="MainAgent"`. YAML frontmatter likewise requires a list:
   `agents: [MainAgent]` or `agents:\n  - MainAgent`.

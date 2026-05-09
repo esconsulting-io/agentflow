@@ -31,7 +31,7 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
 
 @prompt_block(
     name="available_knowledge_bases",
-    agent=[],
+    agents=[],
     category="capabilities",
     scope_key=make_scope_key(get_knowledge_bases),
     configurable=True,
