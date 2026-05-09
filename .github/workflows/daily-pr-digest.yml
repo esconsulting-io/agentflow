@@ -1,0 +1,37 @@
+name: Daily PR Digest
+
+on:
+  schedule:
+    - cron: "5 20 * * *"
+  workflow_dispatch:
+    inputs:
+      digest_date:
+        description: Local digest date in YYYY-MM-DD format. Defaults to today in digest_timezone.
+        required: false
+        type: string
+      dry_run:
+        description: Print the digest in the workflow log instead of posting to Slack.
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: daily-pr-digest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    name: Generate Daily PR Digest
+    uses: SynclyUS/actions/.github/workflows/daily-pr-digest.yml@main
+    secrets: inherit
+    with:
+      repo_display_name: SynclyUS/agentflow
+      base_ref: dev
+      digest_timezone: UTC
+      digest_date: ${{ inputs.digest_date || '' }}
+      dry_run: ${{ inputs.dry_run || false }}
+      slack_channel_id: ${{ vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID }}
