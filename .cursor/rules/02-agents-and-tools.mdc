@@ -205,6 +205,20 @@ Artifact type metadata is loaded from discovered `ARTIFACT.py` files and stored 
 
 Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
 
+The decorator also accepts code-owned, in-memory contracts that are not persisted to the
+tenant `artifacts` table:
+- `content_schema=` and `state_schema=` declare Pydantic models for the artifact's `content`
+  and runtime `state` dicts. `state_schema` powers `normalize_artifact_state()` so `PATCH /state`
+  and action endpoints share one validated transition surface.
+- `backend_actions=("...",)` names actions handled by specialized backend routes (see
+  `app/endpoints/artifact_action_routes.py`) instead of the generic state/event endpoints; they
+  surface in generated dev manifests as `"route": "backend"`.
+- `requires_review=True` plus `review_resolves_on=(...)` projects an active `needs_review`
+  conversation marker until one of the named actions is recorded.
+- `stream_progress`, `stream_result`, `progress_updates=(ArtifactProgressUpdate(...),)`,
+  `progress_update_interval_bytes`, `auto_open`, and `display_mode` configure live
+  `ArtifactProgress` deltas and the inline / panel / canvas frontend hint.
+
 Event actions can declare a Pydantic `summary_schema` via
 `EventAction(summary_schema=MyModel)`; `POST /api/v1/artifacts/{id}/action` validates the
 incoming `summary` payload against it (`get_event_schema(...)`) and returns HTTP `400` with the
@@ -212,6 +226,21 @@ schema error list when the payload does not match. Summary payloads are also siz
 (`_MAX_ACTION_SUMMARY_BYTES`, HTTP `413` on overflow). `artifacts/tasks_table/ARTIFACT.py` is
 the current example, with `TaskActionSummary` / `TaskUpdatedSummary` models for
 `task_created`, `task_updated`, and `task_deleted`.
+
+`EventAction(triggers_follow_up=True)` opts an action into a hidden root-agent follow-up after
+the event is recorded. `app/endpoints/artifacts.py` queues the follow-up through
+`framework/artifacts/follow_up.py::trigger_artifact_action_follow_up`, which delegates to
+`framework/services/agent_follow_up_service.py::trigger_agent_follow_up`. The service persists a
+deterministic hidden user seed part (`msg_art_<artifact>_<action>_<event>`), rebuilds history,
+runs the conversation's root agent, and is idempotent on duplicate seeds. Generated dev
+manifests (`framework/artifacts/manifest.py`) expose per-action `triggers_follow_up` so frontends
+and docs can reflect the wake-up contract.
+
+Sandboxed HTML artifacts (`html_canvas`, `motion_html_canvas`) validate generated documents
+through `framework/artifacts/html_safety.py::validate_html_canvas_document` before persistence:
+512 KiB cap, banned tags (`script`, `iframe`, `form`, ...), no inline event handlers, only
+`data:` images / Google Fonts links, and a frame-deck contract (`data-motion-canvas`,
+`.motion-frame[data-duration]`, `MAX_MOTION_DURATION_SECONDS = 600`) for motion canvases.
 
 ## Prompt Blocks (folder-per-item)
 Prompt blocks live in per-folder directories at the repo root:
@@ -251,21 +280,32 @@ require `load_skill("brand")` so the full brand skill stays on the progressive-d
 ## Skills System
 Prompt-based playbooks in `skills/` directory:
 ```
+skills/account-magazine/
 skills/brand/
-skills/email-composition/
-skills/emails-agent-playbook/
-skills/meetings-agent-playbook/
-skills/records-agent-playbook/
-skills/research-agent-guidance/
-skills/snowflake-tenant-data-model/
-skills/snowflake-agent-playbook/
-skills/tasks-agent-playbook/
-skills/syncly-application-context/
 skills/customer-communications-playbook/
+skills/email-composition/
 skills/email-reply-drafting/
+skills/emails-agent-playbook/
+skills/html-canvas/
+skills/html-template-registry/
+skills/meetings-agent-playbook/
+skills/motion-html-canvas/
+skills/podcast-production/
+skills/records-agent-playbook/
+skills/report-preparation/
+skills/research-agent-guidance/
+skills/snowflake-agent-playbook/
+skills/snowflake-tenant-data-model/
+skills/syncly-application-context/
+skills/tasks-agent-playbook/
 skills/_template/
 ```
 Registry: `framework/skills/`
+
+`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. List/detail responses
+accept `include_files=true` to inline the support-file metadata (path + byte size) sourced from
+`skill.list_file_entries(db)`, and `GET /skills/{id_or_name}/content?file_path=...` returns the
+SKILL.md body or one named support file (404 on unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
 and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
@@ -323,7 +363,9 @@ Multi-provider abstraction via LiteLLM in `framework/llm/`:
 - `response_formats.py` — structured response formatting
 
 Current canonical model IDs include `openai/gpt-5.5`, `openai/gpt-5.4` (+ `mini`/`nano`),
-`anthropic/claude-*`, `xai/grok-*`, and Google Gemini under the `gemini/...` route prefix
+`anthropic/claude-*`, `xai/grok-3` / `grok-3-mini` / `grok-4` / `grok-4.3` / `grok-4.20`
+(plus reasoning / non-reasoning / multi-agent variants) / `grok-4-1-fast-reasoning` /
+`grok-4-1-fast-non-reasoning`, and Google Gemini under the `gemini/...` route prefix
 (`gemini/gemini-3.1-pro-preview`, `gemini/gemini-3-flash-preview`,
 `gemini/gemini-3.1-flash-lite-preview`, `gemini/gemini-2.5-pro`, `gemini/gemini-2.5-flash`,
 `gemini/gemini-2.5-flash-lite`). Use `get_model_provider(model)` (not the raw prefix) when
@@ -372,6 +414,9 @@ Service modules include:
 - `snowflake_service.py` / `snowflake_sql_validator.py` — tenant Snowflake connections and SQL validation
 - `brand_profile_service.py`, `brand_template_renderer.py`, `website_to_brand.py` — tenant brand profile extraction,
   templated brand-skill rendering, and SSRF-safe website-to-brand suggestions
+- `agent_follow_up_service.py` — shared root-agent follow-up helper used by artifact action
+  follow-ups and other hidden-seed wake-ups; persists a deterministic seed user part, rebuilds
+  history, and runs the conversation's root agent once (idempotent on duplicate seeds)
 
 ## Cancellation
 - `framework/cancellation.py` — central cancellation manager

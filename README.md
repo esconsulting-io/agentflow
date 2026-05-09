@@ -153,5 +153,6 @@ live under `/api/v1/agent/{id}/context/*`.
 - [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
 - [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy
-  (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`), and manual
-  Synclinator PR review (`synclinator.yml`; see [`docs/synclinator.md`](docs/synclinator.md)).
+  (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
+  (`daily-pr-digest.yml`), and manual Synclinator PR review
+  (`synclinator.yml`; see [`docs/synclinator.md`](docs/synclinator.md)).

@@ -44,6 +44,9 @@ app/endpoints/
   tenant_settings.py     # Tenant-level brand asset settings
   skills.py              # Skill catalog + agent skill assignment
   artifact_types.py      # Artifact type catalog + agent artifact assignment
+  artifact_action_routes.py # Specialized artifact action routes (scheduled-task, agent-automation)
+  _artifact_agent_automation.py # Private helper for /artifacts/{id}/agent-automation endpoints
+  _artifact_scheduled_task.py   # Private helper for /artifacts/{id}/scheduled-task endpoints
   context_blocks.py      # Runtime context block introspection, build, and preload
   vapi_webhook.py        # VAPI voice AI webhook
   journey_webhook.py     # Customer journey webhook
@@ -94,6 +97,17 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
   This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
 - **Report artifact content**: `artifacts/report/ARTIFACT.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
+- **Artifact action routes**: generic state/event slots live under `app/endpoints/artifacts.py`,
+  while specialized routes are declared in `app/endpoints/artifact_action_routes.py` and
+  registered onto the artifacts router via `register_artifact_action_routes(...)`. They cover
+  `POST/DELETE /artifacts/{id}/scheduled-task` (+ `/active`) for `draft_scheduled_task` and
+  `POST/DELETE /artifacts/{id}/agent-automation` (+ `/active`) for `draft_agent_automation`.
+  These names are also surfaced in generated artifact manifests as `"route": "backend"`.
+- **Artifact action follow-ups**: `EventAction(triggers_follow_up=True)` event actions
+  (`POST /artifacts/{id}/action`) queue a hidden root-agent follow-up via
+  `framework/artifacts/follow_up.py::trigger_artifact_action_follow_up`. The action context is
+  always persisted first; the follow-up uses a deterministic seed part id so duplicate POSTs
+  cannot double-run the agent.
 
 ## Models & Validation
 - Pydantic models for all request/response validation

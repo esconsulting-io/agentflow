@@ -112,6 +112,10 @@ make db-shell     # psql shell
 | `app/endpoints/brand_profile.py` | Tenant brand profile CRUD/regeneration that renders the managed `brand` skill |
 | `app/endpoints/tenant_settings.py` | Tenant-level brand asset URLs consumed by the brand skill and KB templates |
 | `app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |
+| `app/endpoints/artifact_action_routes.py` | Specialized artifact action routes (scheduled-task, agent-automation) |
+| `framework/artifacts/follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
+| `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
+| `framework/services/agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
 | `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |

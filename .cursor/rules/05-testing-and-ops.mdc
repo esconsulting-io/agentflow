@@ -206,6 +206,11 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   fields (`colors`, `color_blends`, `color_usage_rules`, `typography`, `hierarchy`) for the redesigned brand UI.
 - `0058_brand_profile_web_enrichment.py` adds website-derived enrichment fields: `social_links`, `company_links`,
   `hero_image_url`, and `design_tokens`.
+- `0059_agent_voice_style_defaults.py` adds non-null `agents.voice` and `agents.style` columns
+  (default `"default"`) for per-agent voice and style preferences.
+- `0060_retire_snowflake_query_result_artifact.py` renames the legacy `snowflake_query_result`
+  artifact type to `warehouse_query_result` in `artifact_instances` and rewrites embedded
+  `[artifact:snowflake_query_result:...]` markers in `conversation_parts.content`.
 
 ### Retrieval Surfaces
 Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.
@@ -241,6 +246,14 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 
 ## CI Test Selection Guard
 `scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `tests/policies/unconditional_skip_allowlist.txt`.
+
+## Daily PR Digest Workflow
+`.github/workflows/daily-pr-digest.yml` is a scheduled / manual digest run that delegates to the
+shared reusable workflow `SynclyUS/actions/.github/workflows/daily-pr-digest.yml@main`. It runs
+on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
+`digest_timezone: EST`, posts to the channel in `vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID`, and
+inherits secrets. Because logic is owned by the shared action, edits should target inputs
+(timezone, channel, dry-run) rather than reintroducing repo-local digest scripts.
 
 ## Synclinator PR Review Workflow
 `.github/workflows/synclinator.yml` is a PR review workflow that runs on non-draft `pull_request_target`
