@@ -19,6 +19,12 @@ from framework.artifacts.preview import (
     compute_artifact_preview as compute_artifact_preview,
     validate_preview as validate_preview,
 )
+from framework.artifacts.progress import (
+    artifact_progress_payload as artifact_progress_payload,
+    artifact_progress_state as artifact_progress_state,
+    artifact_progress_update as artifact_progress_update,
+    artifact_uses_progress_stream as artifact_uses_progress_stream,
+)
 from framework.artifacts.specs import (
     ArtifactStateValidationError as ArtifactStateValidationError,
     artifact as artifact,

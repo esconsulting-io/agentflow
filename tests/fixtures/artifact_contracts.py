@@ -33,6 +33,18 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "records_table": {"object_type": "accounts", "records": []},
     "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
     "jedi_council_debate": {"question": "Should we?", "cast": [], "turns": []},
+    "html_canvas": {"title": "HTML Canvas", "html": "<!doctype html><html><body><main>Canvas</main></body></html>"},
+    "motion_html_canvas": {
+        "title": "Motion Canvas",
+        "html": (
+            "<!doctype html><html><body><main data-motion-canvas>"
+            '<section class="motion-frame" data-duration="5">Frame</section>'
+            "</main></body></html>"
+        ),
+        "duration_seconds": 5,
+        "aspect_ratio": "16:9",
+        "frame_count": 1,
+    },
     "magazine": {"title": "Quarterly Magazine", "html": "<!doctype html><html><body>Highlights</body></html>"},
     "slack_channel_history": {"messages": []},
     "slack_thread_history": {"messages": []},

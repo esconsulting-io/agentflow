@@ -194,6 +194,41 @@ async def test_magazine_html_round_trip(
     assert fetched == html.encode("utf-8")
 
 
+@pytest.mark.parametrize(
+    ("artifact_type", "title", "expected_source"),
+    [
+        ("html_canvas", "Renewal Snapshot", "html_canvas_html"),
+        ("motion_html_canvas", "Motion Brief", "motion_html_canvas_html"),
+    ],
+)
+async def test_html_canvas_artifacts_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+    artifact_type: str,
+    title: str,
+    expected_source: str,
+) -> None:
+    _patch_tool_context(monkeypatch)
+    html = "<!DOCTYPE html><html><body>Canvas</body></html>"
+    artifact = _make_artifact(artifact_type, {"html": html, "title": title})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref=f"art_{artifact_type}_test",
+            format="html",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"] == f"{title.replace(' ', '-')}.html"
+    assert result["content_type"] == "text/html"
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    assert fetched == html.encode("utf-8")
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == expected_source
+
+
 async def test_cached_query_result_csv_round_trip(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],

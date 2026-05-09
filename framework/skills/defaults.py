@@ -18,7 +18,10 @@ paths so consumers see canonical filenames, and flags the SkillDefault with
 
 from __future__ import annotations
 
+import base64
+import binascii
 from dataclasses import dataclass, field
+import gzip
 from pathlib import Path
 import re
 import unicodedata
@@ -36,6 +39,8 @@ MAX_DESCRIPTION_LENGTH = 1024
 MAX_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
 ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags"}
+GZIP_SUPPORT_FILE_SUFFIX = ".gz"
+BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
 
 # Tags follow the same kebab-case shape as the folder-derived skill name
 # (see ``_NAME_PATTERN`` in app/endpoints/skills.py) so a tag and a skill
@@ -152,8 +157,12 @@ def _load_one(skill_dir: Path) -> SkillDefault:
             relative_path = str(path.relative_to(skill_dir))
             if relative_path.endswith(".j2"):
                 relative_path = relative_path[:-3]
-            files[relative_path] = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
+            if relative_path.endswith(BASE64_GZIP_SUPPORT_FILE_SUFFIX):
+                relative_path = relative_path[: -len(BASE64_GZIP_SUPPORT_FILE_SUFFIX)]
+            elif relative_path.endswith(GZIP_SUPPORT_FILE_SUFFIX):
+                relative_path = relative_path[: -len(GZIP_SUPPORT_FILE_SUFFIX)]
+            files[relative_path] = _read_support_file(path)
+        except (OSError, UnicodeDecodeError, ValueError, binascii.Error, gzip.BadGzipFile) as e:
             logger.warning(f"Skipping unreadable skill file {path}: {e}")
 
     return SkillDefault(
@@ -166,6 +175,17 @@ def _load_one(skill_dir: Path) -> SkillDefault:
         files=files,
         is_templated=is_templated,
     )
+
+
+def _read_support_file(path: Path) -> str:
+    if path.name.endswith(GZIP_SUPPORT_FILE_SUFFIX) and not path.name.endswith(BASE64_GZIP_SUPPORT_FILE_SUFFIX):
+        return gzip.decompress(path.read_bytes()).decode("utf-8")
+
+    content = path.read_text(encoding="utf-8")
+    if not path.name.endswith(BASE64_GZIP_SUPPORT_FILE_SUFFIX):
+        return content
+    compressed = base64.b64decode("".join(content.split()), validate=True)
+    return gzip.decompress(compressed).decode("utf-8")
 
 
 def _find_skill_md(skill_dir: Path) -> Path | None:

@@ -452,6 +452,8 @@ _ALLOWED_UPLOAD_SOURCES = frozenset(
         "chart_png",  # browser-rendered chart screenshots — skips vision-LLM
         "report_docx",  # report artifact materialized to DOCX
         "magazine_html",  # magazine artifact materialized to HTML
+        "html_canvas_html",  # html_canvas artifact materialized to HTML
+        "motion_html_canvas_html",  # motion_html_canvas artifact materialized to HTML
         "warehouse_csv",  # warehouse_query_result artifact → CSV
         "warehouse_xlsx",  # warehouse_query_result artifact → XLSX
         "cache_csv",  # cached query result materialized to CSV
@@ -470,7 +472,8 @@ async def upload_universal_attachment(
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
             "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
-            "'report_docx', 'magazine_html', 'warehouse_csv', 'warehouse_xlsx', "
+            "'report_docx', 'magazine_html', 'html_canvas_html', 'motion_html_canvas_html', "
+            "'warehouse_csv', 'warehouse_xlsx', "
             "'cache_csv', 'cache_xlsx' (set by the save_as_file tool)."
         ),
     ),

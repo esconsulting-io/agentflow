@@ -3,6 +3,7 @@
 import pytest
 
 from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
 from framework.artifacts.summarizers import get_summarizer
 
 # Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
@@ -19,6 +20,8 @@ _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
 _summarize_magazine = get_summarizer("magazine")
+_summarize_html_canvas = get_summarizer("html_canvas")
+_summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
 
 
 def test_inline_artifacts_do_not_auto_open_sidebar():
@@ -385,6 +388,45 @@ class TestSummarizeMagazine:
         assert result["content_preview"] == ""
 
 
+class TestSummarizeHtmlCanvas:
+    def test_full_content(self):
+        result = _summarize_html_canvas(
+            {
+                "title": "Renewal Snapshot",
+                "html": "<section>Executive sponsor sync</section>",
+                "source_summary": "Built from account notes.",
+            }
+        )
+
+        assert result["title"] == "Renewal Snapshot"
+        assert result["subtitle"] == "Built from account notes."
+        assert "Executive sponsor sync" in result["content_preview"]
+
+    def test_empty_content(self):
+        result = _summarize_html_canvas({})
+
+        assert result["title"] == "HTML Canvas"
+        assert result["subtitle"] == ""
+        assert result["content_preview"] == ""
+
+
+class TestSummarizeMotionHtmlCanvas:
+    def test_full_content(self):
+        result = _summarize_motion_html_canvas(
+            {
+                "title": "Expansion Motion Brief",
+                "duration_seconds": 42,
+                "frame_count": 4,
+                "aspect_ratio": "16:9",
+            }
+        )
+
+        assert result["title"] == "Expansion Motion Brief"
+        assert result["subtitle"] == "42s · 4 frames · 16:9"
+        assert result["duration_seconds"] == 42
+        assert result["frame_count"] == 4
+
+
 # ---------------------------------------------------------------------------
 # ARTIFACTS registry
 # ---------------------------------------------------------------------------
@@ -514,6 +556,32 @@ EXPECTED_ARTIFACTS = {
         "stream_progress": True,
         "stream_result": False,
     },
+    "html_canvas": {
+        "label": "HTML Canvas",
+        "icon": "html",
+        "default_status": "Ready",
+        "streaming_status": "Designing",
+        "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
+        "default_agents": [],
+        "display_mode": "inline",
+        "auto_open": "never",
+        "supports_streaming": False,
+        "stream_progress": True,
+        "stream_result": False,
+    },
+    "motion_html_canvas": {
+        "label": "Motion Canvas",
+        "icon": "movie",
+        "default_status": "Ready",
+        "streaming_status": "Designing",
+        "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
+        "default_agents": [],
+        "display_mode": "inline",
+        "auto_open": "never",
+        "supports_streaming": False,
+        "stream_progress": True,
+        "stream_result": False,
+    },
 }
 
 
@@ -558,3 +626,30 @@ class TestArtifactDefaults:
             "feature_spread",
         ]
         assert magazine.progress_update_interval_bytes == 1600
+
+    def test_html_canvas_artifacts_use_shared_progress_defaults(self):
+        html_canvas = _by_name()["html_canvas"]
+        motion_canvas = _by_name()["motion_html_canvas"]
+
+        assert [step.phase for step in html_canvas.progress_updates[:3]] == [
+            "brief",
+            "composition",
+            "visuals",
+        ]
+        assert [step.phase for step in motion_canvas.progress_updates[:3]] == [
+            "storyboard",
+            "timing",
+            "motion",
+        ]
+        assert artifact_progress_state("html_canvas", index=1) == {
+            "progress_phase": "composition",
+            "status_label": "Sketching the canvas layout...",
+        }
+        assert artifact_progress_payload("artifact_1", "motion_html_canvas", index=2) == {
+            "type": "artifact_progress",
+            "artifact_id": "artifact_1",
+            "artifact_type": "motion_html_canvas",
+            "phase": "motion",
+            "status": "Tuning motion and readability...",
+            "status_label": "Tuning motion and readability...",
+        }

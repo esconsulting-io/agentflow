@@ -359,6 +359,7 @@ class TestUIComponentBuffering:
                 "artifact_type": "magazine",
                 "phase": "cover",
                 "status": "Choosing the cover energy...",
+                "status_label": "Choosing the cover energy...",
             }
         ]
 

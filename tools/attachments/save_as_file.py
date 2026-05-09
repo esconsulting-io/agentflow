@@ -32,12 +32,17 @@ _DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessi
 _XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
+_HTML_ARTIFACT_TITLES = {
+    "magazine": "Magazine",
+    "html_canvas": "HTML Canvas",
+    "motion_html_canvas": "Motion Canvas",
+}
 
 # Per-(artifact_type, format) routing. Keys are advertised in the ToolError
 # raised when an unsupported pair is requested, so the agent can self-correct.
 _ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
     "report": frozenset({"docx"}),
-    "magazine": frozenset({"html"}),
+    **{artifact_type: frozenset({"html"}) for artifact_type in _HTML_ARTIFACT_TITLES},
     "warehouse_query_result": frozenset({"csv", "xlsx"}),
 }
 
@@ -52,8 +57,8 @@ def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     if ref_prefix == "art_":
         if artifact_type == "report":
             return "report_docx"
-        if artifact_type == "magazine":
-            return "magazine_html"
+        if artifact_type in _HTML_ARTIFACT_TITLES:
+            return f"{artifact_type}_html"
         if artifact_type == "warehouse_query_result":
             return f"warehouse_{fmt}"
         # Caller validated the (artifact_type, fmt) pair before reaching here.
@@ -80,9 +85,9 @@ class SavedFileResult(BaseModel):
     name=_TOOL_NAME,
     label="Save As File",
     description=(
-        "Convert a self-generated artifact (art_xxx for report/magazine) or a cached query result "
+        "Convert a self-generated artifact (art_xxx for report/magazine/html canvas) or a cached query result "
         "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
-        "message when you want to attach your own report, magazine, or query result. The returned "
+        "message when you want to attach your own report, HTML artifact, magazine, or query result. The returned "
         "{file_id, name} drops straight into <draft_email attachments=[...]>."
     ),
     tags=["attachment", "export"],
@@ -102,6 +107,8 @@ async def save_as_file(
         format: Output format. Valid pairings:
             - report + docx
             - magazine + html
+            - html_canvas + html
+            - motion_html_canvas + html
             - warehouse_query_result + csv | xlsx (via art_ or cr_)
 
     Returns:
@@ -194,8 +201,8 @@ async def _build_from_artifact(
 
     if artifact_type == "report":
         bytes_, name, ctype = await _build_report_docx(content, tenant=tenant)
-    elif artifact_type == "magazine":
-        bytes_, name, ctype = _build_magazine_html(content)
+    elif artifact_type in _HTML_ARTIFACT_TITLES:
+        bytes_, name, ctype = _build_html_artifact(content, fallback_title=_HTML_ARTIFACT_TITLES[artifact_type])
     elif artifact_type == "warehouse_query_result":
         bytes_, name, ctype = _build_query_result(
             content, fmt, fallback_title=str(content.get("title") or "Query Result")
@@ -243,12 +250,12 @@ async def _build_report_docx(content: dict[str, Any], *, tenant: str) -> tuple[b
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
 
 
-def _build_magazine_html(content: dict[str, Any]) -> tuple[bytes, str, str]:
+def _build_html_artifact(content: dict[str, Any], *, fallback_title: str) -> tuple[bytes, str, str]:
     html = content.get("html")
     if not isinstance(html, str) or not html.strip():
-        raise ToolError("Magazine artifact has no html to materialize.", tool_name=_TOOL_NAME)
+        raise ToolError(f"{fallback_title} artifact has no html to materialize.", tool_name=_TOOL_NAME)
 
-    title = str(content.get("title") or "Magazine").strip() or "Magazine"
+    title = str(content.get("title") or fallback_title).strip() or fallback_title
     return html.encode("utf-8"), f"{_slugify(title)}.html", _HTML_CONTENT_TYPE
 
 

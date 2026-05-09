@@ -112,7 +112,7 @@ artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
-skills = ["**/*.md"]
+skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
 
 [dependency-groups]
 server = [

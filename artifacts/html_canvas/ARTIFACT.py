@@ -1,0 +1,50 @@
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+
+HTML_CANVAS_PROGRESS_UPDATES = (
+    ArtifactProgressUpdate(phase="brief", status="Reading the brief..."),
+    ArtifactProgressUpdate(phase="composition", status="Sketching the canvas layout..."),
+    ArtifactProgressUpdate(phase="visuals", status="Balancing type, color, and spacing..."),
+    ArtifactProgressUpdate(phase="validation", status="Checking the sandbox contract..."),
+    ArtifactProgressUpdate(phase="polish", status="Giving the HTML a final polish..."),
+)
+
+
+class HtmlCanvasContent(BaseModel):
+    title: str = Field(default="HTML Canvas", description="Short display title for the HTML canvas.")
+    html: str = Field(description="Complete self-contained HTML document rendered in a sandboxed iframe.")
+    source_summary: str | None = Field(default=None, description="Optional summary of the content or data source.")
+
+
+@artifact(
+    artifact_type="html_canvas",
+    label="HTML Canvas",
+    icon="html",
+    default_status="Ready",
+    streaming_status="Designing",
+    actions={
+        "viewed": StateAction(timestamp_key="viewed_at"),
+        "downloaded": StateAction(timestamp_key="downloaded_at"),
+    },
+    content_schema=HtmlCanvasContent,
+    supports_streaming=False,
+    display_mode="inline",
+    auto_open="never",
+    stream_progress=True,
+    stream_result=False,
+    progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
+    description="A general-purpose sandboxed HTML artifact rendered directly in the chat timeline.",
+)
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    title = str(content.get("title") or "HTML Canvas").strip() or "HTML Canvas"
+    source_summary = content.get("source_summary")
+    html = content.get("html") or ""
+    preview = " ".join(html[:500].split()) if isinstance(html, str) else ""
+    return {
+        "title": title,
+        "subtitle": source_summary if isinstance(source_summary, str) and source_summary.strip() else preview[:80],
+        "content_preview": preview[:200],
+    }

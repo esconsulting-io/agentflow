@@ -417,3 +417,24 @@ class TestShippedSkillsHaveTags:
         research_tools = {tool.name for tool in tool_registry.get_tools_for_agent("ResearchAgent")}
 
         assert referenced_tools <= research_tools
+
+    def test_html_template_registry_is_discoverable(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root())
+        skill = next(s for s in skills if s.name == "html-template-registry")
+        template_files = sorted(path for path in skill.files if path.startswith("templates/") and path.endswith(".md"))
+
+        assert skill.default_agents == ["MainAgent"]
+        assert "artifact" in skill.tags
+        assert "templates/index.md" in skill.files
+        assert "templates/neo-grid-bold.md" in skill.files
+        assert "source-templates/neo-grid-bold/template.html" in skill.files
+        assert "source-templates/pin-and-paper/styles.css" in skill.files
+        assert "source-templates/neo-grid-bold/template.html.gz.b64" not in skill.files
+        assert "<!doctype html>" in skill.files["source-templates/neo-grid-bold/template.html"]
+        assert "source-license.md" in skill.files
+        assert len([path for path in template_files if path != "templates/index.md"]) == 32
+        assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
+        assert "create_html_canvas" in skill.body
+        assert "create_motion_html_canvas" in skill.body

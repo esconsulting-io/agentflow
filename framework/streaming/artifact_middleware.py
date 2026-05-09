@@ -23,6 +23,11 @@ import re
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
+from framework.artifacts.progress import (
+    artifact_progress_payload,
+    artifact_progress_state,
+    artifact_uses_progress_stream,
+)
 from framework.artifacts.task_payloads import normalize_tasks_table_payload
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
@@ -40,7 +45,6 @@ from framework.streaming.plan_payload import (
     compute_plan_render_meta,
     parse_partial_draft_plan_xml,
 )
-from framework.tools.progress import ArtifactProgress
 
 logger = get_logger()
 
@@ -1163,26 +1167,27 @@ class ArtifactMiddleware:
             return ""
 
     def _artifact_uses_progress_stream(self, artifact_default: ArtifactDefault | None = None) -> bool:
-        resolved = artifact_default or (get_artifact_default(self.tag_type) if self.tag_type else None)
-        return bool(resolved and resolved.stream_progress and resolved.progress_updates)
+        return artifact_uses_progress_stream(self.tag_type, artifact_default=artifact_default)
 
     def _artifact_progress_state(self, artifact_default: ArtifactDefault, index: int) -> dict[str, str]:
-        update = artifact_default.progress_updates[index]
-        return {
-            "progress_phase": update.phase,
-            "status_label": update.status,
-        }
+        return artifact_progress_state(artifact_default=artifact_default, index=index)
 
-    def _queue_artifact_progress(self, *, phase: str, status: str) -> None:
+    def _queue_artifact_progress(
+        self,
+        *,
+        artifact_default: ArtifactDefault | None = None,
+        index: int,
+    ) -> None:
         if not self.active_artifact_id or not self.tag_type:
             return
-        payload = ArtifactProgress(
+        payload = artifact_progress_payload(
             artifact_id=self.active_artifact_id,
             artifact_type=self.tag_type,
-            phase=phase,
-            status=status,
-        ).model_dump()
-        self._queued_live_stream_payloads.append(payload)
+            artifact_default=artifact_default,
+            index=index,
+        )
+        if payload:
+            self._queued_live_stream_payloads.append(payload)
 
     def _terminal_artifact_state(self, artifact_type: str, stream_status: str) -> dict[str, Any]:
         state: dict[str, Any] = {"stream_status": stream_status}
@@ -1224,10 +1229,7 @@ class ArtifactMiddleware:
             logger.warning(f"Failed to persist {self.tag_type} artifact progress: {e}")
             return ""
 
-        self._queue_artifact_progress(
-            phase=state_update["progress_phase"],
-            status=state_update["status_label"],
-        )
+        self._queue_artifact_progress(artifact_default=artifact_default, index=next_index)
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,
             artifact_id=self.active_artifact_id,
@@ -1430,10 +1432,7 @@ class ArtifactMiddleware:
         self._assert_stream_status_transition("in_progress")
         self.active_artifact_id = artifact.id
         if self._artifact_uses_progress_stream(artifact_default):
-            self._queue_artifact_progress(
-                phase=initial_state["progress_phase"],
-                status=initial_state["status_label"],
-            )
+            self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
         has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
