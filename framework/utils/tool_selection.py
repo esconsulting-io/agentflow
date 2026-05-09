@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+# DoS-prevention bound on selected_tools payload size. MainAgent's surface
+# (~60 tools + sub-agents today) leaves multi-year headroom under this cap.
+SELECTED_TOOLS_MAX_ITEMS = 1000
+
 
 def normalize_selected_tools_override(value: Any, *, strict: bool = False) -> list[str] | None:
     """Return a cleaned selected-tools override, or ``None`` to preserve defaults.
@@ -18,6 +22,10 @@ def normalize_selected_tools_override(value: Any, *, strict: bool = False) -> li
         if strict:
             raise ValueError("'selected_tools' must be a list of strings")
         return None
+    if len(value) > SELECTED_TOOLS_MAX_ITEMS:
+        if strict:
+            raise ValueError(f"'selected_tools' cannot contain more than {SELECTED_TOOLS_MAX_ITEMS} entries")
+        return None
 
     normalized: list[str] = []
     for item in value:
@@ -31,4 +39,4 @@ def normalize_selected_tools_override(value: Any, *, strict: bool = False) -> li
     return normalized or None
 
 
-__all__ = ["normalize_selected_tools_override"]
+__all__ = ["SELECTED_TOOLS_MAX_ITEMS", "normalize_selected_tools_override"]
