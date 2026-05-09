@@ -7,7 +7,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches
 import pytest
 
-from framework.services import docx_export
+from framework.services import markdown_render
 from framework.services.docx_export import markdown_to_docx
 
 pytestmark = pytest.mark.asyncio
@@ -56,7 +56,7 @@ def stub_attachment_fetch(monkeypatch):
             raise FileNotFoundError(file_id)
         return store[file_id]
 
-    monkeypatch.setattr(docx_export, "fetch_attachment_bytes", _fake_fetch)
+    monkeypatch.setattr(markdown_render, "fetch_attachment_bytes", _fake_fetch)
     return store
 
 
@@ -77,7 +77,7 @@ def capture_attachment_fetch_tenant(monkeypatch):
             raise FileNotFoundError(file_id)
         return store[file_id]
 
-    monkeypatch.setattr(docx_export, "fetch_attachment_bytes", _fake_fetch)
+    monkeypatch.setattr(markdown_render, "fetch_attachment_bytes", _fake_fetch)
     return store, seen_tenants
 
 

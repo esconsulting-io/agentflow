@@ -11,6 +11,7 @@ import json
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
 from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 
@@ -29,6 +30,27 @@ def _escape_system_event_body(body: str) -> str:
     when called without the optional ``entities`` mapping.
     """
     return xml_escape(body)
+
+
+def _artifact_id_hint(artifact_id: str, artifact_type: str) -> str:
+    """Single-line hint that pairs the artifact id with its reuse contract.
+
+    For artifact types that ``save_as_file`` knows how to materialize, name the
+    correct ``save_as_file(ref=..., format=...)`` invocation alongside
+    ``get_cached_result``, with an explicit reuse-not-regenerate directive.
+    For everything else, fall back to the generic ``get_cached_result`` line.
+    """
+    formats = ARTIFACT_FORMATS.get(artifact_type)
+    if not formats:
+        return f'[artifact_id={artifact_id} - call get_cached_result(cache_id="{artifact_id}") for full content]'
+
+    formats_clause = " or ".join(f'format="{fmt}"' for fmt in sorted(formats))
+    return (
+        f"[artifact_id={artifact_id} - to attach this artifact to an outbound message, "
+        f'call save_as_file(ref="{artifact_id}", {formats_clause}); '
+        f'call get_cached_result(cache_id="{artifact_id}") for the underlying content. '
+        "Reuse this id - do NOT regenerate the artifact.]"
+    )
 
 
 async def write_artifact_context(
@@ -58,9 +80,8 @@ async def write_artifact_context(
     if not summary_dict:
         return
 
-    summary = (
-        f"[artifact_id={artifact_id} - call get_cached_result(cache_id={artifact_id!r}) for full content]\n"
-        + json.dumps(summary_dict, ensure_ascii=False, default=str)
+    summary = f"{_artifact_id_hint(artifact_id, artifact_type)}\n" + json.dumps(
+        summary_dict, ensure_ascii=False, default=str
     )
 
     status = derive_status(spec, state)

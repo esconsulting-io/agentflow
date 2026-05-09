@@ -18,6 +18,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from config.settings import MAIN_AGENT_NAME
+from framework.artifacts.attachment_formats import (
+    ARTIFACT_FORMATS,
+    CACHE_FORMATS,
+    artifact_source_tag,
+    cache_source_tag,
+)
 from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.decorators import tool
@@ -29,6 +35,7 @@ logger = get_logger()
 _TOOL_NAME = "save_as_file"
 
 _DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_PDF_CONTENT_TYPE = "application/pdf"
 _XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
@@ -39,17 +46,6 @@ _HTML_ARTIFACT_TITLES = {
     "motion_html_canvas": "Motion Canvas",
 }
 
-# Per-(artifact_type, format) routing. Keys are advertised in the ToolError
-# raised when an unsupported pair is requested, so the agent can self-correct.
-_ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
-    "report": frozenset({"docx"}),
-    **{artifact_type: frozenset({"html"}) for artifact_type in _HTML_ARTIFACT_TITLES},
-    "podcast_episode": frozenset({"mp3"}),
-    "warehouse_query_result": frozenset({"csv", "xlsx"}),
-}
-
-_CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
-
 
 # Source tags differentiate provenance for downstream cleanup / auditing.
 # An ``art_warehouse_query_result + csv`` is structurally identical to a
@@ -57,19 +53,14 @@ _CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
 # distinct so cleanup tooling can pick which class to sweep.
 def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     if ref_prefix == "art_":
-        if artifact_type == "report":
-            return "report_docx"
-        if artifact_type in _HTML_ARTIFACT_TITLES:
-            return f"{artifact_type}_html"
-        if artifact_type == "warehouse_query_result":
-            return f"warehouse_{fmt}"
-        # Caller validated the (artifact_type, fmt) pair before reaching here.
-        raise ToolError(
-            f"No source tag wired for artifact_type '{artifact_type}'.",
-            tool_name=_TOOL_NAME,
-        )
+        if not artifact_type or artifact_type not in ARTIFACT_FORMATS:
+            raise ToolError(
+                f"No source tag wired for artifact_type {artifact_type!r}.",
+                tool_name=_TOOL_NAME,
+            )
+        return artifact_source_tag(artifact_type, fmt)
     if ref_prefix == "cr_":
-        return f"cache_{fmt}"
+        return cache_source_tag(fmt)
     raise ToolError(f"Unrecognized ref prefix '{ref_prefix}'.", tool_name=_TOOL_NAME)
 
 
@@ -89,7 +80,8 @@ class SavedFileResult(BaseModel):
     description=(
         "Convert a self-generated artifact (art_xxx for report/magazine/html canvas/podcast) or a cached query result "
         "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
-        "message when you want to attach your own report, HTML artifact, magazine, podcast, or query result. "
+        "message when you want to attach your own report (docx or pdf), HTML artifact, magazine, podcast, or query "
+        "result. Reuse an existing art_xxx from the conversation rather than regenerating the artifact. "
         "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
     ),
     tags=["attachment", "export"],
@@ -99,7 +91,7 @@ class SavedFileResult(BaseModel):
 )
 async def save_as_file(
     ref: str,
-    format: Literal["docx", "html", "csv", "xlsx", "mp3"],
+    format: Literal["docx", "pdf", "html", "csv", "xlsx", "mp3"],
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Save an artifact/cache reference as an attachment file_id.
@@ -107,7 +99,7 @@ async def save_as_file(
     Args:
         ref: ``art_xxx`` (artifact) or ``cr_xxx`` (cached query result).
         format: Output format. Valid pairings:
-            - report + docx
+            - report + docx | pdf
             - magazine + html
             - html_canvas + html
             - motion_html_canvas + html
@@ -229,10 +221,10 @@ async def _build_from_artifact(
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
 
     artifact_type = artifact.artifact_type
-    allowed = _ARTIFACT_FORMATS.get(artifact_type)
+    allowed = ARTIFACT_FORMATS.get(artifact_type)
     if allowed is None:
         raise ToolError(
-            f"Artifact type '{artifact_type}' cannot be saved as a file. Supported types: {sorted(_ARTIFACT_FORMATS)}.",
+            f"Artifact type '{artifact_type}' cannot be saved as a file. Supported types: {sorted(ARTIFACT_FORMATS)}.",
             tool_name=_TOOL_NAME,
         )
     if fmt not in allowed:
@@ -245,7 +237,10 @@ async def _build_from_artifact(
     content = artifact.content if isinstance(artifact.content, dict) else {}
 
     if artifact_type == "report":
-        bytes_, name, ctype = await _build_report_docx(content, tenant=tenant)
+        if fmt == "pdf":
+            bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant)
+        else:
+            bytes_, name, ctype = await _build_report_docx(content, tenant=tenant)
     elif artifact_type in _HTML_ARTIFACT_TITLES:
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_HTML_ARTIFACT_TITLES[artifact_type])
     elif artifact_type == "warehouse_query_result":
@@ -253,7 +248,7 @@ async def _build_from_artifact(
             content, fmt, fallback_title=str(content.get("title") or "Query Result")
         )
     else:
-        # Defensive — _ARTIFACT_FORMATS and the branches above must stay in sync.
+        # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
         raise ToolError(f"No file builder wired for artifact_type '{artifact_type}'.", tool_name=_TOOL_NAME)
 
     return bytes_, name, ctype, artifact_type
@@ -261,8 +256,8 @@ async def _build_from_artifact(
 
 async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tuple[bytes, str, str]:
     """Resolve a cr_xxx ref against the conversation-scoped result cache."""
-    if fmt not in _CACHE_FORMATS:
-        legal = ", ".join(sorted(_CACHE_FORMATS))
+    if fmt not in CACHE_FORMATS:
+        legal = ", ".join(sorted(CACHE_FORMATS))
         raise ToolError(
             f"Format '{fmt}' is not valid for cached query results. Legal formats: {legal}.",
             tool_name=_TOOL_NAME,
@@ -284,15 +279,30 @@ async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tu
 async def _build_report_docx(content: dict[str, Any], *, tenant: str) -> tuple[bytes, str, str]:
     from framework.services.docx_export import markdown_to_docx
 
-    title = str(content.get("title") or "Report").strip() or "Report"
-    markdown = content.get("content")
-    if not isinstance(markdown, str) or not markdown.strip():
-        raise ToolError("Report artifact has no content to materialize.", tool_name=_TOOL_NAME)
-
-    # PR #560 made markdown_to_docx async + tenant-aware (chart PNG embedding
-    # fetches attachment bytes from S3 — needs the tenant for bucket scoping).
-    docx_bytes = await markdown_to_docx(markdown, title=title, tenant=tenant)
+    title, markdown_text = _coerce_report_content(content)
+    docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant)
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
+
+
+async def _build_report_pdf(content: dict[str, Any], *, tenant: str) -> tuple[bytes, str, str]:
+    from framework.services.pdf_export import markdown_to_pdf
+
+    title, markdown_text = _coerce_report_content(content)
+    pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant)
+    return pdf_bytes, f"{_slugify(title)}.pdf", _PDF_CONTENT_TYPE
+
+
+def _coerce_report_content(content: dict[str, Any]) -> tuple[str, str]:
+    """Validate report content and return ``(title, markdown_body)``.
+
+    Title falls back to ``"Report"`` when missing. Empty markdown bodies fail
+    loud — silently producing an empty file would mask a corrupted artifact.
+    """
+    title = str(content.get("title") or "Report").strip() or "Report"
+    markdown_text = content.get("content")
+    if not isinstance(markdown_text, str) or not markdown_text.strip():
+        raise ToolError("Report artifact has no content to materialize.", tool_name=_TOOL_NAME)
+    return title, markdown_text
 
 
 def _build_html_artifact(content: dict[str, Any], *, fallback_title: str) -> tuple[bytes, str, str]:
@@ -306,12 +316,6 @@ def _build_html_artifact(content: dict[str, Any], *, fallback_title: str) -> tup
 
 def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) -> tuple[bytes, str, str]:
     """Render warehouse query result data (records + fields) as CSV or XLSX."""
-    if not isinstance(data, dict):
-        raise ToolError(
-            "Cached value is not a query result (expected an object with 'records').",
-            tool_name=_TOOL_NAME,
-        )
-
     records = data.get("records")
     if not isinstance(records, list):
         raise ToolError(

@@ -55,6 +55,10 @@ class PodcastEpisodeContent(BaseModel):
     description="An inline generated podcast episode with authenticated audio playback and transcript.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """**Podcast Episode:**
+    Generated inline by the podcast tool — the agent does not emit XML for this artifact.
+    To attach the episode's MP3 to an outbound message, call `save_as_file(ref="<art_id>", format="mp3")` and pass the returned `{file_id, name}` into the message's attachments array.
+    """
     title = str(content.get("title") or "Podcast Episode").strip() or "Podcast Episode"
     description = content.get("description")
     source_summary = content.get("source_summary")

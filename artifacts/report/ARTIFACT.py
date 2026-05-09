@@ -26,7 +26,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     For charts, embed a fenced code block with language `chart` containing a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
     Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
     Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
-    To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` and pass the returned `{file_id, name}` into the message's attachments array.
+    To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` (or `format="pdf"`) and pass the returned `{file_id, name}` into the message's attachments array.
     To revise: add `id="art_xxx"` attribute.
     """
     body = content.get("content") or ""

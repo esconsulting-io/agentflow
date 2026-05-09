@@ -39,6 +39,12 @@ class HtmlCanvasContent(BaseModel):
     description="A general-purpose sandboxed HTML artifact rendered directly in the chat timeline.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """**HTML Canvas:**
+    `<html_canvas><title>...</title><html>...complete HTML document...</html></html_canvas>`
+    A general-purpose sandboxed HTML artifact rendered inline in the chat.
+    To attach the canvas to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
+    To revise: add `id="art_xxx"` attribute.
+    """
     title = str(content.get("title") or "HTML Canvas").strip() or "HTML Canvas"
     source_summary = content.get("source_summary")
     html = content.get("html") or ""

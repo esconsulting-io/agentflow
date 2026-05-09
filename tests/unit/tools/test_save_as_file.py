@@ -171,6 +171,49 @@ async def test_report_docx_round_trip(
     assert fetched.startswith(b"PK")  # DOCX is a zip
     assert len(fetched) == result["size"]
 
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "report_docx"
+
+
+async def test_report_pdf_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "report",
+        {
+            "title": "Quarterly Update",
+            # Markdown elements all PDF path needs to handle: heading, paragraph,
+            # bold, list, table, code.
+            "content": (
+                "# Heading\n\n"
+                "Intro **bold** sentence.\n\n"
+                "- bullet a\n- bullet b\n\n"
+                "| col1 | col2 |\n|------|------|\n| 1 | 2 |\n\n"
+                "```\nfenced code\n```\n"
+            ),
+        },
+    )
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_report_test",
+            format="pdf",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"] == "Quarterly-Update.pdf"
+    assert result["content_type"] == "application/pdf"
+    assert result["size"] > 0
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    assert fetched.startswith(b"%PDF")  # PDF magic bytes
+    assert len(fetched) == result["size"]
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "report_pdf"
+
 
 async def test_magazine_html_round_trip(
     monkeypatch: pytest.MonkeyPatch,
@@ -352,7 +395,7 @@ async def test_warehouse_artifact_csv_uses_warehouse_source_tag(
         )
 
     _s3, db = memory_attachments
-    assert db.rows[result["file_id"]].metadata["source"] == "warehouse_csv"
+    assert db.rows[result["file_id"]].metadata["source"] == "warehouse_query_result_csv"
 
 
 # ----- invalid combos ---------------------------------------------------------
@@ -577,4 +620,33 @@ async def test_missing_conversation_id_rejected(
         await save_as_file_module.save_as_file(
             ref="art_anything",
             format="docx",
+        )
+
+
+# ----- _build_report_pdf direct -----------------------------------------------
+
+
+async def test_build_report_pdf_returns_pdf_bytes_with_content_type() -> None:
+    """``_build_report_pdf`` is the single hand-off to the xhtml2pdf renderer.
+
+    A direct unit test guards the (bytes, filename, content_type) tuple
+    contract without touching the S3 + DB ingest pipeline so a regression in
+    the PDF renderer fails clearly here rather than as a flaky round-trip.
+    """
+    bytes_, filename, content_type = await save_as_file_module._build_report_pdf(
+        {"title": "Direct Build", "content": "# Hello\n\nWorld."},
+        tenant="tenant-a",
+    )
+    assert bytes_.startswith(b"%PDF")
+    assert filename == "Direct-Build.pdf"
+    assert content_type == "application/pdf"
+
+
+async def test_build_report_pdf_rejects_empty_content() -> None:
+    """Empty markdown bodies must fail loud — silently producing an empty PDF
+    would mask a corrupted artifact, breaking the fail-loud contract."""
+    with pytest.raises(ToolError, match="no content to materialize"):
+        await save_as_file_module._build_report_pdf(
+            {"title": "Empty", "content": "   "},
+            tenant="tenant-a",
         )

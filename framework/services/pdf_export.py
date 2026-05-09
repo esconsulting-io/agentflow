@@ -1,0 +1,316 @@
+"""Markdown to PDF conversion using xhtml2pdf (pure Python, no system deps).
+
+Pipeline:
+
+1. Replace ``chart`` fences with sentinel HTML elements so the markdown library
+   leaves them alone (shared with the DOCX exporter via
+   ``framework.services.markdown_render``).
+2. Render the markdown to HTML with the same extensions as the DOCX path.
+3. Resolve every referenced attachment (chart PNGs + ``attachment://`` images)
+   into bytes via the shared concurrent fetcher.
+4. Rewrite chart sentinels into ``<img>`` elements pointing at base64 ``data:``
+   URIs and rewrite ``attachment://`` URIs the same way; missing attachments
+   fall back to a visible placeholder paragraph so the absence is obvious in
+   the rendered PDF.
+5. Hand the document HTML to ``xhtml2pdf.pisa`` and capture the PDF bytes.
+
+Design choice — ``xhtml2pdf>=0.2.17`` is pinned to pull in the
+CVE-2024-25885 fix while installing ``reportlab`` without the optional
+``[pycairo]`` extra so no system Cairo binaries are required.
+"""
+
+from __future__ import annotations
+
+import base64
+import html as html_lib
+import io
+import re
+from typing import Any
+
+from bs4 import BeautifulSoup, Tag  # pyright: ignore[reportPrivateImportUsage]
+from xhtml2pdf import pisa
+
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from framework.services.markdown_render import (
+    CHART_PLACEHOLDER_TEXT,
+    CHART_SENTINEL_TAG,
+    collect_referenced_file_ids,
+    extract_attachment_file_id,
+    extract_chart_file_id,
+    fetch_image_bytes_concurrent,
+    get_string_attr,
+    render_markdown_to_html,
+)
+
+logger = get_logger()
+
+_DEFAULT_TITLE = "Report"
+
+# Conservative print stylesheet keeps the PDF readable with default fonts and
+# wraps long table cells. xhtml2pdf supports a subset of CSS; everything used
+# here is documented as supported.
+_PDF_BASE_CSS = """
+@page { size: letter; margin: 0.75in; }
+body { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.4; color: #1a1a1a; }
+h1 { font-size: 22pt; margin: 0 0 14pt 0; }
+h2 { font-size: 17pt; margin: 18pt 0 8pt 0; }
+h3 { font-size: 14pt; margin: 14pt 0 6pt 0; }
+h4, h5, h6 { font-size: 12pt; margin: 12pt 0 4pt 0; }
+p { margin: 0 0 8pt 0; }
+ul, ol { margin: 0 0 8pt 18pt; }
+li { margin-bottom: 2pt; }
+table { width: 100%; border-collapse: collapse; margin: 8pt 0; }
+th, td { border: 1px solid #888; padding: 4pt 6pt; vertical-align: top; }
+th { background-color: #efefef; font-weight: bold; }
+pre {
+  background-color: #f4f4f4; padding: 6pt; border: 1px solid #ddd;
+  font-family: Courier, monospace; font-size: 9pt; white-space: pre-wrap;
+}
+code { font-family: Courier, monospace; font-size: 9pt; }
+blockquote { border-left: 3px solid #888; margin: 6pt 0; padding-left: 10pt; color: #555; }
+img { max-width: 100%; }
+.chart-placeholder { font-style: italic; color: #555; margin: 6pt 0; }
+"""
+
+
+async def markdown_to_pdf(md_text: str, title: str | None = None, *, tenant: str | None = None) -> bytes:
+    """Convert a Markdown string to PDF bytes.
+
+    Args:
+        md_text: Markdown content. ``chart`` fences and ``attachment://``
+            image references resolve to embedded PNGs the same way the DOCX
+            exporter handles them.
+        title: Optional document title. Becomes the first ``<h1>`` in the
+            rendered HTML and the PDF's title metadata.
+        tenant: Tenant name used to scope attachment fetches. Required when
+            the markdown references chart PNGs or ``attachment://`` images.
+
+    Returns:
+        PDF file contents as bytes.
+
+    Raises:
+        ToolError: When xhtml2pdf reports a render failure (malformed HTML,
+            unsupported CSS, missing image bytes, etc.). The agent surfaces
+            the error so the user sees it instead of an empty download.
+    """
+    chart_specs, body_html = render_markdown_to_html(md_text)
+    soup = BeautifulSoup(body_html, "html.parser")
+    _strip_dangerous_tags(soup)
+    _strip_external_css(soup)
+
+    file_ids = collect_referenced_file_ids(chart_specs, soup)
+    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant)
+
+    _rewrite_chart_sentinels(soup, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
+    _rewrite_attachment_images(soup, image_bytes_by_id=image_bytes_by_id)
+
+    document_title = (title or "").strip() or _DEFAULT_TITLE
+    title_html = f"<h1>{html_lib.escape(document_title)}</h1>" if title and title.strip() else ""
+    full_html = (
+        "<!DOCTYPE html><html><head>"
+        f'<meta charset="utf-8">'
+        f"<title>{html_lib.escape(document_title)}</title>"
+        f"<style>{_PDF_BASE_CSS}</style>"
+        "</head><body>"
+        f"{title_html}{soup.decode()}"
+        "</body></html>"
+    )
+
+    buf = io.BytesIO()
+    result = pisa.CreatePDF(src=full_html, dest=buf, link_callback=_block_external_pdf_resources)
+    if result.err:
+        raise ToolError(
+            f"Failed to render report PDF (xhtml2pdf reported {result.err} error(s)).",
+            tool_name="markdown_to_pdf",
+        )
+    return buf.getvalue()
+
+
+def _block_external_pdf_resources(uri: str, _rel: str) -> str | None:
+    """``link_callback`` for ``pisa.CreatePDF`` — inner fence on resource fetches.
+
+    The outer fence is ``_strip_dangerous_tags`` / ``_strip_external_css``,
+    which run before the HTML reaches xhtml2pdf and remove the only tags
+    capable of triggering a fetch (``<link>``, ``<style>`` with ``url(``,
+    inline ``style="...url(...)"``, ``<img>`` with non-``attachment://`` src).
+    Returning ``None`` here is a documented xhtml2pdf hint that the resource
+    should be skipped; per upstream issue #827 it is not a guaranteed block
+    on its own — ``pisaFileObject`` only rewrites the URI when the callback
+    returns a truthy replacement, so a ``None`` return falls through to the
+    default network/file resolver. That is why we strip risky tags before
+    rendering. Keeping the callback as defense-in-depth catches anything the
+    strip pass misses and emits a structured warning so probing leaves a trail.
+    """
+    if uri.startswith("data:"):
+        return uri
+    logger.warning(
+        "PDF rendering blocked external resource fetch",
+        event="pdf_export.external_fetch_blocked",
+        data={"uri_prefix": uri[:100]},
+    )
+    return None
+
+
+# Tags that can pull external resources or execute code when rendered. The
+# markdown library invoked by ``render_markdown_to_html`` does not produce
+# these from CommonMark syntax — they only appear when the agent embeds raw
+# HTML in the markdown body. Either source is treated as untrusted for the
+# purposes of PDF rendering.
+_DROP_TAGS = frozenset({"link", "script", "iframe", "object", "embed", "meta", "base", "frame", "frameset"})
+
+# Matches CSS that pulls in external resources. ``url(...)`` covers
+# background-images, fonts, list-style images, etc.; ``@import`` covers
+# stylesheet chaining. Plain inline declarations (``color: red``,
+# ``font-weight: bold``) survive the filter because xhtml2pdf handles them
+# locally without network access.
+_DANGEROUS_CSS_RE = re.compile(r"\burl\(|@import\b", re.IGNORECASE)
+
+
+def _strip_dangerous_tags(soup: BeautifulSoup) -> None:
+    """Remove tags that can trigger external resource resolution or run code.
+
+    The renderer's ``link_callback`` is the inner fence; this is the outer
+    one. ``markdown.markdown(transformed, extensions=["tables", "fenced_code"])``
+    does not normally produce these tags from CommonMark syntax — they only
+    appear when the agent embeds raw HTML in the markdown body. Either
+    source is treated as untrusted for the purposes of PDF rendering.
+    """
+    for tag_name in _DROP_TAGS:
+        for tag in soup.find_all(tag_name):
+            tag.decompose()
+
+
+def _strip_external_css(soup: BeautifulSoup) -> None:
+    """Drop ``<style>`` blocks and inline ``style=`` values that pull in
+    external resources. Inline ``style=`` without ``url(``/``@import``
+    (e.g., ``style="color: red"``) survives — the renderer handles those
+    locally without network access.
+    """
+    for style in soup.find_all("style"):
+        # ``style.string`` is ``None`` when a tag has multiple text/comment
+        # children; ``get_text()`` flattens that case so a split CSS body
+        # cannot smuggle ``url(`` past the filter.
+        if _DANGEROUS_CSS_RE.search(style.get_text()):
+            style.decompose()
+    for tag in soup.find_all(style=True):
+        value = tag.get("style") or ""
+        if isinstance(value, str) and _DANGEROUS_CSS_RE.search(value):
+            del tag["style"]
+
+
+def _detect_image_mime(image_bytes: bytes) -> str:
+    """Return the MIME type for an image based on its magic bytes.
+
+    Falls back to ``image/png`` because (a) chart-rendered images are always
+    PNG so a wrong fallback there is benign, and (b) xhtml2pdf delegates image
+    decoding to Pillow which sniffs magic bytes regardless of the declared
+    type — but the declared type still propagates into the embedded PDF
+    metadata, so getting it right matters for downstream extractors.
+    """
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"
+
+
+def _rewrite_chart_sentinels(
+    soup: BeautifulSoup,
+    *,
+    chart_specs: list[dict[str, Any] | None],
+    image_bytes_by_id: dict[str, bytes],
+) -> None:
+    """Replace each chart sentinel tag with an ``<img>`` (or placeholder)."""
+    for sentinel in soup.find_all(CHART_SENTINEL_TAG):
+        raw_index = get_string_attr(sentinel, "data-index")
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            logger.warning(
+                "Chart sentinel missing data-index; rendering placeholder",
+                event="pdf_export.chart_sentinel_invalid",
+            )
+            sentinel.replace_with(_placeholder_tag(soup))
+            continue
+
+        if index < 0 or index >= len(chart_specs):
+            logger.warning(
+                "Chart sentinel index out of range; rendering placeholder",
+                event="pdf_export.chart_sentinel_out_of_range",
+                data={"index": index, "chart_count": len(chart_specs)},
+            )
+            sentinel.replace_with(_placeholder_tag(soup))
+            continue
+
+        spec = chart_specs[index]
+        if spec is None:
+            sentinel.replace_with(_placeholder_tag(soup))
+            continue
+
+        file_id = extract_chart_file_id(spec)
+        png_bytes = image_bytes_by_id.get(file_id) if file_id else None
+        if not png_bytes:
+            sentinel.replace_with(_placeholder_tag(soup))
+            continue
+
+        sentinel.replace_with(_image_tag(soup, png_bytes, mime="image/png"))
+
+
+def _rewrite_attachment_images(soup: BeautifulSoup, *, image_bytes_by_id: dict[str, bytes]) -> None:
+    """Resolve ``attachment://<file_id>`` image src attributes to data URIs.
+
+    Arbitrary external URLs are stripped (same security posture as the DOCX
+    path) so xhtml2pdf does not attempt a server-side fetch.
+    """
+    for img in soup.find_all("img"):
+        src = get_string_attr(img, "src")
+        file_id = extract_attachment_file_id(src)
+        if not file_id:
+            if src and not src.startswith("data:"):
+                logger.warning(
+                    "Skipping <img> with non-attachment src in PDF export; only attachment:// URIs are embedded",
+                    event="pdf_export.skipped_external_img",
+                    data={"src_prefix": src[:80]},
+                )
+                img.decompose()
+            continue
+
+        image_bytes = image_bytes_by_id.get(file_id) or b""
+        if not image_bytes:
+            logger.warning(
+                "Attachment unavailable for <img> embedding",
+                event="pdf_export.attachment_missing",
+                data={"file_id": file_id},
+            )
+            img.decompose()
+            continue
+
+        # Attachments can be PNG, JPEG, GIF, or WebP — sniff magic bytes so the
+        # data URI carries the right MIME for downstream PDF metadata. Mutate
+        # ``src`` in place so any sibling attributes the agent set (``alt``,
+        # ``title``, ``width``) survive the rewrite.
+        img["src"] = _image_data_uri(image_bytes, mime=_detect_image_mime(image_bytes))
+
+
+def _placeholder_tag(soup: BeautifulSoup) -> Tag:
+    placeholder = soup.new_tag("p")
+    placeholder["class"] = "chart-placeholder"
+    placeholder.string = CHART_PLACEHOLDER_TEXT
+    return placeholder
+
+
+def _image_tag(soup: BeautifulSoup, image_bytes: bytes, *, mime: str) -> Tag:
+    img = soup.new_tag("img")
+    img["src"] = _image_data_uri(image_bytes, mime=mime)
+    return img
+
+
+def _image_data_uri(image_bytes: bytes, *, mime: str) -> str:
+    """Encode raw image bytes as a base64 ``data:`` URI."""
+    encoded = base64.b64encode(image_bytes).decode("ascii")
+    return f"data:{mime};base64,{encoded}"

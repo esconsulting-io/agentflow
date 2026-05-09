@@ -15,6 +15,7 @@ from app.endpoints.attachment_access import filter_authorized_attachments, get_a
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.artifacts.attachment_formats import ATTACHMENT_SOURCE_TAGS
 from framework.attachments import delete_attachment, get_attachment_content, ingest_file, search_attachment_files
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
@@ -442,24 +443,12 @@ universal_router = APIRouter(
 
 # Recognized provenance tags for ``source``. Anything else is rejected up-front
 # so attribution stays meaningful for downstream cleanup tooling. The
-# ``save_as_file`` tool writes the same tags via ``ingest_bytes``; keep this
-# set in sync with ``_source_tag()`` in ``tools/attachments/save_as_file.py``.
-# ``warehouse_*`` and ``cache_*`` are deliberately distinct: a warehouse query
-# *artifact* (``art_warehouse_query_result``) and a *cache entry* (``cr_*``)
-# can both materialize as CSV/XLSX, but they came from different surfaces.
-_ALLOWED_UPLOAD_SOURCES = frozenset(
-    {
-        "chart_png",  # browser-rendered chart screenshots — skips vision-LLM
-        "report_docx",  # report artifact materialized to DOCX
-        "magazine_html",  # magazine artifact materialized to HTML
-        "html_canvas_html",  # html_canvas artifact materialized to HTML
-        "motion_html_canvas_html",  # motion_html_canvas artifact materialized to HTML
-        "warehouse_csv",  # warehouse_query_result artifact → CSV
-        "warehouse_xlsx",  # warehouse_query_result artifact → XLSX
-        "cache_csv",  # cached query result materialized to CSV
-        "cache_xlsx",  # cached query result materialized to XLSX
-    }
-)
+# save_as_file tool tags are auto-generated from
+# ``framework.artifacts.attachment_formats`` so adding a new
+# ``(artifact_type, fmt)`` pair lights up here without a hand edit.
+# ``chart_png`` is the one upload-only tag — browser-rendered chart screenshots
+# bypass vision-LLM parsing and never originate from save_as_file.
+_ALLOWED_UPLOAD_SOURCES = ATTACHMENT_SOURCE_TAGS | frozenset({"chart_png"})
 
 
 # Universal attachment upload (no agent requirement)
@@ -472,9 +461,8 @@ async def upload_universal_attachment(
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
             "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
-            "'report_docx', 'magazine_html', 'html_canvas_html', 'motion_html_canvas_html', "
-            "'warehouse_csv', 'warehouse_xlsx', "
-            "'cache_csv', 'cache_xlsx' (set by the save_as_file tool)."
+            f"{', '.join(repr(tag) for tag in sorted(ATTACHMENT_SOURCE_TAGS))} "
+            "(set by the save_as_file tool)."
         ),
     ),
     file: UploadFile = _FILE_UPLOAD,

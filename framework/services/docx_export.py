@@ -11,13 +11,14 @@ see ``app/endpoints/attachments.py``). When a chart fence has no
 ``_rendered_png_file_id`` (e.g. the report was never opened in the browser),
 a placeholder paragraph makes the absence visible in the exported document
 rather than silently dropping the chart.
+
+Chart-fence regex, ``attachment://`` URI handling, and the concurrent fetcher
+are shared with the PDF exporter via ``framework.services.markdown_render``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import io
-import json
 import re
 from typing import TYPE_CHECKING, Any, cast
 
@@ -27,10 +28,18 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
-import markdown
 
-from framework.attachments import fetch_attachment_bytes
 from framework.logging.enhanced_logger import get_logger
+from framework.services.markdown_render import (
+    CHART_PLACEHOLDER_TEXT,
+    CHART_SENTINEL_TAG,
+    collect_referenced_file_ids,
+    extract_attachment_file_id,
+    extract_chart_file_id,
+    fetch_image_bytes_concurrent,
+    get_string_attr,
+    render_markdown_to_html,
+)
 
 if TYPE_CHECKING:
     from docx.text.paragraph import Paragraph
@@ -44,25 +53,10 @@ _BULLET_STYLES = ["List Bullet", "List Bullet 2", "List Bullet 3"]
 _NUMBER_STYLES = ["List Number", "List Number 2", "List Number 3"]
 
 
-_CHART_BLOCK_RE = re.compile(r"```chart\s*\n([\s\S]*?)```")
-
-# A chart sentinel inserted in place of each chart fence before HTML conversion
-# so the walker can hand off to a per-chart embed routine. Markdown ignores
-# arbitrary HTML, and BeautifulSoup gives us the tag back as a Tag object.
-_CHART_SENTINEL_TAG = "agentflow-chart"
-
-# URI scheme used by the SPA to mark an ``<img src=>`` as a reference to an
-# attachment file_id rather than an external URL. The DOCX exporter resolves
-# these to embedded pictures; arbitrary external URLs are skipped (we do not
-# fetch arbitrary URLs from a server-side rendering pipeline — that's a
-# security surface).
-_ATTACHMENT_URI_PREFIX = "attachment://"
-
 # Default embed width for chart and attachment images. python-docx preserves
 # the image's aspect ratio when only a width is specified.
 _DEFAULT_IMAGE_WIDTH = Inches(6.0)
 
-_PLACEHOLDER_TEXT = "[Chart preview not available — open this report in the browser to populate before re-exporting.]"
 _SAFE_HYPERLINK_SCHEMES = ("http://", "https://", "mailto:", "tel:")
 
 
@@ -88,15 +82,14 @@ async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: st
     Returns:
         DOCX file contents as bytes.
     """
-    chart_specs, transformed = _replace_chart_blocks_with_sentinels(md_text)
-    html = markdown.markdown(transformed, extensions=["tables", "fenced_code"])
+    chart_specs, html = render_markdown_to_html(md_text)
     soup = BeautifulSoup(html, "html.parser")
 
     # Resolve every referenced attachment up-front so the synchronous walker
     # below does not need to await per node. Fetches run concurrently —
     # duplicates are deduplicated by file_id.
-    file_ids = _collect_referenced_file_ids(chart_specs, soup)
-    image_bytes_by_id = await _fetch_image_bytes_concurrent(file_ids, tenant=tenant)
+    file_ids = collect_referenced_file_ids(chart_specs, soup)
+    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant)
 
     doc = Document()
 
@@ -108,98 +101,6 @@ async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: st
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
-
-
-def _replace_chart_blocks_with_sentinels(md_text: str) -> tuple[list[dict[str, Any] | None], str]:
-    """Replace each chart fence with a sentinel HTML tag carrying its index.
-
-    Returns the parsed specs (in order, with ``None`` for unparseable fences)
-    and the transformed markdown that the markdown library will convert.
-    """
-    specs: list[dict[str, Any] | None] = []
-
-    def _replace(match: re.Match[str]) -> str:
-        idx = len(specs)
-        raw = match.group(1)
-        try:
-            spec = json.loads(raw)
-            if not isinstance(spec, dict):
-                spec = None
-        except json.JSONDecodeError:
-            spec = None
-        specs.append(spec)
-        # Inline tag with a leading blank line so markdown treats the sentinel
-        # as a block-level element rather than wrapping it inside a paragraph.
-        return f'\n\n<{_CHART_SENTINEL_TAG} data-index="{idx}"></{_CHART_SENTINEL_TAG}>\n\n'
-
-    transformed = _CHART_BLOCK_RE.sub(_replace, md_text)
-    return specs, transformed
-
-
-def _collect_referenced_file_ids(
-    chart_specs: list[dict[str, Any] | None],
-    soup: BeautifulSoup,
-) -> set[str]:
-    """Collect every attachment file_id referenced by chart specs or img tags."""
-    ids: set[str] = set()
-
-    for spec in chart_specs:
-        if not spec:
-            continue
-        file_id = _extract_chart_file_id(spec)
-        if file_id:
-            ids.add(file_id)
-
-    for img in soup.find_all("img"):
-        src = img.get("src") or ""
-        file_id = _extract_attachment_file_id(src)
-        if file_id:
-            ids.add(file_id)
-
-    return ids
-
-
-def _extract_chart_file_id(spec: dict[str, Any]) -> str | None:
-    """Read the ``_rendered_png_file_id`` field off a chart spec."""
-    raw = spec.get("_rendered_png_file_id")
-    if isinstance(raw, str):
-        normalized = raw.strip()
-        if normalized:
-            return normalized
-    return None
-
-
-def _extract_attachment_file_id(src: str) -> str | None:
-    """Parse an ``attachment://<file_id>`` URI; return the file_id or None."""
-    if not isinstance(src, str):
-        return None
-    if not src.startswith(_ATTACHMENT_URI_PREFIX):
-        return None
-    file_id = src[len(_ATTACHMENT_URI_PREFIX) :].strip()
-    return file_id or None
-
-
-async def _fetch_image_bytes_concurrent(file_ids: set[str], *, tenant: str | None) -> dict[str, bytes]:
-    """Fetch every referenced attachment in parallel; missing files map to ``b""``.
-
-    A missing file (FileNotFoundError) is treated as a soft failure so the rest
-    of the document still renders. Hard errors (e.g. tenant context missing,
-    S3 misconfigured) propagate so the caller surfaces a 500.
-    """
-    if not file_ids:
-        return {}
-
-    ordered_ids = sorted(file_ids)
-
-    async def _safe_fetch(fid: str) -> tuple[str, bytes]:
-        try:
-            return fid, await fetch_attachment_bytes(fid, tenant=tenant)
-        except FileNotFoundError:
-            logger.warning(f"Attachment {fid} not found while embedding into DOCX; rendering placeholder")
-            return fid, b""
-
-    results = await asyncio.gather(*(_safe_fetch(fid) for fid in ordered_ids))
-    return dict(results)
 
 
 def _walk(
@@ -230,7 +131,7 @@ def _walk(
             doc.add_heading(_get_text(child), level=_HEADING_MAP[tag])
             paragraph = None
 
-        elif tag == _CHART_SENTINEL_TAG:
+        elif tag == CHART_SENTINEL_TAG:
             _embed_chart(child, doc, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
             paragraph = None
 
@@ -306,7 +207,7 @@ def _embed_chart(
     image_bytes_by_id: dict[str, bytes],
 ) -> None:
     """Embed a chart's rendered PNG, or a visible placeholder when missing."""
-    raw_index = sentinel.get("data-index", "")
+    raw_index = get_string_attr(sentinel, "data-index")
     try:
         index = int(raw_index)
     except (TypeError, ValueError):
@@ -324,7 +225,7 @@ def _embed_chart(
         _add_placeholder(doc)
         return
 
-    file_id = _extract_chart_file_id(spec)
+    file_id = extract_chart_file_id(spec)
     if not file_id:
         _add_placeholder(doc)
         return
@@ -348,8 +249,8 @@ def _embed_img(
     Arbitrary external URLs are skipped with a warning — server-side fetching of
     arbitrary URLs is a security surface we do not open here.
     """
-    src = img.get("src") or ""
-    file_id = _extract_attachment_file_id(src)
+    src = get_string_attr(img, "src")
+    file_id = extract_attachment_file_id(src)
     if not file_id:
         if src:
             logger.warning(
@@ -376,7 +277,7 @@ def _add_picture(doc: Document, image_bytes: bytes) -> None:
 def _add_placeholder(doc: Document) -> None:
     """Add a visible placeholder paragraph for a chart whose PNG is unavailable."""
     paragraph = doc.add_paragraph()
-    run = paragraph.add_run(_PLACEHOLDER_TEXT)
+    run = paragraph.add_run(CHART_PLACEHOLDER_TEXT)
     run.italic = True
 
 
@@ -431,9 +332,6 @@ def _append_inline(node: Tag | NavigableString, paragraph: Paragraph) -> bool:
             return False
         paragraph.add_run(text)
         return True
-
-    if not isinstance(node, Tag):
-        return False
 
     tag = node.name
     text = _get_text(node)

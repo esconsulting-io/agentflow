@@ -1,8 +1,13 @@
 """Unit tests for ``framework.artifacts.context_writer``.
 
-Covers the ``unique_suffix`` extension that lets multi-event artifacts (e.g.
-a tasks table where the user creates / edits / deletes rows over time) write
-per-event ``system_event`` envelopes instead of sharing a single action slot.
+Covers:
+* ``_artifact_id_hint`` — per-artifact-type guidance pairing the new
+  ``art_xxx`` id with the correct ``save_as_file`` invocation, the underlying
+  motivation for the fix that closes the "agent regenerates instead of
+  attaching" failure mode.
+* ``unique_suffix`` — multi-event artifacts (e.g. a tasks table where the
+  user creates / edits / deletes rows over time) write per-event
+  ``system_event`` envelopes instead of sharing a single action slot.
 """
 
 from __future__ import annotations
@@ -24,6 +29,60 @@ class _RecordingAdd:
 
     async def __call__(self, **kwargs) -> None:
         self.calls.append(kwargs)
+
+
+# ----- _artifact_id_hint -----------------------------------------------------
+
+
+def test_artifact_id_hint_for_report_names_save_as_file_with_docx_and_pdf():
+    hint = context_writer._artifact_id_hint("art_report_42", "report")
+    assert "save_as_file(" in hint
+    assert 'ref="art_report_42"' in hint
+    assert 'format="docx"' in hint
+    assert 'format="pdf"' in hint
+    assert "get_cached_result" in hint
+    assert "Reuse this id" in hint
+    # Single-line invariant — the system_event body inlines the hint above
+    # the json.dumps(summary) payload, so newlines would break formatting.
+    assert "\n" not in hint
+
+
+def test_artifact_id_hint_for_magazine_names_html_format():
+    hint = context_writer._artifact_id_hint("art_mag_1", "magazine")
+    assert 'format="html"' in hint
+    assert 'ref="art_mag_1"' in hint
+    assert "Reuse this id" in hint
+
+
+def test_artifact_id_hint_for_warehouse_names_both_csv_and_xlsx():
+    hint = context_writer._artifact_id_hint("art_q_1", "warehouse_query_result")
+    # Sorted order is deterministic; "csv" precedes "xlsx" alphabetically.
+    assert 'format="csv"' in hint
+    assert 'format="xlsx"' in hint
+    assert hint.index("csv") < hint.index("xlsx")
+
+
+def test_artifact_id_hint_for_unknown_type_falls_back_to_get_cached_result():
+    hint = context_writer._artifact_id_hint("art_foo_1", "draft_email")
+    assert "save_as_file" not in hint
+    assert "get_cached_result" in hint
+    assert "art_foo_1" in hint
+
+
+def test_artifact_id_hint_uses_uniform_double_quotes():
+    """Both branches render ``cache_id="art_xxx"`` (double quotes), not the
+    Python-repr ``cache_id='art_xxx'``. Mixed quote styles inside one hint
+    look like a typo to the LLM — the per-type and fallback branches must
+    agree."""
+    typed = context_writer._artifact_id_hint("art_report_42", "report")
+    fallback = context_writer._artifact_id_hint("art_foo_1", "draft_email")
+
+    # Double-quoted form is what save_as_file calls expect; single-quoted
+    # ``cache_id='...'`` would be a regression to the f"{!r}" pattern.
+    assert 'cache_id="art_report_42"' in typed
+    assert 'cache_id="art_foo_1"' in fallback
+    assert "cache_id='" not in typed
+    assert "cache_id='" not in fallback
 
 
 @pytest.mark.asyncio
