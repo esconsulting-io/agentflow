@@ -15,6 +15,7 @@ from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
+    SELECTED_TOOLS_MAX_ITEMS,
     SESSION_CONTEXT_MAX_STRING_CHARS,
     AgentConfigUpdate,
     BaseAgentRequest,
@@ -353,6 +354,34 @@ class TestContextInputBounds:
                 conversation_id="conv-123",
                 message_id="msg-456",
                 knowledge_bases=[f"kb-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+            )
+
+    def test_attachment_ids_keep_default_cap(self):
+        with pytest.raises(ValidationError, match="attachment_ids"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                attachment_ids=[f"att-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+            )
+
+    def test_selected_tools_accepts_main_agent_surface(self):
+        request = BaseAgentRequest(
+            message="Test",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            selected_tools=[f"tool-{i}" for i in range(57)],
+        )
+        assert request.selected_tools is not None
+        assert len(request.selected_tools) == 57
+
+    def test_selected_tools_are_bounded_at_higher_cap(self):
+        with pytest.raises(ValidationError, match="selected_tools"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                selected_tools=[f"tool-{i}" for i in range(SELECTED_TOOLS_MAX_ITEMS + 1)],
             )
 
     def test_context_refs_are_bounded(self):

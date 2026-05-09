@@ -28,6 +28,8 @@ from framework.utils.event_collection import collect_events_to_json  # noqa: F40
 logger = get_logger()
 
 REQUEST_ID_LIST_MAX_ITEMS = 50
+# Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
+SELECTED_TOOLS_MAX_ITEMS = 1000
 CONTEXT_REFS_MAX_ITEMS = 25
 CONTEXT_REF_MAX_FIELDS = 8
 CONTEXT_REF_FIELD_MAX_CHARS = 256
@@ -92,11 +94,16 @@ def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "
     raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
 
 
-def _normalize_optional_id_list(v: list[str] | None, field_name: str) -> list[str] | None:
+def _normalize_optional_id_list(
+    v: list[str] | None,
+    field_name: str,
+    *,
+    max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
+) -> list[str] | None:
     if v is None:
         return None
-    if len(v) > REQUEST_ID_LIST_MAX_ITEMS:
-        raise ValueError(f"'{field_name}' cannot contain more than {REQUEST_ID_LIST_MAX_ITEMS} entries")
+    if len(v) > max_items:
+        raise ValueError(f"'{field_name}' cannot contain more than {max_items} entries")
     normalized: list[str] = []
     for raw in v:
         if not isinstance(raw, str):
@@ -542,11 +549,16 @@ class BaseAgentRequest(BaseModel):
     def validate_source_metadata(cls, v: dict[str, Any] | None):
         return _normalize_json_object(v, "source_metadata", SOURCE_METADATA_MAX_BYTES)
 
-    @field_validator("attachment_ids", "knowledge_bases", "selected_tools", "skills", "artifacts")
+    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
         return _normalize_optional_id_list(v, info.field_name)
+
+    @field_validator("selected_tools")
+    @classmethod
+    def validate_selected_tools(cls, v: list[str] | None):
+        return _normalize_optional_id_list(v, "selected_tools", max_items=SELECTED_TOOLS_MAX_ITEMS)
 
     @field_validator("context_refs")
     @classmethod
