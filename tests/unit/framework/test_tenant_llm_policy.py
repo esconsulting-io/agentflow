@@ -10,6 +10,7 @@ from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
+    get_supported_byo_model_ids,
 )
 
 
@@ -122,6 +123,18 @@ def test_normalize_default_models_allows_provider_locked_embedding_model() -> No
 def test_normalize_model_list_rejects_old_google_gemini_model_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
         TenantLLMService._normalize_model_list(["google/gemini-2.5-flash"], "google")
+
+
+def test_xai_byo_model_options_include_current_grok_models() -> None:
+    models = get_supported_byo_model_ids("xai")
+
+    assert "xai/grok-4.3" in models
+    assert "xai/grok-4.20" in models
+    assert "xai/grok-4.20-0309-reasoning" in models
+    assert "xai/grok-4.20-non-reasoning" in models
+    assert "xai/grok-4.20-0309-non-reasoning" in models
+    assert "xai/grok-4.20-multi-agent" in models
+    assert "xai/grok-4.20-multi-agent-0309" in models
 
 
 @pytest.mark.asyncio

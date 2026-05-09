@@ -1,0 +1,81 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+
+PODCAST_EPISODE_PROGRESS_UPDATES = (
+    ArtifactProgressUpdate(phase="script", status="Writing the episode script..."),
+    ArtifactProgressUpdate(phase="voiceover", status="Recording the voiceover..."),
+    ArtifactProgressUpdate(phase="stitching", status="Stitching the audio..."),
+    ArtifactProgressUpdate(phase="saving", status="Saving the MP3..."),
+    ArtifactProgressUpdate(phase="ready", status="Podcast episode ready."),
+)
+
+
+class PodcastSegment(BaseModel):
+    speaker: Literal["A", "B"] = Field(description="Stable speaker id.")
+    speaker_name: str = Field(description="Display name for the speaker.")
+    text: str = Field(description="Narration text spoken by this speaker.")
+    voice_id: str | None = Field(default=None, description="xAI voice id used for this segment.")
+
+
+class PodcastEpisodeContent(BaseModel):
+    title: str = Field(default="Podcast Episode", description="Short display title.")
+    description: str | None = Field(default=None, description="Short episode description.")
+    source_summary: str | None = Field(default=None, description="Optional summary of source material.")
+    hosts: list[str] = Field(default_factory=list, description="Episode host names.")
+    script: list[PodcastSegment] = Field(default_factory=list, description="Speaker-attributed transcript.")
+    ai_disclosure: str = Field(default="AI-generated audio.", description="Disclosure shown with the audio.")
+    audio_file_id: str | None = Field(default=None, description="Attachment id for the generated MP3.")
+    audio_filename: str | None = Field(default=None, description="Generated MP3 filename.")
+    audio_content_type: str = Field(default="audio/mpeg", description="Generated audio MIME type.")
+    duration_seconds: float | None = Field(default=None, description="Generated audio duration in seconds.")
+    size_bytes: int | None = Field(default=None, description="Generated audio size in bytes.")
+    script_model: str | None = Field(default=None, description="Model used to write the script.")
+
+
+@artifact(
+    artifact_type="podcast_episode",
+    label="Podcast Episode",
+    icon="waveform-lines",
+    default_status="Ready",
+    streaming_status="Producing",
+    actions={
+        "viewed": StateAction(timestamp_key="viewed_at"),
+        "downloaded": StateAction(timestamp_key="downloaded_at"),
+    },
+    content_schema=PodcastEpisodeContent,
+    supports_streaming=False,
+    display_mode="inline",
+    auto_open="never",
+    stream_progress=True,
+    stream_result=False,
+    progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
+    description="An inline generated podcast episode with authenticated audio playback and transcript.",
+)
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    title = str(content.get("title") or "Podcast Episode").strip() or "Podcast Episode"
+    description = content.get("description")
+    source_summary = content.get("source_summary")
+    duration = content.get("duration_seconds")
+    subtitle_parts = []
+    if isinstance(duration, (int, float)) and duration > 0:
+        minutes = max(1, round(float(duration) / 60))
+        subtitle_parts.append(f"{minutes} min")
+    if isinstance(description, str) and description.strip():
+        subtitle_parts.append(description.strip())
+    elif isinstance(source_summary, str) and source_summary.strip():
+        subtitle_parts.append(source_summary.strip())
+
+    script = content.get("script")
+    preview = ""
+    if isinstance(script, list):
+        preview = " ".join(str(segment.get("text") or "") for segment in script if isinstance(segment, dict))
+        preview = " ".join(preview.split())
+
+    return {
+        "title": title,
+        "subtitle": " · ".join(subtitle_parts) if subtitle_parts else "Generated podcast episode",
+        "content_preview": preview[:200],
+    }

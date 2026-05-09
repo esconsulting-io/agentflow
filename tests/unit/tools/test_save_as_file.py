@@ -229,6 +229,38 @@ async def test_html_canvas_artifacts_round_trip(
     assert db.rows[result["file_id"]].metadata["source"] == expected_source
 
 
+async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "podcast_episode",
+        {
+            "title": "Renewal Briefing",
+            "audio_file_id": "file-podcast",
+            "audio_filename": "Renewal-Briefing.mp3",
+            "audio_content_type": "audio/mpeg",
+            "size_bytes": 4096,
+        },
+    )
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(save_as_file_module, "ingest_bytes", new=AsyncMock()) as ingest_bytes,
+    ):
+        result = await save_as_file_module.save_as_file(
+            ref="art_podcast_episode_test",
+            format="mp3",
+            conversation_id="conv-test",
+        )
+
+    assert result == {
+        "file_id": "file-podcast",
+        "name": "Renewal-Briefing.mp3",
+        "size": 4096,
+        "content_type": "audio/mpeg",
+    }
+    ingest_bytes.assert_not_awaited()
+
+
 async def test_cached_query_result_csv_round_trip(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],

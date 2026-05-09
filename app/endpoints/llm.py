@@ -959,7 +959,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251101",
         "google": "gemini/gemini-2.5-flash",
-        "xai": "xai/grok-3",
+        "xai": "xai/grok-4.3",
     }
 
     test_model = test_models.get(provider)

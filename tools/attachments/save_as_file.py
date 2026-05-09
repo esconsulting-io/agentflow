@@ -32,6 +32,7 @@ _DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessi
 _XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
+_MP3_CONTENT_TYPE = "audio/mpeg"
 _HTML_ARTIFACT_TITLES = {
     "magazine": "Magazine",
     "html_canvas": "HTML Canvas",
@@ -43,6 +44,7 @@ _HTML_ARTIFACT_TITLES = {
 _ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
     "report": frozenset({"docx"}),
     **{artifact_type: frozenset({"html"}) for artifact_type in _HTML_ARTIFACT_TITLES},
+    "podcast_episode": frozenset({"mp3"}),
     "warehouse_query_result": frozenset({"csv", "xlsx"}),
 }
 
@@ -85,10 +87,10 @@ class SavedFileResult(BaseModel):
     name=_TOOL_NAME,
     label="Save As File",
     description=(
-        "Convert a self-generated artifact (art_xxx for report/magazine/html canvas) or a cached query result "
+        "Convert a self-generated artifact (art_xxx for report/magazine/html canvas/podcast) or a cached query result "
         "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
-        "message when you want to attach your own report, HTML artifact, magazine, or query result. The returned "
-        "{file_id, name} drops straight into <draft_email attachments=[...]>."
+        "message when you want to attach your own report, HTML artifact, magazine, podcast, or query result. "
+        "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",
@@ -97,7 +99,7 @@ class SavedFileResult(BaseModel):
 )
 async def save_as_file(
     ref: str,
-    format: Literal["docx", "html", "csv", "xlsx"],
+    format: Literal["docx", "html", "csv", "xlsx", "mp3"],
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Save an artifact/cache reference as an attachment file_id.
@@ -109,6 +111,7 @@ async def save_as_file(
             - magazine + html
             - html_canvas + html
             - motion_html_canvas + html
+            - podcast_episode + mp3
             - warehouse_query_result + csv | xlsx (via art_ or cr_)
 
     Returns:
@@ -128,6 +131,14 @@ async def save_as_file(
     conversation_id = raw_conversation_id.strip()
 
     if cleaned_ref.startswith("art_"):
+        existing_file = await _build_existing_artifact_file(cleaned_ref, format, conversation_id=conversation_id)
+        if existing_file is not None:
+            logger.info(
+                "Resolved artifact to existing attachment file",
+                event="attachment.save_as_file.existing_file",
+                data={"ref": cleaned_ref, "format": format, "file_id": existing_file["file_id"]},
+            )
+            return SavedFileResult(**existing_file).model_dump()
         content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
             cleaned_ref, format, conversation_id=conversation_id, tenant=tenant
         )
@@ -165,6 +176,40 @@ async def save_as_file(
         },
     )
     return SavedFileResult(**result).model_dump()
+
+
+async def _build_existing_artifact_file(
+    artifact_id: str,
+    fmt: str,
+    *,
+    conversation_id: str,
+) -> dict[str, Any] | None:
+    """Return existing attachment metadata for artifact types that already store a file."""
+    if fmt != "mp3":
+        return None
+
+    from framework.services.artifact_service import ArtifactService
+
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    if not artifact:
+        raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
+    if artifact.conversation_id != conversation_id:
+        raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
+    if artifact.artifact_type != "podcast_episode":
+        return None
+
+    content = artifact.content if isinstance(artifact.content, dict) else {}
+    file_id = str(content.get("audio_file_id") or "").strip()
+    if not file_id:
+        raise ToolError("Podcast episode has no generated MP3 to attach.", tool_name=_TOOL_NAME)
+    name = str(content.get("audio_filename") or f"{_slugify(str(content.get('title') or 'Podcast Episode'))}.mp3")
+    size = content.get("size_bytes")
+    return {
+        "file_id": file_id,
+        "name": name,
+        "size": int(size) if isinstance(size, (int, float)) else 0,
+        "content_type": str(content.get("audio_content_type") or _MP3_CONTENT_TYPE),
+    }
 
 
 async def _build_from_artifact(

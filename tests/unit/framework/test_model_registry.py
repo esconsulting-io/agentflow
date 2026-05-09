@@ -10,6 +10,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     get_supported_model_ids,
     is_supported_model,
+    map_reasoning_effort_for_model,
     normalize_llm_config,
     normalize_supported_model_id,
 )
@@ -65,6 +66,40 @@ def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
     assert get_model_provider("gemini/gemini-2.5-flash") == "google"
     assert get_model_provider("gemini/gemini-3.1-pro-preview") == "google"
     assert get_model_provider("gemini/some-new-model") == "google"
+
+
+def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None:
+    supported = get_supported_model_ids()
+
+    assert "xai/grok-4.3" in supported
+    assert "xai/grok-4.20" in supported
+    assert "xai/grok-4.20-non-reasoning" in supported
+    assert "xai/grok-4.20-multi-agent" in supported
+    assert "xai/grok-4.20-0309-reasoning" in supported
+    assert "xai/grok-4.20-0309-non-reasoning" in supported
+    assert "xai/grok-4.20-multi-agent-0309" in supported
+
+    grok_43 = get_model_spec("xai/grok-4.3")
+    assert grok_43 is not None
+    assert grok_43.provider == "xai"
+    assert grok_43.context_window == 1_000_000
+    assert grok_43.cost_per_1k_tokens == {
+        "input": 0.00125,
+        "output": 0.0025,
+        "cached": 0.0002,
+        "cache_write": 0.00125,
+    }
+    assert map_reasoning_effort_for_model("none", "xai/grok-4.3") == "none"
+    assert map_reasoning_effort_for_model("high", "xai/grok-4.3") == "high"
+
+    grok_multi_agent = get_model_spec("xai/grok-4.20-multi-agent")
+    assert grok_multi_agent is not None
+    assert grok_multi_agent.context_window == 2_000_000
+    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent") == "xhigh"
+    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent-0309") == "xhigh"
+
+    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-non-reasoning") is None
+    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-0309-non-reasoning") is None
 
 
 def test_old_google_gemini_model_ids_are_not_supported() -> None:

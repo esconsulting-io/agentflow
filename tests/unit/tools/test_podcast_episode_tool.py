@@ -1,0 +1,279 @@
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.exceptions import ToolError
+from tools.internal import podcast_episode as podcast_module
+
+
+def _script_content(script_model: str = "xai/grok-4.3") -> dict[str, object]:
+    return {
+        "title": "Renewal Briefing",
+        "description": "A quick account recap.",
+        "source_summary": "Built from account notes.",
+        "hosts": ["Maya", "Noah"],
+        "script": [
+            {"speaker": "A", "speaker_name": "Maya", "text": "Here is the setup.", "voice_id": "ara"},
+            {"speaker": "B", "speaker_name": "Noah", "text": "Here is the next move.", "voice_id": "rex"},
+        ],
+        "ai_disclosure": "AI-generated audio.",
+        "audio_file_id": None,
+        "audio_filename": None,
+        "audio_content_type": "audio/mpeg",
+        "duration_seconds": None,
+        "size_bytes": None,
+        "script_model": script_model,
+    }
+
+
+async def _collect(generator):
+    return [item async for item in generator]
+
+
+async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypatch):
+    created_artifact = SimpleNamespace(id="art_podcast_1")
+    captured_generate: dict[str, object] = {}
+
+    async def generate_script(**kwargs):
+        captured_generate.update(kwargs)
+        return _script_content()
+
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "get_user_id", lambda: "auth0|user")
+    monkeypatch.setattr(podcast_module, "get_agent_id", lambda: "agent-a")
+
+    with (
+        patch.object(
+            podcast_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=created_artifact),
+        ) as create_artifact,
+        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
+        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()) as update_content,
+        patch.object(podcast_module, "_generate_script", new=generate_script),
+        patch.object(podcast_module, "_resolve_xai_api_key", new=AsyncMock(return_value="xai-key")),
+        patch.object(podcast_module, "_synthesize_segments", new=AsyncMock(return_value=[b"mp3-a", b"mp3-b"])),
+        patch.object(podcast_module, "_stitch_mp3_segments", return_value=(b"stitched-mp3", 143.2)),
+        patch.object(
+            podcast_module,
+            "ingest_bytes",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "name": "Renewal-Briefing.mp3",
+                    "size": 2048,
+                    "content_type": "audio/mpeg",
+                }
+            ),
+        ) as ingest_bytes,
+    ):
+        streamed = await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                duration_minutes=1,
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+    progress_events = [item for item in streamed if item.get("type") == "artifact_progress"]
+    assert [event["phase"] for event in progress_events] == [
+        "script",
+        "voiceover",
+        "stitching",
+        "saving",
+        "ready",
+    ]
+    assert streamed[-1] == {
+        "type": "podcast_episode_result",
+        "artifact_id": "art_podcast_1",
+        "artifact_type": "podcast_episode",
+        "title": "Renewal Briefing",
+        "audio_file_id": "file-podcast",
+        "duration_seconds": 143.2,
+    }
+    assert captured_generate["script_model"] == "xai/grok-4.3"
+    assert captured_generate["allow_model_policy_fallback"] is True
+    assert captured_generate["duration_minutes"] == 2.0
+
+    create_state = create_artifact.await_args.kwargs["state"]
+    assert create_state["stream_status"] == "in_progress"
+    assert create_state["progress_phase"] == "script"
+
+    final_content = update_content.await_args_list[-1].args[1]
+    assert final_content["audio_file_id"] == "file-podcast"
+    assert final_content["size_bytes"] == 2048
+    ingest_bytes.assert_awaited_once_with(
+        content_bytes=b"stitched-mp3",
+        filename="Renewal-Briefing.mp3",
+        content_type="audio/mpeg",
+        agent_id="agent-a",
+        conversation_id="conv_1",
+        tenant="tenant-a",
+        source="podcast_audio",
+        uploaded_by_user_id="auth0|user",
+        max_size_bytes=25 * 1024 * 1024,
+    )
+    assert update_state.await_args_list[-1].args[1] == {
+        "stream_status": "complete",
+        "status_label": None,
+        "progress_phase": None,
+    }
+
+
+async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch):
+    captured_generate: dict[str, object] = {}
+
+    async def generate_script(**kwargs):
+        captured_generate.update(kwargs)
+        return _script_content(script_model="openai/gpt-5.4-mini")
+
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+
+    with (
+        patch.object(
+            podcast_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
+        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()),
+        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
+        patch.object(podcast_module, "_generate_script", new=generate_script),
+        patch.object(podcast_module, "_resolve_xai_api_key", new=AsyncMock(return_value="xai-key")),
+        patch.object(podcast_module, "_synthesize_segments", new=AsyncMock(return_value=[b"mp3-a", b"mp3-b"])),
+        patch.object(podcast_module, "_stitch_mp3_segments", return_value=(b"stitched-mp3", 122.0)),
+        patch.object(
+            podcast_module,
+            "ingest_bytes",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "name": "Renewal-Briefing.mp3",
+                    "size": 2048,
+                    "content_type": "audio/mpeg",
+                }
+            ),
+        ),
+    ):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                script_model="openai/gpt-5.4-mini",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+    assert captured_generate["script_model"] == "openai/gpt-5.4-mini"
+    assert captured_generate["allow_model_policy_fallback"] is False
+
+
+async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+
+    with pytest.raises(ToolError, match="Unsupported script_model"):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                script_model="grok-4.3",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+
+async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+
+    with (
+        patch.object(
+            podcast_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
+        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
+        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
+        patch.object(podcast_module, "_generate_script", new=AsyncMock(return_value=_script_content())),
+        patch.object(
+            podcast_module,
+            "_resolve_xai_api_key",
+            new=AsyncMock(side_effect=ToolError("xAI API key is required", tool_name="create_podcast_episode")),
+        ),
+        pytest.raises(ToolError, match="xAI API key is required"),
+    ):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+    assert update_state.await_args_list[-1].args[1]["stream_status"] == "error"
+
+
+def test_normalize_script_response_rejects_overlong_tts_turn():
+    payload = {
+        "title": "Long Episode",
+        "description": "Too long.",
+        "source_summary": "",
+        "hosts": ["A", "B"],
+        "ai_disclosure": "AI-generated audio.",
+        "script": [{"speaker": "A", "text": "x" * 15001}, {"speaker": "B", "text": "short"}],
+    }
+
+    with pytest.raises(ToolError, match="longer than xAI TTS allows"):
+        podcast_module._normalize_script_response(
+            payload,
+            title_override=None,
+            script_model="xai/grok-4.3",
+            voice_a_id="ara",
+            voice_b_id="rex",
+        )
+
+
+def test_stitch_mp3_segments_adds_pause_between_segments_only(monkeypatch):
+    class FakeAudioSegment:
+        fade_out_calls: list[tuple[int, int]] = []
+
+        def __init__(self, duration_ms: int):
+            self.duration_ms = duration_ms
+
+        @classmethod
+        def empty(cls):
+            return cls(0)
+
+        @classmethod
+        def silent(cls, *, duration: int):
+            return cls(duration)
+
+        @classmethod
+        def from_file(cls, *_args, **_kwargs):
+            return cls(1000)
+
+        def __add__(self, other):
+            return FakeAudioSegment(self.duration_ms + other.duration_ms)
+
+        def __len__(self):
+            return self.duration_ms
+
+        def fade_in(self, _duration):
+            return self
+
+        def fade_out(self, duration):
+            FakeAudioSegment.fade_out_calls.append((self.duration_ms, duration))
+            return self
+
+        def export(self, output, **_kwargs):
+            output.write(b"stitched")
+            return output
+
+    monkeypatch.setitem(sys.modules, "pydub", SimpleNamespace(AudioSegment=FakeAudioSegment))
+
+    audio, duration_seconds = podcast_module._stitch_mp3_segments([b"first", b"second"])
+
+    assert audio == b"stitched"
+    assert duration_seconds == 2.35
+    assert FakeAudioSegment.fade_out_calls == [(2350, 220)]

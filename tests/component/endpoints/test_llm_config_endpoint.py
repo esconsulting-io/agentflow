@@ -436,3 +436,29 @@ def test_set_llm_key_mode_for_admin_user(monkeypatch):
         "platform",
         updated_by="auth0|user_123",
     )
+
+
+def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    captured = {}
+
+    async def fake_completion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(llm.litellm, "acompletion", fake_completion)
+    monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={"provider": "xai", "api_key": "xai-test"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "error": None}
+    assert captured["model"] == "xai/grok-4.3"
+    assert captured["api_key"] == "xai-test"

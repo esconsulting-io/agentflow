@@ -284,6 +284,7 @@ async def ingest_bytes(
     tenant: str,
     source: str,
     uploaded_by_user_id: str | None = None,
+    max_size_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Persist already-formatted bytes as an attachment.
 
@@ -303,6 +304,8 @@ async def ingest_bytes(
         tenant: Required — tenant name for S3 + DB scoping.
         source: Provenance tag persisted in metadata (e.g. ``"report_docx"``).
         uploaded_by_user_id: Optional user id for access-control.
+        max_size_bytes: Optional size cap override for generated artifacts whose
+            native formats are larger than normal user-upload parsing limits.
 
     Returns:
         Dict with file_id, name, size, content_type — small enough for an agent
@@ -323,8 +326,11 @@ async def ingest_bytes(
     file_size = len(content_bytes)
     if file_size == 0:
         raise ValueError("content_bytes is empty")
-    if file_size > MAX_FILE_SIZE:
-        raise ValueError(f"Bytes too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
+    size_limit = max_size_bytes or MAX_FILE_SIZE
+    if size_limit <= 0:
+        raise ValueError("max_size_bytes must be positive when provided")
+    if file_size > size_limit:
+        raise ValueError(f"Bytes too large: {file_size / 1024 / 1024:.1f}MB (max: {size_limit / 1024 / 1024}MB)")
 
     file_id = str(uuid.uuid4())
     ext = Path(cleaned_filename).suffix.lower()

@@ -22,6 +22,7 @@ _summarize_calendar = get_summarizer("calendar")
 _summarize_magazine = get_summarizer("magazine")
 _summarize_html_canvas = get_summarizer("html_canvas")
 _summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
+_summarize_podcast_episode = get_summarizer("podcast_episode")
 
 
 def test_inline_artifacts_do_not_auto_open_sidebar():
@@ -31,6 +32,8 @@ def test_inline_artifacts_do_not_auto_open_sidebar():
     assert _DEFAULTS["calendar"].auto_open == "never"
     assert _DEFAULTS["magazine"].display_mode == "inline"
     assert _DEFAULTS["magazine"].auto_open == "never"
+    assert _DEFAULTS["podcast_episode"].display_mode == "inline"
+    assert _DEFAULTS["podcast_episode"].auto_open == "never"
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +585,19 @@ EXPECTED_ARTIFACTS = {
         "stream_progress": True,
         "stream_result": False,
     },
+    "podcast_episode": {
+        "label": "Podcast Episode",
+        "icon": "waveform-lines",
+        "default_status": "Ready",
+        "streaming_status": "Producing",
+        "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
+        "default_agents": [],
+        "display_mode": "inline",
+        "auto_open": "never",
+        "supports_streaming": False,
+        "stream_progress": True,
+        "stream_result": False,
+    },
 }
 
 
@@ -653,3 +669,35 @@ class TestArtifactDefaults:
             "status": "Tuning motion and readability...",
             "status_label": "Tuning motion and readability...",
         }
+
+    def test_podcast_episode_declares_progress_updates(self):
+        podcast = _by_name()["podcast_episode"]
+
+        assert [step.phase for step in podcast.progress_updates] == [
+            "script",
+            "voiceover",
+            "stitching",
+            "saving",
+            "ready",
+        ]
+        assert artifact_progress_state("podcast_episode", index=1) == {
+            "progress_phase": "voiceover",
+            "status_label": "Recording the voiceover...",
+        }
+
+    def test_podcast_episode_summary(self):
+        result = _summarize_podcast_episode(
+            {
+                "title": "Renewal Briefing",
+                "description": "A quick account recap.",
+                "duration_seconds": 185,
+                "script": [
+                    {"speaker": "A", "text": "Here is the account setup."},
+                    {"speaker": "B", "text": "And here is the next move."},
+                ],
+            }
+        )
+
+        assert result["title"] == "Renewal Briefing"
+        assert result["subtitle"] == "3 min · A quick account recap."
+        assert "account setup" in result["content_preview"]
