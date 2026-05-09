@@ -7,7 +7,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import clear_context, set_personalization
 from framework.personalization import extract_personalization, normalize_personalization_update
 from framework.prompts.block_registry import prompt_block_registry
-from prompts.personalization.PROMPT import render
+from prompts.dynamic.personalization.PROMPT import render
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

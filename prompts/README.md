@@ -1,0 +1,152 @@
+# prompts/
+
+Every line the LLM reads from a system or context prompt comes from a folder
+under this directory. AgentFlow walks the tree at startup, registers each
+block, and assembles them into the agent's system + per-turn messages.
+
+## Quickstart — adding a block in four steps
+
+1. **Decide static vs dynamic** (see the next section).
+2. **Create the folder** under the matching subtree:
+   - Static: `prompts/static/<your_block_name>/`
+   - Dynamic: `prompts/dynamic/<your_block_name>/`
+   - Copy `prompts/static/_template/` or `prompts/dynamic/_template/` to start.
+3. **Write the block:**
+   - Static — `PROMPT.md`: YAML frontmatter (`agents`, `category`, `description`)
+     followed by the body the LLM should see.
+   - Dynamic — `PROMPT.py`: an async `render()` decorated with
+     `@prompt_block(...)` that returns a `str` (or raises `PromptBlockEmpty`).
+4. **Restart the server** so discovery picks up the new folder. The block
+   registers under its folder name and surfaces in
+   `uv run python scripts/inspect_agent.py <AgentName>`.
+
+## Static vs dynamic — when to use which
+
+| Block kind | Use when… | File |
+|---|---|---|
+| **Static** | The text never changes between requests (instructions, role, output format, tool-usage rules). | `PROMPT.md` |
+| **Dynamic** | The text depends on per-request data (the user's CRM profile, available skills, tenant company overview). | `PROMPT.py` |
+
+Rule of thumb: if the block reads a contextvar, hits the database, or calls
+GraphQL, it's dynamic. Otherwise it's static.
+
+## Folder layout
+
+```
+prompts/
+  static/
+    10-soul/PROMPT.md           # numbered: agent prompt-render order
+    20-role/PROMPT.md
+    25-sub_agent_context/PROMPT.md
+    ...
+    99-ui_core/PROMPT.md
+    _template/PROMPT.md         # copy-starter, skipped by discovery
+  dynamic/
+    crm_context/PROMPT.py       # async builder, no numeric prefix
+    tasks_overview/PROMPT.py
+    available_artifacts/PROMPT.py
+    ...
+    _template/PROMPT.py         # copy-starter
+  README.md                     # this file
+```
+
+Subfolders that start with `_` (or `.`) are skipped — that's how the
+copy-starters live alongside real blocks without registering.
+
+## `@prompt_block` parameter reference
+
+| Parameter | Type | Default | What it controls |
+|---|---|---|---|
+| `name` | `str \| None` | folder name | Canonical identifier; XML wrap tag. |
+| `agent` | `list[str] \| None` | `None` (all) | Which agents this block targets. List form only. |
+| `ttl` | `int \| None` | 300 | Per-block cache lifetime, seconds. |
+| `category` | `"core" \| "capabilities" \| "context"` | `"context"` | Surface bucket in the prompt-config UI. |
+| `order` | `int \| None` | folder prefix | Render position. Smaller = earlier. |
+| `message` | `"system" \| "user"` | derived from `scope` | Which model message the rendered text lands on. |
+| `mode` | `"cached" \| "real_time"` | derived from `scope` | Whether the per-block cache is consulted. |
+| `scope` | `"conversation" \| "turn"` | `"conversation"` | Sets sane defaults for `message` and `mode`. |
+| `tags` | `list[str]` | `[]` | Free-form labels (e.g. `["reminder"]` routes to user-turn reminders). |
+| `description` | `str` | docstring | One-line summary shown in `/manifest` and inspect CLI. |
+| `no_cache` | `bool` | `False` | Bypass the per-block cache entirely. Mutually exclusive with `scope_key`. |
+| `scope_key` | `() -> str` | `None` | Cache key suffix for blocks whose output varies with a request-scoped contextvar. |
+| `configurable` | `bool` | `False` | Surface in the prompt-config UI so admins can toggle per agent. |
+
+`message`, `mode`, and `scope` move together — set `scope` and the other two
+auto-derive sensibly. Override only when you need a non-default combination.
+
+`static_block(name, content, *, agent=..., category=..., order=..., description=...)`
+takes the same `agent`, `category`, `order`, `description` parameters.
+
+## Numeric prefix rubric (static blocks)
+
+The render order of static blocks is the digit prefix on the folder name. The
+prefix is stripped from the canonical block name and used as the `order=`
+value automatically. Use these bands so authors don't guess:
+
+| Range | Purpose | Examples |
+|---|---|---|
+| `10-29` | Identity | `10-soul`, `20-role`, `25-sub_agent_context` |
+| `30-49` | Behaviour | `30-constitution`, `40-communication` |
+| `50-69` | Task framing | `50-instructions`, `60-answer_format` |
+| `70-89` | Output guidance | `70-tool_guidance`, `75-action_guidance`, `80-cached_results`, `85-mentions`, `87-citations` |
+| `90-99` | Chrome | `90-error_handling`, `99-ui_core` |
+
+Pick a number inside the band that matches the block's purpose. Adjacent
+numbers (e.g. `26-`, `27-`) are fine; the only constraint is uniqueness within
+a subtree.
+
+## Empty state
+
+A dynamic builder that has nothing to say for the current request raises
+`PromptBlockEmpty`:
+
+```python
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+
+@prompt_block(name="my_block", agent=["MainAgent"], ttl=300)
+async def render() -> str:
+    if not _has_data():
+        raise PromptBlockEmpty()
+    return _render()
+```
+
+The block is omitted from the rendered prompt. For cacheable blocks an empty
+entry is written so the next request short-circuits without re-running the
+builder. Returning an empty string has the same effect; raising the exception
+is preferred because it makes the intent explicit.
+
+`SkipPromptBlockCache(content, reason=...)` is different: the rendered body
+is used in this turn but **not cached** — for narrow transient-degradation
+states (a partial GraphQL failure, etc.) where a healthy follow-up request
+should rebuild from scratch instead of replaying the degraded body.
+
+## Caching
+
+Dynamic blocks are cached per-tenant per-user per-agent under the block name.
+Three knobs steer behaviour:
+
+- `ttl=` — seconds the cached entry stays warm. Defaults to 300, capped at 3600.
+- `no_cache=True` — bypass the cache entirely. Use only for blocks whose body
+  legitimately depends on per-call request state that no `scope_key` can
+  capture. Mutually exclusive with `scope_key`.
+- `scope_key=callable` — appended to the cache key. Returns a short string
+  summarising whatever request-scoped state the body depends on (e.g. the
+  hash of the allowed-KB-ids contextvar). Lets the block stay cached across
+  calls that share the same scope without crossing scopes.
+
+See `framework/prompts/block_registry.py` for the full caching contract.
+
+## Validation guarantees
+
+These checks run at server startup, before any tenant work begins:
+
+- **Unknown agent name** — if any block declares `agent=["TypoAgentt"]` and
+  `TypoAgentt` is not a registered agent implementation, startup logs a
+  WARN with a `difflib` "did you mean" suggestion. Set
+  `AGENTFLOW_STRICT_DISCOVERY=true` to escalate to a hard fail.
+- **Name collision** — two blocks registering under the same name from
+  different source files raise. Re-imports of the same file are idempotent.
+- **Single-string `agent=`** — both `@prompt_block` and `static_block` reject
+  the legacy single-string form. Use `agent=["MainAgent"]`, not
+  `agent="MainAgent"`. YAML frontmatter likewise requires a list:
+  `agents: [MainAgent]` or `agents:\n  - MainAgent`.

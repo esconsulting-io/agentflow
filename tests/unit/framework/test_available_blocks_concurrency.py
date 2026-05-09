@@ -54,20 +54,31 @@ async def _render_in_task(
     settle_ms: int,
     captured: dict[str, list],
 ) -> str:
-    """Bind contextvars in this task, sleep to allow interleaving, then render."""
+    """Bind contextvars in this task, sleep to allow interleaving, then render.
+
+    The mocks below return empty catalogs, so ``render()`` raises
+    ``PromptBlockEmpty``. The concurrency assertions below only inspect the
+    ``scope`` value that reached ``list_<r>s`` — empty-state signal is
+    swallowed here so the gather doesn't tear down sibling tasks.
+    """
+    from framework.prompts.block_registry import PromptBlockEmpty
+
     set_tenant_context("tenant-test", "user-test")
     set_agent_id(agent_id)
     scope_setter(scope)
     await asyncio.sleep(settle_ms / 1000.0)
     captured.setdefault("scopes_observed", []).append(list(scope))
-    return await block_module.render()
+    try:
+        return await block_module.render()
+    except PromptBlockEmpty:
+        return ""
 
 
 class TestAvailableSkillsConcurrency:
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.available_skills import PROMPT as block_module
+        from prompts.dynamic.available_skills import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
@@ -110,18 +121,22 @@ class TestAvailableSkillsConcurrency:
 
     @pytest.mark.asyncio
     async def test_unbound_agent_id_short_circuits(self, _bind_tenant):
-        from prompts.available_skills import PROMPT as block_module
+        from framework.prompts.block_registry import PromptBlockEmpty
+        from prompts.dynamic.available_skills import PROMPT as block_module
 
-        # No set_agent_id() — block must return "" without touching the DB.
-        with patch.object(block_module, "list_skills", side_effect=AssertionError("DB must not be hit")):
-            assert await block_module.render() == ""
+        # No set_agent_id() — block must signal empty without touching the DB.
+        with (
+            patch.object(block_module, "list_skills", side_effect=AssertionError("DB must not be hit")),
+            pytest.raises(PromptBlockEmpty),
+        ):
+            await block_module.render()
 
 
 class TestAvailableArtifactsConcurrency:
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.available_artifacts import PROMPT as block_module
+        from prompts.dynamic.available_artifacts import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
@@ -164,7 +179,7 @@ class TestAvailableKnowledgeBasesConcurrency:
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
-        from prompts.available_knowledge_bases import PROMPT as block_module
+        from prompts.dynamic.available_knowledge_bases import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 

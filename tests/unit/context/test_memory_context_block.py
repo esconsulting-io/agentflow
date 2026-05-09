@@ -51,7 +51,10 @@ def _agent_section(content: str) -> str:
 
 
 async def test_returns_empty_when_no_user_id():
-    assert await user_memory_mod.render() == ""
+    from framework.prompts.block_registry import PromptBlockEmpty
+
+    with pytest.raises(PromptBlockEmpty):
+        await user_memory_mod.render()
 
 
 async def test_returns_user_only_when_no_agent_id():
@@ -116,16 +119,16 @@ async def test_renders_agent_only_when_user_block_empty():
 
 
 async def test_renders_empty_when_both_blocks_empty():
-    """Both blocks missing → empty string keeps the prompt block silent."""
+    """Both blocks missing → raise PromptBlockEmpty so the registry omits the block."""
+    from framework.prompts.block_registry import PromptBlockEmpty
+
     set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
 
     async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
         return None
 
-    with patch("framework.memory.memory_service.get_memory_block", new=fake_get):
-        result = await user_memory_mod.render()
-
-    assert result == ""
+    with patch("framework.memory.memory_service.get_memory_block", new=fake_get), pytest.raises(PromptBlockEmpty):
+        await user_memory_mod.render()
 
 
 async def test_renders_user_only_when_agent_block_empty_but_agent_active():

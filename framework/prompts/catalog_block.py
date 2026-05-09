@@ -17,6 +17,7 @@ from typing import Any
 from framework.context.tool_context import get_agent_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import PromptBlockEmpty
 
 logger = get_logger()
 
@@ -55,19 +56,19 @@ async def render_catalog_block(
 ) -> str:
     """Fetch the catalog for the bound agent + scope, render via ``render_xml``.
 
-    Returns ``""`` when no agent is bound, the DB lookup fails, or the
-    resulting catalog is empty. ``render_xml`` only sees a non-empty
-    catalog.
+    Raises :class:`PromptBlockEmpty` when no agent is bound, the DB lookup
+    fails, or the resulting catalog is empty. ``render_xml`` only sees a
+    non-empty catalog.
     """
     agent_id = get_agent_id()
     if not agent_id:
-        return ""
+        raise PromptBlockEmpty()
     try:
         db = await get_database()
         catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")
-        return ""
+        raise PromptBlockEmpty() from e
     if not catalog:
-        return ""
+        raise PromptBlockEmpty()
     return render_xml(catalog)

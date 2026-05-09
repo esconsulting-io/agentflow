@@ -73,14 +73,14 @@ async def build_registered_prompt_blocks(
     if preload_only:
         names = [
             reg.name
-            for reg in registry.list(None if metadata_overrides else agent_name, tier="session")
+            for reg in registry.list(None if metadata_overrides else agent_name, block_type="dynamic")
             if prompt_block_is_preloadable(reg, metadata_overrides.get(reg.name))
         ]
         if not names:
             return {}, db_prompt_blocks
     context_blocks = await registry.build_blocks(
         agent_name,
-        tier="session",
+        block_type="dynamic",
         names=names,
         metadata_overrides=metadata_overrides,
     )

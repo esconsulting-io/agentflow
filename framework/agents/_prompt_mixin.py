@@ -62,12 +62,12 @@ class PromptMixin:
         return config if isinstance(config, dict) else None
 
     def _configured_session_block_names(self, prompt_config: dict[str, Any] | None) -> list[str] | None:
-        """Return session block names allowed by a saved prompt config.
+        """Return dynamic block names allowed by a saved prompt config.
 
-        ``prompt_configs.block_ids`` may include configurable session blocks.
-        Legacy/default configs often contain only agent-tier block IDs, so
-        absence of any session block IDs means "use session defaults" rather
-        than "disable every configurable session block."
+        ``prompt_configs.block_ids`` may include configurable dynamic blocks.
+        Default configs often contain only static block IDs, so absence of any
+        dynamic block IDs means "use dynamic defaults" rather than "disable
+        every configurable dynamic block."
         """
         if not isinstance(prompt_config, dict):
             return None
@@ -78,7 +78,7 @@ class PromptMixin:
 
         from framework.prompts.block_registry import prompt_block_registry
 
-        registrations = prompt_block_registry.list(self.name, tier="session", renderable_only=True)
+        registrations = prompt_block_registry.list(self.name, block_type="dynamic", renderable_only=True)
         if not any(reg.configurable for reg in registrations):
             return None
 
@@ -143,9 +143,9 @@ class PromptMixin:
         agent-static content from session-static content so provider-level cache
         breakpoints can be added later without changing the message contract.
 
-        Tier 1 (agent static): base prompt blocks, custom instructions
-        Tier 2 (session static): user identity, personalization, runtime blocks
-        Tier 3 (turn ephemeral): datetime -- injected on the user message, not here
+        Layer 1 (agent static): base prompt blocks, custom instructions
+        Layer 2 (session static): user identity, personalization, runtime blocks
+        Layer 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
@@ -231,7 +231,7 @@ class PromptMixin:
     ) -> dict[str, Any]:
         """Prepare per-request prompt context before LLM execution.
 
-        Builds all session-tier prompt blocks for this agent from the unified
+        Builds all dynamic prompt blocks for this agent from the unified
         prompt block registry. Blocks are cached per-agent per-execution and
         reused within the same tool-call loop so sub-agents get their own
         snapshot.
@@ -290,7 +290,7 @@ class PromptMixin:
                     )
                 registry_blocks = await prompt_block_registry.build_blocks(
                     self.name,
-                    tier="session",
+                    block_type="dynamic",
                     names=session_block_names,
                     metadata_overrides=prompt_block_overrides,
                 )
@@ -344,7 +344,7 @@ class PromptMixin:
     _RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = RUNTIME_USER_CONTEXT_BLOCK_KEYS
 
     def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
-        """Build tier-2 (session static) content: user identity, personalization, runtime blocks.
+        """Build layer-2 (session static) content: user identity, personalization, runtime blocks.
 
         Runtime blocks whose keys are in ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS``
         are intentionally excluded so the system prefix stays stable across

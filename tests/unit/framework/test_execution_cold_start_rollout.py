@@ -81,7 +81,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
@@ -201,7 +201,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001

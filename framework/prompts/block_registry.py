@@ -5,11 +5,19 @@ here. This is the single source of truth for block metadata.
 
 Block types:
   - Static:    content stored directly, no builder needed (e.g. role, communication)
-  - Async:     async builder called at request time with TTL caching (e.g. crm_context, knowledge_bases)
+  - Dynamic:   async builder called at request time with TTL caching (e.g. crm_context, knowledge_bases)
 
 Configurable blocks (configurable=True) are shown in the prompt configuration
 UI and can be enabled/disabled per agent per user. Runtime blocks (configurable=False)
 are injected automatically based on context.
+
+Empty-state convention:
+  Dynamic builders may signal "skip this block for the current request" by
+  raising :class:`PromptBlockEmpty`. The block is omitted from the rendered
+  prompt and (for cacheable blocks) an empty entry is written to the cache so
+  the next request returns the same result without re-running the builder.
+  Builders may also return an empty string for the same effect; raising the
+  exception is preferred because it makes the intent explicit.
 """
 
 from __future__ import annotations
@@ -29,7 +37,6 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-Tier = Literal["agent", "session"]
 Category = Literal["core", "capabilities", "context"]
 PromptMessage = Literal["system", "user"]
 PromptBlockType = Literal["static", "dynamic"]
@@ -212,11 +219,20 @@ class SkipPromptBlockCache(Exception):
         self.reason = reason
 
 
+class PromptBlockEmpty(Exception):
+    """Signal that a dynamic block has no content for the current request.
+
+    Builders raise this to omit the block from the rendered prompt without
+    relying on a magic empty-string return. For cacheable blocks, an empty
+    entry is still written to the per-block cache so subsequent requests
+    short-circuit without re-running the builder.
+    """
+
+
 @dataclass(slots=True)
 class PromptBlockRegistration:
     name: str
     description: str = ""
-    tier: Tier = "session"
     agents: list[str] = field(default_factory=list)
     content: str | None = None
     builder: BlockBuilder | None = None
@@ -320,9 +336,14 @@ class PromptBlockRegistry:
         if existing is not None and existing != registration:
             if _is_same_prompt_block_source(existing, registration):
                 return
+            existing_source = _registration_source(existing)
+            incoming_source = _registration_source(registration)
             raise ValueError(
                 f"Duplicate prompt block registration for {registration.name!r}. "
-                "Prompt block names are unique; rename the block or remove the conflicting registration."
+                f"Existing block was registered as {existing.block_type!r} "
+                f"({existing_source}); the conflicting registration is "
+                f"{registration.block_type!r} ({incoming_source}). Rename one or "
+                "remove the conflicting registration."
             )
         self._blocks[registration.name] = registration
 
@@ -340,7 +361,6 @@ class PromptBlockRegistry:
             PromptBlockRegistration(
                 name=name,
                 description=description,
-                tier="agent",
                 agents=agents or [],
                 content=content,
                 category=category,
@@ -356,15 +376,18 @@ class PromptBlockRegistry:
         self,
         agent_name: str | None = None,
         *,
-        tier: Tier | None = None,
+        block_type: PromptBlockType | None = None,
         renderable_only: bool = False,
     ) -> list[PromptBlockRegistration]:
-        """Return blocks targeting ``agent_name``, optionally filtered by tier.
+        """Return blocks targeting ``agent_name``, optionally filtered by type.
 
         A block targets an agent when its ``agents`` list is empty (global) or
         contains the requested name. When ``agent_name`` is ``None``, agent
         filtering is skipped entirely — every block is returned (subject to
         the other filters).
+
+        ``block_type`` filters to ``"static"`` (PROMPT.md / static_block) or
+        ``"dynamic"`` (PROMPT.py / @prompt_block) registrations.
 
         If ``renderable_only`` is set, blocks with no ``content`` and no
         ``builder`` are excluded — after the sync-renderer retirement there
@@ -377,7 +400,7 @@ class PromptBlockRegistry:
                 continue
             if agent_name is not None and reg.agents and agent_name not in reg.agents:
                 continue
-            if tier is not None and reg.tier != tier:
+            if block_type is not None and reg.block_type != block_type:
                 continue
             if renderable_only and reg.content is None and reg.builder is None:
                 continue
@@ -569,20 +592,20 @@ class PromptBlockRegistry:
         self,
         agent_name: str,
         *,
-        tier: Tier | None = None,
+        block_type: PromptBlockType | None = None,
         names: list[str] | None = None,
         metadata_overrides: dict[str, dict[str, Any]] | None = None,
         raise_on_error: bool = False,
     ) -> dict[str, str]:
         """Build async prompt blocks for an agent, running builders in parallel.
 
-        Static blocks return content directly. Async blocks are cached with
+        Static blocks return content directly. Dynamic blocks are cached with
         per-block TTL. By default, builder failures are logged and omitted so
         prompt rendering degrades gracefully; callers that need per-block error
         reporting can set ``raise_on_error=True``.
         """
         overrides = metadata_overrides or {}
-        candidates = self.list(None if overrides else agent_name, tier=tier)
+        candidates = self.list(None if overrides else agent_name, block_type=block_type)
         if overrides:
             candidates = [
                 reg
@@ -658,6 +681,15 @@ class PromptBlockRegistry:
                     wrapped = _wrap_prompt_block_output(reg, result.content, raise_on_error=raise_on_error)
                     if wrapped:
                         content_by_name[reg.name] = wrapped
+                continue
+            if isinstance(result, PromptBlockEmpty):
+                # Treat the block as omitted from the rendered prompt. Cacheable
+                # blocks still write an empty entry so the next request can
+                # short-circuit before re-running the builder.
+                cache_key = cache_keys.get(reg.name)
+                if cache_key:
+                    write_now = time.monotonic()
+                    self._cache[cache_key] = ("", write_now, write_now)
                 continue
             if isinstance(result, BaseException):
                 if raise_on_error:
@@ -800,6 +832,23 @@ def _wrap_prompt_block_output(
         return ""
 
 
+def _registration_source(reg: PromptBlockRegistration) -> str:
+    """Return a short ``path:line`` description of where ``reg`` was registered.
+
+    Used in collision error messages so authors see both source locations and
+    can fix the duplicate without grepping the codebase.
+    """
+    fn = reg.builder
+    if fn is None:
+        return f"static content, {len(reg.content or '')} chars"
+    try:
+        path = inspect.getsourcefile(fn) or "<unknown>"
+        line = getattr(getattr(fn, "__code__", None), "co_firstlineno", "?")
+    except TypeError:
+        return "<unknown source>"
+    return f"{path}:{line}"
+
+
 def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: PromptBlockRegistration) -> bool:
     """Return True for idempotent re-imports of the same prompt block source."""
     if not _same_callable_source(existing.builder, incoming.builder):
@@ -807,8 +856,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
     if not _same_callable_source(existing.scope_key, incoming.scope_key):
         return False
     return (
-        existing.tier == incoming.tier
-        and existing.agents == incoming.agents
+        existing.agents == incoming.agents
         and existing.description == incoming.description
         and existing.content == incoming.content
         and existing.ttl == incoming.ttl
@@ -857,11 +905,27 @@ def invalidate_prompt_block_cache(name: str, *, tenant_id: str | None = None) ->
     return prompt_block_registry.invalidate_block_cache(name, tenant_id=tenant_id)
 
 
+def _normalize_prompt_block_agents(agent: list[str] | None) -> list[str]:
+    """Validate and normalize ``agent`` for prompt block registrations.
+
+    Prompt blocks accept ``list[str] | None`` only — the single-string form
+    is rejected so ``agent=["MainAgent"]`` is the one obvious shape across
+    PROMPT.md frontmatter, ``@prompt_block`` decorators, and ``static_block``
+    callsites.
+    """
+    if isinstance(agent, str):
+        raise TypeError(
+            "prompt block ``agent`` must be list[str] | None; got str. "
+            "Wrap single-agent values in a list, e.g. agent=['MainAgent']."
+        )
+    return normalize_agents(agent)
+
+
 def static_block(
     name: str,
     content: str,
     *,
-    agent: str | list[str] | None = None,
+    agent: list[str] | None = None,
     category: Category = "core",
     order: int | None = None,
     description: str = "",
@@ -871,6 +935,9 @@ def static_block(
     Self-registering: importing the module triggers registration.
     The returned string is the same content passed in, so block
     constants remain importable (``SOUL = static_block(...)``).
+
+    ``agent`` accepts ``list[str] | None``. ``None`` (or an empty list) means
+    "all agents." Pass a single-element list for one-agent targeting.
 
     Usage::
 
@@ -884,7 +951,7 @@ def static_block(
             order=85,
         )
     """
-    agents = normalize_agents(agent)
+    agents = _normalize_prompt_block_agents(agent)
     prompt_block_registry._register_static_block(
         name,
         content,
@@ -899,8 +966,7 @@ def static_block(
 def prompt_block(
     name: str | None = None,
     *,
-    agent: str | list[str] | None = None,
-    tier: Tier = "session",
+    agent: list[str] | None = None,
     ttl: int | None = None,
     category: Category = "context",
     order: int | None = None,
@@ -916,8 +982,11 @@ def prompt_block(
     """Decorator to register an async function as a prompt block.
 
     ``name`` is the canonical block identifier. When omitted, discovery uses
-    the ``prompts/<name>/PROMPT.py`` folder name; direct imports fall back to
-    the decorated function name.
+    the ``prompts/dynamic/<name>/PROMPT.py`` folder name; direct imports fall
+    back to the decorated function name.
+
+    ``agent`` accepts ``list[str] | None``. ``None`` (or an empty list) means
+    "all agents." Pass a single-element list for one-agent targeting.
 
     If the decorated function has an ``agent_name`` parameter, the current
     agent's name is passed at build time (detected via ``inspect.signature``).
@@ -936,7 +1005,7 @@ def prompt_block(
     """
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError("prompt_block(name=...) must be a non-empty string when provided")
-    agents = normalize_agents(agent)
+    agents = _normalize_prompt_block_agents(agent)
     explicit_name = name.strip() if isinstance(name, str) else None
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
@@ -950,7 +1019,6 @@ def prompt_block(
             )
         registration = PromptBlockRegistration(
             name=resolved,
-            tier=tier,
             agents=agents,
             builder=fn,
             ttl=ttl,

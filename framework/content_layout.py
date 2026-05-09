@@ -35,6 +35,11 @@ def normalize_agents(agent: str | list[str] | None) -> list[str]:
     list elements, raises ``TypeError`` so YAML-frontmatter typos fail loudly
     at parse time rather than producing a silently-empty list.
 
+    Prompt registrations (``@prompt_block``, ``static_block``) reject the
+    single-string form at their API boundary; this helper still accepts it
+    for ``@tool`` / ``@artifact`` callsites that pre-date the list-only
+    convention.
+
     Single normalization used by ``@prompt_block``, ``@artifact``,
     ``static_block``, ``@tool``, and YAML-frontmatter discovery — one
     function prevents subtle divergence in what each registration accepts.

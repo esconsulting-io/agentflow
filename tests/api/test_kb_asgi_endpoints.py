@@ -482,7 +482,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_load_prompt_configs(_user_id: str):
         return {}
 
-    async def _fake_build_blocks(_agent_name: str, tier: str = "session", **_kwargs):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name: str, block_type: str = "dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name: str, **_kwargs):  # noqa: ARG001

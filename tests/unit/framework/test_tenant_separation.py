@@ -502,6 +502,36 @@ class TestTenantAgnosticStartup:
             assert app.is_initialized()
             assert app.registry is not None
 
+    @pytest.mark.asyncio
+    async def test_startup_calls_content_validator_after_agent_registration(self):
+        """Phase 1 must register agent implementations BEFORE content validation,
+        otherwise ``_validate_targeting`` would warn on every block since no
+        agents would be known yet."""
+        from framework.bootstrap.startup import Application
+
+        app = Application()
+        call_order: list[str] = []
+
+        def _track_register():
+            call_order.append("register_agent_implementations")
+
+        def _track_validate(*, strict: bool):
+            call_order.append("validate_and_summarize")
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agents.register_agent_implementations", side_effect=_track_register),
+            patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
+            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
+            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+        ):
+            mock_factory.list_implementations.return_value = {}
+
+            await app.startup()
+
+        assert call_order == ["register_agent_implementations", "validate_and_summarize"]
+
 
 # ===========================================================================
 # Cross-cutting: Backward Compatibility

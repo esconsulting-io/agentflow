@@ -57,12 +57,12 @@ def _require_db_agent_id(agent: Agent, name: str) -> str:
 
 def prompts(agent_name: str) -> dict[str, list[dict]]:
     """Split prompt blocks into static + dynamic buckets, preserving render order."""
-    regs = prompt_block_registry.list(
+    static_regs = prompt_block_registry.list(
         agent_name,
-        tier="agent",
+        block_type="static",
         renderable_only=True,
     )
-    regs.sort(key=lambda r: r.order if r.order is not None else 10_000)
+    static_regs.sort(key=lambda r: r.order if r.order is not None else 10_000)
     static = [
         {
             "name": r.name,
@@ -70,13 +70,12 @@ def prompts(agent_name: str) -> dict[str, list[dict]]:
             "order": r.order,
             "description": r.description,
         }
-        for r in regs
-        if r.content is not None
+        for r in static_regs
     ]
 
-    session_regs = prompt_block_registry.list(
+    dynamic_regs = prompt_block_registry.list(
         agent_name,
-        tier="session",
+        block_type="dynamic",
         renderable_only=True,
     )
     dynamic = [
@@ -86,8 +85,7 @@ def prompts(agent_name: str) -> dict[str, list[dict]]:
             "ttl": r.ttl,
             "description": r.description,
         }
-        for r in session_regs
-        if r.builder is not None
+        for r in dynamic_regs
     ]
     return {"static": static, "dynamic": dynamic}
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.utils.graphql_helper import execute_graphql
 
 _MAPPINGS_QUERY = """\
@@ -13,15 +13,14 @@ query GetMappings {
 
 @prompt_block(
     name="crm_field_mappings",
-    agent="RecordsAgent",
-    tier="session",
+    agent=["RecordsAgent"],
     ttl=3600,
 )
 async def render() -> str:
     data = await execute_graphql("GetMappings", _MAPPINGS_QUERY, tool_name="crm_field_mappings")
     items = (data or {}).get("mappings", [])
     if not items:
-        return ""
+        raise PromptBlockEmpty()
 
     normalized: dict[str, dict[str, str]] = {}
     for item in items:
@@ -33,7 +32,7 @@ async def render() -> str:
         normalized.setdefault(obj, {})[fname] = str(loc)
 
     if not normalized:
-        return ""
+        raise PromptBlockEmpty()
 
     lines: list[str] = ["<crm_field_mappings>"]
     for obj_name, field_map in normalized.items():

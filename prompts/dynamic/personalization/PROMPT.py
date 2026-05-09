@@ -16,7 +16,7 @@ from framework.personalization import (
     style_label_and_description,
     voice_label,
 )
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
 
 def _personalization_scope_key() -> str:
@@ -28,7 +28,6 @@ def _personalization_scope_key() -> str:
 @prompt_block(
     name="personalization",
     agent=[MAIN_AGENT_NAME],
-    tier="session",
     ttl=600,
     scope_key=_personalization_scope_key,
 )
@@ -38,7 +37,7 @@ async def render() -> str:
 
     data = get_personalization()
     if not isinstance(data, dict):
-        return ""
+        raise PromptBlockEmpty()
 
     voice = normalize_voice(data.get("voice", data.get("baseStyleTone")))
     style = normalize_style(data.get("style"))
@@ -54,7 +53,7 @@ async def render() -> str:
     has_preferences = bool(custom_instructions or has_voice or has_style)
 
     if not about_user and not has_preferences:
-        return ""
+        raise PromptBlockEmpty()
 
     lines: list[str] = ["<personalization>"]
 

@@ -1,17 +1,20 @@
 """
 Prompt content discovery.
 
-Each prompt block lives in its own folder:
+Each prompt block lives in its own folder under ``prompts/static/`` or
+``prompts/dynamic/``:
 
-    prompts/<name>/PROMPT.md   — static content (YAML frontmatter + markdown body)
-    prompts/<name>/PROMPT.py   — dynamic content (@prompt_block-decorated async function)
+    prompts/static/<name>/PROMPT.md   — static content (YAML frontmatter + markdown body)
+    prompts/dynamic/<name>/PROMPT.py  — dynamic content (@prompt_block-decorated async function)
 
-The folder name is the canonical block name. A numeric prefix on the folder
-(``10-soul``, ``20-role``) is stripped from the name and used as the
-explicit ``order`` value, which makes the render sequence visible in ``ls``.
+The subtree (``static`` vs ``dynamic``) matches ``PromptBlockType`` and tells
+authors at a glance which kind of block they are looking at. The folder name
+is the canonical block name. A numeric prefix on the folder (``10-soul``,
+``20-role``) is stripped from the name and used as the explicit ``order``
+value, which makes the render sequence visible in ``ls`` for static blocks.
 
-A folder with both ``PROMPT.md`` and ``PROMPT.py`` is an error — the block
-would otherwise be registered twice with conflicting content.
+A folder under ``static/`` must contain ``PROMPT.md``; a folder under
+``dynamic/`` must contain ``PROMPT.py``. Mixing types is rejected.
 
 Underscore-prefixed folders (``_template``, ``_drafts``) are skipped; they
 exist for copy-from-template workflows.
@@ -40,6 +43,8 @@ logger = get_logger()
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
 _ALLOWED_FRONTMATTER = frozenset(("agents", "order", "category", "description"))
+_STATIC_SUBDIR = "static"
+_DYNAMIC_SUBDIR = "dynamic"
 
 
 @dataclass(slots=True)
@@ -54,7 +59,7 @@ class PromptDiscoveryResult:
 
 
 def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscoveryResult:
-    """Scan ``root`` for ``<name>/PROMPT.md`` and ``<name>/PROMPT.py`` folders."""
+    """Scan ``<root>/static/`` and ``<root>/dynamic/`` for prompt block folders."""
     result = PromptDiscoveryResult()
     if not root.exists():
         logger.debug(f"Prompt directory does not exist: {root}")
@@ -63,33 +68,31 @@ def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscov
         logger.warning(f"Prompt path is not a directory: {root}")
         return result
 
-    for folder in sorted(root.iterdir(), key=lambda p: p.name):
-        if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
+    for subdir, expected_file in ((_STATIC_SUBDIR, _PROMPT_MD), (_DYNAMIC_SUBDIR, _PROMPT_PY)):
+        subtree = root / subdir
+        if not subtree.is_dir():
             continue
-        try:
-            kind, name = _register_folder(folder, skip_existing=skip_existing)
-        except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
-            result.errors[str(folder)] = str(exc)
-            logger.warning(f"Failed to load prompt at {folder}: {exc}")
-            continue
-        if kind == "skipped":
-            continue
-        if kind == "static":
-            result.static.append(name)
-        else:
-            result.dynamic.append(name)
+        for folder in sorted(subtree.iterdir(), key=lambda p: p.name):
+            if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
+                continue
+            try:
+                kind, name = _register_folder(folder, expected_file=expected_file, skip_existing=skip_existing)
+            except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
+                result.errors[str(folder)] = str(exc)
+                logger.warning(f"Failed to load prompt at {folder}: {exc}")
+                continue
+            if kind == "skipped":
+                continue
+            if kind == "static":
+                result.static.append(name)
+            else:
+                result.dynamic.append(name)
     return result
 
 
-def _register_folder(folder: Path, *, skip_existing: bool = False) -> tuple[str, str]:
+def _register_folder(folder: Path, *, expected_file: str, skip_existing: bool = False) -> tuple[str, str]:
     md = folder / _PROMPT_MD
     py = folder / _PROMPT_PY
-    if md.exists() and py.exists():
-        raise ValueError(
-            f"Folder {folder.name!r} contains both {_PROMPT_MD} and {_PROMPT_PY}. "
-            "Exactly one is expected — static content uses .md, dynamic content uses .py."
-        )
-
     name, order = split_order_prefix(folder.name)
     if skip_existing:
         from framework.prompts.block_registry import prompt_block_registry
@@ -98,13 +101,32 @@ def _register_folder(folder: Path, *, skip_existing: bool = False) -> tuple[str,
             logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
             return "skipped", name
 
-    if md.exists():
+    if expected_file == _PROMPT_MD:
+        if py.exists():
+            raise ValueError(
+                f"Folder {folder} is under static/ but contains {_PROMPT_PY}. "
+                f"Move dynamic blocks under prompts/{_DYNAMIC_SUBDIR}/."
+            )
+        if not md.exists():
+            raise ValueError(
+                f"Folder {folder} is under static/ but has no {_PROMPT_MD}. "
+                f"Static content uses .md; dynamic content goes under prompts/{_DYNAMIC_SUBDIR}/."
+            )
         _register_static_from_md(md, name=name, order=order)
         return "static", name
-    if py.exists():
-        _import_prompt_module(py, name=name)
-        return "dynamic", name
-    raise ValueError(f"Folder {folder.name!r} has no {_PROMPT_MD} or {_PROMPT_PY}")
+
+    if md.exists():
+        raise ValueError(
+            f"Folder {folder} is under dynamic/ but contains {_PROMPT_MD}. "
+            f"Move static blocks under prompts/{_STATIC_SUBDIR}/."
+        )
+    if not py.exists():
+        raise ValueError(
+            f"Folder {folder} is under dynamic/ but has no {_PROMPT_PY}. "
+            f"Dynamic content uses .py; static content goes under prompts/{_STATIC_SUBDIR}/."
+        )
+    _import_prompt_module(py, name=name)
+    return "dynamic", name
 
 
 def _register_static_from_md(path: Path, *, name: str, order: int | None) -> None:
@@ -115,6 +137,12 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
     _validate_frontmatter_keys(frontmatter, path)
 
     raw_agents = frontmatter.get("agents")
+    if raw_agents is not None and not isinstance(raw_agents, list):
+        raise ValueError(
+            f"{path}: ``agents`` frontmatter field must be a YAML list "
+            f"(got {type(raw_agents).__name__}). Use ``agents: [MainAgent]`` or "
+            "a multi-line list; single-string form is no longer accepted."
+        )
     category: Category = frontmatter.get("category", "context")
     description = frontmatter.get("description", "") or ""
     explicit_order = frontmatter.get("order")

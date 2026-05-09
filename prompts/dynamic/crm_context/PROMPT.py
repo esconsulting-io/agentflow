@@ -10,7 +10,7 @@ from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
 logger = get_logger()
 
@@ -181,13 +181,12 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 @prompt_block(
     name="crm_context",
     agent=[MAIN_AGENT_NAME, "RecordsAgent"],
-    tier="session",
     ttl=1800,
 )
 async def render() -> str:
     data = await _fetch_crm_user_context_data()
     if data is None:
-        return ""
+        raise PromptBlockEmpty()
 
     lines: list[str] = ["<crm_context>"]
     if data.get("crm_user_id"):
@@ -196,5 +195,5 @@ async def render() -> str:
     lines.append("</crm_context>")
 
     if len(lines) <= 2:
-        return ""
+        raise PromptBlockEmpty()
     return "\n".join(lines).strip()

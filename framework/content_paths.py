@@ -6,7 +6,8 @@ or more base directories. Each base directory has the same shape as the
 framework's top-level layout:
 
     <base>/
-      prompts/<name>/PROMPT.md|PROMPT.py
+      prompts/static/<name>/PROMPT.md
+      prompts/dynamic/<name>/PROMPT.py
       artifacts/<type>/ARTIFACT.py
       skills/<name>/SKILL.md
       knowledge_bases/<name>/KB.yaml

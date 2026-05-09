@@ -48,7 +48,6 @@ def _credentials() -> HTTPAuthorizationCredentials:
 def _reg(
     name: str,
     *,
-    tier: str = "session",
     content: str | None = None,
     order: int | None = None,
     ttl: int | None = 300,
@@ -60,7 +59,6 @@ def _reg(
     return PromptBlockRegistration(
         name=name,
         description=f"{name} description",
-        tier=tier,  # type: ignore[arg-type]
         agents=["RuntimeAgent"],
         content=content,
         builder=None if content is not None else _builder,
@@ -96,8 +94,8 @@ async def test_list_context_blocks_returns_session_metadata_without_content(monk
 
     def _list(agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
         calls.append({"agent_name": agent_name, **kwargs})
-        if kwargs.get("tier") != "session":
-            return [_reg("agent_block", tier="agent", content="agent content")]
+        if kwargs.get("block_type") != "dynamic":
+            return [_reg("agent_block", content="agent content")]
         return [
             _reg("runtime_static", content="secret static content", order=2),
             _reg("available_skills", order=1, category="capabilities"),
@@ -111,13 +109,12 @@ async def test_list_context_blocks_returns_session_metadata_without_content(monk
     assert calls == [
         {
             "agent_name": "RuntimeAgent",
-            "tier": "session",
+            "block_type": "dynamic",
             "renderable_only": True,
         }
     ]
     assert result["agent_id"] == "agent-db-id"
     assert result["agent_name"] == "RuntimeAgent"
-    assert result["tier"] == "session"
     assert [block["name"] for block in result["blocks"]] == ["available_skills", "runtime_static"]
 
     available_skills = result["blocks"][0]
@@ -151,7 +148,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
 
     def _list(agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name == "RuntimeAgent"
-        assert kwargs == {"tier": "session", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("personalization", order=1),
             _reg("available_artifacts", order=2, category="capabilities"),
@@ -160,7 +157,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     async def _build_blocks(
         agent_name: str,
         *,
-        tier: str | None = None,
+        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -169,7 +166,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "tier": tier,
+                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "bearer_token": get_bearer_token(),
@@ -205,7 +202,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert result["status"] == "partial"
     assert result["include_content"] is False
     assert [call["names"] for call in build_calls] == [["personalization"], ["available_artifacts"]]
-    assert all(call["tier"] == "session" for call in build_calls)
+    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["agent_name"] == "RuntimeAgent" for call in build_calls)
     assert all(call["bearer_token"] == "token-123" for call in build_calls)
@@ -267,7 +264,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"tier": "session", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("ok_block", order=1),
             _reg("empty_block", order=2),
@@ -277,7 +274,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
     async def _build_blocks(
         agent_name: str,
         *,
-        tier: str | None = None,
+        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -286,7 +283,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "tier": tier,
+                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "skills": get_skills(),
@@ -320,7 +317,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         "error_block": "error",
     }
     assert [call["names"] for call in build_calls] == [["ok_block"], ["empty_block"], ["error_block"]]
-    assert all(call["tier"] == "session" for call in build_calls)
+    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["skills"] == ["skill-warm"] for call in build_calls)
     assert all(call["artifacts"] == ["artifact-warm"] for call in build_calls)
@@ -337,7 +334,7 @@ async def test_preload_context_blocks_skips_non_preloadable_blocks(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"tier": "session", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=1),
             _reg("turn_context", order=2, scope="turn"),
@@ -412,7 +409,7 @@ async def test_preload_context_blocks_respects_prompt_block_metadata_overrides(m
 
     def _list(agent_name: str | None, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name is None
-        assert kwargs == {"tier": "session", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=10),
             _reg("turn_context", order=20, scope="turn"),

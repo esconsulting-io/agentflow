@@ -18,13 +18,12 @@ from __future__ import annotations
 from html import escape
 
 from config.settings import MAIN_AGENT_NAME
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.services.brand_profile_service import get_tenant_overview
 
 
 @prompt_block(
     agent=[MAIN_AGENT_NAME],
-    tier="session",
     ttl=1800,
     category="context",
     configurable=True,
@@ -36,7 +35,7 @@ async def render() -> str:
     overview = (overview_data["overview"] or "").strip()
 
     if not company_name and not overview:
-        return ""
+        raise PromptBlockEmpty()
 
     lines: list[str] = ["<company_context>"]
     if company_name:

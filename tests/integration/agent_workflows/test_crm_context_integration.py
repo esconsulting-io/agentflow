@@ -180,7 +180,7 @@ class TestPromptBlockRegistry:
         assert result == {"block_b": "<block_b>\n<b>content</b>\n</block_b>"}
 
     async def test_decorator_registers_globally(self):
-        @prompt_block(name="decorator_test", agent="TestDecoratorAgent", tier="session")
+        @prompt_block(name="decorator_test", agent=["TestDecoratorAgent"])
         async def my_block() -> str:
             return "<test>decorator</test>"
 

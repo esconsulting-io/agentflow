@@ -19,7 +19,7 @@ _UNORDERED_SORT_KEY: int = 10_000
 
 
 def get_agent_blocks(agent_name: str) -> list[str]:
-    """Return the ordered list of agent-tier block names for ``agent_name``.
+    """Return the ordered list of static block names for ``agent_name``.
 
     Blocks are included when their targeting matches the agent (empty ``agents``
     list means all agents, or the name must be in the list). Sync-renderer-only
@@ -35,7 +35,7 @@ def get_agent_blocks(agent_name: str) -> list[str]:
     """
     regs = prompt_block_registry.list(
         agent_name,
-        tier="agent",
+        block_type="static",
         renderable_only=True,
     )
     regs.sort(key=lambda r: (r.order if r.order is not None else _UNORDERED_SORT_KEY, r.name))

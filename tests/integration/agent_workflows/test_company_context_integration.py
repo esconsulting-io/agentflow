@@ -10,7 +10,10 @@ from __future__ import annotations
 import sys
 from unittest.mock import patch
 
+import pytest
+
 import framework.prompts  # noqa: F401  -- triggers prompt discovery
+from framework.prompts.block_registry import PromptBlockEmpty
 
 
 async def test_company_context_renders_both_fields():
@@ -36,14 +39,15 @@ async def test_company_context_renders_both_fields():
 async def test_company_context_omits_when_empty():
     company_mod = sys.modules["_prompts.company_context"]
 
-    with patch.object(
-        company_mod,
-        "get_tenant_overview",
-        return_value={"company_name": None, "overview": None},
+    with (
+        patch.object(
+            company_mod,
+            "get_tenant_overview",
+            return_value={"company_name": None, "overview": None},
+        ),
+        pytest.raises(PromptBlockEmpty),
     ):
-        result = await company_mod.render()
-
-    assert result == ""
+        await company_mod.render()
 
 
 async def test_company_context_omits_overview_section_when_only_name_set():
@@ -79,14 +83,15 @@ async def test_company_context_strips_whitespace_only_values():
     """Whitespace-only fields are treated as unset and omitted."""
     company_mod = sys.modules["_prompts.company_context"]
 
-    with patch.object(
-        company_mod,
-        "get_tenant_overview",
-        return_value={"company_name": "   ", "overview": "\n\n"},
+    with (
+        patch.object(
+            company_mod,
+            "get_tenant_overview",
+            return_value={"company_name": "   ", "overview": "\n\n"},
+        ),
+        pytest.raises(PromptBlockEmpty),
     ):
-        result = await company_mod.render()
-
-    assert result == ""
+        await company_mod.render()
 
 
 async def test_company_context_escapes_xml_special_chars():

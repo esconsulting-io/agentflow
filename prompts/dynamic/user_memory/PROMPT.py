@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from framework.context.tool_context import get_agent_id, get_memory_policy, get_user_id
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
 
 def _scope_key() -> str:
@@ -15,13 +15,13 @@ def _scope_key() -> str:
     return f"{get_user_id() or '-'}:{get_agent_id() or '-'}:uc={include_user_core}:ac={include_agent_core}"
 
 
-@prompt_block(name="user_memory", agent=[], tier="session", ttl=600, scope_key=_scope_key)
+@prompt_block(name="user_memory", agent=[], ttl=600, scope_key=_scope_key)
 async def render() -> str:
     from framework.memory.memory_service import get_memory_block
 
     user_id = get_user_id()
     if not user_id:
-        return ""
+        raise PromptBlockEmpty()
     agent_id = get_agent_id()
     policy = get_memory_policy() or {}
     include_user_core = bool(policy.get("include_user_core", True))
@@ -58,4 +58,6 @@ async def render() -> str:
             f"{agent_content}\n"
             "</agent_memory>"
         )
+    if not sections:
+        raise PromptBlockEmpty()
     return "\n".join(sections)

@@ -133,7 +133,6 @@ def _registration_metadata(
     metadata: dict[str, Any] = {
         "name": reg.name,
         "description": reg.description,
-        "tier": reg.tier,
         "category": reg.category,
         "agents": _override_agents(reg, override),
         "ttl": _override_ttl(reg, override),
@@ -163,7 +162,7 @@ def _session_registrations(
 ) -> list[PromptBlockRegistration]:
     registrations = prompt_block_registry.list(
         None if prompt_block_overrides else agent_name,
-        tier="session",
+        block_type="dynamic",
         renderable_only=True,
     )
     registrations = [
@@ -196,7 +195,7 @@ def _missing_block_statuses(
     return [
         {
             "name": name,
-            "tier": "session",
+            "type": "dynamic",
             "status": "not_found",
             "content_included": False,
             "content_redacted": False,
@@ -268,7 +267,7 @@ async def _build_one_block(
         rendered = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 agent_name,
-                tier="session",
+                block_type="dynamic",
                 names=[registration.name],
                 metadata_overrides=prompt_block_overrides,
                 raise_on_error=True,
@@ -396,7 +395,6 @@ async def _build_context_blocks_response(
         "status": _overall_status(blocks),
         "agent_id": agent_id,
         "agent_name": agent.name,
-        "tier": "session",
         "preloadable_only": preload_only,
         "include_content": request.include_content,
         "blocks": blocks,
@@ -424,7 +422,6 @@ async def list_context_blocks(
     return {
         "agent_id": id,
         "agent_name": agent.name,
-        "tier": "session",
         "include_content": include_content,
         "blocks": [
             _registration_metadata(

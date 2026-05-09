@@ -122,7 +122,7 @@ def _patch_common_chat_dependencies(
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
-    async def _fake_build_blocks(_agent_name, tier="session", **_kwargs):  # noqa: ARG001
+    async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001

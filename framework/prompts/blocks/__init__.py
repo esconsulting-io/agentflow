@@ -1,10 +1,11 @@
 """
 Prompt block package.
 
-Static block content lives in ``prompts/<name>/PROMPT.md`` at the repo root
-and is registered by ``framework.prompts.discovery.discover_prompts`` at
-startup. Dynamic ``@prompt_block`` async functions live in
-``prompts/<name>/PROMPT.py`` and are imported the same way.
+Static block content lives in ``prompts/static/<name>/PROMPT.md`` at the
+repo root; dynamic ``@prompt_block`` async functions live in
+``prompts/dynamic/<name>/PROMPT.py``. ``framework.prompts.discovery.discover_prompts``
+walks both subtrees at startup. Customer extension paths (configured via
+``ADDITIONAL_CONTENT_PATHS``) follow the same ``static/`` + ``dynamic/`` layout.
 
 This module triggers filesystem discovery and eagerly imports the artifacts
 package so their registration side-effects run before any prompt renders.

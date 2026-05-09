@@ -175,3 +175,74 @@ async def test_build_blocks_empty_names_builds_nothing():
     registry._register(PromptBlockRegistration(name="cached_context", agents=["Agent"], builder=_unexpected_builder))
 
     assert await registry.build_blocks("Agent", names=[]) == {}
+
+
+@pytest.mark.asyncio
+async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty():
+    """A builder that raises ``PromptBlockEmpty`` is dropped from the result."""
+    from framework.prompts.block_registry import PromptBlockEmpty
+
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    async def _empty_builder() -> str:
+        raise PromptBlockEmpty()
+
+    async def _content_builder() -> str:
+        return "kept"
+
+    registry._register(PromptBlockRegistration(name="empty_block", agents=["Agent"], builder=_empty_builder))
+    registry._register(PromptBlockRegistration(name="kept_block", agents=["Agent"], builder=_content_builder))
+
+    result = await registry.build_blocks("Agent")
+
+    assert "empty_block" not in result
+    assert result["kept_block"] == "<kept_block>\nkept\n</kept_block>"
+
+
+@pytest.mark.asyncio
+async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_block_empty():
+    """Cacheable blocks short-circuit on the next request via an empty cache entry."""
+    from framework.prompts.block_registry import PromptBlockEmpty
+
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    call_count = 0
+
+    async def _builder() -> str:
+        nonlocal call_count
+        call_count += 1
+        raise PromptBlockEmpty()
+
+    registry._register(PromptBlockRegistration(name="empty_cached_block", agents=["Agent"], builder=_builder))
+
+    await registry.build_blocks("Agent")
+    assert call_count == 1
+
+    cache_keys = [k for k in registry._cache if k.endswith(":empty_cached_block")]
+    assert len(cache_keys) == 1
+    cached_content, _, _ = registry._cache[cache_keys[0]]
+    assert cached_content == ""
+
+    # Second build hits the empty cache entry and never re-runs the builder.
+    await registry.build_blocks("Agent")
+    assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_error():
+    """``raise_on_error=True`` re-raises real failures but still treats empty as a normal omit."""
+    from framework.prompts.block_registry import PromptBlockEmpty
+
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    async def _empty_builder() -> str:
+        raise PromptBlockEmpty()
+
+    registry._register(PromptBlockRegistration(name="empty_block", agents=["Agent"], builder=_empty_builder))
+
+    # Must not bubble PromptBlockEmpty even when raise_on_error is set.
+    result = await registry.build_blocks("Agent", raise_on_error=True)
+    assert result == {}

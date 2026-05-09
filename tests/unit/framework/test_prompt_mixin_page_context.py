@@ -114,6 +114,10 @@ def test_session_context_block_keeps_non_reminder_runtime_blocks():
     assert "personalization" in result
 
 
+async def _stub_builder() -> str:
+    return ""
+
+
 @pytest.mark.asyncio
 async def test_prepare_request_context_filters_configurable_session_blocks_from_snapshot():
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
@@ -124,27 +128,24 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="optional_context",
-                tier="session",
                 agents=["PromptAgent"],
-                content="<optional>enabled by config</optional>",
+                builder=_stub_builder,
                 configurable=True,
             )
         )
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="selected_context",
-                tier="session",
                 agents=["PromptAgent"],
-                content="<selected>enabled by config</selected>",
+                builder=_stub_builder,
                 configurable=True,
             )
         )
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="automatic_context",
-                tier="session",
                 agents=["PromptAgent"],
-                content="<automatic>always included</automatic>",
+                builder=_stub_builder,
                 configurable=False,
             )
         )
@@ -182,18 +183,16 @@ async def test_prepare_request_context_keeps_session_defaults_for_agent_tier_onl
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="catalog_context",
-                tier="session",
                 agents=["PromptAgent"],
-                content="<catalog>default enabled</catalog>",
+                builder=_stub_builder,
                 configurable=True,
             )
         )
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="automatic_context",
-                tier="session",
                 agents=["PromptAgent"],
-                content="<automatic>always included</automatic>",
+                builder=_stub_builder,
                 configurable=False,
             )
         )
@@ -230,7 +229,6 @@ async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix(
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="turn_evidence",
-                tier="session",
                 agents=["PromptAgent"],
                 content="selected account facts",
                 scope="turn",
@@ -267,7 +265,6 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="overridden_context",
-                tier="session",
                 agents=["PromptAgent"],
                 content="context",
             )

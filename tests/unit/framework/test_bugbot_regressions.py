@@ -85,12 +85,12 @@ def test_approval_escalated_event_type_is_backward_compatible():
     assert EventType.APPROVAL_ESCALATED in USER_INTERACTION_EVENT_TYPES
 
 
-def test_available_skills_is_session_tier_prompt_block():
+def test_available_skills_is_dynamic_prompt_block():
     from framework.prompts.block_registry import prompt_block_registry
 
     reg = prompt_block_registry.get_block("available_skills")
     assert reg is not None
-    assert reg.tier == "session"
+    assert reg.block_type == "dynamic"
     assert reg.builder is not None
     assert "available_skills" not in get_agent_blocks("RecordsAgent")
     assert "available_skills" not in get_agent_blocks("MeetingsAgent")

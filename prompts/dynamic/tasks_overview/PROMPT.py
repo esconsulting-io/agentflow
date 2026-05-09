@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -42,7 +42,6 @@ async def _get_task_count(completed: bool, overdue: bool = False) -> int:
 @prompt_block(
     name="tasks_overview",
     agent=[MAIN_AGENT_NAME, "TasksAgent"],
-    tier="session",
     ttl=300,
 )
 async def render() -> str:
@@ -72,10 +71,9 @@ async def render() -> str:
         overdue = overdue_raw
 
     if outstanding == 0:
-        content = ""
         if dependency_failed:
-            raise SkipPromptBlockCache(content, reason="tasks_overview dependency failure")
-        return content
+            raise SkipPromptBlockCache("", reason="tasks_overview dependency failure")
+        raise PromptBlockEmpty()
 
     lines = ["<tasks_overview>"]
     lines.append(f"  outstanding: {outstanding}")
