@@ -10,6 +10,7 @@ agent junction helpers).
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field, field_validator
@@ -123,23 +124,53 @@ def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = Fals
     return result
 
 
+async def _skill_response_item(
+    db,
+    skill: Skill,
+    *,
+    agents: list[str],
+    include_body: bool = False,
+    include_files: bool = False,
+) -> dict:
+    item = _skill_to_dict(skill, agents=agents, include_body=include_body)
+    if include_files:
+        item["files"] = await skill.list_file_entries(db)
+    return item
+
+
 async def _skill_detail_dict(db, skill: Skill) -> dict:
     """Detail payload: skill metadata, full body, the support-file listing
     (path + byte size, sorted, excludes SKILL.md), and the agent names this
     skill is bound to via ``agent_skills``. Empty lists for single-file or
     unbound skills."""
     agents_map = await db.get_agent_names_by_skill([skill.id])
-    result = _skill_to_dict(skill, agents=agents_map[skill.id], include_body=True)
-    result["files"] = await skill.list_file_entries(db)
-    return result
+    return await _skill_response_item(
+        db,
+        skill,
+        agents=agents_map.get(skill.id, []),
+        include_body=True,
+        include_files=True,
+    )
 
 
 @router.get("/skills", summary="List All Skills", dependencies=[Depends(get_current_user)])
-async def get_skills():
+async def get_skills(
+    include_files: Annotated[bool, Query(description="Include support-file metadata for each skill")] = False,
+):
     db = await get_database()
     skills = await list_skills(db=db)
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    return [_skill_to_dict(s, agents=agents_map[s.id]) for s in skills]
+    result = []
+    for skill in skills:
+        result.append(
+            await _skill_response_item(
+                db,
+                skill,
+                agents=agents_map.get(skill.id, []),
+                include_files=include_files,
+            )
+        )
+    return result
 
 
 @router.get("/skills/{id_or_name}", summary="Get Skill Details", dependencies=[Depends(get_current_user)])
@@ -252,7 +283,17 @@ async def get_agent_skills(id: str = Path(..., description="The agent ID")):
     skills = await agent.list_skills()
     db = await get_database()
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
-    return [_skill_to_dict(s, agents=agents_map[s.id]) for s in skills]
+    result = []
+    for skill in skills:
+        result.append(
+            await _skill_response_item(
+                db,
+                skill,
+                agents=agents_map.get(skill.id, []),
+                include_files=True,
+            )
+        )
+    return result
 
 
 @router.post(

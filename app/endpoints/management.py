@@ -133,10 +133,12 @@ def _ensure_user_tool_package(tools_user_dir: FilesystemPath) -> None:
 def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigResponse:
     """Build an AgentConfigResponse from an agent instance and knowledge base IDs."""
     config = agent.config
+    icon_color = getattr(agent, "icon_color", None) or getattr(config, "icon_color", None)
     return AgentConfigResponse(
         name=agent.name,
         description=agent.description,
         icon=agent.icon,
+        icon_color=icon_color,
         llm_config=config_to_dict(config.llm_config),
         system_prompt=agent.system_prompt,
         custom_instructions=config.custom_instructions,
@@ -157,9 +159,11 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
     """Build an AgentInfo response from an agent instance."""
     from framework.utils.icon_resolver import IconResolver
 
+    icon_color = getattr(agent, "icon_color", None) or getattr(agent.config, "icon_color", None)
     icon_metadata = IconResolver.get_icon_metadata(
         icon=agent.icon,
         icon_type=agent.icon_type,
+        icon_color=icon_color,
     )
     return AgentInfo(
         id=agent_id,
@@ -170,6 +174,7 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
         icon_type=icon_metadata.get("type"),
         icon_url=icon_metadata.get("url"),
         icon_display=icon_metadata.get("display"),
+        icon_color=icon_color,
         tool_count=len(agent.list_tools()),
         sub_agent_count=len(agent.list_sub_agents()),
         capabilities={
@@ -271,6 +276,13 @@ async def _apply_agent_config_updates(
             new_kb_ids = await validate_knowledge_base_ids(db, new_kb_ids)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if "icon_color" in updates:
+        icon_color = updates.pop("icon_color")
+        existing_agent = await db.get_agent(agent_id)
+        current_metadata = dict(existing_agent.metadata) if existing_agent and existing_agent.metadata else {}
+        current_metadata["icon_color"] = icon_color
+        updates["metadata"] = current_metadata
 
     updated = await db.update_agent(agent_id, updates)
 

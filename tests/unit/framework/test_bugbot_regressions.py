@@ -396,6 +396,70 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
 
 
 @pytest.mark.asyncio
+async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+    from pathlib import Path
+    import sys
+    import types
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+    management = importlib.import_module("app.endpoints.management")
+    shared = importlib.import_module("app.endpoints.shared")
+
+    db = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(metadata={"existing": "value"})),
+        update_agent=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
+        get_knowledge_bases=AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        management,
+        "get_agent_registry",
+        lambda: SimpleNamespace(invalidate_cache=AsyncMock()),
+    )
+
+    runtime_agent = SimpleNamespace(
+        name="MainAgent",
+        description="Updated description",
+        icon="cpu_chip",
+        icon_color="green",
+        system_prompt="Prompt",
+        config=SimpleNamespace(
+            llm_config={"model": "gpt-5.4", "temperature": 0.1},
+            custom_instructions=None,
+            additional_context=None,
+            max_turns=10,
+            voice="default",
+            style="default",
+            enable_planning=False,
+            enable_reflection=False,
+            max_reflection_attempts=3,
+        ),
+        list_tools=lambda: [],
+        list_sub_agents=lambda: [],
+    )
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
+
+    response = await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(
+            description="Updated description",
+            icon="cpu_chip",
+            icon_color="green",
+        ),
+    )
+
+    update_payload = db.update_agent.await_args.args[1]
+    assert update_payload["description"] == "Updated description"
+    assert update_payload["icon"] == "cpu_chip"
+    assert update_payload["metadata"] == {"existing": "value", "icon_color": "green"}
+    assert "icon_color" not in update_payload
+    assert response.icon_color == "green"
+
+
+@pytest.mark.asyncio
 async def test_retrieval_tool_passes_history_to_search_params(monkeypatch: pytest.MonkeyPatch):
     import tools.internal.retrieval as retrieval_module
 

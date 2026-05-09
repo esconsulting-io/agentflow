@@ -2823,6 +2823,7 @@ class Agent(PromptMixin, Executable):
             "sub_agent_count": len(self.list_sub_agents()),
             "knowledge_base_count": len(self._registered_knowledge_bases),
             "capabilities": self.get_capabilities(),
+            "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
             "system_prompt": self.system_prompt,
         }

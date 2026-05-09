@@ -63,6 +63,34 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_list_endpoint_can_include_registered_support_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+
+    async def _list_skills(*, db) -> list[Skill]:
+        return [skill]
+
+    async def _list_file_entries(self: Skill, db) -> list[dict[str, int | str]]:
+        return [{"path": "references/voice.md", "size": 42}] if self.id == skill.id else []
+
+    monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
+    monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
+    _patch_db(monkeypatch, {skill.id: ["MainAgent"]})
+
+    response = await skills_endpoint.get_skills(include_files=True)
+
+    assert response == [
+        {
+            "id": skill.id,
+            "name": "account-magazine",
+            "description": "account-magazine description",
+            "tags": [],
+            "agents": ["MainAgent"],
+            "files": [{"path": "references/voice.md", "size": 42}],
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_list_endpoint_returns_empty_list_when_no_skills(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _list_skills(*, db) -> list[Skill]:
         return []

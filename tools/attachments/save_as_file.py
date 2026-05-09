@@ -87,7 +87,7 @@ class SavedFileResult(BaseModel):
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",
-    icon="paperclip",
+    icon="save",
     show_in_timeline=False,
 )
 async def save_as_file(

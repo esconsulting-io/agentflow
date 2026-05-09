@@ -841,6 +841,7 @@ class AgentConfigResponse(BaseModel):
     name: str
     description: str | None
     icon: str | None
+    icon_color: str | None = None
     llm_config: dict[str, Any]
     system_prompt: str
     custom_instructions: str | None
@@ -864,6 +865,7 @@ class AgentConfigUpdate(BaseModel):
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None
+    icon_color: str | None = None
     llm_config: dict[str, Any] | None = None
     system_prompt: str | None = None
     custom_instructions: str | None = None

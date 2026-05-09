@@ -260,6 +260,7 @@ class AgentInfo(BaseModel):
     icon_type: str | None = None
     icon_url: str | None = None
     icon_display: str | None = None
+    icon_color: str | None = None
     tool_count: int = 0
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)

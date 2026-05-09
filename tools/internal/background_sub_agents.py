@@ -271,7 +271,7 @@ async def get_background_sub_agent_result(
     label="Fetch Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
-    icon="eye",
+    icon="progress-circle-3-of-4",
     description=(
         "Ask a running background sub-agent for a read-only progress update. "
         "Uses a separate LLM pass over the sub-agent's recent history — it does not interrupt the sub-agent. "
