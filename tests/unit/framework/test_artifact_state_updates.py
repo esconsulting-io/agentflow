@@ -10,17 +10,17 @@ from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import artifact_service as artifact_service_module
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _artifact(state: dict[str, Any]) -> ArtifactData:
+def _artifact(state: dict[str, Any], artifact_type: str = "draft_agent_automation") -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         id="art_1",
         conversation_id="conv_1",
-        artifact_type="draft_agent_automation",
+        artifact_type=artifact_type,
         content={},
         state=state,
         created_by_part_id="part_1",
@@ -31,8 +31,11 @@ def _artifact(state: dict[str, Any]) -> ArtifactData:
 
 
 class _FakeArtifactDatabase:
-    def __init__(self) -> None:
-        self.artifact = _artifact({"status": "paused", "active": False, "concurrent": "keep"})
+    def __init__(self, artifact_type: str = "draft_agent_automation") -> None:
+        self.artifact = _artifact(
+            {"status": "paused", "active": False, "concurrent": "keep"},
+            artifact_type=artifact_type,
+        )
         self.get_calls = 0
         self.update_states: list[dict[str, Any]] = []
         self.verify_calls: list[tuple[str, str]] = []
@@ -88,6 +91,32 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     assert db.get_calls == 1
     assert db.verify_calls == [("conv_1", "user_1")]
     assert db.update_states == [{"active": True}]
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "state_delta", "forbidden_keys"),
+    [
+        ("draft_agent_automation", {"automation_id": "journey_1"}, ["automation_id"]),
+        ("draft_agent_automation", {"trigger_id": "trigger_1"}, ["trigger_id"]),
+        ("draft_scheduled_task", {"scheduled_task_uuid": "task_1"}, ["scheduled_task_uuid"]),
+    ],
+)
+async def test_artifact_service_user_state_update_rejects_server_managed_linkage_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_type: str,
+    state_delta: dict[str, Any],
+    forbidden_keys: list[str],
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type=artifact_type)
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(ArtifactStatePermissionError) as exc_info:
+        await ArtifactService.update_artifact_state_for_user_with_previous("art_1", state_delta, "user_1")
+
+    assert exc_info.value.artifact_type == artifact_type
+    assert exc_info.value.forbidden_keys == forbidden_keys
+    assert db.verify_calls == [("conv_1", "user_1")]
+    assert db.update_states == []
 
 
 class _ScalarResult:

@@ -181,6 +181,45 @@ def test_update_artifact_state_uses_atomic_previous_state_for_action_context():
     write_context_mock.assert_awaited_once_with(updated, {"sent": False}, updated.state)
 
 
+def test_update_artifact_state_returns_400_for_server_managed_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_for_user_with_previous",
+            new=AsyncMock(
+                side_effect=artifacts.ArtifactStatePermissionError(
+                    "draft_agent_automation",
+                    ["automation_id"],
+                )
+            ),
+        ) as update_mock,
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ) as write_context_mock,
+    ):
+        response = client.patch(
+            "/artifacts/art_state_sent/state",
+            json={"state": {"automation_id": "journey_123"}},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == {
+        "message": "State keys are server-managed for artifact type 'draft_agent_automation': automation_id.",
+        "forbidden_keys": ["automation_id"],
+    }
+    update_mock.assert_awaited_once_with(
+        artifact_id="art_state_sent",
+        state={"automation_id": "journey_123"},
+        user_id="auth0|user_123",
+    )
+    write_context_mock.assert_not_awaited()
+
+
 def test_write_action_context_propagates_persistence_errors():
     """W3.1b: ``_write_action_context_if_transitioned`` must not swallow DB errors.
 

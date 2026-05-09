@@ -19,6 +19,26 @@ logger = get_logger()
 
 APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
+_SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "draft_agent_automation": frozenset({"automation_id", "trigger_id"}),
+    "draft_scheduled_task": frozenset({"scheduled_task_uuid"}),
+}
+
+
+class ArtifactStatePermissionError(ValueError):
+    """Raised when a user tries to write state keys owned by backend actions."""
+
+    def __init__(self, artifact_type: str, forbidden_keys: list[str]) -> None:
+        self.artifact_type = artifact_type
+        self.forbidden_keys = forbidden_keys
+        keys = ", ".join(forbidden_keys)
+        super().__init__(f"State keys are server-managed for artifact type '{artifact_type}': {keys}.")
+
+
+def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
+    forbidden = sorted(_SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset()).intersection(state))
+    if forbidden:
+        raise ArtifactStatePermissionError(artifact_type, forbidden)
 
 
 def _serialize_datetime(value: datetime | None) -> str | None:
@@ -179,6 +199,8 @@ class ArtifactService:
         has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
         if not has_access:
             return None, {}
+
+        _reject_server_managed_user_state(artifact.artifact_type, state)
 
         artifact, previous = await db.update_artifact_state_with_previous(artifact_id, state)
         await ArtifactService._sync_review_marker(artifact)

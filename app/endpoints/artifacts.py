@@ -35,7 +35,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.graphql_helper import execute_graphql
 
@@ -491,6 +491,14 @@ async def update_artifact_state(
             state=body.state,
             user_id=current_user.auth0_user_id,
         )
+    except ArtifactStatePermissionError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": str(exc),
+                "forbidden_keys": exc.forbidden_keys,
+            },
+        ) from exc
     except ArtifactStateValidationError as exc:
         raise HTTPException(
             status_code=400,
