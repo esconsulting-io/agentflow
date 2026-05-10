@@ -73,7 +73,7 @@ class MyTypeState(BaseModel):
     label="My Type",
     description="One-sentence summary of what this artifact represents.",
     icon="sparkles",
-    streaming_status="Composing",
+    in_progress_status="Composing",
     # Optional live streaming hints:
     # auto_open="on_complete",
     # stream_progress=True,

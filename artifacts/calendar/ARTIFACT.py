@@ -8,7 +8,7 @@ from framework.artifacts import artifact
     label="Calendar",
     icon="calendar_month",
     default_status="Loaded",
-    streaming_status="Loading",
+    in_progress_status="Loading",
     supports_streaming=False,
     display_mode="inline",
     auto_open="never",

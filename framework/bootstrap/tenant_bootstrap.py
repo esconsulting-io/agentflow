@@ -418,7 +418,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 label=default.label,
                 icon=default.icon,
                 default_status=default.default_status,
-                streaming_status=default.streaming_status,
+                in_progress_status=default.in_progress_status,
                 actions=default.actions,
                 requires_review=default.requires_review,
                 review_resolves_on=default.review_resolves_on,

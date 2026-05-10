@@ -8,7 +8,7 @@ from framework.artifacts import StateAction, artifact
     label="Report",
     icon="description",
     default_status="Ready",
-    streaming_status="Writing",
+    in_progress_status="Writing",
     actions={
         "viewed": StateAction(timestamp_key="viewed_at"),
         "downloaded": StateAction(timestamp_key="downloaded_at"),

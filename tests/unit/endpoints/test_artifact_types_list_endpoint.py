@@ -25,7 +25,7 @@ def _spec(*, id: str, name: str) -> Artifact:
         label=name.title(),
         icon="sparkles",
         default_status="Draft",
-        streaming_status="",
+        in_progress_status="",
     )
 
 

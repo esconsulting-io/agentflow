@@ -13,7 +13,7 @@ from framework.artifacts import StateAction, artifact
     },
     requires_review=True,
     review_resolves_on=["sent", "scheduled"],
-    streaming_status="Composing",
+    in_progress_status="Composing",
     display_mode="canvas",
     description="A Slack message draft the user can review and send/schedule.",
     agent=["MainAgent"],

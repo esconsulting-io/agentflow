@@ -8,7 +8,7 @@ from framework.artifacts import artifact
     label="Slack Channel History",
     icon="chat",
     default_status="Loaded",
-    streaming_status="Loading",
+    in_progress_status="Loading",
     description="Channel history loaded from a Slack tool result.",
     agent=["MainAgent"],
 )

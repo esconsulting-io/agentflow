@@ -10,7 +10,7 @@ from framework.artifacts import StateAction, artifact
     actions={"created": StateAction(timestamp_key="created_at")},
     requires_review=True,
     review_resolves_on=["created"],
-    streaming_status="Composing",
+    in_progress_status="Composing",
     description="A task draft the user can review, edit, and save.",
     agent=["MainAgent"],
 )

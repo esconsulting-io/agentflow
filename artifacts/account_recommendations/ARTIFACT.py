@@ -10,7 +10,7 @@ from framework.tools.result_summarizers import register_cached_tool
     label="Account Recommendations",
     icon="sparkles",
     default_status="Done",
-    streaming_status="Analyzing",
+    in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
     description="Cached account recommendations produced by the get_account_recommendations tool.",

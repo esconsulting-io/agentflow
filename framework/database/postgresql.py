@@ -2932,7 +2932,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         label: str,
         icon: str,
         default_status: str = "Draft",
-        streaming_status: str = "",
+        in_progress_status: str = "",
         actions: dict[str, str | None] | None = None,
         requires_review: bool = False,
         review_resolves_on: Sequence[str] | None = None,
@@ -2947,11 +2947,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.execute(
                     text(
                         "INSERT INTO artifacts (id, name, description, body, label, icon, "
-                        "default_status, streaming_status, actions, requires_review, review_resolves_on, "
+                        "default_status, in_progress_status, actions, requires_review, review_resolves_on, "
                         "supports_streaming, "
                         "display_mode, summarizer_name, created_by_user_id, is_active) "
                         "VALUES (CAST(:id AS uuid), :name, :description, :body, :label, :icon, "
-                        ":default_status, :streaming_status, CAST(:actions AS jsonb), "
+                        ":default_status, :in_progress_status, CAST(:actions AS jsonb), "
                         ":requires_review, CAST(:review_resolves_on AS jsonb), "
                         ":supports_streaming, :display_mode, :summarizer_name, :created_by, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
@@ -2961,7 +2961,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "label = EXCLUDED.label, "
                         "icon = EXCLUDED.icon, "
                         "default_status = EXCLUDED.default_status, "
-                        "streaming_status = EXCLUDED.streaming_status, "
+                        "in_progress_status = EXCLUDED.in_progress_status, "
                         "actions = EXCLUDED.actions, "
                         "requires_review = EXCLUDED.requires_review, "
                         "review_resolves_on = EXCLUDED.review_resolves_on, "
@@ -2979,7 +2979,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "label": label,
                         "icon": icon,
                         "default_status": default_status,
-                        "streaming_status": streaming_status,
+                        "in_progress_status": in_progress_status,
                         "actions": json.dumps(actions or {}),
                         "requires_review": requires_review,
                         "review_resolves_on": json.dumps(list(review_resolves_on or ())),
@@ -3002,8 +3002,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
-                    "streaming_status, actions, requires_review, review_resolves_on, supports_streaming, display_mode, "
-                    "summarizer_name, created_by_user_id, created_at, updated_at"
+                    "in_progress_status, actions, requires_review, review_resolves_on, "
+                    "supports_streaming, display_mode, summarizer_name, "
+                    "created_by_user_id, created_at, updated_at"
                 )
                 if id:
                     result = await session.execute(
@@ -3026,8 +3027,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
-                    "streaming_status, actions, requires_review, review_resolves_on, supports_streaming, display_mode, "
-                    "summarizer_name, created_by_user_id, created_at, updated_at"
+                    "in_progress_status, actions, requires_review, review_resolves_on, "
+                    "supports_streaming, display_mode, summarizer_name, "
+                    "created_by_user_id, created_at, updated_at"
                 )
                 result = await session.execute(
                     text(f"SELECT {cols} FROM artifacts WHERE is_active = true ORDER BY name")
@@ -3046,7 +3048,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         label: str,
         icon: str = "sparkles",
         default_status: str = "Draft",
-        streaming_status: str = "",
+        in_progress_status: str = "",
         actions: dict[str, str | None] | None = None,
         requires_review: bool = False,
         review_resolves_on: Sequence[str] | None = None,
@@ -3063,7 +3065,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             label=label,
             icon=icon,
             default_status=default_status,
-            streaming_status=streaming_status,
+            in_progress_status=in_progress_status,
             actions=actions,
             requires_review=requires_review,
             review_resolves_on=review_resolves_on,
@@ -3082,7 +3084,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         label: str | None = None,
         icon: str | None = None,
         default_status: str | None = None,
-        streaming_status: str | None = None,
+        in_progress_status: str | None = None,
         actions: dict[str, str | None] | None = None,
         requires_review: bool | None = None,
         review_resolves_on: Sequence[str] | None = None,
@@ -3107,9 +3109,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         if default_status is not None:
             sets.append("default_status = :default_status")
             params["default_status"] = default_status
-        if streaming_status is not None:
-            sets.append("streaming_status = :streaming_status")
-            params["streaming_status"] = streaming_status
+        if in_progress_status is not None:
+            sets.append("in_progress_status = :in_progress_status")
+            params["in_progress_status"] = in_progress_status
         if actions is not None:
             sets.append("actions = CAST(:actions AS jsonb)")
             params["actions"] = json.dumps(actions)

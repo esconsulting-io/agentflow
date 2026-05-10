@@ -13,7 +13,7 @@ from framework.artifacts.state_models import DraftAgentAutomationState
     backend_actions=("create", "pause", "resume", "delete"),
     requires_review=True,
     review_resolves_on=["automation_created", "deleted"],
-    streaming_status="Composing",
+    in_progress_status="Composing",
     description="A reusable agent automation draft the user can review, edit, and create as an Agent Playbook.",
     agent=["MainAgent"],
 )

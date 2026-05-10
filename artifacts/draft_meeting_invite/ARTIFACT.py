@@ -10,7 +10,7 @@ from framework.artifacts import StateAction, artifact
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
     requires_review=True,
     review_resolves_on=["scheduled"],
-    streaming_status="Composing",
+    in_progress_status="Composing",
     description="A meeting invitation the user can review, edit, and schedule.",
     agent=["MainAgent"],
 )

@@ -66,7 +66,7 @@ class ArtifactTypeCreateRequest(BaseModel):
     label: str = Field(min_length=1, max_length=255)
     icon: str = "sparkles"
     default_status: str = "Draft"
-    streaming_status: str = ""
+    in_progress_status: str = ""
     actions: dict[str, str | None] = Field(default_factory=dict)
     requires_review: bool = False
     review_resolves_on: list[str] = Field(default_factory=list)
@@ -81,7 +81,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
     label: str | None = Field(default=None, max_length=255)
     icon: str | None = None
     default_status: str | None = None
-    streaming_status: str | None = None
+    in_progress_status: str | None = None
     actions: dict[str, str | None] | None = None
     requires_review: bool | None = None
     review_resolves_on: list[str] | None = None
@@ -99,7 +99,7 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "label": spec.label,
         "icon": spec.icon,
         "default_status": spec.default_status,
-        "streaming_status": spec.streaming_status,
+        "in_progress_status": spec.in_progress_status,
         "actions": dict(spec.actions),
         "requires_review": spec.requires_review,
         "review_resolves_on": list(spec.review_resolves_on),
@@ -244,7 +244,7 @@ async def create_artifact_type(
         label=request.label,
         icon=request.icon,
         default_status=request.default_status,
-        streaming_status=request.streaming_status,
+        in_progress_status=request.in_progress_status,
         actions=request.actions,
         requires_review=request.requires_review,
         review_resolves_on=request.review_resolves_on,
@@ -286,7 +286,7 @@ async def update_artifact_type(
         label=request.label,
         icon=request.icon,
         default_status=request.default_status,
-        streaming_status=request.streaming_status,
+        in_progress_status=request.in_progress_status,
         actions=request.actions,
         requires_review=request.requires_review,
         review_resolves_on=request.review_resolves_on,

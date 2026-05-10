@@ -59,7 +59,7 @@ def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) 
                 label=type_name,
                 icon="article",
                 default_status="Done",
-                streaming_status="Analyzing",
+                in_progress_status="Analyzing",
                 supports_streaming=supports_streaming,
             )
         )

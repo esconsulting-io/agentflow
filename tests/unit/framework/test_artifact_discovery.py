@@ -156,7 +156,7 @@ class TestArtifactDecorator:
             label="Full Meta",
             icon="sparkles",
             default_status="Ready",
-            streaming_status="Loading",
+            in_progress_status="Loading",
             actions={"viewed": StateAction(timestamp_key="viewed_at")},
             supports_streaming=False,
             display_mode="inline",
@@ -170,7 +170,7 @@ class TestArtifactDecorator:
         assert d.label == "Full Meta"
         assert d.icon == "sparkles"
         assert d.default_status == "Ready"
-        assert d.streaming_status == "Loading"
+        assert d.in_progress_status == "Loading"
         assert d.actions == {"viewed": "viewed_at"}
         assert d.supports_streaming is False
         assert d.display_mode == "inline"

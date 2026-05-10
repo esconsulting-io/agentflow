@@ -532,7 +532,7 @@ class ArtifactModel(Base):
     label = Column(String(255), nullable=False)
     icon = Column(String(100), nullable=False, server_default="sparkles")
     default_status = Column(String(64), nullable=False, server_default="Draft")
-    streaming_status = Column(String(64), nullable=False, server_default="")
+    in_progress_status = Column(String(64), nullable=False, server_default="")
     actions = Column(postgresql.JSONB, nullable=False, server_default="{}")
     requires_review = Column(Boolean, nullable=False, server_default=sa.text("false"))
     review_resolves_on = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))

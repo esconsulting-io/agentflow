@@ -9,7 +9,7 @@ from framework.tools.result_summarizers import register_cached_tool
     label="Churn Likelihood",
     icon="presentation_chart_bar",
     default_status="Done",
-    streaming_status="Analyzing",
+    in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
     description="Churn likelihood assessment produced by the get_churn_likelihood tool.",

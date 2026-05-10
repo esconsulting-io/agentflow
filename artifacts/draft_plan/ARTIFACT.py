@@ -7,7 +7,7 @@ from framework.artifacts import artifact
     artifact_type="draft_plan",
     label="Plan",
     icon="checklist",
-    streaming_status="Planning",
+    in_progress_status="Planning",
     description="A multi-step plan the agent has produced for review.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

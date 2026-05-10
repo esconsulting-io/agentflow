@@ -24,7 +24,7 @@ class TaskUpdatedSummary(TaskActionSummary):
     icon="checklist",
     description="A live, editable view of existing tasks the user can inspect, edit, create, or delete inline.",
     default_status="Loaded",
-    streaming_status="Loading",
+    in_progress_status="Loading",
     supports_streaming=False,
     display_mode="canvas",
     # Events are per-event, not state transitions: each user mutation posts

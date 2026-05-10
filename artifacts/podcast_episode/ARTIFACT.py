@@ -40,7 +40,7 @@ class PodcastEpisodeContent(BaseModel):
     label="Podcast Episode",
     icon="waveform-lines",
     default_status="Ready",
-    streaming_status="Producing",
+    in_progress_status="Producing",
     actions={
         "viewed": StateAction(timestamp_key="viewed_at"),
         "downloaded": StateAction(timestamp_key="downloaded_at"),

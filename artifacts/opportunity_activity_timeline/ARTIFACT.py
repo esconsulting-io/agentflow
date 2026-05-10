@@ -10,7 +10,7 @@ from framework.tools.result_summarizers import register_cached_tool
     label="Opportunity Activity Timeline",
     icon="calendar",
     default_status="Done",
-    streaming_status="Analyzing",
+    in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
     description="Interleaved email + meeting timeline for an opportunity's parent account, produced by the get_opportunity_activity_timeline tool.",

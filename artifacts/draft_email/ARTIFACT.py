@@ -20,7 +20,7 @@ _MAX_BODY_PREVIEW_CHARS = 16 * 1024
     actions={"sent": StateAction(timestamp_key="sent_at")},
     requires_review=True,
     review_resolves_on=["sent"],
-    streaming_status="Composing",
+    in_progress_status="Composing",
     display_mode="canvas",
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent"],

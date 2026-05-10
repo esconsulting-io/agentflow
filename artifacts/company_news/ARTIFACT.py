@@ -9,7 +9,7 @@ from framework.tools.result_summarizers import register_cached_tool
     label="Company News",
     icon="newspaper",
     default_status="Done",
-    streaming_status="Analyzing",
+    in_progress_status="Analyzing",
     supports_streaming=True,
     stream_progress=True,
     progress_updates=(

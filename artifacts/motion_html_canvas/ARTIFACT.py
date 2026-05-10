@@ -27,7 +27,7 @@ class MotionHtmlCanvasContent(BaseModel):
     label="Motion Canvas",
     icon="movie",
     default_status="Ready",
-    streaming_status="Designing",
+    in_progress_status="Designing",
     actions={
         "viewed": StateAction(timestamp_key="viewed_at"),
         "downloaded": StateAction(timestamp_key="downloaded_at"),

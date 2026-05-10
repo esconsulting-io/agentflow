@@ -59,7 +59,7 @@ class ArtifactDefault:
     label: str
     icon: str
     default_status: str = "Draft"
-    streaming_status: str = ""
+    in_progress_status: str = ""
     # Ordered dict of state-flag → timestamp-field-name (or None). Resolution
     # semantics (see ``framework.artifacts.catalog.derive_status``): when the
     # runtime state dict has multiple flags truthy, the LATER-declared action

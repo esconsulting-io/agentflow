@@ -8,7 +8,7 @@ from framework.artifacts import artifact
     label="Records",
     icon="table",
     default_status="Loaded",
-    streaming_status="Loading",
+    in_progress_status="Loading",
     supports_streaming=False,
     display_mode="canvas",
     description="A tabular view of CRM records loaded from a tool result.",

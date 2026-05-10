@@ -8,7 +8,7 @@ from framework.artifacts import artifact
     label="Jedi Council",
     icon="chats",
     default_status="Complete",
-    streaming_status="Deliberating",
+    in_progress_status="Deliberating",
     auto_open="on_output",
     description="A multi-LLM deliberation from the Jedi Council tool.",
 )

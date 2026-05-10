@@ -26,7 +26,7 @@ class Artifact:
     icon: str
     body: str
     default_status: str
-    streaming_status: str
+    in_progress_status: str
     actions: dict[str, str | None] = field(default_factory=dict)
     requires_review: bool = False
     review_resolves_on: tuple[str, ...] = field(default_factory=tuple)
@@ -51,7 +51,7 @@ def _row_to_artifact(row) -> Artifact:
         icon=row[4],
         body=row[5] or "",
         default_status=row[6],
-        streaming_status=row[7] or "",
+        in_progress_status=row[7] or "",
         actions=dict(row[8] or {}),
         requires_review=bool(row[9]),
         review_resolves_on=tuple(row[10] or ()),
@@ -63,7 +63,7 @@ def _row_to_artifact(row) -> Artifact:
 
 _SELECT = (
     "SELECT id, name, description, label, icon, body, default_status, "
-    "streaming_status, actions, requires_review, review_resolves_on, "
+    "in_progress_status, actions, requires_review, review_resolves_on, "
     "supports_streaming, display_mode, summarizer_name "
     "FROM artifacts"
 )
@@ -86,7 +86,7 @@ async def list_artifacts(
         if agent_id:
             sql = (
                 "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
-                "a.default_status, a.streaming_status, a.actions, a.requires_review, "
+                "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name "
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "

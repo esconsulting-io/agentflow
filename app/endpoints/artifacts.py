@@ -433,7 +433,7 @@ async def list_artifact_types() -> list[dict]:
                 "label": spec.label,
                 "inlineTitle": spec.inline_title,
                 "icon": spec.icon,
-                "streamingStatus": spec.streaming_status,
+                "inProgressStatus": spec.in_progress_status,
                 "defaultStatus": spec.default_status,
                 "displayMode": spec.display_mode,
                 "requiresReview": spec.requires_review,

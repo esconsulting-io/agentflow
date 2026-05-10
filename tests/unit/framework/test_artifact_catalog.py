@@ -105,7 +105,7 @@ class TestDeriveStatus:
             icon="schedule",
             body="",
             default_status="Draft",
-            streaming_status="Composing",
+            in_progress_status="Composing",
             actions={"scheduled": "scheduled_at", "deleted": "deleted_at"},
         )
 
@@ -121,7 +121,7 @@ class TestDeriveStatus:
             icon="schedule",
             body="",
             default_status="Draft",
-            streaming_status="Composing",
+            in_progress_status="Composing",
             actions={"scheduled": "scheduled_at", "deleted": "deleted_at"},
         )
 

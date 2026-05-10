@@ -57,7 +57,7 @@ def _spec_to_dict(name: str) -> dict:
         "icon": default.icon,
         "description": default.description,
         "default_status": default.default_status,
-        "streaming_status": default.streaming_status,
+        "in_progress_status": default.in_progress_status,
         "supports_streaming": default.supports_streaming,
         "display_mode": default.display_mode,
         "default_agents": list(default.default_agents),
@@ -95,7 +95,7 @@ def _print_text(spec: dict) -> None:
     print(f"  icon:                {spec['icon']}")
     print(f"  description:         {spec['description']}")
     print(f"  default_status:      {spec['default_status']}")
-    print(f"  streaming_status:    {spec['streaming_status'] or '(none)'}")
+    print(f"  in_progress_status:  {spec['in_progress_status'] or '(none)'}")
     print(f"  supports_streaming:  {spec['supports_streaming']}")
     print(f"  display_mode:        {spec['display_mode']}")
     print(f"  default_agents:      {', '.join(spec['default_agents']) or '(none)'}")
