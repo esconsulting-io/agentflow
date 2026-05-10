@@ -92,10 +92,31 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 
 Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
+
+### Response Personalization
+Per-user response personalization is delivered through `framework/personalization.py` (canonical `voice`,
+`style`, `aboutUser`, `customInstructions` shape) plus `prompts/dynamic/personalization/PROMPT.py`. The block is a
+MainAgent-only session block keyed by a stable `personalization_cache_scope_key` so cached output flips when the
+runtime `personalization` contextvar changes; per-agent `voice` / `style` defaults from the `@agent` / `@sub_agent`
+decorators set the floor when the user hasn't overridden them.
 
 ### SnowflakeAgent
-`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-prefixes bare tables to `syncly` or `raw_data` before re-validating, and adds a default LIMIT to SELECT-like queries. `execute_sql` re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent. Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views, scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in `skills/snowflake-tenant-data-model/SKILL.md`.
+`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It registers unconditionally — there is no
+`SNOWFLAKE_ADMIN_ACCOUNT` env-var gate. `framework/services/snowflake_service.py` resolves the read-only connector
+from a per-tenant secret at `snowflake/{env}/tenant/{normalized}/read-only-agent-key` (cached for
+`SNOWFLAKE_SECRET_CACHE_TTL_SEC`, default 5 minutes; cache is dropped on auth failure), runs a post-connect guard
+query that validates user/role/warehouse/database/schema (case-insensitive, since Snowflake folds unquoted
+identifiers), and raises `SnowflakeReadOnlySecretMissing` when the secret is unavailable or undecryptable. The agent
+uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and
+read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like
+queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-prefixes bare tables to
+`syncly` or `raw_data` before re-validating, and adds a default LIMIT to SELECT-like queries. `execute_sql`
+re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are
+backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent.
+Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views,
+scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in
+`skills/snowflake-tenant-data-model/SKILL.md`.
 
 ## @tool Decorator
 
@@ -123,6 +144,12 @@ Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approva
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
 and `create_motion_html_canvas` set `timeout=600`), `inject_context_on_error`, `show_prompt_to_user`,
 `show_in_timeline`, `show_in_panel`.
+
+External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
+OpenCorporates, OpenWeather, YouTube) resolve credentials through
+`framework/services/tenant_external_api_key_service.py` so a tenant-supplied override stored via
+`/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
+tools fall back to the platform key when no tenant override is set.
 
 For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
 

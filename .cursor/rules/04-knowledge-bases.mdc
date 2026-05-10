@@ -71,9 +71,9 @@ framework/knowledge/
 ## API Endpoints
 
 ### Knowledge Base Sub-Package (`app/endpoints/knowledge_bases/`)
-21 Python modules:
+22 Python modules:
 - **CRUD**: list, create, delete, details, get
-- **Content**: update files, browse, files listing
+- **Content**: update files, browse, files listing, file metadata
 - **Search**: search (hybrid), preview (with streaming)
 - **Analytics**: summary, chunk details, refresh
 - **Config**: filter, settings

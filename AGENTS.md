@@ -76,6 +76,10 @@ block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
 **Company context**: `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only, session-cached block that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
 
+**Response personalization**: `framework/personalization.py` defines the canonical `voice` / `style` / `aboutUser` / `customInstructions` shape consumed by `prompts/dynamic/personalization/PROMPT.py` (MainAgent-only, scoped to the runtime `personalization` contextvar). The `@agent` and `@sub_agent` decorators accept `voice` / `style` defaults persisted on `agents.voice` / `agents.style` (migration `0059_agent_voice_style_defaults.py`); per-call sub-agent invocations may override both via the sub-agent tool schema.
+
+**External API keys**: `framework/services/tenant_external_api_key_service.py` exposes per-tenant overrides for non-LLM provider keys (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker, OpenCorporates, OpenWeather, YouTube). Tools resolve the tenant override before falling back to the platform `*_API_KEY` env vars. Reads/writes go through `/api/v1/llm/config` (`provider_type="external"`).
+
 **Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, preventing cross-agent skill probing by guessed names or ids.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
@@ -126,6 +130,8 @@ make db-shell     # psql shell
 | `tools/internal/load_skill.py` | Runtime skill loader scoped to the calling agent's assigned skill catalog |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
 | `framework/security/redaction.py` | Shared redaction helpers for tool errors and external diagnostics |
+| `framework/personalization.py` | Canonical voice/style/aboutUser/customInstructions personalization shape + cache scope key |
+| `framework/services/tenant_external_api_key_service.py` | Tenant-scoped external (non-LLM) API key overrides for tools, falling back to env vars |
 | `framework/knowledge/knowledge_base.py` | Core KB implementation (~1626 lines) |
 | `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |
 | `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
