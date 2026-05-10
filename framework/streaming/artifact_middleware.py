@@ -7,17 +7,17 @@ and ensures complete tags are emitted atomically to prevent partial rendering on
 
 Two categories of tags are handled:
 1. Artifacts (draft_email, draft_meeting_invite):
-   Creates DB records, emits
-   [artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]
-   markers
+   Creates DB records, emits self-closing
+   ``<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />``
+   markers.
 2. Buffered UI Components (timeline, task_list, etc.): Buffers until complete, emits raw XML
    Unbuffered UI tags (table/charts/calendar/meetings) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
 
 Artifact-ref tags (``<artifact ref="art_xxx" />``) are resolved up-front to
-the same wire-format marker the streaming pipeline emits, so the LLM can
-surface an existing artifact without needing to know the marker grammar.
+the same ``<artifact-marker .../>`` the streaming pipeline emits, so the LLM
+can surface an existing artifact without needing to know the marker schema.
 """
 
 import asyncio
@@ -185,9 +185,8 @@ CACHE_REF_TAG_PATTERN = re.compile(
 
 # Self-closing artifact-ref tag emitted by the LLM to surface an existing
 # artifact, e.g. ``<artifact ref="art_abc123def456" />``. The resolver looks
-# up the artifact in the DB and splices the wire-format
-# ``[artifact:type:id:stream_status:has_renderable_payload:count:unit_type]``
-# marker into the stream in place of the tag.
+# up the artifact in the DB and splices an ``<artifact-marker .../>`` tag
+# into the stream in place of the tag.
 ARTIFACT_REF_TAG_NAME = "artifact"
 ARTIFACT_REF_TAG_PATTERN = re.compile(
     r"<" + ARTIFACT_REF_TAG_NAME + r"(?![a-zA-Z0-9_])"  # name must not bleed into another tag
@@ -196,6 +195,23 @@ ARTIFACT_REF_TAG_PATTERN = re.compile(
     r"(art_[A-Za-z0-9_-]+)"  # group 2: artifact_id
     r'["\']'
     r"((?:\s+[^>]*?)?)"  # group 3: trailing attributes (optional)
+    r"\s*/>"
+)
+
+# Internal wire-format marker the streaming pipeline splices into the
+# outbound text stream so the SPA can render artifact lifecycle changes
+# (in_progress → executing → complete / error) inline. Self-closing XML tag
+# matching the existing ``<mention>`` / ``<cite>`` / ``<artifact ref>`` family.
+#
+# Example:
+#   <artifact-marker type="draft_email" id="art_xyz" stream_status="complete"
+#       has_renderable_payload="true" />
+ARTIFACT_MARKER_TAG_NAME = "artifact-marker"
+# Strict tag detector: at least one attribute, double-quoted values, self-closing.
+# Wire format is internal — malformed input is a backend bug, not a graceful-degradation case.
+ARTIFACT_MARKER_TAG_PATTERN = re.compile(
+    r"<" + ARTIFACT_MARKER_TAG_NAME + r"(?![a-zA-Z0-9_-])"
+    r"(?:\s+[a-z_]+=\"[^\"]*\")+"
     r"\s*/>"
 )
 VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error"}
@@ -428,10 +444,8 @@ class ArtifactMiddleware:
         The LLM uses ``<artifact ref="art_xxx" />`` to surface an existing
         artifact in its response. This method looks each ref up in the DB,
         reads the type defaults from the ``@artifact`` registration, and
-        splices the
-        ``[artifact:type:id:stream_status:has_renderable_payload:count:unit_type]``
-        marker into the buffer in place of the tag — the same wire format
-        emitted by the streaming-artifact pipeline.
+        splices an ``<artifact-marker .../>`` into the buffer in place of the
+        tag — the same wire format emitted by the streaming-artifact pipeline.
 
         Unknown refs (LLM hallucinated the id) are dropped from the stream
         with a warning so a bad id can't kill rendering.
@@ -532,16 +546,12 @@ class ArtifactMiddleware:
             raw_status if isinstance(raw_status, str) and raw_status in VALID_STREAM_STATUSES else "complete"
         )
         content = artifact.content if isinstance(artifact.content, dict) else {}
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
-            artifact.artifact_type, content
-        )
+        has_renderable_payload, _ = self._compute_artifact_render_meta(artifact.artifact_type, content)
         return self._build_artifact_marker(
             artifact_type=artifact.artifact_type,
             artifact_id=artifact.id,
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
-            renderable_unit_count=renderable_unit_count,
-            renderable_unit_type=renderable_unit_type,
         )
 
     async def _resolve_magazine_chart_slots(self, output: str) -> str:
@@ -881,7 +891,7 @@ class ArtifactMiddleware:
         if not name_match:
             return False
         partial_name = name_match.group(0)
-        if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
+        if partial_name == ARTIFACT_REF_TAG_NAME:
             return True
         return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
 
@@ -1052,18 +1062,18 @@ class ArtifactMiddleware:
             return any(self._is_non_empty_value(v) for v in value)
         return True
 
-    def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int, str]:
+    def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int]:
         if not isinstance(content, dict):
-            return (False, 0, "field")
+            return (False, 0)
 
         non_empty_fields = sum(1 for value in content.values() if self._is_non_empty_value(value))
-        return (non_empty_fields > 0, non_empty_fields, "field")
+        return (non_empty_fields > 0, non_empty_fields)
 
     def _compute_artifact_render_meta(
         self,
         artifact_type: str,
         content: dict[str, Any],
-    ) -> tuple[bool, int, str]:
+    ) -> tuple[bool, int]:
         if artifact_type == "draft_plan":
             return compute_plan_render_meta(content)
         return self._compute_generic_render_meta(content)
@@ -1197,22 +1207,19 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
-        renderable_unit_count: int,
-        renderable_unit_type: str,
     ) -> str:
         if not artifact_type or not artifact_id:
             raise ValueError("artifact_type and artifact_id are required for artifact markers")
 
         normalized_status = self._normalize_stream_status(stream_status)
-        if renderable_unit_count < 0:
-            raise ValueError(f"renderable_unit_count must be >= 0 for artifact {artifact_type}:{artifact_id}")
-        normalized_unit_type = renderable_unit_type.strip().lower()
-        if not normalized_unit_type:
-            raise ValueError(f"renderable_unit_type is required for artifact {artifact_type}:{artifact_id}")
 
         return (
-            f"[artifact:{artifact_type}:{artifact_id}:{normalized_status}:"
-            f"{str(has_renderable_payload).lower()}:{renderable_unit_count}:{normalized_unit_type}]"
+            f"<{ARTIFACT_MARKER_TAG_NAME}"
+            f' type="{html.escape(artifact_type, quote=True)}"'
+            f' id="{html.escape(artifact_id, quote=True)}"'
+            f' stream_status="{normalized_status}"'
+            f' has_renderable_payload="{str(has_renderable_payload).lower()}"'
+            f" />"
         )
 
     def _emit_artifact_marker_if_changed(
@@ -1222,16 +1229,12 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
-        renderable_unit_count: int,
-        renderable_unit_type: str,
     ) -> str:
         marker = self._build_artifact_marker(
             artifact_type=artifact_type,
             artifact_id=artifact_id,
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
-            renderable_unit_count=renderable_unit_count,
-            renderable_unit_type=renderable_unit_type,
         )
         if marker == self.last_emitted_artifact_marker:
             return ""
@@ -1273,7 +1276,7 @@ class ArtifactMiddleware:
             artifact_type,
             self.buffer,
         )
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
             artifact_type, partial_content
         )
         if not has_renderable_payload:
@@ -1309,8 +1312,6 @@ class ArtifactMiddleware:
                 artifact_id=artifact.id,
                 stream_status="executing",
                 has_renderable_payload=has_renderable_payload,
-                renderable_unit_count=renderable_unit_count,
-                renderable_unit_type=renderable_unit_type,
             )
             return marker
         except (ValueError, TypeError, RuntimeError) as e:
@@ -1386,8 +1387,6 @@ class ArtifactMiddleware:
             artifact_id=self.active_artifact_id,
             stream_status="executing",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
 
     def _is_streaming_artifact(self) -> bool:
@@ -1444,8 +1443,6 @@ class ArtifactMiddleware:
             artifact_id=artifact_id,
             stream_status="error",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
 
     def _synthesize_close_tag(self) -> str:
@@ -1586,7 +1583,7 @@ class ArtifactMiddleware:
             self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
             artifact_type, artifact_content
         )
         self.last_partial_renderable_unit_count = renderable_unit_count
@@ -1598,8 +1595,6 @@ class ArtifactMiddleware:
             artifact_id=artifact.id,
             stream_status="in_progress",
             has_renderable_payload=has_renderable_payload,
-            renderable_unit_count=renderable_unit_count,
-            renderable_unit_type=renderable_unit_type,
         )
 
     async def _write_artifact_context(
@@ -1664,9 +1659,7 @@ class ArtifactMiddleware:
                     artifact_id=artifact.id,
                     state=terminal_state,
                 )
-                has_renderable_payload, renderable_unit_count, renderable_unit_type = (
-                    self._compute_artifact_render_meta(artifact_type, content)
-                )
+                has_renderable_payload, _ = self._compute_artifact_render_meta(artifact_type, content)
                 await self._write_artifact_context(
                     artifact_type,
                     artifact.id,
@@ -1679,8 +1672,6 @@ class ArtifactMiddleware:
                     artifact_id=artifact.id,
                     stream_status="complete",
                     has_renderable_payload=has_renderable_payload,
-                    renderable_unit_count=renderable_unit_count,
-                    renderable_unit_type=renderable_unit_type,
                 )
 
         # Fallback to close-time create/update if the streaming artifact id is unavailable.
@@ -1743,9 +1734,7 @@ class ArtifactMiddleware:
                         state=state_update,
                     )
                     context_state = state_update
-                has_renderable_payload, renderable_unit_count, renderable_unit_type = (
-                    self._compute_artifact_render_meta(self.tag_type, content)
-                )
+                has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
                 await self._write_artifact_context(
                     self.tag_type,
                     artifact.id,
@@ -1758,8 +1747,6 @@ class ArtifactMiddleware:
                     artifact_id=artifact.id,
                     stream_status=stream_status_to_emit,
                     has_renderable_payload=has_renderable_payload,
-                    renderable_unit_count=renderable_unit_count,
-                    renderable_unit_type=renderable_unit_type,
                 )
             else:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
@@ -1775,9 +1762,7 @@ class ArtifactMiddleware:
             },
         )
 
-        has_renderable_payload, renderable_unit_count, renderable_unit_type = self._compute_artifact_render_meta(
-            self.tag_type, content
-        )
+        has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
         await self._write_artifact_context(
             self.tag_type,
             artifact.id,
@@ -1790,8 +1775,6 @@ class ArtifactMiddleware:
             artifact_id=artifact.id,
             stream_status=stream_status_to_emit,
             has_renderable_payload=has_renderable_payload,
-            renderable_unit_count=renderable_unit_count,
-            renderable_unit_type=renderable_unit_type,
         )
 
     async def flush(self) -> str:

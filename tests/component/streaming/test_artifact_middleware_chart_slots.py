@@ -347,7 +347,8 @@ class TestChartSlotResolution:
         out = await mw.process_chunk(full)
         out += await mw.flush()
         store = mw._fake_artifact_store
-        assert "[artifact:magazine:art_magazine_123:complete:true:" in out
+        assert '<artifact-marker type="magazine" id="art_magazine_123" stream_status="complete"' in out
+        assert 'has_renderable_payload="true"' in out
         assert "<svg" in store.updated_content[-1]["content"]["html"]
         assert "chart-slot" not in store.updated_content[-1]["content"]["html"]
 
@@ -370,7 +371,8 @@ class TestChartSlotResolution:
 
         store = mw._fake_artifact_store
         html = store.updated_content[-1]["content"]["html"]
-        assert "[artifact:magazine:art_magazine_123:complete:true:" in out
+        assert '<artifact-marker type="magazine" id="art_magazine_123" stream_status="complete"' in out
+        assert 'has_renderable_payload="true"' in out
         assert "<svg" in html
         assert "chart-slot" not in html
         assert cache.get_calls == []

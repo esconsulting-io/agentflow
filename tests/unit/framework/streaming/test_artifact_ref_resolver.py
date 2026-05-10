@@ -2,11 +2,10 @@
 
 The resolver lives inside the existing XML-buffering middleware: when the LLM
 emits a ref tag, the middleware looks the artifact up in the DB and splices
-the wire-format
-``[artifact:type:id:stream_status:has_renderable_payload:count:unit_type]``
-marker into the outbound stream in place of the tag. The marker schema is
-identical to the one the streaming pipeline emits when it persists a fresh
-artifact, so the SPA renders both paths the same way.
+the wire-format ``<artifact-marker .../>`` tag into the outbound stream in
+place of the tag. The marker schema is identical to the one the streaming
+pipeline emits when it persists a fresh artifact, so the SPA renders both
+paths the same way.
 
 Tests use the real ``@artifact``-registered types (loaded via
 ``load_artifact_defaults()``) so the marker fields are derived from the same
@@ -56,6 +55,21 @@ def _artifact(
         updated_by_part_id=None,
         created_at=now,
         updated_at=now,
+    )
+
+
+def _expected_marker(
+    *,
+    artifact_type: str,
+    artifact_id: str,
+    stream_status: str,
+    has_renderable_payload: bool,
+) -> str:
+    """Build the ``<artifact-marker .../>`` the resolver should splice into the stream."""
+    return (
+        f'<artifact-marker type="{artifact_type}" id="{artifact_id}"'
+        f' stream_status="{stream_status}"'
+        f' has_renderable_payload="{str(has_renderable_payload).lower()}" />'
     )
 
 
@@ -147,9 +161,8 @@ class TestHappyPath:
         """A ref tag for a complete artifact resolves to the wire-format marker.
 
         ``draft_email`` is a real registered artifact type, so the resolver
-        derives ``has_renderable_payload`` / ``renderable_unit_count`` /
-        ``renderable_unit_type`` from the same logic the streaming pipeline
-        uses on close — the SPA receives an indistinguishable marker.
+        derives ``has_renderable_payload`` from the same logic the streaming
+        pipeline uses on close — the SPA receives an indistinguishable marker.
         """
         artifact = _artifact(
             artifact_id="art_known001",
@@ -163,8 +176,14 @@ class TestHappyPath:
             f'Here is the draft: <artifact ref="{artifact.id}" /> Let me know what you think.'
         )
 
-        assert "<artifact" not in result
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:2:field]" in result
+        assert "<artifact " not in result
+        expected = _expected_marker(
+            artifact_type="draft_email",
+            artifact_id=artifact.id,
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert expected in result
         # Surrounding prose is preserved.
         assert result.startswith("Here is the draft: ")
         assert result.endswith(" Let me know what you think.")
@@ -184,8 +203,14 @@ class TestHappyPath:
         first = await middleware.process_chunk(f'First mention: <artifact ref="{artifact.id}" />.')
         second = await middleware.process_chunk(f'Second mention: <artifact ref="{artifact.id}" />.')
 
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:1:field]" in first
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:1:field]" in second
+        expected = _expected_marker(
+            artifact_type="draft_email",
+            artifact_id=artifact.id,
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert expected in first
+        assert expected in second
         assert captured["lookups"] == [artifact.id]
 
 
@@ -201,8 +226,8 @@ class TestUnknownRef:
 
         result = await middleware.process_chunk('Before tag <artifact ref="art_doesnotexist" /> after tag.')
 
-        assert "<artifact" not in result
-        assert "[artifact:" not in result
+        assert "<artifact " not in result
+        assert "<artifact-marker" not in result
         assert result == "Before tag  after tag."
         assert captured["lookups"] == ["art_doesnotexist"]
         # The warning message includes the bad id so operators can grep it.
@@ -235,8 +260,8 @@ class TestTransientFailure:
 
         result = await middleware.process_chunk('Before <artifact ref="art_blip001" /> after.')
 
-        assert "<artifact" not in result
-        assert "[artifact:" not in result
+        assert "<artifact " not in result
+        assert "<artifact-marker" not in result
         assert result == "Before  after."
 
         events = [getattr(r, "event", None) for r in capture_warnings if r.levelname == "WARNING"]
@@ -273,9 +298,15 @@ class TestTransientFailure:
         first = await middleware.process_chunk(f'First: <artifact ref="{artifact.id}" />.')
         second = await middleware.process_chunk(f'Second: <artifact ref="{artifact.id}" />.')
 
-        assert "<artifact" not in first
-        assert "[artifact:" not in first
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:1:field]" in second
+        assert "<artifact " not in first
+        assert "<artifact-marker" not in first
+        expected = _expected_marker(
+            artifact_type="draft_email",
+            artifact_id=artifact.id,
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert expected in second
         assert attempts["count"] == 2
 
 
@@ -301,8 +332,41 @@ class TestStreamingOrder:
         assert first == "Draft: "
 
         second = await middleware.process_chunk('t001" /> Done.')
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:1:field]" in second
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in second
+        )
         assert second.endswith(" Done.")
+
+    @pytest.mark.asyncio
+    async def test_partial_artifact_underscore_tag_streams_through(self, middleware, monkeypatch):
+        """A partial ``<artifact_*>`` tag must not pay buffer latency for the ref-tag guard.
+
+        ``<artifact_summary>`` and friends are runtime-injected context tags
+        the resolver doesn't handle; only the literal ``<artifact ref=... />``
+        ref tag needs partial-tag buffering. An earlier prefix-based check
+        (``ARTIFACT_REF_TAG_NAME.startswith(partial_name)``) was symmetric in
+        the wrong direction — it held back any partial whose name was a proper
+        prefix of ``"artifact"`` (``<a``, ``<ar``, ``<art``, ...) for one
+        chunk of unnecessary latency. Exact equality keeps the buffering for
+        real ref-tag partials only.
+        """
+        _install_artifact_lookup(monkeypatch, store={})
+
+        # A proper prefix of "artifact" — under the old prefix check this was
+        # buffered; under exact equality it streams immediately.
+        result = await middleware.process_chunk("Some prose <art")
+        assert result == "Some prose <art"
+
+        # Continuing into ``<artifact_summary>`` (a tag the resolver doesn't
+        # touch) completes without ever being held back as a ref-tag partial.
+        rest = await middleware.process_chunk("ifact_summary>body</artifact_summary> done.")
+        assert rest == "ifact_summary>body</artifact_summary> done."
 
     @pytest.mark.asyncio
     async def test_in_progress_state_passes_through_to_marker(self, middleware, monkeypatch):
@@ -321,7 +385,15 @@ class TestStreamingOrder:
 
         result = await middleware.process_chunk(f'In progress: <artifact ref="{artifact.id}" />.')
 
-        assert f"[artifact:draft_email:{artifact.id}:executing:true:1:field]" in result
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="executing",
+                has_renderable_payload=True,
+            )
+            in result
+        )
 
 
 class TestTypeDefaults:
@@ -330,8 +402,9 @@ class TestTypeDefaults:
         """Magazine artifacts have non-trivial generic-render rules.
 
         Confirms the resolver runs the same render-meta pipeline production
-        uses, not a stub — generic rendering counts non-empty fields, so a
-        magazine with html content reports ``count=1, unit_type=field``.
+        uses, not a stub — generic rendering treats any non-empty field as
+        renderable, so a magazine with title + html reports
+        ``has_renderable_payload=true``.
         """
         artifact = _artifact(
             artifact_id="art_mag001",
@@ -346,8 +419,15 @@ class TestTypeDefaults:
 
         result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
-        # Magazine has 2 non-empty fields (title, html) → count=2.
-        assert f"[artifact:magazine:{artifact.id}:complete:true:2:field]" in result
+        assert (
+            _expected_marker(
+                artifact_type="magazine",
+                artifact_id=artifact.id,
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in result
+        )
 
     @pytest.mark.asyncio
     async def test_artifact_without_explicit_stream_status_defaults_to_complete(self, middleware, monkeypatch):
@@ -366,7 +446,15 @@ class TestTypeDefaults:
 
         result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
-        assert f"[artifact:draft_email:{artifact.id}:complete:true:1:field]" in result
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in result
+        )
 
     @pytest.mark.asyncio
     async def test_empty_content_emits_no_renderable_payload(self, middleware, monkeypatch):
@@ -386,7 +474,15 @@ class TestTypeDefaults:
 
         result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
-        assert f"[artifact:draft_email:{artifact.id}:in_progress:false:0:field]" in result
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="in_progress",
+                has_renderable_payload=False,
+            )
+            in result
+        )
 
 
 class TestMarkdownCodeContext:

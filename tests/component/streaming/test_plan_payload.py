@@ -63,7 +63,7 @@ class TestParsePartialDraftPlanXml:
 
 class TestComputePlanRenderMeta:
     def test_counts_header_and_steps_as_renderable_units(self):
-        has_renderable, unit_count, unit_type = compute_plan_render_meta(
+        has_renderable, unit_count = compute_plan_render_meta(
             {
                 "title": "Launch plan",
                 "steps": [
@@ -75,4 +75,3 @@ class TestComputePlanRenderMeta:
 
         assert has_renderable is True
         assert unit_count == 3
-        assert unit_type == "item"

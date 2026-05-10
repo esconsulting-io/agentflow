@@ -77,13 +77,11 @@ def artifact_marker(
     artifact_id: str,
     stream_status: str,
     has_renderable_payload: bool,
-    renderable_unit_count: int,
-    renderable_unit_type: str,
 ) -> str:
     return (
-        f"[artifact:{artifact_type}:{artifact_id}:{stream_status}:"
-        f"{str(has_renderable_payload).lower()}:"
-        f"{renderable_unit_count}:{renderable_unit_type}]"
+        f'<artifact-marker type="{artifact_type}" id="{artifact_id}"'
+        f' stream_status="{stream_status}"'
+        f' has_renderable_payload="{str(has_renderable_payload).lower()}" />'
     )
 
 
@@ -345,8 +343,6 @@ class TestUIComponentBuffering:
                 artifact_id="art_magazine_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
             in result
         )
@@ -393,8 +389,6 @@ class TestUIComponentBuffering:
             artifact_id="art_magazine_123",
             stream_status="executing",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
         assert states[-1]["progress_phase"] == "pull_quotes"
         assert middleware.drain_live_stream_payloads()[-1]["status"] == "Setting the pull quotes just so..."
@@ -419,8 +413,6 @@ class TestUIComponentBuffering:
                 artifact_id="art_magazine_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
             in result
         )
@@ -709,23 +701,21 @@ class TestStreamingArtifacts:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "artifact_type, inner_xml, expected_renderable_count",
+        "artifact_type, inner_xml",
         [
-            ("draft_email", "<subject>Quarterly update</subject>", 1),
-            ("draft_meeting_invite", "<name>Pipeline Review</name>", 1),
-            ("draft_slack_message", "<text>Status update</text>", 1),
+            ("draft_email", "<subject>Quarterly update</subject>"),
+            ("draft_meeting_invite", "<name>Pipeline Review</name>"),
+            ("draft_slack_message", "<text>Status update</text>"),
             (
                 "slack_channel_history",
                 '{"conversation_id":"C123","thread_ts":null,"messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-                3,
             ),
             (
                 "slack_thread_history",
                 '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-                4,
             ),
-            ("draft_plan", "<title>Pipeline plan</title>", 1),
-            ("draft_scheduled_task", "<name>Follow up</name>", 1),
+            ("draft_plan", "<title>Pipeline plan</title>"),
+            ("draft_scheduled_task", "<name>Follow up</name>"),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(
@@ -734,7 +724,6 @@ class TestStreamingArtifacts:
         monkeypatch,
         artifact_type,
         inner_xml,
-        expected_renderable_count,
     ):
         created = []
         updated_states = []
@@ -811,7 +800,6 @@ class TestStreamingArtifacts:
         monkeypatch.setattr(middleware, "_write_artifact_context", fake_write_artifact_context)
 
         result1 = await middleware.process_chunk(f"Before <{artifact_type}>")
-        expected_unit_type = "item" if artifact_type == "draft_plan" else "field"
         assert result1 == (
             "Before "
             + artifact_marker(
@@ -819,8 +807,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_stream_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type=expected_unit_type,
             )
         )
 
@@ -830,8 +816,6 @@ class TestStreamingArtifacts:
             artifact_id="art_stream_123",
             stream_status="executing",
             has_renderable_payload=True,
-            renderable_unit_count=expected_renderable_count,
-            renderable_unit_type=expected_unit_type,
         )
 
         result3 = await middleware.process_chunk(f"</{artifact_type}> after")
@@ -841,8 +825,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_stream_123",
                 stream_status="complete",
                 has_renderable_payload=True,
-                renderable_unit_count=expected_renderable_count,
-                renderable_unit_type=expected_unit_type,
             )
             + " after"
         )
@@ -862,7 +844,13 @@ class TestStreamingArtifacts:
             assert updated_contents[0]["content"]["next_cursor"] is None
 
     @pytest.mark.asyncio
-    async def test_draft_plan_emits_incremental_executing_markers(self, middleware, monkeypatch):
+    async def test_draft_plan_persists_incremental_partials_emits_state_transitions(self, middleware, monkeypatch):
+        """Each partial chunk persists fresh content, but the wire marker only
+        changes on actual stream_status / has_renderable_payload transitions.
+
+        The marker carries lifecycle signal, not progress signal; the SPA reads
+        the latest content from the DB on its own cadence rather than from
+        per-update marker bytes."""
         updated_contents = []
 
         async def fake_create_artifact(
@@ -909,42 +897,34 @@ class TestStreamingArtifacts:
                 artifact_id="art_plan_stream_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="item",
             )
         )
 
         first_partial = await middleware.process_chunk(
             "<title>Pipeline plan</title><steps><step><content>Step 1</content></step>"
         )
+        # Transition: in_progress -> executing (has_renderable_payload flips true).
         assert first_partial == artifact_marker(
             artifact_type="draft_plan",
             artifact_id="art_plan_stream_123",
             stream_status="executing",
             has_renderable_payload=True,
-            renderable_unit_count=2,
-            renderable_unit_type="item",
         )
 
+        # No transition: still executing with renderable payload. Content
+        # persisted to DB, but no redundant wire marker.
         second_partial = await middleware.process_chunk("<step><content>Step 2</content></step>")
-        assert second_partial == artifact_marker(
-            artifact_type="draft_plan",
-            artifact_id="art_plan_stream_123",
-            stream_status="executing",
-            has_renderable_payload=True,
-            renderable_unit_count=3,
-            renderable_unit_type="item",
-        )
+        assert second_partial == ""
 
+        # Transition: executing -> complete.
         complete = await middleware.process_chunk("</steps></draft_plan>")
         assert complete == artifact_marker(
             artifact_type="draft_plan",
             artifact_id="art_plan_stream_123",
             stream_status="complete",
             has_renderable_payload=True,
-            renderable_unit_count=3,
-            renderable_unit_type="item",
         )
+        # Each partial chunk still persists fresh content to the DB.
         assert len(updated_contents) >= 3
 
     @pytest.mark.asyncio
@@ -1002,16 +982,12 @@ class TestStreamingArtifacts:
                 artifact_id="art_single_chunk_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
             + artifact_marker(
                 artifact_type="draft_email",
                 artifact_id="art_single_chunk_123",
                 stream_status="complete",
                 has_renderable_payload=True,
-                renderable_unit_count=1,
-                renderable_unit_type="field",
             )
             + " after"
         )
@@ -1057,8 +1033,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_incomplete_flush_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
         )
 
@@ -1072,8 +1046,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_incomplete_flush_123",
                 stream_status="error",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
             + "<draft_email><subject>Half written</draft_email>"
         )
@@ -1128,8 +1100,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_overflow_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
         )
 
@@ -1140,8 +1110,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_overflow_123",
                 stream_status="error",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
             + "<draft_email>"
             + ("x" * 80)
@@ -1192,8 +1160,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_fallback_123",
                 stream_status="complete",
                 has_renderable_payload=True,
-                renderable_unit_count=1,
-                renderable_unit_type="field",
             )
             + " after"
         )
@@ -1250,8 +1216,6 @@ class TestStreamingArtifacts:
                 artifact_id="art_account_123",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
         )
 
@@ -1261,8 +1225,6 @@ class TestStreamingArtifacts:
             artifact_id="art_account_123",
             stream_status="executing",
             has_renderable_payload=True,
-            renderable_unit_count=1,
-            renderable_unit_type="field",
         )
 
         result3 = await middleware.process_chunk('"recommendations":["Call back"]')
@@ -1274,8 +1236,6 @@ class TestStreamingArtifacts:
             artifact_id="art_account_123",
             stream_status="complete",
             has_renderable_payload=True,
-            renderable_unit_count=2,
-            renderable_unit_type="field",
         )
         assert updated_contents
         assert updated_contents[0]["summary"] == "Account snapshot"
@@ -1445,12 +1405,15 @@ class TestChunkBoundaryInvariants:
             output += await middleware.flush()
             return output
 
-        baseline_output = await run_stream([])
-        baseline_without_markers = re.sub(r"\[artifact:[^\]]+\]", "", baseline_output)
-        baseline_complete_markers = re.findall(
-            r"\[artifact:draft_plan:art_stream_1:complete:[^\]]+\]",
-            baseline_output,
+        marker_strip_pattern = r"<artifact-marker\b[^>]*/>"
+        complete_marker_pattern = (
+            r'<artifact-marker[^>]*\btype="draft_plan"[^>]*\bid="art_stream_1"'
+            r'[^>]*\bstream_status="complete"[^>]*/>'
         )
+
+        baseline_output = await run_stream([])
+        baseline_without_markers = re.sub(marker_strip_pattern, "", baseline_output)
+        baseline_complete_markers = re.findall(complete_marker_pattern, baseline_output)
         assert baseline_complete_markers, "Expected complete marker in baseline output"
         baseline_complete_marker = baseline_complete_markers[-1]
 
@@ -1460,13 +1423,10 @@ class TestChunkBoundaryInvariants:
             split_points = sorted(rng.sample(range(1, len(content)), split_count))
             candidate_output = await run_stream(split_points)
 
-            candidate_without_markers = re.sub(r"\[artifact:[^\]]+\]", "", candidate_output)
+            candidate_without_markers = re.sub(marker_strip_pattern, "", candidate_output)
             assert candidate_without_markers == baseline_without_markers
 
-            candidate_complete_markers = re.findall(
-                r"\[artifact:draft_plan:art_stream_1:complete:[^\]]+\]",
-                candidate_output,
-            )
+            candidate_complete_markers = re.findall(complete_marker_pattern, candidate_output)
             assert candidate_complete_markers, f"Expected complete marker for split points {split_points}"
             assert candidate_complete_markers[-1] == baseline_complete_marker
 

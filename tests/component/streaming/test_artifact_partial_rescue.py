@@ -33,13 +33,11 @@ def artifact_marker(
     artifact_id: str,
     stream_status: str,
     has_renderable_payload: bool,
-    renderable_unit_count: int,
-    renderable_unit_type: str,
 ) -> str:
     return (
-        f"[artifact:{artifact_type}:{artifact_id}:{stream_status}:"
-        f"{str(has_renderable_payload).lower()}:"
-        f"{renderable_unit_count}:{renderable_unit_type}]"
+        f'<artifact-marker type="{artifact_type}" id="{artifact_id}"'
+        f' stream_status="{stream_status}"'
+        f' has_renderable_payload="{str(has_renderable_payload).lower()}" />'
     )
 
 
@@ -131,8 +129,6 @@ class TestRescueOnException:
                 artifact_id="art_rescue_exc_001",
                 stream_status="in_progress",
                 has_renderable_payload=False,
-                renderable_unit_count=0,
-                renderable_unit_type="field",
             )
         )
 
@@ -154,8 +150,6 @@ class TestRescueOnException:
             artifact_id="art_rescue_exc_001",
             stream_status="error",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
 
         # The rescue emits error_marker + buffer + </draft_email> so downstream
@@ -236,8 +230,6 @@ class TestRescueOnStreamEnd:
             artifact_id="art_rescue_flush_001",
             stream_status="error",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
 
         # Buffer + synthetic close — downstream observes a well-formed block.
@@ -301,8 +293,6 @@ class TestRescueOnBufferOverflow:
             artifact_id="art_rescue_overflow_001",
             stream_status="error",
             has_renderable_payload=False,
-            renderable_unit_count=0,
-            renderable_unit_type="field",
         )
         assert overflow == (expected_error_marker + "<draft_email>" + overflow_payload + "</draft_email>")
         assert middleware.in_tag is False

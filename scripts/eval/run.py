@@ -686,7 +686,9 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write("---\n\n")
 
 
-_ARTIFACT_MARKER_RE = re.compile(r"\[artifact:([^:]+):([^:]+):[^\]]*\]")
+_ARTIFACT_MARKER_RE = re.compile(r"<artifact-marker\b[^>]*?/>")
+_ARTIFACT_MARKER_TYPE_RE = re.compile(r'\btype="([^"]+)"')
+_ARTIFACT_MARKER_ID_RE = re.compile(r'\bid="([^"]+)"')
 
 
 def _strip_artifact_markers(text: str) -> str:
@@ -699,7 +701,12 @@ def _extract_artifact_ids(text: str) -> list[tuple[str, str]]:
     seen: set[str] = set()
     results: list[tuple[str, str]] = []
     for match in _ARTIFACT_MARKER_RE.finditer(text):
-        artifact_type, artifact_id = match.group(1), match.group(2)
+        marker = match.group(0)
+        type_match = _ARTIFACT_MARKER_TYPE_RE.search(marker)
+        id_match = _ARTIFACT_MARKER_ID_RE.search(marker)
+        if not type_match or not id_match:
+            continue
+        artifact_type, artifact_id = type_match.group(1), id_match.group(1)
         if artifact_id not in seen:
             seen.add(artifact_id)
             results.append((artifact_type, artifact_id))

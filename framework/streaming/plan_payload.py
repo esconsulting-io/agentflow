@@ -110,13 +110,15 @@ def parse_partial_draft_plan_xml(xml_fragment: str) -> dict[str, Any]:
     return content
 
 
-def compute_plan_render_meta(content: dict[str, Any] | None) -> tuple[bool, int, str]:
+def compute_plan_render_meta(content: dict[str, Any] | None) -> tuple[bool, int]:
     """
-    Return (has_renderable_payload, renderable_unit_count, renderable_unit_type)
-    for draft_plan artifact content.
+    Return (has_renderable_payload, renderable_unit_count) for draft_plan artifact content.
+
+    The unit count drives the streaming dedup gate in ArtifactMiddleware so a
+    monotonic count gives a stable backstop against backwards regressions.
     """
     if not isinstance(content, dict):
-        return (False, 0, "item")
+        return (False, 0)
 
     steps = content.get("steps")
     step_count = len(steps) if isinstance(steps, list) else 0
@@ -125,4 +127,4 @@ def compute_plan_render_meta(content: dict[str, Any] | None) -> tuple[bool, int,
     )
 
     unit_count = step_count + (1 if has_header else 0)
-    return (unit_count > 0, unit_count, "item")
+    return (unit_count > 0, unit_count)

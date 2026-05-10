@@ -122,34 +122,56 @@ def test_processed_content_events_keeps_artifact_markers_in_visible_text():
     agent = Agent(name="ArtifactAgent")
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
 
-    events, visible, markers = agent._processed_content_events(
-        context,
-        "Before [artifact:draft_email:art_123:in_progress:true:2:field] after",
+    marker = (
+        '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress" has_renderable_payload="true" />'
     )
 
-    assert visible == "Before [artifact:draft_email:art_123:in_progress:true:2:field] after"
-    assert markers == ["[artifact:draft_email:art_123:in_progress:true:2:field]"]
+    events, visible, markers = agent._processed_content_events(
+        context,
+        f"Before {marker} after",
+    )
+
+    assert visible == f"Before {marker} after"
+    assert markers == [marker]
     assert [event.type for event in events] == [
         EventType.DELTA,
         EventType.DELTA,
         EventType.DELTA,
     ]
-    assert events[1].content == "[artifact:draft_email:art_123:in_progress:true:2:field]"
+    assert events[1].content == marker
 
 
 @pytest.mark.asyncio
 async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(monkeypatch):
-    marker = "[artifact:draft_email:art_123:complete:true:1:field]"
+    marker = (
+        '<artifact-marker type="draft_email" id="art_123" stream_status="complete" has_renderable_payload="true" />'
+    )
 
     class _PassthroughArtifactMiddleware:
+        """Passthrough that re-coalesces ``<artifact-marker .../>`` across chunks.
+
+        ``MockLLMService`` streams content split on whitespace, which fragments
+        the marker's attribute list. The real ``ArtifactMiddleware`` already
+        buffers tags to emit them atomically; this stub mirrors only that part
+        so the consumer regex sees a complete marker.
+        """
+
         def __init__(self, *_args, **_kwargs):
-            pass
+            self._buffer = ""
 
         async def process_chunk(self, content: str) -> str:
-            return content
+            self._buffer += content
+            if "<artifact-marker" in self._buffer and "/>" not in self._buffer:
+                # Buffered partial marker; wait for the closing `/>`.
+                return ""
+            output = self._buffer
+            self._buffer = ""
+            return output
 
         async def flush(self) -> str:
-            return ""
+            output = self._buffer
+            self._buffer = ""
+            return output
 
         def drain_live_stream_payloads(self) -> list[dict]:
             return []

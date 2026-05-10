@@ -21,7 +21,7 @@ from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 
-_ARTIFACT_MARKER = re.compile(r"\[artifact:[^\]]*\]")
+_ARTIFACT_MARKER = re.compile(r"<artifact-marker\b[^>]*?/>")
 _CACHE_REF_TAG = re.compile(r"<\w+\s+ref=\"cr_[a-f0-9]+\"\s*/>")
 _EXCESS_NEWLINES = re.compile(r"\n{3,}")
 _AGENT_CALL_RE = re.compile(r"[A-Za-z0-9_]*Agent$")

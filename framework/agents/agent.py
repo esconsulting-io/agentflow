@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from functools import cached_property
 import json
-import re
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, cast, overload
@@ -79,7 +78,10 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.skills import Skill, list_skills
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.streaming.artifact_middleware import (
+    ARTIFACT_MARKER_TAG_PATTERN,
+    ArtifactMiddleware,
+)
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.tool import Tool
@@ -91,16 +93,6 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-_ARTIFACT_MARKER_PATTERN = re.compile(
-    r"\[artifact:"
-    r"(?P<artifact_type>[^:\]]+):"
-    r"(?P<artifact_id>[^:\]]+):"
-    r"(?P<stream_status>in_progress|executing|complete|error):"
-    r"(?P<has_renderable_payload>true|false):"
-    r"(?P<renderable_unit_count>\d+):"
-    r"(?P<renderable_unit_type>[^:\]]+)"
-    r"\]"
-)
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
 
@@ -1059,7 +1051,7 @@ class Agent(PromptMixin, Executable):
         visible_fragments: list[str] = []
         artifact_markers: list[str] = []
         cursor = 0
-        for match in _ARTIFACT_MARKER_PATTERN.finditer(processed_content):
+        for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(processed_content):
             artifact_markers.append(match.group(0))
             if match.start() > cursor:
                 visible_text = processed_content[cursor : match.start()]
