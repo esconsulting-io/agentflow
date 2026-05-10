@@ -31,7 +31,7 @@ jobs:
     with:
       repo_display_name: SynclyUS/agentflow
       base_ref: dev
-      digest_timezone: EST
+      digest_timezone: UTC
       digest_date: ${{ inputs.digest_date || '' }}
       dry_run: ${{ inputs.dry_run || false }}
       slack_channel_id: ${{ vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID }}
