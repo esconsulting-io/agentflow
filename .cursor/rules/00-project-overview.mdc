@@ -81,7 +81,7 @@ skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0060_retire_snowflake_query_result_artifact)
+migrations/versions/       # Alembic migrations (currently through 0062_rename_target_conversation_messages_to_keep_messages)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)

@@ -119,7 +119,10 @@ async def search_records(query: str, limit: int = 10) -> dict:
 ```
 
 Supports bare usage (`@tool` with no args) for simple cases.
-Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`, `inject_context_on_error`, `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`.
+Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`,
+`timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
+and `create_motion_html_canvas` set `timeout=600`), `inject_context_on_error`, `show_prompt_to_user`,
+`show_in_timeline`, `show_in_panel`.
 
 For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
 
@@ -142,8 +145,10 @@ from framework.prompts.block_registry import PromptContext, prompt_block
 async def render(ctx: PromptContext) -> str:
     ...
 ```
-- `name`: optional unique block id; during `prompts/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
-- `agent`: `""` / `str` / `list[str]` — which agents receive this block (empty = all)
+- `name`: optional unique block id; during `prompts/dynamic/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
+- `agents`: `""` / `str` / `list[str]` — which agents receive this block (empty = all); the decorator
+  parameter is also the YAML frontmatter key for `PROMPT.md` blocks, the internal field name, and the
+  helper function name (the older `agent=` kwarg has been retired)
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content (1-3600 seconds when set)
 - `message`: `"system"` or `"user"` — final model-message placement
@@ -170,8 +175,8 @@ async def resolve_crm_entities(refs: list[dict]) -> list[dict]:
 Files in `framework/context/resolvers/*.py` are auto-imported on startup. Built-in resolvers
 cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails.py`), and
 `meetings` (`meetings.py`); the shared `_formatting.xml_attr` helper escapes model-visible
-XML-like attributes. The mention prompt blocks (`prompts/85-mentions/PROMPT.md`,
-`prompts/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
+XML-like attributes. The mention prompt blocks (`prompts/static/85-mentions/PROMPT.md`,
+`prompts/static/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
 `account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
@@ -243,31 +248,45 @@ through `framework/artifacts/html_safety.py::validate_html_canvas_document` befo
 `.motion-frame[data-duration]`, `MAX_MOTION_DURATION_SECONDS = 600`) for motion canvases.
 
 ## Prompt Blocks (folder-per-item)
-Prompt blocks live in per-folder directories at the repo root:
+Prompt blocks live in per-folder directories under `prompts/static/` (markdown bodies) and `prompts/dynamic/`
+(async builders). Discovery only scans those two roots:
 
 | Kind | Folder | Canonical file |
 |---|---|---|
-| Static prompt block | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) |
-| Dynamic prompt block | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async function named `render`) |
+| Static prompt block | `prompts/static/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) |
+| Dynamic prompt block | `prompts/dynamic/<name>/` | `PROMPT.py` (`@prompt_block` async function named `render`) |
 
-**Folder name is canonical.** Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) pin render order — stripped from the block name, used as the `order` field. Underscore-prefixed folders (for example `_template/`, `_example/`) are skipped by discovery and serve as copy-starting-points.
+**Folder name is canonical.** Numeric prefixes on static prompt folders (`10-soul/`, `20-role/`) pin render order — stripped from the block name, used as the `order` field. Underscore-prefixed folders (for example `_template/`, `_template_pipeline/`) are skipped by discovery and serve as copy-starting-points.
 
 ```python
-# prompts/crm_context/PROMPT.py
+# prompts/dynamic/crm_context/PROMPT.py
 from framework.prompts.block_registry import prompt_block
 
-@prompt_block(name="crm_context", agent=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
+@prompt_block(name="crm_context", agents=["MainAgent", "RecordsAgent"], tier="session", ttl=1800)
 async def render() -> str:
     ...
 ```
 
-**Discovery + inclusion rules** — each block declares its own `agent=[...]` targeting; inclusion is computed from the registry. An empty `agent=[]` (or no `agents:` key in frontmatter) means "all agents."
+**Discovery + inclusion rules** — each block declares its own `agents=[...]` targeting; inclusion is computed from the registry. An empty `agents=[]` (or no `agents:` key in frontmatter) means "all agents."
+
+**Pipeline scaffold for dynamic blocks** — `framework/prompts/data/` collapses the fetch → extract → skip →
+render → wrap → cache-on-degrade pattern into a single declarative call:
+- `pipeline(sources, skip_when, render, on_failure, wrap, block_name)` orchestrates parallel fetch via
+  `asyncio.gather`, skip/empty handling, Jinja2-or-callable render, auto XML-wrap, and `SkipPromptBlockCache`
+  on partial failure.
+- `gql(query, *, operation_name, variables, path, tool_name)` is a GraphQL source with dotted-path extract.
+- `compute(fn)` wraps a sync or async callable.
+- `SkipPromptBlockCache` and `PromptBlockEmpty` inherit from `BaseException` so builders' `except Exception:`
+  guards cannot swallow these control-flow signals; `on_failure="raise"` aggregates multiple source failures
+  with `BaseExceptionGroup`.
+- See `prompts/dynamic/tasks_overview/PROMPT.py` for a production pipeline block and
+  `prompts/dynamic/_template_pipeline/PROMPT.py` for a copy-ready starter.
 
 **Database-backed prompt blocks** — tenant admin APIs persist prompt blocks in the `prompt_blocks` table. Static DB rows provide body content; dynamic DB rows are metadata overrides for same-named registry blocks. Fields include `message`, `type`, `mode`, `scope`, `tags`, `order`, `ttl`, `agents`, `body`, and `enabled`.
 
 **Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns generated `<system_context>`, `<system_events>`, and `<system_reminders>` wrappers.
 
-**Company context** — `prompts/company_context/PROMPT.py` is a MainAgent-only session block that injects
+**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only session block that injects
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
 require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
 

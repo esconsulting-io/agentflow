@@ -118,8 +118,8 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 |---|---|---|
 | Tool | `tools/<domain>/*.py` | function with `@tool(agent="AgentName")` |
 | Agent / sub-agent | `agents/<name>.py` | `@agent` / `@sub_agent`, registered in `agents/__init__.py` |
-| Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
-| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |
+| Prompt block (static) | `prompts/static/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
+| Prompt block (dynamic) | `prompts/dynamic/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` |
 | Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` (YAML frontmatter + playbook) |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |

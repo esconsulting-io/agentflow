@@ -49,7 +49,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
-| `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/<name>/PROMPT.py` |
+| `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |
@@ -60,8 +60,8 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |
 |---|---|---|---|
-| Prompt block (static) | `prompts/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
-| Prompt block (dynamic) | `prompts/<name>/` | `PROMPT.py` (`@prompt_block` async func, folder name used by default) | Auto at startup |
+| Prompt block (static) | `prompts/static/<name>/` | `PROMPT.md` (YAML frontmatter + markdown body) | Auto at startup |
+| Prompt block (dynamic) | `prompts/dynamic/<name>/` | `PROMPT.py` (`@prompt_block` async func, folder name used by default) | Auto at startup |
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` | Auto-discovered, then synced per tenant at bootstrap |
 | Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` | Auto at startup |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
@@ -74,7 +74,7 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 **Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
 block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
-**Company context**: `prompts/company_context/PROMPT.py` is a MainAgent-only, session-cached block that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
+**Company context**: `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only, session-cached block that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
 
 **Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, preventing cross-agent skill probing by guessed names or ids.
 

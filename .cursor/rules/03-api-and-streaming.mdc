@@ -96,6 +96,15 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:
   1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
   This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
+- **Artifact ref → marker resolver**: LLM-facing prompts teach a single self-closing
+  `<artifact ref="art_xxx" />` tag for reusing existing artifacts. `framework/streaming/artifact_middleware.py`
+  resolves each ref by looking the id up in the artifacts table and splicing the canonical wire-format
+  `<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />` tag (4 named
+  attributes) into the outbound stream. Lookups are memoised per call, unknown refs log a single
+  `artifact.ref.lookup_failed` / `artifact.ref.not_found` warning and drop the tag silently, and transient
+  failures are not memoised so a later chunk can retry. The legacy positional
+  `[artifact:type:id:status:...]` marker grammar and the dead `renderable_unit_count` / `renderable_unit_type`
+  wire fields were retired in PRs #644 and #646.
 - **Report artifact content**: `artifacts/report/ARTIFACT.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
 - **Artifact action routes**: generic state/event slots live under `app/endpoints/artifacts.py`,
   while specialized routes are declared in `app/endpoints/artifact_action_routes.py` and
@@ -108,6 +117,11 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `framework/artifacts/follow_up.py::trigger_artifact_action_follow_up`. The action context is
   always persisted first; the follow-up uses a deterministic seed part id so duplicate POSTs
   cannot double-run the agent.
+- **Server-managed artifact state keys**: `framework/services/artifact_service.py` rejects user
+  `PATCH /artifacts/{id}/state` updates that touch backend-owned keys via
+  `ArtifactStatePermissionError`. Currently `draft_agent_automation` reserves
+  `automation_id` / `trigger_id` and `draft_scheduled_task` reserves `scheduled_task_uuid` — these
+  are written only by the specialized backend action routes in `artifact_action_routes.py`.
 
 ## Models & Validation
 - Pydantic models for all request/response validation
@@ -170,6 +184,36 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   long-term memory creation, and conversation-run memory scheduling for these sessions, and
   `tools/conversations/search_past_conversations.py` excludes them from past-conversation search
   results.
+- Chat regenerate: `BaseAgentRequest.regenerate_after_user_part_id` (optional string) targets the
+  user message a regeneration replaces. The chat endpoint takes `SELECT FOR UPDATE` on the
+  conversation row, cancels in-flight runs, then stamps `replaced_at` on every `conversation_parts`
+  row at or above the target user message's `seq`. Active-view readers filter `replaced_at IS NULL`
+  via `migration_models.active_parts_filter()`; cost/usage telemetry rows are unaffected. The
+  endpoint returns `404` / `400` / `409` on missing or already-superseded targets; concurrent
+  regenerate races on the same conversation serialize at the row lock and the loser receives `409`.
+
+## Chat History Compaction & Budgets
+- `config.HISTORY_KEEP_MESSAGES` (default `5`) drives both proactive compaction and reactive
+  `ContextWindowExceededError` recovery; the per-agent override column was renamed from
+  `target_conversation_messages` to `keep_messages` in migration `0062`. The legacy alias was
+  removed entirely.
+- `config.HISTORY_RECENT_TAIL_PCT` (default `0.40`) caps the recent-tail token budget as a fraction
+  of the active model's context window; models without a registered window skip the ceiling.
+- Proactive compaction fires at `HISTORY_COMPACTION_THRESHOLD_PCT` (~90% of context usage) and
+  emits a `system_event` conversation part with `trigger_reason` of `context_usage_threshold`,
+  `reactive_context_exceeded`, or `manual_compress`. Sub-agent compaction events are scoped under
+  the sub-agent's `call_id` so timelines render nested correctly.
+- `HistoryBudgetExceeded` (the irrecoverable "tail collapsed" / over-budget case) is translated by
+  `app/endpoints/execution.py` to HTTP `413` with `error_type="HistoryBudgetExceeded"` instead of
+  bubbling as `500`.
+
+## Request Caps
+- `app/endpoints/shared.py` exposes two list-size guards on `BaseAgentRequest`-shaped models:
+  `REQUEST_ID_LIST_MAX_ITEMS = 50` (the default for `attachment_ids`, `knowledge_bases`, `skills`,
+  `artifacts`, etc.) and `SELECTED_TOOLS_MAX_ITEMS = 1000` (just for `selected_tools`, sized for
+  MainAgent's full tool + sub-agent surface plus headroom).
+- The journey webhook normalizer in `framework/utils/tool_selection.py` enforces the same
+  `SELECTED_TOOLS_MAX_ITEMS` cap so the webhook path can't bypass it.
 
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.
