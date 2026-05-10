@@ -22,7 +22,7 @@ from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
 from framework.cancellation import cancel_all_calls, cancel_call, get_active_calls, is_call_active
-from framework.database.base import is_execution_request_part_type
+from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
@@ -168,7 +168,10 @@ async def _mark_active_execution_children_cancelled(
         return 0
 
     conversation_id = root_parts[0].conversation_id
-    all_parts = await db.get_conversation_parts(conversation_id, limit=None)
+    # Cancellation cares about runtime execution state, not UI visibility:
+    # rows whose turn was just cascade-replaced by a regenerate may still
+    # be ``running`` / ``processing`` and need their cancel tokens flipped.
+    all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
     cancelled_count = 0
 
     for part in all_parts:
@@ -193,6 +196,61 @@ async def _mark_active_execution_children_cancelled(
             cancelled_count += 1
 
     return cancelled_count
+
+
+async def cancel_active_runs_for_conversation(
+    conversation_id: str,
+    *,
+    tenant: str | None = None,
+    user_id: str | None = None,
+    settle_timeout_seconds: float = 1.0,
+) -> list[str]:
+    """Cancel every in-flight conversation run on ``conversation_id``.
+
+    Used by the regenerate flow: before cascade-replacing a turn's parts
+    we must flip the cancel token on any still-running root call so its
+    tools stop firing side effects and its assistant text stops streaming
+    into rows that are about to be marked replaced.
+
+    Returns the list of root_call_ids whose cancellation was requested.
+    Best-effort: we wait briefly for graceful shutdown but do not block
+    the caller indefinitely.
+    """
+    runs = await ConversationService.list_runs(
+        conversation_id,
+        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+    )
+    cancelled_root_call_ids: list[str] = []
+    for run in runs:
+        root_call_id = (run.root_call_id or "").strip()
+        if not root_call_id:
+            continue
+        with contextlib.suppress(Exception):
+            requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
+            if requested:
+                cancelled_root_call_ids.append(root_call_id)
+                with contextlib.suppress(Exception):
+                    await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+
+    if not cancelled_root_call_ids:
+        return []
+
+    deadline = asyncio.get_running_loop().time() + max(0.0, settle_timeout_seconds)
+    pending = list(cancelled_root_call_ids)
+    while pending and asyncio.get_running_loop().time() < deadline:
+        still_active: list[str] = []
+        for call_id in pending:
+            if await is_call_active(call_id):
+                still_active.append(call_id)
+        pending = still_active
+        if pending:
+            await asyncio.sleep(0.05)
+
+    if pending:
+        logger.warning(
+            f"Active runs did not settle before regenerate cascade for {conversation_id}: still_active={pending}"
+        )
+    return cancelled_root_call_ids
 
 
 @router.post("/all")

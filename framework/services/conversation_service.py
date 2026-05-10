@@ -708,12 +708,16 @@ class ConversationService:
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
         If min_seq is provided, only parts with seq > min_seq are returned.
+        If ``include_replaced`` is true, the active-view filter is bypassed —
+        cancellation needs to see replaced rows whose underlying execution may
+        still be running.
         """
         db = await get_database()
         return await db.get_conversation_parts(
@@ -722,6 +726,7 @@ class ConversationService:
             limit=limit,
             offset=offset,
             min_seq=min_seq,
+            include_replaced=include_replaced,
         )
 
     @staticmethod
@@ -761,7 +766,7 @@ class ConversationService:
         import sqlalchemy as sa
 
         from framework.database.connection import get_database
-        from framework.database.migration_models import ConversationPart
+        from framework.database.migration_models import ConversationPart, active_parts_filter
 
         limit = ConversationService.REWRITE_HISTORY_TURNS * 4
         try:
@@ -771,6 +776,7 @@ class ConversationService:
                     sa.select(ConversationPart.part_type, ConversationPart.content)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
                         ConversationPart.parent_call_id.is_(None),
                         ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
                         sa.text("COALESCE(extra_metadata->>'ui_hidden', 'false') <> 'true'"),
@@ -816,6 +822,47 @@ class ConversationService:
         """
         db = await get_database()
         return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
+
+    @staticmethod
+    async def get_conversation_part(part_id: str) -> ConversationPartData | None:
+        """Fetch a single conversation part by id (regardless of replaced_at)."""
+        db = await get_database()
+        return await db.get_conversation_part(part_id)
+
+    @staticmethod
+    async def mark_parts_replaced_from_seq(
+        conversation_id: str,
+        from_seq: int,
+    ) -> int:
+        """Cascade-mark active parts at or above ``from_seq`` as replaced.
+
+        Used by the chat regenerate flow to supersede a user message and
+        every part that followed it in the same turn (and any subsequent
+        turns) before the new user message is persisted. Also strips the
+        cached LLM ``last_response_id`` from the conversation row in the
+        same transaction so a failed regenerate never leaves a stale
+        response_id pointing at a now-replaced response.
+        """
+        db = await get_database()
+        return await db.mark_conversation_parts_replaced(
+            conversation_id,
+            from_seq,
+            clear_metadata_keys=(ConversationService.LAST_RESPONSE_ID_METADATA_KEY,),
+        )
+
+    @staticmethod
+    async def invalidate_memory_checkpoint(conversation_id: str) -> None:
+        """Clear the LLM memory checkpoint so the next compaction rebuilds it.
+
+        Called when a regenerate touches a part inside the checkpoint's
+        covered range — the summary references content that is now
+        replaced and would otherwise leak superseded context into future
+        turns.
+        """
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata={ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: None},
+        )
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:

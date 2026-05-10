@@ -224,6 +224,10 @@ class ConversationPartData(BaseModel):
     completed_at: datetime | None = None
     duration_ms: int | None = None
 
+    # Soft-replace marker set when a regenerate supersedes this part's turn.
+    # ``None`` means the part is part of the active conversation view.
+    replaced_at: datetime | None = None
+
     display_metadata: dict[str, Any] | None = None
     extra_metadata: dict[str, Any] | None = None  # See PartExtraMetadata for known keys
     feedback: str | None = None
@@ -587,12 +591,16 @@ class DatabaseInterface(ABC):
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq ASC.
 
         If parent_call_id is "__unset__", no parent_call_id filter is applied.
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
         If min_seq is provided, only parts with seq > min_seq are returned.
+        If ``include_replaced`` is true, the active-view filter is bypassed —
+        used by cancellation paths that must see replaced-but-still-running
+        rows (runtime execution state, not UI visibility).
         """
         pass
 
@@ -632,6 +640,36 @@ class DatabaseInterface(ABC):
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
         """Get injected user parts scoped to a sub-agent execution."""
+        pass
+
+    @abstractmethod
+    async def get_conversation_part(self, part_id: str) -> "ConversationPartData | None":
+        """Fetch a single conversation part by id (regardless of replaced_at).
+
+        Used by regenerate to validate the target user message exists
+        before issuing the cascade-replace.
+        """
+        pass
+
+    @abstractmethod
+    async def mark_conversation_parts_replaced(
+        self,
+        conversation_id: str,
+        from_seq: int,
+        *,
+        clear_metadata_keys: Sequence[str] = (),
+    ) -> int:
+        """Mark all unreplaced parts at or above ``from_seq`` as replaced.
+
+        Returns the number of rows updated. Used by regenerate to
+        cascade-supersede a user message and everything that followed it
+        in a single statement before persisting the new turn.
+
+        ``clear_metadata_keys`` lists JSONB keys to strip from
+        ``conversations.metadata`` atomically with the cascade so cached
+        per-turn state (e.g. the LLM ``last_response_id``) cannot survive
+        a regenerate that fails before its replacement turn commits.
+        """
         pass
 
     # Execution metrics operations

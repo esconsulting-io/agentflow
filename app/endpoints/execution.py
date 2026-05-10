@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_compression_jobs import (
     conversation_compression_result,
     fail_manual_compression_job,
@@ -1437,6 +1438,14 @@ async def chat_with_agent(
             ``last_response_id`` from conversation metadata so
             Agent._do() can seed ResponseChainManager without a second
             DB round-trip.
+
+            When ``request.regenerate_after_user_part_id`` is set, the
+            target user message and every part at or above its seq are
+            cascade-marked as replaced before history is rebuilt, and
+            the LLM memory checkpoint is invalidated when it covers the
+            replaced range. Active-view readers filter ``replaced_at IS
+            NULL`` so the rebuilt history reflects only the surviving
+            turns.
             """
             conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
                 request,
@@ -1454,6 +1463,89 @@ async def chat_with_agent(
                 source_metadata=source_metadata,
             )
 
+            checkpoint_invalidated = False
+            if request.regenerate_after_user_part_id:
+                if is_new:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Cannot regenerate in a new conversation: the target user message does not exist.",
+                    )
+                target_part = await ConversationService.get_conversation_part(
+                    request.regenerate_after_user_part_id,
+                )
+                if target_part is None or target_part.conversation_id != conversation_id:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=(f"Regenerate target part not found: {request.regenerate_after_user_part_id}"),
+                    )
+                if target_part.part_type != "user":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Regenerate target must be a user message.",
+                    )
+                if target_part.replaced_at is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Regenerate target has already been replaced.",
+                    )
+
+                # Flip the cancel token on any in-flight run for this
+                # conversation BEFORE we cascade-mark its rows replaced.
+                # Without this, the prior turn's tools keep firing side
+                # effects and its assistant text keeps streaming into rows
+                # the cascade is about to mark replaced_at.
+                cancelled_root_call_ids = await cancel_active_runs_for_conversation(
+                    conversation_id,
+                    tenant=current_user.tenant_name,
+                    user_id=current_user.auth0_user_id,
+                )
+                if cancelled_root_call_ids:
+                    logger.info(
+                        "Regenerate cancelled in-flight runs before cascade",
+                        data={
+                            "conversation_id": conversation_id,
+                            "cancelled_root_call_ids": cancelled_root_call_ids,
+                        },
+                    )
+
+                replaced_count = await ConversationService.mark_parts_replaced_from_seq(
+                    conversation_id=conversation_id,
+                    from_seq=target_part.seq,
+                )
+                logger.info(
+                    "Regenerate marked conversation parts replaced",
+                    data={
+                        "conversation_id": conversation_id,
+                        "from_seq": target_part.seq,
+                        "rows_replaced": replaced_count,
+                        "target_part_id": target_part.id,
+                    },
+                )
+                # The per-conversation request lock keys on (conversation_id,
+                # message_id), so two regenerates on the same conversation
+                # with different message_ids run in parallel. Both can pass
+                # the ``replaced_at is not None`` check above; only the
+                # winner of the cascade UPDATE actually marks rows. The
+                # loser sees ``replaced_count == 0`` and must bail before
+                # persisting a new turn under the now-superseded ancestor.
+                if replaced_count == 0:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Regenerate target was concurrently replaced by another request; "
+                            "reload the conversation and retry."
+                        ),
+                    )
+
+                conv_meta_for_checkpoint = conversation.metadata or {}
+                checkpoint_raw = conv_meta_for_checkpoint.get(
+                    ConversationService.MEMORY_CHECKPOINT_METADATA_KEY,
+                )
+                covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
+                if isinstance(covered_until, int) and target_part.seq <= covered_until:
+                    await ConversationService.invalidate_memory_checkpoint(conversation_id)
+                    checkpoint_invalidated = True
+
             preloaded_last_response: tuple[str, str] | None = None
             conversation_source = source
             if conversation is not None:
@@ -1463,18 +1555,33 @@ async def chat_with_agent(
                     or _clean_origin_string(conv_meta.get("source"))
                     or source
                 )
-                raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
-                deserialized = ConversationService._deserialize_last_response_state(raw_state)
-                if deserialized is not None:
-                    preloaded_last_response = deserialized
+                # On the regenerate path, ``invalidate_memory_checkpoint``
+                # may have just rewritten ``conversations.metadata``, so
+                # the local conversation row holds stale data. The cached
+                # ``LAST_RESPONSE_ID_METADATA_KEY`` can also point at a
+                # response_id whose turn was just cascade-replaced —
+                # seeding ResponseChainManager from it would chain a new
+                # LLM call off superseded context. Skip the preload here
+                # and let Agent._do() resolve the chain fresh. The
+                # ``conversation_source`` read above is unaffected: source
+                # is fixed at conversation creation and is not mutated by
+                # regenerate.
+                if not request.regenerate_after_user_part_id:
+                    raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+                    deserialized = ConversationService._deserialize_last_response_state(raw_state)
+                    if deserialized is not None:
+                        preloaded_last_response = deserialized
 
             if not is_new:
                 from framework.agents.agent import Agent
 
-                checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
-                    agent,
-                    conversation,
-                )
+                if checkpoint_invalidated:
+                    checkpoint_min_seq, summary_text = None, None
+                else:
+                    checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+                        agent,
+                        conversation,
+                    )
 
                 try:
                     history, seq_map = await Agent._rebuild_llm_history_from_parts(

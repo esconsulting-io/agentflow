@@ -58,11 +58,13 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             limit: int | None = None,
             offset: int = 0,
             min_seq: int | None = None,  # noqa: ARG002
+            include_replaced: bool = False,
         ):
             captured["conversation_id"] = conversation_id
             captured["parent_call_id"] = parent_call_id
             captured["limit"] = limit
             captured["offset"] = offset
+            captured["include_replaced"] = include_replaced
             return []
 
     async def _fake_get_database():
@@ -78,6 +80,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "parent_call_id": "__unset__",
         "limit": None,
         "offset": 0,
+        "include_replaced": False,
     }
 
 

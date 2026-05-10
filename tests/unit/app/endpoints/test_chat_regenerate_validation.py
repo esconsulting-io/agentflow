@@ -1,0 +1,457 @@
+"""Validator-path coverage for the chat regenerate handler.
+
+Exercises the four HTTP error paths (404 missing, 404 wrong conversation,
+400 wrong part type, 409 already-replaced) and the new-conversation 404
+path without needing a real database. The chat endpoint's
+``_ensure_and_rebuild_history`` runs the validator inline, so the test
+mocks just enough of the upstream pipeline (auth, init, conversation
+fetch, part fetch) to reach it.
+
+Mirror integration coverage lives in
+``tests/integration/test_regenerate_replaced_at.py``; that suite skips
+without ``DATABASE_URL``+``TENANT``, which is why we need this fast
+unit-level layer.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi.testclient import TestClient
+import pytest
+
+from app.asgi import app
+from app.endpoints import execution as execution_module
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from framework.database.base import ConversationData, ConversationPartData
+from framework.services.conversation_service import ConversationService
+from framework.utils.datetime_utils import utc_now_naive
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+_TENANT = "test-tenant"
+_USER_ID = "auth0|regenerate-tester"
+_AGENT_ID = "test-agent"
+_CONVERSATION_ID = "conv-regen-1"
+_OTHER_CONVERSATION_ID = "conv-regen-other"
+
+
+def _auth_user() -> Auth0User:
+    return Auth0User(
+        auth0_user_id=_USER_ID,
+        email="regen@example.com",
+        tenant_name=_TENANT,
+    )
+
+
+def _make_conversation(metadata: dict[str, Any] | None = None) -> ConversationData:
+    now = utc_now_naive()
+    return ConversationData(
+        id=_CONVERSATION_ID,
+        user_id=_USER_ID,
+        agent_id=_AGENT_ID,
+        metadata=metadata,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_part(
+    *,
+    part_id: str = "part-user-1",
+    conversation_id: str = _CONVERSATION_ID,
+    part_type: str = "user",
+    seq: int = 1,
+    replaced_at: datetime | None = None,
+) -> ConversationPartData:
+    return ConversationPartData(
+        id=part_id,
+        conversation_id=conversation_id,
+        part_type=part_type,
+        seq=seq,
+        content="hello",
+        started_at=utc_now_naive(),
+        replaced_at=replaced_at,
+    )
+
+
+class _StubAgent(SimpleNamespace):
+    """Minimal stand-in for the agent object the chat handler expects.
+
+    Only the attributes accessed before ``_ensure_and_rebuild_history``
+    runs the validator are populated; downstream attribute access is
+    irrelevant because the validator raises before we get there.
+    """
+
+    name = "TestAgent"
+    config = SimpleNamespace(
+        max_conversation_messages=50,
+        target_conversation_messages=10,
+        preserve_recent_turns=5,
+    )
+    _db_agent_id = "agent-db-id"
+    config_as_json = {}
+
+
+@pytest.fixture
+def regenerate_client(monkeypatch: pytest.MonkeyPatch):
+    """TestClient with the chat pipeline mocked up to the validator block."""
+
+    captured: dict[str, Any] = {
+        "marked_replaced_calls": [],
+        "invalidated_for": [],
+        "fetched_part_ids": [],
+        "conversation_metadata": None,
+        "marked_replaced_return": 1,
+        "agent_run_calls": [],
+        "cancel_active_runs_calls": [],
+    }
+
+    async def _override_principal() -> Auth0User:
+        return _auth_user()
+
+    async def _stub_init_authenticated_request(
+        *, current_user: Auth0User, credentials: Any, agent_id: str
+    ) -> tuple[dict[str, Any], _StubAgent]:
+        return {}, _StubAgent()
+
+    async def _stub_prime_artifact_cache(_tenant_id: str) -> None:
+        return None
+
+    async def _stub_ensure_conversation_exists(*, conversation_id: str, **_: Any):
+        # Default — return existing conversation; tests that need ``is_new=True``
+        # override this fixture-level stub via monkeypatch.
+        return False, _make_conversation(metadata=captured["conversation_metadata"])
+
+    async def _stub_mark_parts_replaced(conversation_id: str, from_seq: int) -> int:
+        captured["marked_replaced_calls"].append((conversation_id, from_seq))
+        return captured["marked_replaced_return"]
+
+    async def _stub_cancel_active_runs(conversation_id: str, **kwargs: Any) -> list[str]:
+        captured["cancel_active_runs_calls"].append((conversation_id, kwargs))
+        return []
+
+    async def _stub_invalidate_checkpoint(conversation_id: str) -> None:
+        captured["invalidated_for"].append(conversation_id)
+
+    async def _stub_get_conversation_part(part_id: str):
+        captured["fetched_part_ids"].append(part_id)
+        return captured.get("target_part")
+
+    async def _stub_rebuild_history(
+        _conversation_id: str,
+        *,
+        parent_call_id: str | None,
+        include_seq_map: bool,
+        min_seq: int | None,
+        user_timezone: str | None,
+    ):
+        return [], None
+
+    async def _stub_resolve_entities(_refs: list[Any]) -> list[Any]:
+        return []
+
+    async def _stub_search_knowledge_bases_by_ids(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"results": [], "total_results": 0}
+
+    async def _stub_build_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[None, list]:
+        return None, []
+
+    async def _stub_recall_archival(**_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _stub_fetch_user_profile() -> dict[str, Any]:
+        return {}
+
+    async def _stub_load_prompt_configs(_user_id: str) -> dict[str, Any]:
+        return {}
+
+    async def _stub_reserve_and_persist(**kwargs: Any) -> int:
+        captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
+        return 1
+
+    def _capturing_agent_run(self, **run_kwargs: Any):
+        captured["agent_run_calls"].append(run_kwargs)
+
+        async def _empty_event_stream():
+            return
+            yield  # pragma: no cover — make this a generator
+
+        return _empty_event_stream()
+
+    monkeypatch.setattr(execution_module, "_reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
+    monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
+    monkeypatch.setattr(execution_module, "_init_authenticated_request", _stub_init_authenticated_request)
+    monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
+    monkeypatch.setattr(execution_module, "_ensure_conversation_exists", _stub_ensure_conversation_exists)
+    monkeypatch.setattr(execution_module, "resolve_entities", _stub_resolve_entities)
+    monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(execution_module, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
+    monkeypatch.setattr(execution_module, "recall_archival_for_memory_policy", _stub_recall_archival)
+    monkeypatch.setattr(execution_module, "_fetch_user_profile", _stub_fetch_user_profile)
+    monkeypatch.setattr(execution_module, "_load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
+    monkeypatch.setattr(ConversationService, "get_conversation_part", staticmethod(_stub_get_conversation_part))
+    monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
+    monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
+
+    # Short-circuit Agent._rebuild_llm_history_from_parts so the happy
+    # path doesn't try to hit the database after the validator passes.
+    from framework.agents.agent import Agent
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_stub_rebuild_history))
+
+    previous_principal = app.dependency_overrides.get(get_current_principal)
+    previous_user = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_principal] = _override_principal
+    app.dependency_overrides[get_current_user] = _override_principal
+    try:
+        yield TestClient(app), captured
+    finally:
+        if previous_principal is None:
+            app.dependency_overrides.pop(get_current_principal, None)
+        else:
+            app.dependency_overrides[get_current_principal] = previous_principal
+        if previous_user is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous_user
+
+
+def _chat_payload(**overrides: Any) -> dict[str, Any]:
+    base = {
+        "message": "regenerate this turn",
+        "conversation_id": _CONVERSATION_ID,
+        "message_id": "msg-new-1",
+        "stream": False,
+        "regenerate_after_user_part_id": "part-user-1",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_regenerate_returns_404_when_target_part_is_missing(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = None  # ConversationService.get_conversation_part returns None
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 404
+    assert "Regenerate target part not found" in response.text
+    assert captured["fetched_part_ids"] == ["part-user-1"]
+
+
+def test_regenerate_returns_404_when_target_belongs_to_other_conversation(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(conversation_id=_OTHER_CONVERSATION_ID)
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 404
+    assert "Regenerate target part not found" in response.text
+
+
+def test_regenerate_returns_400_when_target_is_not_user_message(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(part_type="agent_text")
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 400
+    assert "Regenerate target must be a user message" in response.text
+
+
+def test_regenerate_returns_409_when_target_is_already_replaced(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(replaced_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 409
+    assert "Regenerate target has already been replaced" in response.text
+
+
+def test_regenerate_returns_404_in_new_conversation(regenerate_client, monkeypatch) -> None:
+    client, captured = regenerate_client
+
+    async def _ensure_returns_new(*, conversation_id: str, **_: Any):
+        return True, None
+
+    monkeypatch.setattr(execution_module, "_ensure_conversation_exists", _ensure_returns_new)
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 404
+    assert "Cannot regenerate in a new conversation" in response.text
+    # ``get_conversation_part`` must not be called when the conversation is new.
+    assert captured["fetched_part_ids"] == []
+
+
+def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_client) -> None:
+    """Happy path: a valid persisted user message triggers the cascade
+    replace, and the checkpoint is invalidated when target seq <= covered.
+
+    We assert directly on the captured side-effects rather than the
+    response body — downstream message persistence in the chat endpoint
+    needs a real DB, which is intentionally out of scope for a unit test
+    of the validator block.
+    """
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    captured["conversation_metadata"] = {
+        ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: {
+            "summary_text": "earlier summary",
+            "covered_until_seq": 10,
+        },
+    }
+
+    client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
+    assert captured["invalidated_for"] == [_CONVERSATION_ID]
+
+
+def test_regenerate_marks_replaced_but_skips_checkpoint_when_target_above_covered(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=15)
+    captured["conversation_metadata"] = {
+        ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: {
+            "summary_text": "earlier summary",
+            "covered_until_seq": 10,
+        },
+    }
+
+    client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 15)]
+    assert captured["invalidated_for"] == []
+
+
+def test_regenerate_returns_409_when_concurrent_request_won_cascade(regenerate_client) -> None:
+    """Race-loser path (Fix 1): the per-conversation request lock keys on
+    (conversation_id, message_id), so two regenerates with different
+    message_ids run in parallel. Both pass the ``replaced_at is not None``
+    check, then race in ``mark_parts_replaced_from_seq``. The loser sees
+    ``replaced_count == 0`` and must bail with 409 — not silently persist
+    a duplicate turn under the now-superseded ancestor.
+    """
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    captured["marked_replaced_return"] = 0  # Sibling request won the cascade.
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 409
+    assert "concurrently replaced by another request" in response.text
+    assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
+    # Race loser must NOT persist a new user message turn.
+    assert captured.get("persist_calls", []) == []
+    assert captured["agent_run_calls"] == []
+
+
+def test_regenerate_proceeds_when_replaced_count_is_positive(regenerate_client) -> None:
+    """Race-winner happy path (Fix 1): a positive ``replaced_count`` means
+    this request's UPDATE actually marked rows, so it owns the regenerate
+    and proceeds to persist the new turn.
+    """
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    captured["marked_replaced_return"] = 3  # We marked the user msg + 2 follow-up parts.
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 200
+    assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
+    assert len(captured.get("persist_calls", [])) == 1
+    assert len(captured["agent_run_calls"]) == 1
+
+
+def test_regenerate_cancels_active_runs_before_cascade(regenerate_client, monkeypatch) -> None:
+    """In-flight runs on the conversation must have their cancel tokens
+    flipped BEFORE the cascade marks their rows replaced. Otherwise tools
+    keep firing side effects and assistant text keeps streaming into rows
+    the cascade has just marked replaced_at.
+
+    Verified by call ordering: the cancel helper is invoked before
+    ``mark_parts_replaced_from_seq``.
+    """
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+
+    # Track relative ordering by recording into a single "events" list.
+    events: list[str] = []
+
+    async def _ordered_cancel(conversation_id: str, **_kwargs: Any) -> list[str]:
+        events.append("cancel_active_runs")
+        captured["cancel_active_runs_calls"].append((conversation_id, _kwargs))
+        return []
+
+    async def _ordered_mark(conversation_id: str, from_seq: int) -> int:
+        events.append("mark_parts_replaced")
+        captured["marked_replaced_calls"].append((conversation_id, from_seq))
+        return captured["marked_replaced_return"]
+
+    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _ordered_cancel)
+    monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_ordered_mark))
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 200
+    assert events.index("cancel_active_runs") < events.index("mark_parts_replaced")
+    assert len(captured["cancel_active_runs_calls"]) == 1
+    assert captured["cancel_active_runs_calls"][0][0] == _CONVERSATION_ID
+
+
+def test_regenerate_skips_preloaded_last_response(regenerate_client) -> None:
+    """Fix 2: after ``invalidate_memory_checkpoint`` rewrites
+    ``conversations.metadata``, the local conversation object holds stale
+    metadata. The cached ``LAST_RESPONSE_ID_METADATA_KEY`` may also point
+    at a turn that was just cascade-replaced. Skip the preload entirely on
+    the regenerate path so we never seed ``ResponseChainManager`` with a
+    superseded response_id.
+    """
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+    captured["conversation_metadata"] = {
+        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+            "provider": "openai",
+            "response_id": "resp_stale_123",
+        },
+    }
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 200
+    assert len(captured["agent_run_calls"]) == 1
+    run_kwargs = captured["agent_run_calls"][0]
+    assert run_kwargs["preloaded_last_response"] is None
+
+
+def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
+    """Fix 2 regression guard: without ``regenerate_after_user_part_id``,
+    the cached ``LAST_RESPONSE_ID_METADATA_KEY`` is read off the
+    conversation row and seeded into ``ResponseChainManager``. The
+    regenerate-only skip must not bleed into normal chat.
+    """
+    client, captured = regenerate_client
+    captured["conversation_metadata"] = {
+        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+            "provider": "openai",
+            "response_id": "resp_active_123",
+        },
+    }
+
+    payload = _chat_payload()
+    payload.pop("regenerate_after_user_part_id")
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+
+    assert response.status_code == 200
+    assert len(captured["agent_run_calls"]) == 1
+    run_kwargs = captured["agent_run_calls"][0]
+    assert run_kwargs["preloaded_last_response"] == ("openai", "resp_active_123")
+    # And the regenerate cascade must not have run on a non-regenerate request.
+    assert captured["marked_replaced_calls"] == []

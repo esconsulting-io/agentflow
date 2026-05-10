@@ -508,6 +508,13 @@ class BaseAgentRequest(BaseModel):
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
     session_context: dict[str, Any] | None = None  # Namespaced client context (page, selection, etc.)
 
+    # Regenerate marker. When set to a persisted user-message part id, the
+    # chat endpoint marks every active conversation part at or above that
+    # message's seq as ``replaced_at = NOW()`` before persisting the new
+    # turn. Active-view readers filter out replaced rows so the UI shows
+    # only the newest attempt; cost / metric data is unaffected.
+    regenerate_after_user_part_id: str | None = None
+
     @field_validator("message", "conversation_id", "message_id")
     @classmethod
     def validate_required_non_empty_strings(cls, v: str, info):
@@ -529,6 +536,18 @@ class BaseAgentRequest(BaseModel):
         normalized = v.strip()
         if not normalized:
             raise ValueError("'call_id' cannot be empty")
+        return normalized
+
+    @field_validator("regenerate_after_user_part_id")
+    @classmethod
+    def validate_regenerate_after_user_part_id(cls, v: str | None):
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'regenerate_after_user_part_id' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError("'regenerate_after_user_part_id' cannot be empty")
         return normalized
 
     @field_validator("source", "source_id")

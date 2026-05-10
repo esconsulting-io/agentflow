@@ -66,6 +66,7 @@ from framework.database.migration_models import (
     PromptConfig,
     ToolModel,
     UserSettings,
+    active_parts_filter,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -1091,6 +1092,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
 
@@ -1105,10 +1107,19 @@ class PostgreSQLDatabase(DatabaseInterface):
                 (strict greater, matching the ``DatabaseBackend`` contract
                 and the "parts newer than what's cached" semantics the
                 history rebuilder and memory-checkpoint callers expect).
+            include_replaced: If true, bypass the active-view filter and
+                return rows whose turn has been superseded. Cancellation
+                cares about runtime execution state regardless of UI
+                visibility — replaced rows still in ``running`` /
+                ``processing`` need their cancel tokens flipped.
         """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(ConversationPart).where(ConversationPart.conversation_id == conversation_id)
+                stmt = select(ConversationPart).where(
+                    ConversationPart.conversation_id == conversation_id,
+                )
+                if not include_replaced:
+                    stmt = stmt.where(active_parts_filter())
                 if min_seq is not None:
                     # Strict greater: ``min_seq = max_covered_seq``, so
                     # ``>=`` would re-return the boundary part — duplicating
@@ -1146,6 +1157,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """List flat user/assistant message parts with database-level pagination."""
         message_filter = and_(
             ConversationPart.conversation_id == conversation_id,
+            active_parts_filter(),
             ConversationPart.parent_call_id.is_(None),
             ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
             text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),
@@ -1170,7 +1182,15 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
-        """Get aggregate stats for a conversation's parts using lightweight aggregate queries."""
+        """Get aggregate stats for a conversation's parts using lightweight aggregate queries.
+
+        Stats describe the active conversation view: replaced parts (rows
+        whose turn was superseded by a regenerate) are excluded from
+        counts, max_seq, latest_time, streaming-text counts, and pending-
+        execution counts. The conversation stream probe uses these stats
+        to drive cursor and active-state detection, so they must reflect
+        only what the user can see.
+        """
         try:
             async with self.async_session_factory() as session:
                 type_counts_stmt = (
@@ -1179,7 +1199,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                         func.count().label("count"),
                         func.max(ConversationPart.started_at).label("latest"),
                     )
-                    .where(ConversationPart.conversation_id == conversation_id)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                    )
                     .group_by(ConversationPart.part_type)
                 )
                 result = await session.execute(type_counts_stmt)
@@ -1231,7 +1254,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                         )
                     ).label("streaming_text_signature"),
                     func.count().filter(pending_execution_filter).label("pending_execution_count"),
-                ).where(ConversationPart.conversation_id == conversation_id)
+                ).where(
+                    ConversationPart.conversation_id == conversation_id,
+                    active_parts_filter(),
+                )
                 aggregate_row = (await session.execute(aggregate_stmt)).one()
                 streaming_text_count = aggregate_row.streaming_text_count or 0
                 pending_execution_count = aggregate_row.pending_execution_count or 0
@@ -1244,6 +1270,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.output_data,
                     ).where(
                         ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
                         pending_execution_filter,
                     )
                     pending_rows = (await session.execute(pending_stmt)).all()
@@ -1303,11 +1330,14 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                # Find prior sub-agent invocation call_ids
+                # Find prior sub-agent invocation call_ids. Replaced parents
+                # are excluded so a regenerate that supersedes a sub-agent
+                # invocation does not leak its history into the next call.
                 sub_agent_stmt = (
                     select(ConversationPart.call_id)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
                         ConversationPart.part_type == "sub_agent_request",
                         ConversationPart.tool_name == tool_name,
                         ConversationPart.seq < before_seq,
@@ -1324,11 +1354,13 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not prior_call_ids:
                     return []
 
-                # Load all children of those invocations
+                # Load all children of those invocations. Replaced children
+                # are filtered for the same reason as the parents above.
                 children_stmt = (
                     select(ConversationPart)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
                         ConversationPart.parent_call_id.in_(prior_call_ids),
                     )
                     .order_by(
@@ -1363,6 +1395,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     select(ConversationPart)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
                         ConversationPart.parent_call_id == parent_call_id,
                         ConversationPart.part_type == "user",
                         text("extra_metadata->>'injected' = 'true'"),
@@ -1376,6 +1409,98 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_part(self, part_id: str) -> ConversationPartData | None:
+        """Fetch a single conversation part by id, regardless of replaced_at."""
+        try:
+            async with self.async_session_factory() as session:
+                db_part = await session.get(ConversationPart, part_id)
+                return self._conversation_part_to_data(db_part) if db_part else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation part {part_id}: {e}")
+            raise
+
+    async def mark_conversation_parts_replaced(
+        self,
+        conversation_id: str,
+        from_seq: int,
+        *,
+        clear_metadata_keys: Sequence[str] = (),
+    ) -> int:
+        """Mark active parts at or above ``from_seq`` as replaced.
+
+        Takes a row-level ``SELECT ... FOR UPDATE`` on the conversations
+        row before the cascade UPDATE so concurrent regenerates serialize
+        at the conversation level (not just at the per-(conversation,
+        message) request lock the API layer applies) and any in-flight
+        prior-turn part inserts queue behind us. Once we commit, those
+        inserts proceed and are caught by the cascade if their seq is at
+        or above ``from_seq`` — their own ``replaced_at IS NULL`` guard
+        sees the now-committed UPDATE in their snapshot.
+
+        Bumps the parent conversation's ``replay_version`` so streaming
+        subscribers see a probe change even when no new parts have been
+        written yet. Optionally strips JSONB metadata keys (e.g. the
+        cached LLM ``last_response_id``) atomically with the cascade so a
+        regenerate that fails before its assistant turn lands does not
+        leave a stale response_id seeded for the next request.
+        """
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                # Lock the conversations row first so concurrent regenerates
+                # AND in-flight part inserts on this conversation serialize
+                # against the cascade.
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": conversation_id},
+                )
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_parts
+                           SET replaced_at = :now
+                         WHERE conversation_id = :conversation_id
+                           AND seq >= :from_seq
+                           AND replaced_at IS NULL
+                        """
+                    ),
+                    {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                        "from_seq": int(from_seq),
+                    },
+                )
+                rows_affected = int(result.rowcount or 0)
+                if rows_affected:
+                    params: dict[str, Any] = {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                    }
+                    # ``ConversationData.metadata`` maps to the ``extra_metadata``
+                    # JSON column on ``conversations``. The ``-`` (key-strip)
+                    # operator is only defined on JSONB, so cast in/out around
+                    # the subtraction chain to keep the column type stable.
+                    if clear_metadata_keys:
+                        inner_expr = "extra_metadata::jsonb"
+                        for index, key in enumerate(clear_metadata_keys):
+                            placeholder = f"metadata_key_{index}"
+                            inner_expr = f"({inner_expr} - :{placeholder})"
+                            params[placeholder] = key
+                        metadata_assignment = f"extra_metadata = ({inner_expr})::json"
+                    else:
+                        metadata_assignment = None
+                    set_clauses = ["replay_version = replay_version + 1", "updated_at = :now"]
+                    if metadata_assignment is not None:
+                        set_clauses.append(metadata_assignment)
+                    update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
+                    await session.execute(text(update_sql), params)
+                return rows_affected
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
+            )
             raise
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
@@ -1397,6 +1522,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             started_at=db_part.started_at,
             completed_at=db_part.completed_at,
             duration_ms=db_part.duration_ms,
+            replaced_at=db_part.replaced_at,
             display_metadata=db_part.display_metadata,
             extra_metadata=db_part.extra_metadata,
             feedback=db_part.feedback,
@@ -3055,6 +3181,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             select(ConversationPart.conversation_id).where(
                                 and_(
                                     ConversationPart.conversation_id == Conversation.id,
+                                    active_parts_filter(),
                                     ConversationPart.parent_call_id.is_(None),
                                     ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
                                     text(
@@ -3526,6 +3653,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             return {}
         message_filter = and_(
             ConversationPart.conversation_id.in_(conversation_ids),
+            active_parts_filter(),
             ConversationPart.parent_call_id.is_(None),
             ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
             text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),

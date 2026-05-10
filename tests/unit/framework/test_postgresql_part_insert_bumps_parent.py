@@ -43,6 +43,7 @@ class _FakePartRow:
         self.started_at = datetime(2026, 4, 26, 12, 0)
         self.completed_at = datetime(2026, 4, 26, 12, 0)
         self.duration_ms = 0
+        self.replaced_at = None
         self.display_metadata = None
         self.extra_metadata = None
         self.feedback = None

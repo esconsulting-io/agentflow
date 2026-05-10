@@ -45,8 +45,11 @@ class _FakeDb:
             )
         ]
 
-    async def get_conversation_parts(self, conversation_id: str, limit=None):
+    async def get_conversation_parts(self, conversation_id: str, limit=None, include_replaced: bool = False):
         assert conversation_id == "conv_1"
+        # Cancellation passes ``include_replaced=True`` so it can flip cancel
+        # tokens on rows whose turn was just cascade-replaced by a regenerate.
+        assert include_replaced is True
         return [
             SimpleNamespace(
                 id="tool_call_1",

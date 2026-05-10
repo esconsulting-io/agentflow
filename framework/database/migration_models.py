@@ -365,6 +365,11 @@ class ConversationPart(Base):
     completed_at = Column(DateTime)
     duration_ms = Column(Integer)
 
+    # Soft-replace marker for parts superseded by a regenerate. Active-view
+    # readers filter ``replaced_at IS NULL``; cost / metric / outbox paths
+    # remain unfiltered so token spend and tool completions survive.
+    replaced_at = Column(DateTime, nullable=True)
+
     display_metadata = Column(JSON)  # UI hints (icon, colors, animation)
     extra_metadata = Column(JSON)  # Catch-all (llm_params, sources, citations, etc.)
     feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
@@ -418,6 +423,16 @@ class ConversationPart(Base):
         Index("idx_cp_started_at", "started_at"),
         Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
     )
+
+
+def active_parts_filter():
+    """SQLAlchemy filter clause selecting non-replaced (active-view) conversation parts.
+
+    Use in every read path that reflects the user-visible conversation
+    state. Cost / metric / outbox paths intentionally do NOT apply this
+    filter so superseded turns remain auditable.
+    """
+    return ConversationPart.replaced_at.is_(None)
 
 
 class Attachment(Base):
