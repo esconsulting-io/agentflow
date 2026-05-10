@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
@@ -522,6 +523,11 @@ class ToolExecutor:
         ):
             context.conversation_history_seq_map[assistant_tool_turn_index] = min(batch.tool_request_part_seqs.values())
 
+        evict_stale_tool_results(
+            context.conversation_history,
+            conversation_id=context.conversation_id,
+        )
+
         # Prune conversation history if needed
         pre_prune_history = list(context.conversation_history)
         pre_prune_seq_map = (
@@ -910,6 +916,7 @@ class ToolExecutor:
                             from framework.agents.agent import Agent
 
                             scoped_history = Agent._build_sub_agent_scoped_history(history_result)
+                            evict_stale_tool_results(scoped_history, conversation_id=context.conversation_id)
 
                         # Log non-fatal errors from the remaining setup writes.
                         for i, res in enumerate(results[:-1]):

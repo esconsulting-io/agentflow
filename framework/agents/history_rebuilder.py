@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
@@ -163,9 +164,11 @@ async def rebuild(
                 and isinstance(cached_history, list)
                 and isinstance(cached_seq_map, list)
             ):
+                fresh_history = list(cached_history)
+                evict_stale_tool_results(fresh_history, conversation_id=conversation_id)
                 if include_seq_map:
-                    return list(cached_history), list(cached_seq_map)
-                return list(cached_history)
+                    return fresh_history, list(cached_seq_map)
+                return fresh_history
         if isinstance(snapshot, dict):
             cached_max_seq = snapshot.get("max_seq")
             cached_history = snapshot.get("history")
@@ -184,9 +187,11 @@ async def rebuild(
                     # Fast path: cache is still fresh. Return fresh list/
                     # seq_map containers so caller mutations (append,
                     # insert) don't leak into the cached snapshot.
+                    fresh_history = list(cached_history)
+                    evict_stale_tool_results(fresh_history, conversation_id=conversation_id)
                     if include_seq_map:
-                        return list(cached_history), list(cached_seq_map)
-                    return list(cached_history)
+                        return fresh_history, list(cached_seq_map)
+                    return fresh_history
 
                 # New parts arrived since we cached. If we also cached the
                 # raw parts, merge cached_parts + new_parts and rebuild —
@@ -209,6 +214,7 @@ async def rebuild(
                             replay_version=initial_replay_version,
                             user_timezone=user_timezone,
                         )
+                    evict_stale_tool_results(history, conversation_id=conversation_id)
                     if include_seq_map:
                         return history, seq_map
                     return history
@@ -241,6 +247,7 @@ async def rebuild(
                 user_timezone=user_timezone,
             )
 
+    evict_stale_tool_results(history, conversation_id=conversation_id)
     if include_seq_map:
         return history, seq_map
     return history

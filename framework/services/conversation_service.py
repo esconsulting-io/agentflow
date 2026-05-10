@@ -839,6 +839,27 @@ class ConversationService:
         return await db.get_conversation_part(part_id)
 
     @staticmethod
+    async def get_tool_response_by_call_id(
+        conversation_id: str,
+        call_id: str,
+    ) -> ConversationPartData | None:
+        """Return the ``tool_response`` part for ``call_id`` scoped to the conversation.
+
+        ``conversation_id`` filtering is enforced in this layer so a call_id
+        from another conversation never leaks across tenants. Returns ``None``
+        when no matching tool_response exists.
+        """
+        db = await get_database()
+        parts = await db.get_parts_by_call_id(call_id)
+        for part in parts:
+            if part.conversation_id != conversation_id:
+                continue
+            if part.part_type != "tool_response":
+                continue
+            return part
+        return None
+
+    @staticmethod
     async def mark_parts_replaced_from_seq(
         conversation_id: str,
         from_seq: int,

@@ -1,0 +1,92 @@
+"""Evict stale tool-result payloads from in-memory conversation history.
+
+For tools listed in ``EVICTABLE_TOOLS`` whose response sits in working memory
+past the next user turn, the inlined payload is replaced with a stub. The
+underlying source (cache row, skill table, KB index, file) is unchanged, so the
+model can re-fetch on demand. The audit trail (``conversation_parts`` and the
+timeline UI) is never mutated.
+"""
+
+from typing import Any
+
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import MessageRole, normalize_role
+
+logger = get_logger()
+
+EVICTABLE_TOOLS: set[str] = {
+    "get_cached_result",
+    "load_skill",
+    "retrieval",
+    "search_web",
+    "deep_research",
+    "read_file",
+}
+
+HYDRATION_TTL_USER_TURNS = 1
+EVICTION_SIZE_THRESHOLD = 1000
+
+_STUB_MARKER = "[Evicted "
+
+
+def _build_stub(tool_name: str, call_id: str) -> str:
+    return f"[Evicted {tool_name} result. To re-fetch, call get_cached_result with cache_id='{call_id}'.]"
+
+
+def evict_stale_tool_results(
+    history: list[dict[str, Any]],
+    *,
+    conversation_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Rewrite evictable tool-response payloads separated from the tail by
+    ``HYDRATION_TTL_USER_TURNS`` or more user turns. The list is mutated in
+    place; the matching message dicts are replaced with new dicts so callers
+    that share references to the originals (e.g. the cached history snapshot
+    in ``history_rebuilder``) are unaffected. Idempotent.
+    """
+    if not history:
+        return history
+
+    user_turn_suffix_counts = [0] * len(history)
+    running = 0
+    for idx in range(len(history) - 1, -1, -1):
+        user_turn_suffix_counts[idx] = running
+        message = history[idx]
+        if isinstance(message, dict) and normalize_role(message.get("role")) == MessageRole.USER.value:
+            running += 1
+
+    for idx, message in enumerate(history):
+        if not isinstance(message, dict):
+            continue
+        if normalize_role(message.get("role")) != MessageRole.TOOL.value:
+            continue
+        tool_name = message.get("name")
+        if tool_name not in EVICTABLE_TOOLS:
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        if content.startswith(_STUB_MARKER):
+            continue
+        if len(content) < EVICTION_SIZE_THRESHOLD:
+            continue
+        user_turns_after = user_turn_suffix_counts[idx]
+        if user_turns_after < HYDRATION_TTL_USER_TURNS:
+            continue
+        call_id = message.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            continue
+
+        payload_size_bytes = len(content.encode("utf-8"))
+        history[idx] = {**message, "content": _build_stub(tool_name, call_id)}
+        log_data: dict[str, Any] = {
+            "tool_name": tool_name,
+            "evicted_after_user_turns": user_turns_after,
+            "payload_size_bytes": payload_size_bytes,
+            "tool_call_id": call_id,
+        }
+        if conversation_id:
+            log_data["conversation_id"] = conversation_id
+        logger.info("Evicting stale tool-result hydration from history", data=log_data)
+
+    return history
