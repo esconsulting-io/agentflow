@@ -196,6 +196,26 @@ class TestToolDecorator:
 
         assert timed_function.get().timeout == 600
 
+    def test_tool_evictable_flag_is_applied(self, isolated_service_registry):  # noqa: ARG002
+        """@tool(evictable=True) reaches the Tool instance and the registry."""
+
+        @tool(name="evictable_tool", evictable=True)
+        async def evictable_function():
+            return "ok"
+
+        assert evictable_function.get().evictable is True
+        assert tool_registry.get_tool("evictable_tool").evictable is True
+
+    def test_tool_evictable_defaults_to_false(self, isolated_service_registry):  # noqa: ARG002
+        """Tools must opt in to eviction — the default is False."""
+
+        @tool(name="non_evictable_tool")
+        async def non_evictable_function():
+            return "ok"
+
+        assert non_evictable_function.get().evictable is False
+        assert tool_registry.get_tool("non_evictable_tool").evictable is False
+
     def test_tool_approval_config_accepts_dict_and_model(self, isolated_service_registry):  # noqa: ARG002
         """Test require_approval accepts full ApprovalConfig inputs."""
 

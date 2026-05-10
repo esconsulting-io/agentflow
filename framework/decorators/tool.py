@@ -295,6 +295,7 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
+    evictable: bool | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
@@ -319,6 +320,7 @@ def tool(
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
+    evictable: bool | None = None,
 ) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
@@ -478,6 +480,8 @@ def tool(
                     tool_instance.show_in_timeline = show_in_timeline
                 if show_in_panel is not None:
                     tool_instance.show_in_panel = show_in_panel
+                if evictable is not None:
+                    tool_instance.evictable = evictable
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
@@ -513,6 +517,7 @@ def tool(
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
+                evictable=bool(evictable) if evictable is not None else False,
                 client_dependencies=declared_client_dependencies,
                 **retry_kwargs,
                 **tool_extra_kwargs,

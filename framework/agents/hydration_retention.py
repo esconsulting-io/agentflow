@@ -1,27 +1,19 @@
 """Evict stale tool-result payloads from in-memory conversation history.
 
-For tools listed in ``EVICTABLE_TOOLS`` whose response sits in working memory
-past the next user turn, the inlined payload is replaced with a stub. The
-underlying source (cache row, skill table, KB index, file) is unchanged, so the
-model can re-fetch on demand. The audit trail (``conversation_parts`` and the
-timeline UI) is never mutated.
+For tools that declare ``evictable=True`` on their ``@tool`` decorator and whose
+response sits in working memory past the next user turn, the inlined payload is
+replaced with a stub. The underlying source (cache row, skill table, KB index,
+file) is unchanged, so the model can re-fetch on demand. The audit trail
+(``conversation_parts`` and the timeline UI) is never mutated.
 """
 
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
+from framework.registry import tool_registry
 
 logger = get_logger()
-
-EVICTABLE_TOOLS: set[str] = {
-    "get_cached_result",
-    "load_skill",
-    "retrieval",
-    "search_web",
-    "deep_research",
-    "read_file",
-}
 
 HYDRATION_TTL_USER_TURNS = 1
 EVICTION_SIZE_THRESHOLD = 1000
@@ -61,7 +53,10 @@ def evict_stale_tool_results(
         if normalize_role(message.get("role")) != MessageRole.TOOL.value:
             continue
         tool_name = message.get("name")
-        if tool_name not in EVICTABLE_TOOLS:
+        if not isinstance(tool_name, str):
+            continue
+        registered = tool_registry.get_tool(tool_name)
+        if registered is None or not registered.evictable:
             continue
         content = message.get("content")
         if not isinstance(content, str):

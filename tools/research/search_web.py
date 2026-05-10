@@ -20,6 +20,7 @@ logger = get_logger()
     group="Web & Search",
     source_type="web",
     show_in_panel=True,
+    evictable=True,
 )
 async def search_web(
     query: str,

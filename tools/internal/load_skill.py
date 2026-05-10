@@ -20,6 +20,7 @@ from framework.skills import list_skills
     ),
     source_type="skill",
     show_in_timeline=False,
+    evictable=True,
 )
 async def load_skill(
     skill_name: str,

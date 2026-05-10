@@ -30,6 +30,7 @@ from framework.tools.result_cache import get_result_cache
     group="Agent Capabilities",
     icon="circle_stack",
     show_in_timeline=False,
+    evictable=True,
 )
 async def get_cached_result(
     cache_id: str,

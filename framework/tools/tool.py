@@ -210,6 +210,8 @@ class Tool(Executable):
         show_in_timeline: bool = True,
         # Auto-open this tool's display in the sidebar panel on execution
         show_in_panel: bool = False,
+        # Whether stale payloads from this tool are evicted from in-memory history.
+        evictable: bool = False,
         # Stored credentials for user-created tools. Never exposed in schemas or API responses.
         credentials: dict[str, Any] | None = None,
         # Registered client singleton names this tool depends on.
@@ -293,6 +295,7 @@ class Tool(Executable):
         self.show_prompt_to_user = show_prompt_to_user
         self.show_in_timeline = show_in_timeline
         self.show_in_panel = show_in_panel
+        self.evictable = evictable
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()

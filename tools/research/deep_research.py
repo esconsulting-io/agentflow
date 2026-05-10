@@ -171,6 +171,7 @@ def _tool_progress(phase: str, status: str, state: ResearchState, **extra: Any) 
     icon="document_magnifying_glass",
     retry_config=RetryConfig(strategy=RetryStrategy.NONE, max_retries=0),
     show_in_panel=True,
+    evictable=True,
 )
 async def deep_research(
     query: str,

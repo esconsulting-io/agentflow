@@ -292,6 +292,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
     group="File Operations",
     icon="aws_s3",
+    evictable=True,
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
     """Read a file from disk, an attachment, an SQL query result, or a KB source document.

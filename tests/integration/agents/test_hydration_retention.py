@@ -13,19 +13,38 @@ import uuid
 
 import pytest
 
+from framework import tool
 from framework.agents import history_rebuilder
 from framework.agents.hydration_retention import (
-    EVICTABLE_TOOLS,
     EVICTION_SIZE_THRESHOLD,
     evict_stale_tool_results,
 )
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database
 from framework.models.enums import MessageRole
+from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 
+# These six framework tools must be importable so their @tool registrations run
+# before parametrized cases below execute the eviction sweep.
+import tools.basic.file_operations  # noqa: F401
+import tools.internal.cached_result  # noqa: F401
+import tools.internal.load_skill  # noqa: F401
+import tools.internal.retrieval  # noqa: F401
+import tools.research.deep_research  # noqa: F401
+import tools.research.search_web  # noqa: F401
+
 pytestmark = [pytest.mark.integration]
+
+EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
+    "deep_research",
+    "get_cached_result",
+    "load_skill",
+    "read_file",
+    "retrieval",
+    "search_web",
+)
 
 
 def _big_payload(tool_name: str) -> str:
@@ -68,7 +87,7 @@ def _assert_stub(content: str, *, tool_name: str, call_id: str) -> None:
     assert "get_cached_result" in content
 
 
-@pytest.mark.parametrize("tool_name", sorted(EVICTABLE_TOOLS))
+@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
 def test_no_eviction_when_no_user_turn_after(tool_name):
     history = [
         _user("first request"),
@@ -82,7 +101,7 @@ def test_no_eviction_when_no_user_turn_after(tool_name):
     assert history[2]["content"] == original_content
 
 
-@pytest.mark.parametrize("tool_name", sorted(EVICTABLE_TOOLS))
+@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
 def test_eviction_after_one_user_turn(tool_name):
     call_id = f"call_{tool_name}"
     history = [
@@ -95,6 +114,39 @@ def test_eviction_after_one_user_turn(tool_name):
     evict_stale_tool_results(history, conversation_id="conv-test")
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
+
+
+@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
+def test_framework_tools_declare_evictable(tool_name):
+    """The framework tools that produce large un-summarized payloads must
+    self-declare ``evictable=True`` so the hydration sweep stubs them."""
+    registered = tool_registry.get_tool(tool_name)
+    assert registered is not None, f"{tool_name} not registered"
+    assert registered.evictable is True
+
+
+def test_non_evictable_tool_is_never_evicted_regardless_of_size():
+    @tool(name="hydration_retention_non_evictable_probe")
+    async def hydration_retention_non_evictable_probe() -> str:
+        return "ok"
+
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call("hydration_retention_non_evictable_probe", call_id="probe_1"),
+        _tool_message("hydration_retention_non_evictable_probe", tool_call_id="probe_1"),
+        _user("next request"),
+        _user("and another"),
+    ]
+    original_content = history[2]["content"]
+    assert len(original_content) > EVICTION_SIZE_THRESHOLD
+
+    evict_stale_tool_results(history)
+
+    assert history[2]["content"] == original_content
+    # Sanity: the same payload would have been stubbed if the tool opted in.
+    registered = tool_registry.get_tool("hydration_retention_non_evictable_probe")
+    assert registered is not None
+    assert registered.evictable is False
 
 
 def test_below_size_threshold_is_skipped():

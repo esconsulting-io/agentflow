@@ -141,6 +141,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "to fetch the full document."
     ),
     source_type="knowledge",
+    evictable=True,
 )
 async def retrieval(
     query: str,
