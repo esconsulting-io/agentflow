@@ -79,14 +79,12 @@ Optional fields for scoping the view:
 - `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches
 
-**Artifact Passthrough:**
-When a sub-agent tool result contains an artifact marker like
-`[artifact:type:id:stream_status:has_renderable_payload:renderable_unit_count:renderable_unit_type]`,
-include it verbatim in your response where the artifact should appear. Do not regenerate the artifact XML — the artifact already exists. Add natural language context around it.
+**Artifact references:**
+`<artifact ref="art_xxx" />`
+Use this to surface an existing artifact in your response. Use the `art_xxx` ID from a recent tool result. The runtime resolves the ref to the rendered artifact card; do not write artifact XML inline. If you don't have an `art_xxx` from a tool, do not emit a ref tag.
 
-**Artifact Streaming:**
-Artifact XML is the final artifact result. Do not invent loading XML, progress tags, or placeholder artifact bodies. The runtime persists artifact content and emits artifact markers/progress updates from the artifact definition while generation is underway.
-Use normal artifact XML only for the artifact's saved content. Use plain prose around it only when helpful.
+**Artifact streaming:**
+Artifact XML is only for the artifact's saved content (passed to the artifact-creation tool). The runtime emits markers and progress updates while generation is underway — you don't generate them.
 
 **Entity mentions:**
 `<mention type="TYPE" id="ID" name="DISPLAY_NAME" />`
