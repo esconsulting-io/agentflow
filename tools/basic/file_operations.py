@@ -14,10 +14,15 @@ from fastapi import HTTPException
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
-from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
+from framework.context.tool_context import get_agent_id, get_is_tenant_admin, get_tenant_id, get_user_id
+from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.services.access_control_service import require_conversation_access
+from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
 
 # Setup logger for this module
@@ -28,6 +33,10 @@ FileOperation = Literal["write", "edit"]
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+# `kb://<kb_id>/<document_id>` URI for KB source-document reads via `read_file`.
+# Document IDs are stored as VARCHAR(255) without slashes (see ``KBDocumentModel``);
+# rejecting slashed segments here keeps malformed URIs from reaching the DB layer.
+_KB_RE = re.compile(r"^kb://([^/]+)/([^/]+)$")
 QUERY_RESULTS_DIR = Path("query_results")
 TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
@@ -155,6 +164,90 @@ def _validate_workspace_file_path(candidate: Path, *, original_path: str, requir
         raise ValueError("Path is too long")
 
 
+async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) -> str:
+    """Fetch a KB source document by `kb://<kb_id>/<document_id>` and return its decoded text.
+
+    Authorization mirrors ``tools.internal.retrieval._get_available_kbs`` and the
+    ``app.endpoints.document_viewer`` endpoint: the calling agent must have
+    ``kb_id`` in its ``agent_knowledge_bases`` assignments AND the requesting
+    user must satisfy ``can_read_knowledge_base``. Both refusal modes return
+    the same "KB document not found" wording as a genuinely missing document
+    so the LLM can't distinguish unauthorized from missing.
+    """
+    agent_id = get_agent_id()
+    if not agent_id:
+        raise ToolError(tool_name="read_file", message="Agent context required for KB document access")
+
+    db = await get_database()
+    assigned_kb_ids = await db.get_knowledge_bases(agent_id)
+    if kb_id not in assigned_kb_ids:
+        raise ToolError(tool_name="read_file", message="KB document not found")
+
+    matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
+    kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
+    if kb is None or not can_read_knowledge_base(
+        kb,
+        user_id=get_user_id(),
+        is_tenant_admin=get_is_tenant_admin(),
+    ):
+        raise ToolError(tool_name="read_file", message="KB document not found")
+
+    reference = await lookup_kb_document_reference(
+        kb_id=kb_id,
+        document_id=document_id,
+        file_path=None,
+    )
+    if reference is None or not reference["s3_key"]:
+        # Empty s3_key is legitimate for website-source KBs (column is nullable).
+        # Refuse with the same wording as missing/unauthorized so failure modes
+        # stay indistinguishable to the LLM.
+        raise ToolError(tool_name="read_file", message="KB document not found")
+
+    tenant = get_tenant_id()
+    if not tenant:
+        raise ToolError(tool_name="read_file", message="Tenant context required for KB document access")
+
+    s3_service = get_s3_service(tenant)
+    content = await s3_service.download_file(reference["s3_key"], return_content=True)
+    if not isinstance(content, (bytes, bytearray)):
+        raise ToolError(
+            tool_name="read_file",
+            message=f"KB document {kb_id}/{document_id} returned non-bytes content from S3",
+        )
+    content_bytes = bytes(content)
+
+    try:
+        text = content_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ToolError(tool_name="read_file", message="KB document is not UTF-8 text") from None
+
+    truncated = len(text) > MAX_FILE_READ_CHARS
+    if truncated:
+        text = text[:MAX_FILE_READ_CHARS]
+
+    header_lines = [
+        f"**Knowledge Base Document:** {reference['file_path']}",
+        f"**KB ID:** {kb_id}",
+        f"**Document ID:** {reference['document_id']}",
+        f"**Size:** {len(content_bytes):,} bytes",
+        "",
+        "**Content:**",
+        text,
+    ]
+    if truncated:
+        header_lines.append(f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ...")
+    full_content = "\n".join(header_lines)
+
+    if max_lines > 0:
+        lines = full_content.split("\n")
+        if len(lines) > max_lines:
+            limited_lines = lines[:max_lines]
+            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
+            full_content = "\n".join(limited_lines)
+
+    return full_content
+
+
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:
     """Resolve a path and ensure it stays inside the tool workspace root.
 
@@ -191,28 +284,34 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     name="read_file",
     label="Read File",
     description=(
-        "Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, "
-        "use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. "
-        "Also supports SQL query result UUIDs."
+        "Read file contents using a `kb://<kb_id>/<document_id>` URI, an attachment UUID, "
+        "an SQL query result UUID, or a workspace file path. For uploaded attachments use the "
+        "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. For KB "
+        "source documents, copy the `source` field returned by retrieval chunks."
     ),
-    tags=["file", "filesystem", "read", "uuid", "attachment"],
+    tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
     group="File Operations",
     icon="aws_s3",
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
-    """Read a file from disk using UUID or file path.
+    """Read a file from disk, an attachment, an SQL query result, or a KB source document.
 
     IMPORTANT: For uploaded attachments, always use the UUID identifier, not the filename.
     The UUID is shown in document headers like "Document 1: filename.txt (UUID: abc-123-def)".
 
     Args:
-        path: UUID of uploaded attachment OR file path OR UUID of saved SQL query result
-        max_lines: Maximum number of lines to read (0 means read entire file)
+        path: `kb://<kb_id>/<document_id>` URI for a KB source document,
+            UUID of an uploaded attachment or saved SQL query result,
+            or a workspace file path.
+        max_lines: Maximum number of lines to read (0 means read entire file).
 
     Returns:
         File contents as string
 
     Examples:
+        # KB source document (use the `source` field from retrieval chunks)
+        read_file("kb://550e8400-e29b-41d4-a716-446655440000/doc-42")
+
         # Uploaded attachment UUID (PREFERRED for attachments)
         read_file("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
 
@@ -223,6 +322,17 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         read_file("550e8400-e29b-41d4-a716-446655440000")
     """
     try:
+        kb_match = _KB_RE.match(path.strip())
+        if kb_match:
+            kb_id = kb_match.group(1).strip()
+            doc_id = kb_match.group(2).strip()
+            if not kb_id or not doc_id:
+                raise ToolError(
+                    tool_name="read_file",
+                    message="kb:// URI must be 'kb://<kb_id>/<document_id>'",
+                )
+            return await _read_kb_document(kb_id, doc_id, max_lines=max_lines)
+
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):
             # First resolve query result UUIDs deterministically.

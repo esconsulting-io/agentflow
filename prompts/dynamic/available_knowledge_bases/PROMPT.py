@@ -26,6 +26,13 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
             lines.append(f"    <description>{escape(kb.description)}</description>")
         lines.append("  </knowledge_base>")
     lines.append("</available_knowledge_bases>")
+    lines.append(
+        "<knowledge_base_full_doc_access>"
+        "Each chunk returned by `retrieval` includes a `source` field like "
+        "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
+        'that lacks context, call `read_file("kb://<kb_id>/<document_id>")`.'
+        "</knowledge_base_full_doc_access>"
+    )
     return "\n".join(lines)
 
 

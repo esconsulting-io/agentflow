@@ -135,7 +135,10 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     description=(
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
-        "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope."
+        "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope. "
+        "Each result chunk includes a 'source' field like 'kb://<kb_id>/<document_id>' — "
+        "if a chunk doesn't have enough context, pass that source URI to read_file() "
+        "to fetch the full document."
     ),
     source_type="knowledge",
 )

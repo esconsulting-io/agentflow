@@ -305,19 +305,29 @@ def _format_search_results(
             kb_name = fusion_sources[0]
         kb_id = metadata.get("kb_id") or kb_name_to_id.get(kb_name)
 
+        document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
+
+        chunk: dict[str, Any] = {
+            "id": getattr(doc, "id", f"doc_{i}"),
+            "content": content,
+            "metadata": metadata,
+            "source_file": source_file,
+            "chunk_index": chunk_index,
+            "char_count": len(content),
+            "word_count": len(content.split()),
+        }
+        # Only emit document_id / source when both are present so the LLM
+        # doesn't see empty strings and try to call ``read_file("kb:///")``.
+        if document_id:
+            chunk["document_id"] = document_id
+        if kb_id and document_id:
+            chunk["source"] = f"kb://{kb_id}/{document_id}"
+
         formatted.append(
             {
                 "kb_id": kb_id,
                 "kb_name": kb_name or "",
-                "chunk": {
-                    "id": getattr(doc, "id", f"doc_{i}"),
-                    "content": content,
-                    "metadata": metadata,
-                    "source_file": source_file,
-                    "chunk_index": chunk_index,
-                    "char_count": len(content),
-                    "word_count": len(content.split()),
-                },
+                "chunk": chunk,
                 "score": float(score),
             }
         )

@@ -62,7 +62,7 @@ async def test_kb_document_viewer_uses_document_reference(monkeypatch: pytest.Mo
         return _FakeS3Service(state)
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
-    monkeypatch.setattr(document_viewer, "_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
     monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
 
     payload = await document_viewer.get_knowledge_base_document_view(
@@ -132,7 +132,7 @@ async def test_kb_document_viewer_raises_when_document_id_is_unknown(monkeypatch
         return None
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
-    monkeypatch.setattr(document_viewer, "_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
 
     with pytest.raises(HTTPException) as exc_info:
         await document_viewer.get_knowledge_base_document_view(
