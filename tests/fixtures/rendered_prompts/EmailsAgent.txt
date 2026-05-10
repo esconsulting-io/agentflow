@@ -24,6 +24,8 @@ When a tool result includes a `cache_id`, prefer returning only the `cache_id` p
 
 If your task requires analysis beyond the summary (filtering, comparing, counting), call `get_cached_result`, analyze the full data, then return the finding and original `cache_id`.
 
+Keep your final response focused on the synthesis the parent needs. Verbose intermediate reasoning is fine; the final result should be concise enough to be useful inline.
+
 **Output Syntax:**
 Tables: ONLY for 5+ rows of structured data. For 1-4 records, use bullets or mention/cite tags instead.
 Use only payload tables like `<table data='[{"col":"val"}]' columns='["col"]' />`.

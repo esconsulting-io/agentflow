@@ -126,6 +126,16 @@ def test_framework_tools_declare_evictable(tool_name):
     assert registered.evictable is True
 
 
+def test_research_sub_agent_defaults_to_evictable():
+    """Sub-agent outputs are large synthesis answers and must default to
+    evictable so the hydration sweep stubs them after the next user turn."""
+    # Importing the module runs ``@sub_agent`` at decoration time, which
+    # populates ``tool_registry`` with the sub-agent's evictable flag.
+    import agents.research_agent  # noqa: F401
+
+    assert tool_registry.is_evictable("ResearchAgent") is True
+
+
 def test_non_evictable_tool_is_never_evicted_regardless_of_size():
     @tool(name="hydration_retention_non_evictable_probe")
     async def hydration_retention_non_evictable_probe() -> str:

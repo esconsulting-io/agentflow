@@ -13,6 +13,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import ExecutionContext
+from framework.registry import tool_registry
 
 # Mark all tests in this module
 pytestmark = [
@@ -129,6 +130,29 @@ class TestSubAgentCapabilityParameters:
             pass
 
         assert HiddenInheritedParentSubAgent._parent_agent_names == []
+
+    def test_sub_agent_evictable_defaults_to_true(self):
+        """Sub-agent outputs are large synthesis answers; the @sub_agent
+        decorator defaults ``evictable`` to True (opposite of @tool)."""
+
+        @sub_agent(name="DefaultEvictableSubAgent", parents=["MainAgent"])
+        class DefaultEvictableSubAgent(SubAgent):
+            pass
+
+        assert DefaultEvictableSubAgent._sub_agent_evictable is True
+        assert DefaultEvictableSubAgent().evictable is True
+        assert tool_registry.is_evictable("DefaultEvictableSubAgent") is True
+
+    def test_sub_agent_evictable_can_be_disabled(self):
+        """Individual sub-agents can opt out of eviction with evictable=False."""
+
+        @sub_agent(name="NonEvictableSubAgent", parents=["MainAgent"], evictable=False)
+        class NonEvictableSubAgent(SubAgent):
+            pass
+
+        assert NonEvictableSubAgent._sub_agent_evictable is False
+        assert NonEvictableSubAgent().evictable is False
+        assert tool_registry.is_evictable("NonEvictableSubAgent") is False
 
     def test_sub_agent_typed_handoff_schema(self):
         """Test that input_model controls the sub-agent tool schema."""

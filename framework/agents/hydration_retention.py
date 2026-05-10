@@ -1,6 +1,7 @@
 """Evict stale tool-result payloads from in-memory conversation history.
 
-For tools that declare ``evictable=True`` on their ``@tool`` decorator and whose
+For tools that declare ``evictable=True`` on their ``@tool`` decorator (and
+sub-agents declared with ``@sub_agent``, which default to evictable) whose
 response sits in working memory past the next user turn, the inlined payload is
 replaced with a stub. The underlying source (cache row, skill table, KB index,
 file) is unchanged, so the model can re-fetch on demand. The audit trail
@@ -37,11 +38,12 @@ def evict_stale_tool_results(
     that share references to the originals (e.g. the cached history snapshot
     in ``history_rebuilder``) are unaffected. Idempotent.
 
-    Evictability resolves against both global decorator-registered tools and
-    the active tenant's user-created tools. The active tenant is read from the
-    request contextvar (set by Auth0 middleware); when no tenant is set —
-    unit tests, scripts — only global tools are checked. ``conversation_id``
-    is included in eviction log records for traceability.
+    Evictability resolves against global decorator-registered tools, sub-agents
+    declared with ``@sub_agent``, and the active tenant's user-created tools.
+    The active tenant is read from the request contextvar (set by Auth0
+    middleware); when no tenant is set — unit tests, scripts — only global
+    tools and sub-agents are checked. ``conversation_id`` is included in
+    eviction log records for traceability.
     """
     if not history:
         return history

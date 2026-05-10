@@ -128,6 +128,10 @@ class SubAgent(Agent):
         # via getattr (on Tool this is a constructor arg; on SubAgent the
         # @sub_agent decorator stores it as a class attribute).
         self.approval_config = getattr(type(self), "_approval_config", None)
+        # Sub-agent outputs are large synthesis answers; default to evictable
+        # so the hydration sweep stubs them after the next user turn. The
+        # @sub_agent decorator stores the per-class flag as ``_sub_agent_evictable``.
+        self.evictable = bool(getattr(type(self), "_sub_agent_evictable", True))
 
     @property
     def id(self) -> str:

@@ -432,6 +432,10 @@ class GlobalToolRegistry:
             "planning",
             "reflection",
         }
+        # Sub-agent name -> evictable flag, populated by @sub_agent at decoration time.
+        # Held alongside _tools_by_name (not inside it) so the DB-sync to the
+        # ``tools`` table doesn't accidentally treat sub-agents as system tools.
+        self._sub_agent_evictability: dict[str, bool] = {}
         self._lock = threading.RLock()
 
         # Tenant-keyed state: {tenant_key: TenantToolState}
@@ -508,13 +512,29 @@ class GlobalToolRegistry:
 
             return None
 
-    def is_evictable(self, tool_name: str, tenant_id: str | None = None) -> bool:
-        """Whether the named tool's response payload is evictable.
+    def register_sub_agent_evictability(self, sub_agent_name: str, evictable: bool) -> None:
+        """Record a sub-agent's evictable flag for the hydration sweep.
 
-        Resolves both ``@tool``-decorator tools (``_tools_by_name``) and, when
-        ``tenant_id`` is supplied, the tenant's user-created tools cached on
-        ``TenantToolState._user_tools``. The tenant lookup is sync-only — it
-        inspects the in-memory state, never triggers a DB load.
+        Called from ``@sub_agent`` at decoration time. Sub-agents satisfy the
+        tool-protocol surface but are tracked separately from ``_tools_by_name``
+        so they don't get inserted into the ``tools`` DB table by the
+        decorator-target sync.
+        """
+        with self._lock:
+            self._sub_agent_evictability[sub_agent_name] = evictable
+
+    def is_evictable(self, tool_name: str, tenant_id: str | None = None) -> bool:
+        """Whether the named tool or sub-agent's response payload is evictable.
+
+        Resolves three sources in order:
+        1. ``@tool``-decorator tools registered in ``_tools_by_name``.
+        2. ``@sub_agent``-decorator sub-agents tracked in
+           ``_sub_agent_evictability`` (kept separate from ``_tools_by_name`` so
+           they don't get persisted into the ``tools`` DB table).
+        3. When ``tenant_id`` is supplied, the tenant's user-created tools
+           cached on ``TenantToolState._user_tools``. The tenant lookup is
+           sync-only — it inspects the in-memory state, never triggers a DB
+           load.
 
         Callers that omit ``tenant_id`` get a global-only check (used by tests
         and any legacy call site without a tenant). Real callers (the hydration
@@ -523,6 +543,8 @@ class GlobalToolRegistry:
         with self._lock:
             global_tool = self._tools_by_name.get(tool_name)
             if global_tool is not None and global_tool.evictable:
+                return True
+            if self._sub_agent_evictability.get(tool_name, False):
                 return True
 
         if tenant_id is None:
@@ -666,6 +688,7 @@ class GlobalToolRegistry:
             self._tools_by_name.clear()
             self._tools_by_id.clear()
             self._tool_target_agents.clear()
+            self._sub_agent_evictability.clear()
         with self._tenant_lock:
             self._tenant_states.clear()
         logger.debug("GlobalToolRegistry cleared")

@@ -47,6 +47,7 @@ def sub_agent(
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
     require_approval: ApprovalConfigInput = False,
+    evictable: bool | None = None,
 ) -> Callable:
     """
     Decorator to configure a SubAgent class. Validates SubAgent inheritance,
@@ -135,6 +136,11 @@ def sub_agent(
         cls._parent_agent_names = parent_names
         if input_model is not None:
             cls._sub_agent_input_model = input_model
+
+        cls._sub_agent_evictable = bool(evictable) if evictable is not None else True
+        from framework.registry import tool_registry
+
+        tool_registry.register_sub_agent_evictability(agent_name, cls._sub_agent_evictable)
 
         return cls
 
