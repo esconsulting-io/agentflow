@@ -484,7 +484,7 @@ class ArtifactMiddleware:
         failed_lookups: set[str] = set()
         if ids_to_fetch:
             results = await asyncio.gather(
-                *(ArtifactService.get_artifact(art_id) for art_id in ids_to_fetch),
+                *(self._get_reusable_artifact(art_id) for art_id in ids_to_fetch),
                 return_exceptions=True,
             )
             for art_id, result in zip(ids_to_fetch, results, strict=True):
@@ -496,7 +496,8 @@ class ArtifactMiddleware:
                     )
                     failed_lookups.add(art_id)
                 else:
-                    self._resolved_artifact_refs[art_id] = result
+                    artifact, _can_create_with_id = result
+                    self._resolved_artifact_refs[art_id] = artifact
 
         parts: list[str] = []
         last_end = 0
@@ -1520,6 +1521,49 @@ class ArtifactMiddleware:
         id_match = ID_ATTR_PATTERN.search(xml_fragment)
         return id_match.group(1) if id_match else None
 
+    async def _get_reusable_artifact(
+        self,
+        artifact_id: str,
+        *,
+        artifact_type: str | None = None,
+    ) -> tuple[ArtifactData | None, bool]:
+        """Return an artifact only when the current stream is allowed to reuse it.
+
+        Model-visible artifact ids are opaque references, not authorization
+        boundaries. Any stream-driven reuse or update must stay scoped to the
+        conversation whose assistant response is currently being persisted.
+        """
+        artifact = await ArtifactService.get_artifact(artifact_id)
+        if artifact is None:
+            return None, True
+        if artifact.conversation_id != self.conversation_id:
+            logger.warning(
+                f"Artifact {artifact_id} does not belong to conversation {self.conversation_id}; ignoring reuse",
+                event="artifact.reuse.conversation_mismatch",
+                data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
+            )
+            return None, False
+        if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+            logger.warning(
+                f"Artifact {artifact_id} is internal and cannot be reused from stream output",
+                event="artifact.reuse.internal_type",
+                data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
+            )
+            return None, False
+        if artifact_type is not None and artifact.artifact_type != artifact_type:
+            logger.warning(
+                f"Artifact {artifact_id} has type {artifact.artifact_type}, expected {artifact_type}; ignoring reuse",
+                event="artifact.reuse.type_mismatch",
+                data={
+                    "artifact_id": artifact_id,
+                    "conversation_id": self.conversation_id,
+                    "artifact_type": artifact.artifact_type,
+                    "expected_artifact_type": artifact_type,
+                },
+            )
+            return None, False
+        return artifact, True
+
     def _reset_current_tag_state(self) -> None:
         self.in_tag = False
         self.tag_type = None
@@ -1552,17 +1596,22 @@ class ArtifactMiddleware:
         existing_id = self._extract_artifact_id(opening_tag)
         try:
             if existing_id:
-                artifact = await ArtifactService.update_artifact_state(
-                    artifact_id=existing_id,
-                    state=initial_state,
+                artifact, can_create_with_id = await self._get_reusable_artifact(
+                    existing_id,
+                    artifact_type=artifact_type,
                 )
+                if artifact is not None:
+                    artifact = await ArtifactService.update_artifact_state(
+                        artifact_id=artifact.id,
+                        state=initial_state,
+                    )
                 if artifact is None:
                     artifact = await ArtifactService.create_artifact(
                         conversation_id=self.conversation_id,
                         artifact_type=artifact_type,
                         content={},
                         created_by_part_id=self.message_id,
-                        artifact_id=existing_id,
+                        artifact_id=existing_id if can_create_with_id else None,
                         state=initial_state,
                     )
             else:
@@ -1703,6 +1752,7 @@ class ArtifactMiddleware:
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
         existing_id = self._extract_artifact_id(artifact_xml)
+        can_create_with_id = False
 
         # Parse the artifact content
         if self.tag_type == "draft_plan":
@@ -1720,11 +1770,16 @@ class ArtifactMiddleware:
 
         if existing_id:
             # Agent is updating an existing artifact
-            artifact = await ArtifactService.update_artifact_content(
-                artifact_id=existing_id,
-                content=content,
-                updated_by_part_id=self.message_id,
+            artifact, can_create_with_id = await self._get_reusable_artifact(
+                existing_id,
+                artifact_type=self.tag_type,
             )
+            if artifact is not None:
+                artifact = await ArtifactService.update_artifact_content(
+                    artifact_id=artifact.id,
+                    content=content,
+                    updated_by_part_id=self.message_id,
+                )
             if artifact:
                 context_state = artifact.state or {}
                 if stream_status:
@@ -1757,6 +1812,7 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             content=content,
             created_by_part_id=self.message_id,
+            artifact_id=existing_id if can_create_with_id else None,
             state={
                 **self._terminal_artifact_state(self.tag_type, stream_status_to_emit),
             },

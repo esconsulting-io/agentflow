@@ -219,6 +219,29 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
 
 
 @pytest.mark.asyncio
+async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_replaced", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    request_row.replaced_at = datetime(2026, 4, 26, 12, 30)
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=request_row)
+
+    await db.complete_execution_part_atomic(
+        request_part_id="call_replaced",
+        response_part_id="call_replaced__response",
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed"},
+    )
+
+    added_rows = [entry["obj"] for entry in captured if entry.get("op") == "add"]
+    assert len(added_rows) == 1
+    response_row = added_rows[0]
+    assert response_row.id == "call_replaced__response"
+    assert response_row.replaced_at == request_row.replaced_at
+
+
+@pytest.mark.asyncio
 async def test_update_conversation_part_can_bump_parent_updated_at():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")

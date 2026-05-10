@@ -700,6 +700,241 @@ class TestStreamingArtifacts:
         assert marker == ""
 
     @pytest.mark.asyncio
+    async def test_streaming_artifact_id_from_other_conversation_creates_fresh_artifact(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        middleware.tag_type = "draft_email"
+        updated_states = []
+        created = []
+
+        async def fake_get_artifact(artifact_id: str):
+            return SimpleNamespace(
+                id=artifact_id,
+                conversation_id="conv_other",
+                artifact_type="draft_email",
+                state={},
+            )
+
+        async def fake_update_artifact_state(artifact_id: str, state: dict):
+            updated_states.append({"artifact_id": artifact_id, "state": state})
+            return SimpleNamespace(id=artifact_id, content={}, state=state)
+
+        async def fake_create_artifact(
+            *,
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            created.append(
+                {
+                    "conversation_id": conversation_id,
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "state": state or {},
+                }
+            )
+            return SimpleNamespace(id="art_fresh_123", content=content, state=state or {})
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            fake_get_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            fake_update_artifact_state,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+
+        marker = await middleware._emit_streaming_artifact_marker_if_needed('<draft_email id="art_foreign_123">')
+
+        assert marker == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_fresh_123",
+            stream_status="in_progress",
+            has_renderable_payload=False,
+        )
+        assert updated_states == []
+        assert created == [
+            {
+                "conversation_id": "conv_test_123",
+                "artifact_type": "draft_email",
+                "artifact_id": None,
+                "state": {"stream_status": "in_progress"},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_close_time_artifact_id_from_other_conversation_creates_fresh_artifact(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        middleware.tag_type = "draft_email"
+        updated_contents = []
+        created = []
+
+        async def fake_get_artifact(artifact_id: str):
+            return SimpleNamespace(
+                id=artifact_id,
+                conversation_id="conv_other",
+                artifact_type="draft_email",
+                state={"stream_status": "complete"},
+            )
+
+        async def fake_update_artifact_content(
+            *,
+            artifact_id: str,
+            content: dict,
+            updated_by_part_id: str,
+        ):
+            updated_contents.append(
+                {
+                    "artifact_id": artifact_id,
+                    "content": content,
+                    "updated_by_part_id": updated_by_part_id,
+                }
+            )
+            return SimpleNamespace(id=artifact_id, content=content, state={})
+
+        async def fake_create_artifact(
+            *,
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            created.append(
+                {
+                    "conversation_id": conversation_id,
+                    "artifact_type": artifact_type,
+                    "content": content,
+                    "artifact_id": artifact_id,
+                    "state": state or {},
+                }
+            )
+            return SimpleNamespace(id="art_fresh_close_123", content=content, state=state or {})
+
+        async def fake_write_artifact_context(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            fake_get_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fake_update_artifact_content,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(middleware, "_write_artifact_context", fake_write_artifact_context)
+
+        marker = await middleware._create_or_update_artifact(
+            '<draft_email id="art_foreign_123"><subject>Safe copy</subject></draft_email>'
+        )
+
+        assert marker == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_fresh_close_123",
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert updated_contents == []
+        assert created == [
+            {
+                "conversation_id": "conv_test_123",
+                "artifact_type": "draft_email",
+                "content": {"subject": "Safe copy"},
+                "artifact_id": None,
+                "state": {"stream_status": "complete"},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_close_time_preserves_model_requested_id_when_no_existing_artifact(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        middleware.tag_type = "draft_email"
+        created = []
+
+        async def fake_get_artifact(artifact_id: str):
+            return None
+
+        async def fail_update_artifact_content(**_kwargs):
+            raise AssertionError("update_artifact_content should not be called when no existing artifact")
+
+        async def fake_create_artifact(
+            *,
+            conversation_id: str,
+            artifact_type: str,
+            content: dict,
+            created_by_part_id: str,
+            artifact_id: str | None = None,
+            state: dict | None = None,
+        ):
+            created.append(
+                {
+                    "conversation_id": conversation_id,
+                    "artifact_type": artifact_type,
+                    "content": content,
+                    "artifact_id": artifact_id,
+                    "state": state or {},
+                }
+            )
+            return SimpleNamespace(id=artifact_id, content=content, state=state or {})
+
+        async def fake_write_artifact_context(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            fake_get_artifact,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            fail_update_artifact_content,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fake_create_artifact,
+        )
+        monkeypatch.setattr(middleware, "_write_artifact_context", fake_write_artifact_context)
+
+        marker = await middleware._create_or_update_artifact(
+            '<draft_email id="art_user_supplied_xyz"><subject>Preserved id</subject></draft_email>'
+        )
+
+        assert marker == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_user_supplied_xyz",
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert created == [
+            {
+                "conversation_id": "conv_test_123",
+                "artifact_type": "draft_email",
+                "content": {"subject": "Preserved id"},
+                "artifact_id": "art_user_supplied_xyz",
+                "state": {"stream_status": "complete"},
+            }
+        ]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "artifact_type, inner_xml",
         [

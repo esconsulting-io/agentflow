@@ -1032,6 +1032,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 response_row = await session.get(ConversationPart, response_part_id)
                 if response_row is not None:
                     _apply_part_updates(response_row, normalized_response_updates)
+                    if request_row.replaced_at is not None and response_row.replaced_at is None:
+                        response_row.replaced_at = request_row.replaced_at
                     if response_terminal_status and response_row.completed_at is None:
                         response_row.completed_at = completed_at
                 else:
@@ -1053,6 +1055,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         started_at=completed_at,
                         completed_at=None,
                         duration_ms=None,
+                        replaced_at=request_row.replaced_at,
                         display_metadata=None,
                         extra_metadata=None,
                         feedback=None,

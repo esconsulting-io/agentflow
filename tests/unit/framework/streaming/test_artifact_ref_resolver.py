@@ -41,13 +41,14 @@ def _artifact(
     *,
     artifact_id: str,
     artifact_type: str,
+    conversation_id: str = "conv_resolver_test",
     content: dict[str, Any] | None = None,
     state: dict[str, Any] | None = None,
 ) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         id=artifact_id,
-        conversation_id="conv_resolver_test",
+        conversation_id=conversation_id,
         artifact_type=artifact_type,
         content=content or {},
         state=state or {},
@@ -187,6 +188,24 @@ class TestHappyPath:
         # Surrounding prose is preserved.
         assert result.startswith("Here is the draft: ")
         assert result.endswith(" Let me know what you think.")
+        assert captured["lookups"] == [artifact.id]
+
+    @pytest.mark.asyncio
+    async def test_drops_ref_to_artifact_from_another_conversation(self, middleware, monkeypatch):
+        """Artifact refs must not surface markers for artifacts outside this conversation."""
+        artifact = _artifact(
+            artifact_id="art_foreign001",
+            artifact_type="draft_email",
+            conversation_id="conv_other",
+            content={"subject": "Other conversation"},
+            state={"stream_status": "complete"},
+        )
+        captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
+
+        result = await middleware.process_chunk(f'Foreign draft: <artifact ref="{artifact.id}" /> done.')
+
+        assert result == "Foreign draft:  done."
+        assert "<artifact-marker" not in result
         assert captured["lookups"] == [artifact.id]
 
     @pytest.mark.asyncio
