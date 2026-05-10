@@ -2,18 +2,19 @@
 
 These functions are pure and live outside the main ``Agent.chat`` / ``_do``
 loop — they're testable without standing up a real agent instance. They
-also encode real invariants (multimodal input flattening, sub-agent
-history merging, interrupted-turn detection) that regressions in would
-cause silent user-visible failures:
+encode real invariants (multimodal input flattening, interrupted-turn
+detection) that regressions in would cause silent user-visible failures:
 
 - ``_stringify_user_input_for_capabilities`` normalizes vision-turn
   content-part arrays so planning/retrieval/reflection tools keep
   receiving plain strings.
-- ``_build_sub_agent_scoped_history`` merges consecutive agent parts so
-  the sub-agent's LLM sees clean user/assistant alternation.
 - ``_history_contains_interrupted_tool_turn`` gates response_id chain
   clearing — missing it would cause the Responses API to reject the
   next request with a "No tool output found" error.
+
+Sub-agent scoped-history rebuild lives in its own dedicated test file
+(``test_sub_agent_scoped_history_rebuild.py``) since it now produces
+proper LLM chat-history shape (tool_calls, tool messages, reasoning).
 """
 
 from types import SimpleNamespace
@@ -130,90 +131,6 @@ def test_stringify_list_of_strings_falls_back_to_str():
     # ``list[str]`` is neither a content-part list nor a plain string —
     # the helper only knows how to extract from dicts with ``type=text``.
     assert _stringify_user_input_for_capabilities(["a", "b"]) == "['a', 'b']"
-
-
-# ---------------------------------------------------------------------------
-# Agent._build_sub_agent_scoped_history
-# ---------------------------------------------------------------------------
-
-
-def _part(part_type: str, content: str) -> SimpleNamespace:
-    return SimpleNamespace(part_type=part_type, content=content)
-
-
-def test_build_sub_agent_scoped_history_empty_input():
-    assert Agent._build_sub_agent_scoped_history(None) == []
-    assert Agent._build_sub_agent_scoped_history([]) == []
-
-
-def test_build_sub_agent_scoped_history_basic_alternation():
-    parts = [
-        _part("user", "ask"),
-        _part("agent_text", "response"),
-    ]
-    assert Agent._build_sub_agent_scoped_history(parts) == [
-        {"role": "user", "content": "ask"},
-        {"role": "assistant", "content": "response"},
-    ]
-
-
-def test_build_sub_agent_scoped_history_merges_consecutive_agent_parts():
-    # Pre-tool text + post-tool text from the same invocation land as
-    # separate agent parts — they must fuse into one assistant message
-    # so the LLM sees clean user/assistant alternation.
-    parts = [
-        _part("user", "q"),
-        _part("agent_text", "pre-tool"),
-        _part("agent_text", "post-tool"),
-    ]
-    result = Agent._build_sub_agent_scoped_history(parts)
-    assert result == [
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": "pre-tool\n\npost-tool"},
-    ]
-
-
-def test_build_sub_agent_scoped_history_skips_empty_content():
-    # A persisted agent-part with empty content (e.g. tool_calls without
-    # accompanying text) must not pollute the history with an empty
-    # assistant message.
-    parts = [
-        _part("user", "q"),
-        _part("agent_text", ""),
-        _part("agent_text", "real response"),
-    ]
-    assert Agent._build_sub_agent_scoped_history(parts) == [
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": "real response"},
-    ]
-
-
-def test_build_sub_agent_scoped_history_ignores_other_part_types():
-    # tool_request / sub_agent_request rows aren't meaningful to a
-    # sub-agent's own LLM history — they must be filtered out.
-    parts = [
-        _part("user", "q"),
-        _part("tool_request", "search meetings"),
-        _part("tool_response", "meeting results"),
-        _part("agent_text", "answer"),
-    ]
-    assert Agent._build_sub_agent_scoped_history(parts) == [
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": "answer"},
-    ]
-
-
-def test_build_sub_agent_scoped_history_agent_before_user_creates_assistant():
-    # Edge case: a sub-agent may have emitted a proactive agent message
-    # first. The helper still produces a valid assistant message.
-    parts = [
-        _part("agent_text", "greeting"),
-        _part("user", "q"),
-    ]
-    assert Agent._build_sub_agent_scoped_history(parts) == [
-        {"role": "assistant", "content": "greeting"},
-        {"role": "user", "content": "q"},
-    ]
 
 
 # ---------------------------------------------------------------------------

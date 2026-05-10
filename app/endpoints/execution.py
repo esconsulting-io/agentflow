@@ -65,6 +65,7 @@ from config.settings import (
 )
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
+    HistoryBudgetExceeded,
     MemoryConfig,
 )
 from framework.cancellation import is_call_active
@@ -640,8 +641,7 @@ def _resolve_checkpoint_window(
         agent_cfg = agent.config
         if (
             raw.get("max_conversation_messages") != agent_cfg.max_conversation_messages
-            or raw.get("target_conversation_messages") != agent_cfg.target_conversation_messages
-            or raw.get("preserve_recent_turns") != agent_cfg.preserve_recent_turns
+            or raw.get("keep_messages") != agent_cfg.keep_messages
         ):
             return None, None
 
@@ -1982,6 +1982,40 @@ async def chat_with_agent(
                 error_message=http_exc.detail or str(http_exc),
             )
         raise
+    except HistoryBudgetExceeded as exc:
+        # Surface as 413 Payload Too Large rather than a generic 500 so callers
+        # can distinguish "the model can't fit one message" from a server bug.
+        detail = (
+            f"Context too large to recover: most recent message is "
+            f"{exc.message_tokens} tokens, exceeds the model's per-message "
+            f"budget of {exc.budget_tokens}."
+        )
+        if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
+            await release_request_lock(
+                current_user.tenant_name,
+                _request_lock_key[0],
+                _request_lock_key[1],
+            )
+        if _sse_slot_acquired and not _execution_handed_off:
+            release_sse_slot()
+            _sse_slot_acquired = False
+        if _conversation_run_id and not _conversation_run_finalized:
+            await _finish_conversation_run_best_effort(
+                run_id=_conversation_run_id,
+                in_progress_marker_id=_in_progress_marker_id,
+                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
+                user_id=current_user.auth0_user_id,
+                status="failed",
+                error_info={"error_type": "HistoryBudgetExceeded", "error_message": detail},
+            )
+            _conversation_run_finalized = True
+        if _persisted_conversation_id and not _execution_handed_off:
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type="HistoryBudgetExceeded",
+                error_message=detail,
+            )
+        raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         logger.exception("Error chatting with agent")
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:

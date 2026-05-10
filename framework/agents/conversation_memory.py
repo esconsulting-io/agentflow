@@ -10,11 +10,22 @@ import asyncio
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import time
 from typing import Any
 
+from litellm.exceptions import ContextWindowExceededError as _LitellmContextWindowExceeded
 from pydantic import BaseModel, Field
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
+from config.settings import (
+    DEFAULT_AGENT_LLM_MODEL,
+    HISTORY_COMPACTION_THRESHOLD_PCT,
+    HISTORY_KEEP_MESSAGES,
+    HISTORY_RECENT_TAIL_PCT,
+    HISTORY_SUMMARY_MAX_TOKENS,
+    HISTORY_SUMMARY_TIMEOUT_SECONDS,
+)
+from framework.llm.litellm_service import _litellm_token_counter
+from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.system_context import conversation_summary_event, system_event_block
@@ -23,15 +34,101 @@ from framework.utils.async_tasks import fire_and_forget
 logger = get_logger()
 
 
+class HistoryBudgetExceeded(RuntimeError):
+    """The recent tail can't be fit under ``max_history_tokens``.
+
+    Two flavors:
+    - ``message_tokens > 0``: a single message alone exceeds the per-message
+      budget. Typically a tool returned more data than fits.
+    - ``message_tokens == 0``: the tail collapsed to empty (every surviving
+      message was an orphaned tool row that we had to drop). The caller should
+      surface as a terminal user-facing error so the operator knows to ask for
+      a smaller query, paginate, or use a model with a larger context window.
+    """
+
+    def __init__(self, *, message_tokens: int, budget_tokens: int, model: str):
+        self.message_tokens = message_tokens
+        self.budget_tokens = budget_tokens
+        self.model = model
+        if message_tokens > 0:
+            msg = (
+                f"Last tool result is {message_tokens} tokens, exceeds the model's "
+                f"per-message budget of {budget_tokens} tokens. Try a smaller query, "
+                f"add a row limit, or use a model with a larger context window."
+            )
+        else:
+            msg = (
+                "Tail collapsed to empty after token-budget shrink — likely orphaned "
+                "tool messages. Try a smaller query or use a model with a larger "
+                "context window."
+            )
+        super().__init__(msg)
+
+
+def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
+    """Estimate token count for ``messages`` using LiteLLM's token counter."""
+    return _litellm_token_counter(model=model, messages=messages)
+
+
+def fit_recent_tail_to_budget(
+    messages: list[dict[str, Any]],
+    *,
+    max_tokens: int | None,
+    model: str,
+) -> list[dict[str, Any]]:
+    """Shrink the recent tail until token count fits ``max_tokens``.
+
+    Drops the OLDEST message in the tail one at a time, then keeps dropping if
+    the new head is a ``tool`` message — orphaning a tool result without its
+    preceding assistant turn would yield an invalid LLM request.
+
+    If ``max_tokens`` is ``None`` (model has no registered context window) the
+    input is returned unchanged. If the single most recent message alone
+    exceeds ``max_tokens`` the single-message list is returned — the caller
+    must detect this and surface a terminal error.
+
+    If after dropping the tail collapses to a single ``tool`` message (every
+    surviving message was an orphaned tool row), returns ``[]`` so the caller
+    can raise ``HistoryBudgetExceeded`` with a clear "tail collapsed" message
+    rather than handing the LLM an invalid history that starts with ``tool``.
+
+    Token counts are pre-computed once per message so the algorithm is O(N) in
+    the number of tokenizations regardless of how many messages get dropped.
+    """
+    if max_tokens is None or not messages:
+        return messages
+    # Pre-compute per-message token counts. Each call costs O(M) per message
+    # (M = chars), but each message is now tokenized exactly once.
+    per_msg_tokens = [_count_message_tokens([msg], model) for msg in messages]
+    total = sum(per_msg_tokens)
+    while messages and total > max_tokens:
+        if len(messages) == 1:
+            # Single-message-exceeds-budget case — caller decides what to do.
+            break
+        total -= per_msg_tokens.pop(0)
+        messages = messages[1:]
+        # Tool-boundary protection: a tool result without its preceding
+        # assistant tool_calls turn is invalid. Drop until a non-tool head.
+        while len(messages) > 1 and normalize_role(messages[0].get("role")) == "tool":
+            total -= per_msg_tokens.pop(0)
+            messages = messages[1:]
+    # A surviving tail of just one ``tool`` message is invalid. Signal the
+    # caller (via empty list) to raise a terminal error.
+    if len(messages) == 1 and normalize_role(messages[0].get("role")) == "tool":
+        return []
+    return messages
+
+
 class MemoryConfig(BaseModel):
     """Configuration for conversation memory management."""
 
     max_conversation_messages: int = 50
-    target_conversation_messages: int = 10
-    preserve_recent_turns: int = 5
+    keep_messages: int = HISTORY_KEEP_MESSAGES
     enable_summarization: bool = True
-    summary_max_tokens: int = 10_000
-    summary_timeout_seconds: float = 30.0
+    summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
+    summary_timeout_seconds: float = HISTORY_SUMMARY_TIMEOUT_SECONDS
+    compaction_threshold_pct: float = HISTORY_COMPACTION_THRESHOLD_PCT
+    recent_tail_pct: float = HISTORY_RECENT_TAIL_PCT
 
     @classmethod
     def from_agent(cls, agent: Any) -> "MemoryConfig":
@@ -39,11 +136,22 @@ class MemoryConfig(BaseModel):
         cfg = agent.config
         return cls(
             max_conversation_messages=cfg.max_conversation_messages,
-            target_conversation_messages=cfg.target_conversation_messages,
-            preserve_recent_turns=cfg.preserve_recent_turns,
+            keep_messages=cfg.keep_messages,
             enable_summarization=getattr(cfg, "enable_summarization", True),
-            summary_max_tokens=getattr(cfg, "summary_max_tokens", 10_000),
+            summary_max_tokens=getattr(cfg, "summary_max_tokens", HISTORY_SUMMARY_MAX_TOKENS),
         )
+
+    def max_history_tokens_for(self, model: str) -> int | None:
+        """Compute per-call max tokens for the recent tail given the active model.
+
+        Returns ``None`` when the model has no registered context window — the
+        caller (``fit_recent_tail_to_budget``) treats ``None`` as "no ceiling"
+        so models outside the registry continue to work on count alone.
+        """
+        window = get_model_context_window(model)
+        if window is None:
+            return None
+        return int(window * self.recent_tail_pct)
 
 
 class MemoryCheckpoint(BaseModel):
@@ -52,8 +160,7 @@ class MemoryCheckpoint(BaseModel):
     summary_text: str = ""
     covered_until_seq: int = 0
     max_conversation_messages: int
-    target_conversation_messages: int
-    preserve_recent_turns: int
+    keep_messages: int
     summary_model: str = DEFAULT_AGENT_LLM_MODEL
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -117,6 +224,10 @@ class ConversationMemoryManager:
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
         allow_background_checkpoint_refresh: bool = True,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        active_model: str | None = None,
+        trigger_reason: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Prepare LLM-ready history from full conversation history.
@@ -127,7 +238,9 @@ class ConversationMemoryManager:
             seq_map: Per-message DB sequence numbers (same length as history).
                      Required for checkpoint persistence. If None, summarization
                      still works but checkpoints are not read or written.
-            persist_checkpoint: Whether to persist checkpoint updates.
+            persist_checkpoint: Whether to persist checkpoint updates. Sub-agent
+                callers pass False so the parent conversation's checkpoint is
+                not overwritten by sub-agent compaction passes.
             force_refresh_summary: Rebuild summary from scratch.
             allow_background_cold_start: Opt-in flag for the background-first
                 summarization path. When True AND we have a persistable
@@ -146,6 +259,19 @@ class ConversationMemoryManager:
                 stale, return it immediately and refresh it off the critical
                 path. Disable this for explicit durable compaction jobs that
                 must not report completion until the checkpoint is current.
+            parent_call_id: When set, the durable compaction visibility event
+                is scoped under this call_id so the timeline renders it nested
+                inside the matching execution container (e.g. a sub-agent).
+                Pass ``None`` for top-level conversation events.
+            root_call_id: Root call_id for the execution chain that owns this
+                compaction. Stored on the visibility event for replay.
+            active_model: Model identifier used to size the per-call token
+                ceiling on the recent tail. When ``None``, only the count-based
+                budget applies. Pass the same model that will receive the
+                returned history.
+            trigger_reason: Optional label stored on the visibility event so
+                operators can distinguish proactive/reactive/manual compaction
+                paths in the timeline. Defaults to the count-based path.
         """
         if not history:
             return history
@@ -161,6 +287,10 @@ class ConversationMemoryManager:
                     allow_background_cold_start=allow_background_cold_start,
                     summarize_even_if_under_limit=summarize_even_if_under_limit,
                     allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    active_model=active_model,
+                    trigger_reason=trigger_reason,
                 )
 
         return await self._manage_history_core(
@@ -172,7 +302,115 @@ class ConversationMemoryManager:
             allow_background_cold_start=allow_background_cold_start,
             summarize_even_if_under_limit=summarize_even_if_under_limit,
             allow_background_checkpoint_refresh=allow_background_checkpoint_refresh,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            active_model=active_model,
+            trigger_reason=trigger_reason,
         )
+
+    async def reactive_recovery(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        conversation_id: str | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Aggressively shrink history after a ``ContextWindowExceededError``.
+
+        Drops to the last ``keep_messages`` messages, fits them under the
+        per-call token ceiling, and prepends a single summary covering
+        everything before. Tool-boundary protection still applies.
+
+        Raises ``HistoryBudgetExceeded`` when the trimmed tail collapses to a
+        single oversized message — the caller must surface this as a terminal
+        user-facing error so the operator knows to ask for a smaller query.
+        """
+        if not messages:
+            return messages
+
+        # Anchor the FIRST system message (the agent's role/instructions) at
+        # index 0; pull the rest into the chronological body.
+        first_system: dict[str, Any] | None = None
+        body: list[dict[str, Any]] = []
+        for idx, msg in enumerate(messages):
+            if (
+                first_system is None
+                and idx == 0
+                and (msg.get("role") in (MessageRole.SYSTEM, "system") or self._is_system_event_message(msg))
+            ):
+                first_system = msg
+                continue
+            body.append(msg)
+        front: list[dict[str, Any]] = [first_system] if first_system is not None else []
+
+        # Take the last ``keep_messages`` and apply the same tool-boundary
+        # protection used by the proactive path so the resulting tail never
+        # orphans a tool result.
+        keep = min(self.config.keep_messages, len(body))
+        recent = body[-keep:] if keep else []
+        # Drop a leading 'tool' that lost its assistant tool_calls turn.
+        while len(recent) > 1 and normalize_role(recent[0].get("role")) == "tool":
+            recent = recent[1:]
+
+        max_tokens = self.config.max_history_tokens_for(model)
+        if max_tokens is not None and recent:
+            recent = fit_recent_tail_to_budget(recent, max_tokens=max_tokens, model=model)
+            if not recent:
+                # Tail collapsed (every surviving message was an orphaned tool
+                # row). Surface as a terminal error so the operator knows to
+                # retry; ``message_tokens=0`` reflects "no recoverable tail"
+                # rather than a real per-message overflow.
+                raise HistoryBudgetExceeded(message_tokens=0, budget_tokens=max_tokens, model=model)
+            if len(recent) == 1:
+                tokens = _count_message_tokens(recent, model)
+                if tokens > max_tokens:
+                    raise HistoryBudgetExceeded(message_tokens=tokens, budget_tokens=max_tokens, model=model)
+
+        old_msgs = body[: len(body) - len(recent)]
+        if not old_msgs or not self.config.enable_summarization or not self.llm_service:
+            return front + recent
+
+        prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
+        if not real_old_msgs:
+            return front + recent
+
+        try:
+            summary_text = await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
+        except (RuntimeError, ValueError, OSError, _LitellmContextWindowExceeded) as e:
+            logger.warning(
+                "Reactive-recovery summarization failed; using recent tail only",
+                data={"conversation_id": conversation_id, "error": str(e)},
+            )
+            return front + recent
+
+        if not summary_text.strip():
+            return front + recent
+
+        summary_msg = {
+            "role": MessageRole.USER,
+            "content": conversation_summary_event(summary_text),
+        }
+
+        # Visibility: surface the recovery on the timeline. Best-effort —
+        # never raises out of this path. ``covered_until_seq`` uses
+        # ``time.monotonic_ns`` so concurrent recoveries (in the same process)
+        # don't collide on ``part_id``; the field is informational on this path
+        # (no checkpoint is persisted because the proactive trigger owns
+        # checkpoint state).
+        if conversation_id:
+            recovery_seq = time.monotonic_ns()
+            await self._record_compaction_event(
+                conversation_id=conversation_id,
+                compacted_count=len(old_msgs),
+                covered_until_seq=recovery_seq,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                trigger_reason="reactive_context_exceeded",
+            )
+
+        return front + [summary_msg] + recent
 
     async def _manage_history_core(
         self,
@@ -185,6 +423,10 @@ class ConversationMemoryManager:
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
         allow_background_checkpoint_refresh: bool = True,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        active_model: str | None = None,
+        trigger_reason: str | None = None,
     ) -> list[dict[str, Any]]:
         if (
             len(history) <= self.config.max_conversation_messages
@@ -193,45 +435,87 @@ class ConversationMemoryManager:
         ):
             return history
 
-        system_msgs: list[dict[str, Any]] = []
-        conversation_msgs: list[dict[str, Any]] = []
-        conversation_seqs: list[int] = []
+        # Anchor the FIRST system message (the agent's role/instructions) at
+        # index 0. Any other system-role messages — including refinements
+        # injected mid-conversation by the reflection loop — stay in their
+        # original chronological position alongside the rest of the
+        # conversation so the LLM sees the actual flow it was asked to act on.
+        first_system: dict[str, Any] | None = None
+        body_msgs: list[dict[str, Any]] = []
+        body_seqs: list[int] = []
 
         raw_seq_map = seq_map or [None] * len(history)
         last_seq = 0
-        for msg, seq in zip(history, raw_seq_map, strict=False):
+        for idx, (msg, seq) in enumerate(zip(history, raw_seq_map, strict=False)):
             if isinstance(seq, int) and seq > last_seq:
                 last_seq = seq
-            if msg.get("role") in (MessageRole.SYSTEM, "system") or self._is_system_event_message(msg):
-                system_msgs.append(msg)
+            if (
+                first_system is None
+                and idx == 0
+                and (msg.get("role") in (MessageRole.SYSTEM, "system") or self._is_system_event_message(msg))
+            ):
+                first_system = msg
+                continue
+            body_msgs.append(msg)
+            if isinstance(seq, int):
+                body_seqs.append(seq)
             else:
-                conversation_msgs.append(msg)
-                if isinstance(seq, int):
-                    conversation_seqs.append(seq)
-                else:
-                    # Missing seq values still need a stable, positive ordering key
-                    # so checkpoint coverage can advance incrementally.
-                    last_seq += 1
-                    conversation_seqs.append(last_seq)
+                # Missing seq values still need a stable, positive ordering key
+                # so checkpoint coverage can advance incrementally.
+                last_seq += 1
+                body_seqs.append(last_seq)
 
-        num_recent = self._calculate_recent_count(conversation_msgs)
-        recent_msgs = conversation_msgs[-num_recent:] if num_recent > 0 else []
-        target_covered_count = max(0, len(conversation_msgs) - len(recent_msgs))
+        front: list[dict[str, Any]] = [first_system] if first_system is not None else []
+
+        num_recent = self._calculate_recent_count(body_msgs)
+        recent_msgs = body_msgs[-num_recent:] if num_recent > 0 else []
+        recent_first_idx = len(body_msgs) - len(recent_msgs)
+        target_covered_count = max(0, recent_first_idx)
+
+        if active_model is not None:
+            max_history_tokens = self.config.max_history_tokens_for(active_model)
+            if max_history_tokens is not None and recent_msgs:
+                fitted = fit_recent_tail_to_budget(
+                    recent_msgs,
+                    max_tokens=max_history_tokens,
+                    model=active_model,
+                )
+                if fitted is not recent_msgs:
+                    dropped = len(recent_msgs) - len(fitted)
+                    target_covered_count += dropped
+                    recent_msgs = fitted
+                if not recent_msgs:
+                    # Tail collapsed to empty (every surviving message was an
+                    # orphaned tool row). Surface as terminal so the operator
+                    # knows to retry rather than handing the LLM nothing.
+                    raise HistoryBudgetExceeded(
+                        message_tokens=0,
+                        budget_tokens=max_history_tokens,
+                        model=active_model,
+                    )
+                # Single-message tail that still exceeds budget — terminal.
+                if len(recent_msgs) == 1:
+                    tokens = _count_message_tokens(recent_msgs, active_model)
+                    if tokens > max_history_tokens:
+                        raise HistoryBudgetExceeded(
+                            message_tokens=tokens,
+                            budget_tokens=max_history_tokens,
+                            model=active_model,
+                        )
+
         if target_covered_count <= 0:
-            return system_msgs + recent_msgs
+            return front + recent_msgs
 
         if not self.config.enable_summarization or not self.llm_service:
-            if target_covered_count > 0:
-                notice = (
-                    f"[Note: {target_covered_count} earlier messages were dropped from context "
-                    "because summarization is not available. If you need details from "
-                    "earlier in the conversation, use tools to look them up.]"
-                )
-                recent_msgs = [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
-            return system_msgs + recent_msgs
+            notice = (
+                f"[Note: {target_covered_count} earlier messages were dropped from context "
+                "because summarization is not available. If you need details from "
+                "earlier in the conversation, use tools to look them up.]"
+            )
+            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
-        old_msgs = conversation_msgs[:target_covered_count]
-        target_covered_seq = conversation_seqs[target_covered_count - 1] if conversation_seqs else 0
+        old_msgs = body_msgs[:target_covered_count]
+        target_covered_seq = body_seqs[target_covered_count - 1] if body_seqs else 0
         can_persist = bool(conversation_id and seq_map and persist_checkpoint)
 
         existing_checkpoint = await self._load_checkpoint(conversation_id) if can_persist else None
@@ -246,9 +530,7 @@ class ConversationMemoryManager:
             and not force_refresh_summary
         ):
             # Check if checkpoint is stale (doesn't cover all old messages)
-            covered_count = self._count_messages_covered_by_seq(
-                conversation_seqs, existing_checkpoint.covered_until_seq
-            )
+            covered_count = self._count_messages_covered_by_seq(body_seqs, existing_checkpoint.covered_until_seq)
             checkpoint_is_stale = covered_count < target_covered_count
             if checkpoint_is_stale and allow_background_checkpoint_refresh:
                 # Stale but usable — return immediately, update in background
@@ -259,17 +541,18 @@ class ConversationMemoryManager:
                 if can_persist:
                     self._schedule_background_summarization(
                         old_msgs=old_msgs,
-                        conversation_seqs=conversation_seqs,
+                        conversation_seqs=body_seqs,
                         target_covered_count=target_covered_count,
                         target_covered_seq=target_covered_seq,
                         existing_checkpoint=existing_checkpoint,
                         conversation_id=conversation_id,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        trigger_reason=trigger_reason,
                     )
                 # Warn the LLM about messages not yet covered by the summary
                 gap_start = existing_checkpoint.covered_until_seq
-                earliest_recent_seq = (
-                    conversation_seqs[target_covered_count] if target_covered_count < len(conversation_seqs) else None
-                )
+                earliest_recent_seq = body_seqs[target_covered_count] if target_covered_count < len(body_seqs) else None
                 if earliest_recent_seq is not None and gap_start < earliest_recent_seq:
                     gap_notice = {
                         "role": "system",
@@ -279,15 +562,15 @@ class ConversationMemoryManager:
                             "something not in your context, let them know you may need to review earlier messages.]"
                         ),
                     }
-                    return system_msgs + [summary_msg, gap_notice] + recent_msgs
-                return system_msgs + [summary_msg] + recent_msgs
+                    return front + [summary_msg, gap_notice] + recent_msgs
+                return front + [summary_msg] + recent_msgs
             if not checkpoint_is_stale:
                 # Checkpoint is current — use it directly
                 summary_msg = {
                     "role": MessageRole.USER,
                     "content": conversation_summary_event(existing_checkpoint.summary_text),
                 }
-                return system_msgs + [summary_msg] + recent_msgs
+                return front + [summary_msg] + recent_msgs
 
             # Stale checkpoint + disabled background refresh is the manual
             # compaction path: keep going so the synchronous summary below
@@ -303,11 +586,14 @@ class ConversationMemoryManager:
         if allow_background_cold_start and can_persist and not force_refresh_summary and existing_checkpoint is None:
             self._schedule_background_summarization(
                 old_msgs=old_msgs,
-                conversation_seqs=conversation_seqs,
+                conversation_seqs=body_seqs,
                 target_covered_count=target_covered_count,
                 target_covered_seq=target_covered_seq,
                 existing_checkpoint=None,
                 conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                trigger_reason=trigger_reason,
             )
             notice = (
                 f"[Note: {len(old_msgs)} earlier messages in this conversation are being "
@@ -316,12 +602,12 @@ class ConversationMemoryManager:
                 "let them know you may need to check back in a moment, or use conversation "
                 "search tools to look it up. The summary will be available for the next turn.]"
             )
-            return system_msgs + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
+            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         try:
             summary_text = await self._resolve_summary_text(
                 old_msgs=old_msgs,
-                conversation_seqs=conversation_seqs,
+                conversation_seqs=body_seqs,
                 target_covered_count=target_covered_count,
                 target_covered_seq=target_covered_seq,
                 existing_checkpoint=existing_checkpoint,
@@ -342,16 +628,23 @@ class ConversationMemoryManager:
                 "dropped from context. If you need details from earlier in the conversation, "
                 "use tools to look them up rather than relying on memory.]"
             )
-            return system_msgs + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
+            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         if not summary_text.strip():
-            return system_msgs + recent_msgs
+            return front + recent_msgs
 
         summary_msg = {
             "role": MessageRole.USER,
             "content": conversation_summary_event(summary_text),
         }
-        pruned_history = system_msgs + [summary_msg] + recent_msgs
+        pruned_history = front + [summary_msg] + recent_msgs
+
+        prior_covered_count = (
+            self._count_messages_covered_by_seq(body_seqs, existing_checkpoint.covered_until_seq)
+            if existing_checkpoint
+            else 0
+        )
+        compacted_count = max(0, target_covered_count - prior_covered_count)
 
         if can_persist:
             checkpoint = self._build_checkpoint(
@@ -362,6 +655,20 @@ class ConversationMemoryManager:
                 conversation_id=conversation_id,
                 checkpoint=checkpoint,
                 previous=existing_checkpoint,
+            )
+
+        # Surface the compaction event on the timeline. Decoupled from
+        # checkpoint persistence so sub-agent compactions (which intentionally
+        # skip checkpoint writes) still produce a visible event nested under
+        # the sub-agent container.
+        if conversation_id and compacted_count > 0:
+            await self._record_compaction_event(
+                conversation_id=conversation_id,
+                compacted_count=compacted_count,
+                covered_until_seq=target_covered_seq,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                trigger_reason=trigger_reason,
             )
 
         return pruned_history
@@ -375,6 +682,9 @@ class ConversationMemoryManager:
         target_covered_seq: int,
         existing_checkpoint: MemoryCheckpoint | None,
         conversation_id: str,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
+        trigger_reason: str | None = None,
     ) -> None:
         """Fire-and-forget background task to build or refresh a summary checkpoint.
 
@@ -384,6 +694,12 @@ class ConversationMemoryManager:
           runs off the critical path so TTFT stays flat the first time a
           conversation crosses ``max_conversation_messages``.
         """
+        prior_covered_count = (
+            self._count_messages_covered_by_seq(conversation_seqs, existing_checkpoint.covered_until_seq)
+            if existing_checkpoint
+            else 0
+        )
+        compacted_count = max(0, target_covered_count - prior_covered_count)
 
         async def _background_summarize():
             try:
@@ -405,6 +721,15 @@ class ConversationMemoryManager:
                         checkpoint=checkpoint,
                         previous=existing_checkpoint,
                     )
+                    if compacted_count > 0:
+                        await self._record_compaction_event(
+                            conversation_id=conversation_id,
+                            compacted_count=compacted_count,
+                            covered_until_seq=target_covered_seq,
+                            parent_call_id=parent_call_id,
+                            root_call_id=root_call_id,
+                            trigger_reason=trigger_reason,
+                        )
                     logger.info(
                         "Background summarization completed",
                         data={"conversation_id": conversation_id},
@@ -427,23 +752,29 @@ class ConversationMemoryManager:
         existing_checkpoint: MemoryCheckpoint | None,
         force_refresh_summary: bool,
     ) -> str:
+        # When a prior compaction injected a summary message at the head of the
+        # conversation, ``old_msgs[0]`` is that summary. Re-summarizing it would
+        # waste tokens and drift quality — extract its content as
+        # ``prior_summary`` and feed only the *new* messages to the LLM.
+        prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
+
         if force_refresh_summary or not existing_checkpoint:
-            logger.info(f"Building fresh conversation summary over {len(old_msgs)} messages")
-            return await self._summarize_messages(old_msgs)
+            logger.info(f"Building fresh conversation summary over {len(real_old_msgs)} messages")
+            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
 
         if not self._is_checkpoint_compatible(existing_checkpoint):
             logger.info(
                 "Checkpoint incompatible (config/prompt mismatch); rebuilding summary",
-                data={"message_count": len(old_msgs)},
+                data={"message_count": len(real_old_msgs)},
             )
-            return await self._summarize_messages(old_msgs)
+            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
 
         if existing_checkpoint.covered_until_seq < 0:
             logger.warning(
                 "Checkpoint covered_until_seq out of range; rebuilding summary",
                 data={"covered_until_seq": existing_checkpoint.covered_until_seq},
             )
-            return await self._summarize_messages(old_msgs)
+            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
 
         covered_count = self._count_messages_covered_by_seq(conversation_seqs, existing_checkpoint.covered_until_seq)
         if covered_count > target_covered_count:
@@ -451,7 +782,7 @@ class ConversationMemoryManager:
                 "Checkpoint coverage exceeds target; rebuilding summary",
                 data={"covered_count": covered_count, "target_covered_count": target_covered_count},
             )
-            return await self._summarize_messages(old_msgs)
+            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
 
         base_summary = existing_checkpoint.summary_text
         if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
@@ -462,6 +793,13 @@ class ConversationMemoryManager:
             return base_summary
 
         delta_msgs = old_msgs[covered_count:]
+        # A leading ``<conversation_summary>`` event message in the delta is a
+        # durable record of an earlier compaction. Its seq is higher than the
+        # messages it covers, so checkpoint coverage can never advance past
+        # it. The base summary already encodes that content via
+        # ``prior_summary``; including it again as a message-to-summarize
+        # would re-summarize the existing summary alongside the new turns.
+        _, delta_msgs = self._extract_prior_summary(delta_msgs)
         if not delta_msgs:
             return base_summary
 
@@ -478,8 +816,7 @@ class ConversationMemoryManager:
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
         return (
             checkpoint.max_conversation_messages == self.config.max_conversation_messages
-            and checkpoint.target_conversation_messages == self.config.target_conversation_messages
-            and checkpoint.preserve_recent_turns == self.config.preserve_recent_turns
+            and checkpoint.keep_messages == self.config.keep_messages
         )
 
     def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int) -> MemoryCheckpoint:
@@ -487,8 +824,7 @@ class ConversationMemoryManager:
             summary_text=summary_text.strip(),
             covered_until_seq=covered_until_seq,
             max_conversation_messages=self.config.max_conversation_messages,
-            target_conversation_messages=self.config.target_conversation_messages,
-            preserve_recent_turns=self.config.preserve_recent_turns,
+            keep_messages=self.config.keep_messages,
             summary_model=DEFAULT_AGENT_LLM_MODEL,
         )
 
@@ -586,12 +922,93 @@ class ConversationMemoryManager:
             )
 
     @staticmethod
+    async def _record_compaction_event(
+        *,
+        conversation_id: str,
+        compacted_count: int,
+        covered_until_seq: int,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        trigger_reason: str | None = None,
+    ) -> None:
+        """Write a timeline-visible system_event row for this compaction pass.
+
+        Scoped under ``parent_call_id`` (sub-agent's call_id) so the event
+        renders nested in the matching execution container. ``None`` for
+        main-agent compaction surfaces it at the top of the conversation.
+
+        ``trigger_reason`` distinguishes the path that caused this compaction
+        (proactive ``context_usage_threshold``, ``reactive_context_exceeded``,
+        manual user request, or ``None`` for the count-based default).
+        """
+        try:
+            from framework.services.conversation_service import ConversationService
+
+            scope = parent_call_id or "root"
+            extra_metadata: dict[str, Any] = {
+                "trigger_type": "history_compaction",
+                "trigger_display": f"Compacted {compacted_count} earlier messages into a summary",
+                "compacted_count": compacted_count,
+                "covered_until_seq": covered_until_seq,
+                "show_in_timeline": True,
+            }
+            if trigger_reason:
+                extra_metadata["trigger_reason"] = trigger_reason
+            await ConversationService.add_system_event_part(
+                conversation_id=conversation_id,
+                content=system_event_block(
+                    "history_compacted_visible",
+                    f"Compacted {compacted_count} earlier messages into a summary",
+                ),
+                part_id=f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
+                extra_metadata=extra_metadata,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+            )
+        except (RuntimeError, ValueError, OSError) as e:
+            logger.warning(
+                "Failed to record compaction visibility event",
+                data={"conversation_id": conversation_id, "error": str(e)},
+            )
+
+    @staticmethod
     def _is_system_event_message(message: dict[str, Any]) -> bool:
         # Durable system-event parts replay as user-role messages for provider
         # compatibility, but they must not count as actual user turns for
         # pruning or summarization.
         content = message.get("content")
         return isinstance(content, str) and "<system_events>" in content and "</system_events>" in content
+
+    @staticmethod
+    def _extract_prior_summary(
+        messages: list[dict[str, Any]],
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """Detect a leading ``<conversation_summary>`` event message.
+
+        The history rebuilder injects a previous summary as a user-role
+        ``<system_events>`` message. When summarizing, treat it as a
+        ``prior_summary`` so the LLM updates that summary rather than
+        re-summarizing it. Returns ``(summary_text, remaining_messages)``;
+        ``summary_text`` is ``None`` when ``messages[0]`` is not a summary
+        event.
+        """
+        if not messages:
+            return None, messages
+        head = messages[0]
+        content = head.get("content")
+        if not isinstance(content, str):
+            return None, messages
+        # Match the structure produced by ``conversation_summary_event``: an
+        # outer ``<system_events>`` envelope containing a ``<conversation_summary>``
+        # block. Extract the inner text only.
+        if "<conversation_summary>" not in content or "</conversation_summary>" not in content:
+            return None, messages
+        start = content.index("<conversation_summary>") + len("<conversation_summary>")
+        end = content.index("</conversation_summary>")
+        summary_text = content[start:end].strip()
+        if not summary_text:
+            return None, messages
+        return summary_text, messages[1:]
 
     @staticmethod
     def _count_messages_covered_by_seq(seqs: list[int], covered_until_seq: int) -> int:
@@ -603,16 +1020,7 @@ class ConversationMemoryManager:
         if not messages:
             return 0
 
-        turn_count = 0
-        msg_count = 0
-        for msg in reversed(messages):
-            role = msg.get("role")
-            if role in (MessageRole.USER, "user"):
-                turn_count += 1
-                if turn_count > self.config.preserve_recent_turns:
-                    break
-            msg_count += 1
-        count = max(msg_count, self.config.target_conversation_messages)
+        count = min(self.config.keep_messages, len(messages))
 
         # Never split inside an assistant+tool turn. Loop until the boundary
         # is clean: no tool at the start of recent, no assistant-with-tool_calls

@@ -99,8 +99,7 @@ class AgentConfig(BaseAgentInfo):
 
     # Memory management configuration
     max_conversation_messages: int = 50  # Maximum total messages before pruning
-    target_conversation_messages: int = 30  # Target number of messages after pruning
-    preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
+    keep_messages: int = 5  # Recent-tail size kept after compaction
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)

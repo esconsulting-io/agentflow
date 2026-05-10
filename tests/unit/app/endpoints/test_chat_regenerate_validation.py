@@ -89,8 +89,7 @@ class _StubAgent(SimpleNamespace):
     name = "TestAgent"
     config = SimpleNamespace(
         max_conversation_messages=50,
-        target_conversation_messages=10,
-        preserve_recent_turns=5,
+        keep_messages=5,
     )
     _db_agent_id = "agent-db-id"
     config_as_json = {}

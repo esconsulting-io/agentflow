@@ -62,7 +62,6 @@ def upgrade() -> None:
         sa.Column("max_reflection_attempts", sa.Integer(), nullable=False, server_default="3"),
         sa.Column("max_conversation_messages", sa.Integer(), nullable=False, server_default="50"),
         sa.Column("target_conversation_messages", sa.Integer(), nullable=False, server_default="30"),
-        sa.Column("preserve_recent_turns", sa.Integer(), nullable=False, server_default="10"),
         sa.Column("extra_metadata", sa.JSON()),
         sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),

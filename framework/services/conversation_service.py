@@ -652,12 +652,19 @@ class ConversationService:
         content: str,
         part_id: str,
         extra_metadata: dict[str, Any] | None = None,
+        parent_call_id: str | None = None,
+        root_call_id: str | None = None,
     ) -> ConversationPartData:
         """Add or update a durable system-authored conversation event.
 
         If a part with the same ``part_id`` already exists (e.g. artifact
         content was refreshed), the content and extra_metadata are replaced
         in-place while the original seq is preserved.
+
+        ``parent_call_id`` / ``root_call_id`` scope the event under a specific
+        execution call (e.g. a sub-agent container) so the timeline can render
+        it nested in the right tree. Pass ``None`` for top-level conversation
+        events.
 
         Stored rows use ``part_type='system_event'``. The rendered envelope
         is ``<system_events>``.
@@ -684,6 +691,8 @@ class ConversationService:
                     seq=seq,
                     content=content,
                     extra_metadata=extra_metadata,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
                     started_at=utc_now_naive(),
                 )
             )

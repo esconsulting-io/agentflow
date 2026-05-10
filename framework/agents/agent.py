@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, cast, overload
 import uuid
 
+import litellm.exceptions
+
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
@@ -28,6 +30,7 @@ from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _Ru
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
+    HistoryBudgetExceeded,
     MemoryConfig,
 )
 from framework.agents.history_rebuilder import rebuild as _rebuild_conversation_history
@@ -42,7 +45,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
-from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
@@ -214,8 +217,7 @@ class Agent(PromptMixin, Executable):
         max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
         max_conversation_messages: int | None = None,
-        target_conversation_messages: int | None = None,
-        preserve_recent_turns: int | None = None,
+        keep_messages: int | None = None,
         **config_overrides,
     ):
         """
@@ -244,8 +246,8 @@ class Agent(PromptMixin, Executable):
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
             max_conversation_messages: Maximum total messages before pruning
-            target_conversation_messages: Target number of messages after pruning
-            preserve_recent_turns: Always preserve this many recent complete turns
+            keep_messages: Recent-tail size kept after compaction (also used by
+                the reactive ContextWindowExceededError recovery path)
             **config_overrides: Additional configuration overrides
         """
         # Get class-level config from decorator (if any)
@@ -269,8 +271,7 @@ class Agent(PromptMixin, Executable):
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
             "max_conversation_messages": max_conversation_messages,
-            "target_conversation_messages": target_conversation_messages,
-            "preserve_recent_turns": preserve_recent_turns,
+            "keep_messages": keep_messages,
         }
         kwargs_config: dict[str, Any] = {k: v for k, v in named_params.items() if v is not None}
         for k, v in config_overrides.items():
@@ -704,22 +705,174 @@ class Agent(PromptMixin, Executable):
 
     @staticmethod
     def _build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
-        """Convert persisted sub-agent user/agent parts into LLM history messages.
+        """Rebuild proper LLM chat-history shape from persisted sub-agent parts.
 
-        Consecutive agent segments (e.g. pre-tool and post-tool text from one
-        invocation) are merged into a single assistant message so the LLM sees
-        a clean user/assistant alternation.
+        Each iteration of a sub-agent's run loop writes:
+          - one ``agent_text`` row (pre-tool text, may be empty when only
+            tool calls are emitted)
+          - zero or more ``tool_request`` rows (the iteration's tool calls)
+          - matching ``tool_response`` rows (tool results)
+          - optional ``agent_reasoning`` row attached as ``reasoning_content``
+
+        The final iteration writes an ``agent_text`` row WITHOUT trailing
+        ``tool_request`` rows; that row carries ``final_response: True`` in
+        ``extra_metadata`` (set by ``_persist_final_assistant_turn``).
+
+        Output shape matches the OpenAI chat-completions format the LLM
+        actually sees on a live turn:
+
+            [
+              {role: user, content: <delegated query>},
+              {role: assistant, content: <iter 1 text>, tool_calls: [...]},
+              {role: tool, tool_call_id: ..., content: <result_a>},
+              {role: tool, tool_call_id: ..., content: <result_b>},
+              {role: assistant, content: <iter 2 text>, tool_calls: [...]},
+              ...
+              {role: assistant, content: <final iter text>},
+            ]
+
+        Reasoning rows attach to the corresponding assistant message's
+        ``reasoning_content`` field, mirroring how live turns build the
+        assistant_msg in ``ToolExecutor`` (see tool_executor.py:341-349).
         """
+        if not parts:
+            return []
+
+        # Index tool_response rows by call_id for matching against the
+        # tool_request rows in the same iteration.
+        responses_by_call_id: dict[str, Any] = {}
+        for part in parts:
+            if part.part_type == "tool_response" and part.call_id:
+                responses_by_call_id[part.call_id] = part
+
         history: list[dict[str, Any]] = []
-        for part in parts or []:
-            if part.part_type == "user" and part.content:
-                history.append({"role": "user", "content": part.content})
-            elif part.part_type == AGENT_TEXT_PART_TYPE and part.content:
-                if history and history[-1]["role"] == "assistant":
-                    history[-1]["content"] += "\n\n" + part.content
-                else:
-                    history.append({"role": "assistant", "content": part.content})
+        # Buffer for the iteration currently being assembled. ``pending_reasoning``
+        # accumulates reasoning rows that come BEFORE the agent_text row of the
+        # iteration they belong to (the persistence order is reasoning → text);
+        # those rows attach to the next agent_text we encounter. ``pending_assistant``
+        # plus ``pending_tool_calls`` are flushed when we see the NEXT agent_text
+        # (signal of a new iteration starting) or run out of parts.
+        pending_assistant: dict[str, Any] | None = None
+        pending_tool_calls: list[dict[str, Any]] = []
+        pending_reasoning: str | None = None
+
+        def _flush_assistant() -> None:
+            nonlocal pending_assistant, pending_tool_calls
+            if pending_assistant is None and not pending_tool_calls:
+                return
+            assistant_msg: dict[str, Any] = (
+                dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
+            )
+            if pending_tool_calls:
+                assistant_msg["tool_calls"] = pending_tool_calls
+            history.append(assistant_msg)
+            for tool_call in pending_tool_calls:
+                call_id = tool_call.get("id")
+                response = responses_by_call_id.get(call_id) if call_id else None
+                if response is not None:
+                    history.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": tool_call.get("function", {}).get("name", ""),
+                            "content": Agent._format_tool_response_content(response),
+                        }
+                    )
+                    continue
+                # Synthesize a placeholder tool message so the chat-completion
+                # contract is satisfied: each ``tool_calls`` entry on an
+                # assistant message must be followed by a ``tool`` message
+                # with a matching ``tool_call_id``. This happens when a
+                # prior sub-agent run was interrupted (cancellation, crash,
+                # abort) and the tool_response row was never written.
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": tool_call.get("function", {}).get("name", ""),
+                        "content": "Tool execution was interrupted before completion.",
+                    }
+                )
+            pending_assistant = None
+            pending_tool_calls = []
+
+        for part in parts:
+            if part.part_type == "user":
+                _flush_assistant()
+                pending_reasoning = None  # orphaned reasoning before a user turn — drop
+                if part.content:
+                    history.append({"role": "user", "content": part.content})
+                continue
+            if part.part_type == AGENT_REASONING_PART_TYPE:
+                if part.content:
+                    pending_reasoning = f"{pending_reasoning}\n\n{part.content}" if pending_reasoning else part.content
+                continue
+            if part.part_type == AGENT_TEXT_PART_TYPE:
+                # New iteration starts here — flush the previous iteration's
+                # assistant + tool messages.
+                _flush_assistant()
+                pending_assistant = {"role": "assistant", "content": part.content or ""}
+                # Reasoning rows persisted before this agent_text belong to
+                # this iteration — attach now and clear the buffer.
+                if pending_reasoning:
+                    pending_assistant["reasoning_content"] = pending_reasoning
+                    pending_reasoning = None
+                # Anthropic extended-thinking blocks (when present) must
+                # round-trip on chained calls. They were persisted on the
+                # text row's ``extra_metadata`` by ``_complete_or_record_turn_text``.
+                extra_metadata = getattr(part, "extra_metadata", None)
+                if isinstance(extra_metadata, dict):
+                    thinking_blocks = extra_metadata.get("thinking_blocks")
+                    if isinstance(thinking_blocks, list) and thinking_blocks:
+                        pending_assistant["thinking_blocks"] = thinking_blocks
+                continue
+            if part.part_type == "tool_request":
+                tool_call = Agent._tool_call_from_request_part(part)
+                if tool_call is not None:
+                    pending_tool_calls.append(tool_call)
+                continue
+            # tool_response is consumed during ``_flush_assistant``; other part
+            # types (system_event, sub_agent_request, etc.) aren't meaningful
+            # to a sub-agent's own LLM history.
+
+        _flush_assistant()
         return history
+
+    @staticmethod
+    def _tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
+        """Reconstruct an OpenAI-format tool_call dict from a persisted tool_request part."""
+        call_id = part.call_id or part.id
+        if not call_id:
+            return None
+        tool_name = part.tool_name or ""
+        arguments = part.input_data if isinstance(part.input_data, dict) else {}
+        try:
+            arguments_json = json.dumps(arguments)
+        except (TypeError, ValueError):
+            arguments_json = "{}"
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "arguments": arguments_json,
+            },
+        }
+
+    @staticmethod
+    def _format_tool_response_content(part: Any) -> str:
+        """Serialize a persisted tool_response part's output into a tool-message content string."""
+        if part.output_data is not None:
+            try:
+                return json.dumps(part.output_data)
+            except (TypeError, ValueError):
+                return str(part.output_data)
+        if part.error_info is not None:
+            try:
+                return json.dumps(part.error_info)
+            except (TypeError, ValueError):
+                return str(part.error_info)
+        return part.content or ""
 
     @staticmethod
     def _history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:
@@ -852,6 +1005,41 @@ class Agent(PromptMixin, Executable):
                 self.llm_service.create_response(**create_response_kwargs),
                 timeout=self._llm_timeout,
             )
+        except litellm.exceptions.ContextWindowExceededError:
+            # Reactive recovery: trim history aggressively (last
+            # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
+            # let the second failure bubble out as a terminal error.
+            try:
+                recovered = await self.memory_manager.reactive_recovery(
+                    working_messages,
+                    model=target_model,
+                    conversation_id=context.conversation_id,
+                    parent_call_id=context.call_id if context.parent_call_id else None,
+                    root_call_id=context.root_call_id,
+                )
+                working_messages = recovered
+                create_response_kwargs["messages"] = working_messages
+                response_metadata.clear()
+                stream_generator = await asyncio.wait_for(
+                    self.llm_service.create_response(**create_response_kwargs),
+                    timeout=self._llm_timeout,
+                )
+            except HistoryBudgetExceeded as exc:
+                yield Event.error(
+                    call_id=context.call_id,
+                    error_message=(
+                        f"Context too large to recover: most recent message is "
+                        f"{exc.message_tokens} tokens, exceeds the model's per-message "
+                        f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
+                        f"limit, or use a model with a larger context window."
+                    ),
+                    error_type="HistoryBudgetExceeded",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                )
+                raise
 
         content_buffer = ""  # raw LLM output (logging/debugging)
         processed_buffer = ""  # visible output after artifact marker extraction
@@ -1582,6 +1770,10 @@ class Agent(PromptMixin, Executable):
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
         )
         current_model = normalized_model or self.config.llm_config.get("model")
+        # Pin the resolved model on context so downstream consumers (notably
+        # the tool-executor's compaction call) can size the per-call token
+        # ceiling without re-resolving overrides.
+        context.active_model = current_model
         response_chain = ResponseChainManager(context=context, provider=_resolve_provider(current_model))
 
         # Seed from endpoint-preloaded row so response_chain.load() can skip its DB lookup.
@@ -1610,12 +1802,17 @@ class Agent(PromptMixin, Executable):
         pre_prune_history = list(context.conversation_history)
         pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
 
+        is_sub_agent_call = bool(context.parent_call_id)
+
         async def _manage_memory():
             return await self.memory_manager.manage_conversation_history(
                 context.conversation_history,
-                conversation_id=(context.conversation_id if not context.parent_call_id else None),
+                conversation_id=context.conversation_id,
                 seq_map=history_seq_map,
                 allow_background_cold_start=allow_background_cold_start_summary,
+                persist_checkpoint=not is_sub_agent_call,
+                parent_call_id=context.call_id if is_sub_agent_call else None,
+                root_call_id=context.root_call_id,
             )
 
         _, context.conversation_history = await asyncio.gather(
@@ -2055,11 +2252,76 @@ class Agent(PromptMixin, Executable):
         if context.cancellation_token and context.cancellation_token.is_set():
             raise OperationCancelled(context.call_id)
 
-        # Force a no-tools final turn if context window is nearly full.
+        # Proactive compaction. After every LLM call the provider-reported
+        # ``context_usage_percentage`` is stored on the ExecutionContext via
+        # ``add_llm_metrics``. When usage crosses the configured threshold we
+        # compact NOW so the next iteration's LLM call starts under budget,
+        # rather than forcing a no-tools final turn that drops continued work.
         usage_pct = context.get_llm_metrics().get("context_usage_percentage")
-        if usage_pct and usage_pct > 85:
-            logger.warning(f"Context window usage at {usage_pct:.1f}%, forcing final turn without tools")
-            run_state.turn_state.force_final_turn = True
+        threshold = self.memory_manager.config.compaction_threshold_pct
+        if usage_pct and usage_pct > threshold:
+            logger.info(f"Context window usage at {usage_pct:.1f}%, compacting history (threshold={threshold:.1f}%)")
+            try:
+                async for compaction_event in self._compact_history_now(
+                    context=context,
+                    run_state=run_state,
+                    trigger_reason="context_usage_threshold",
+                ):
+                    yield compaction_event
+            except HistoryBudgetExceeded:
+                # ``_compact_history_now`` already emitted the user-facing
+                # error event. Rethrow so the outer turn loop unwinds cleanly.
+                raise
+
+    async def _compact_history_now(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        trigger_reason: str,
+    ) -> AsyncIterator[Event]:
+        """Compact ``context.conversation_history`` and emit any error event.
+
+        Wraps ``manage_conversation_history(force_refresh_summary=True)`` with
+        the ``HistoryBudgetExceeded`` failure path so callers don't have to
+        duplicate the boilerplate. Re-raises ``HistoryBudgetExceeded`` after
+        emitting the error event so the outer loop can terminate.
+        """
+        pre_prune_history = list(context.conversation_history)
+        pre_prune_seq_map = (
+            list(context.conversation_history_seq_map)
+            if isinstance(context.conversation_history_seq_map, list)
+            else None
+        )
+        is_sub_agent = bool(context.parent_call_id)
+        try:
+            context.conversation_history = await self.memory_manager.manage_conversation_history(
+                context.conversation_history,
+                conversation_id=context.conversation_id,
+                seq_map=context.conversation_history_seq_map,
+                persist_checkpoint=not is_sub_agent,
+                force_refresh_summary=True,
+                parent_call_id=context.call_id if is_sub_agent else None,
+                root_call_id=context.root_call_id,
+                active_model=run_state.chat_kwargs.get("model"),
+                trigger_reason=trigger_reason,
+            )
+        except HistoryBudgetExceeded as exc:
+            yield Event.error(
+                call_id=context.call_id,
+                error_message=str(exc),
+                error_type="HistoryBudgetExceeded",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+                metadata=context.metadata,
+            )
+            raise
+        context.conversation_history_seq_map = remap_history_seq_map(
+            prior_history=pre_prune_history,
+            prior_seq_map=pre_prune_seq_map,
+            pruned_history=context.conversation_history,
+        )
 
     async def _run_reflection(
         self,
@@ -2196,12 +2458,25 @@ class Agent(PromptMixin, Executable):
                     and not will_reflect
                 ),
             )
+            # ``final_response`` marks the agent_text row that holds this run's
+            # final answer to the user. The marker is set ONLY for
+            # ``phase_text == "final"`` — pre-tool rows still have an
+            # associated tool call, ``parent_message_reply`` rows are
+            # intermediate side-channel responses, and ``final_no_tools`` is
+            # the max_turns escape hatch (an incomplete answer, not a
+            # deliberate run termination). Merging into ``reflection_metadata``
+            # preserves any existing keys (reflection_history, etc.).
+            extra_metadata: dict[str, Any] | None = dict(reflection_metadata) if reflection_metadata else None
+            if phase_text == "final":
+                if extra_metadata is None:
+                    extra_metadata = {}
+                extra_metadata["final_response"] = True
             await self._complete_or_record_turn_text(
                 context=context,
                 parent_call_id=text_parent,
                 turn_result=turn_result,
                 phase=phase_text,
-                extra_metadata=reflection_metadata,
+                extra_metadata=extra_metadata,
             )
             if reflection_metadata:
                 if context.metadata is None:
@@ -2457,6 +2732,15 @@ class Agent(PromptMixin, Executable):
         """Complete a durable streamed row, or persist the turn text normally."""
         if not turn_result.content or not context.conversation_id:
             return
+
+        # Anthropic extended-thinking blocks are signed by the provider and
+        # MUST be replayed verbatim on chained calls; persist them on the
+        # assistant text row so ``_build_sub_agent_scoped_history`` can replay
+        # them when this row is loaded for a re-invocation.
+        if turn_result.thinking_blocks:
+            if extra_metadata is None:
+                extra_metadata = {}
+            extra_metadata["thinking_blocks"] = turn_result.thinking_blocks
 
         durable_text_part_id = turn_result.durable_text_part_id
         if durable_text_part_id:

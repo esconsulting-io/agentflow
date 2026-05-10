@@ -66,8 +66,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
         assert agent_id == "MainAgent"
         config = SimpleNamespace(
             max_conversation_messages=50,
-            target_conversation_messages=30,
-            preserve_recent_turns=10,
+            keep_messages=30,
             enable_summarization=True,
         )
         return SimpleNamespace(config=config, llm_service=object())
@@ -310,8 +309,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _get_agent_by_id(_agent_id: str):
         config = SimpleNamespace(
             max_conversation_messages=50,
-            target_conversation_messages=30,
-            preserve_recent_turns=10,
+            keep_messages=30,
             enable_summarization=True,
         )
         return SimpleNamespace(config=config, llm_service=object())

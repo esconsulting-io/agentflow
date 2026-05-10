@@ -529,10 +529,20 @@ class ToolExecutor:
             if isinstance(context.conversation_history_seq_map, list)
             else None
         )
+        is_sub_agent = bool(context.parent_call_id)
+        # Prefer the resolved model pinned on the context (set by the owning
+        # Agent in ``_run_with_history_budget_event``) so the per-call token
+        # ceiling fires even when no per-execute ``model`` override is passed.
+        # ``self._model_override`` only covers the rare path where a per-tool
+        # call overrides the model.
         context.conversation_history = await self.memory_manager.manage_conversation_history(
             context.conversation_history or [],
-            conversation_id=(context.conversation_id if not context.parent_call_id else None),
+            conversation_id=context.conversation_id,
             seq_map=context.conversation_history_seq_map,
+            persist_checkpoint=not is_sub_agent,
+            parent_call_id=context.call_id if is_sub_agent else None,
+            root_call_id=context.root_call_id,
+            active_model=self._model_override or context.active_model,
         )
         context.conversation_history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,

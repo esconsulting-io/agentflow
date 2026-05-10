@@ -55,7 +55,14 @@ def _make_part(
 
 
 class TestScopedHistoryOrdering:
-    """Verify _build_sub_agent_scoped_history produces correct user→assistant order."""
+    """Verify _build_sub_agent_scoped_history produces correct user→assistant order.
+
+    The rebuild produces proper LLM chat-history shape: each iteration's
+    ``agent_text`` becomes an assistant message; each ``agent_text`` followed
+    by ``tool_request`` rows attaches those tool calls to that assistant
+    message; ``tool_response`` rows become ``tool`` messages keyed by
+    ``tool_call_id``. The final iteration's assistant has no tool_calls.
+    """
 
     def test_user_before_assistant_single_invocation(self):
         """With the fix, sub-agent text has higher seq than the delegated query."""
@@ -67,6 +74,8 @@ class TestScopedHistoryOrdering:
         assert len(history) == 2
         assert history[0]["role"] == "user"
         assert history[1]["role"] == "assistant"
+        # Final iteration has no tool_calls.
+        assert "tool_calls" not in history[1]
 
     def test_user_before_assistant_two_invocations(self):
         """Across two invocations, the order is user→assistant→user."""
@@ -81,21 +90,25 @@ class TestScopedHistoryOrdering:
         assert history[1] == {"role": "assistant", "content": "First answer"}
         assert history[2] == {"role": "user", "content": "Follow-up question"}
 
-    def test_consecutive_agent_segments_merged(self):
-        """Pre-tool and post-tool text from one invocation merge into one message."""
+    def test_separate_iterations_produce_separate_assistant_messages(self):
+        """Each agent_text row starts a new assistant message — not concatenation.
+
+        The old behavior merged consecutive agent_text rows. The new shape
+        treats each agent_text as a fresh iteration of the run loop.
+        """
         parts = [
             _make_part("user", "Create a task", seq=101, parent_call_id="inv1"),
             _make_part("agent_text", "I'll create that.", seq=105, parent_call_id="inv1", call_id="inv1"),
             _make_part("agent_text", "Task created successfully.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
-        assert len(history) == 2
-        assert history[0]["role"] == "user"
-        assert history[1]["role"] == "assistant"
-        assert history[1]["content"] == "I'll create that.\n\nTask created successfully."
+        # Old behavior: 1 user + 1 merged-assistant. New: 1 user + 2 assistants.
+        assert [m["role"] for m in history] == ["user", "assistant", "assistant"]
+        assert history[1]["content"] == "I'll create that."
+        assert history[2]["content"] == "Task created successfully."
 
-    def test_multi_invocation_with_merged_segments(self):
-        """Two invocations, each with multi-turn sub-agent output."""
+    def test_multi_invocation_history_preserves_iteration_boundaries(self):
+        """Each invocation's iterations land in their own assistant messages."""
         parts = [
             _make_part("user", "Create task A", seq=101, parent_call_id="inv1"),
             _make_part("agent_text", "Working on it...", seq=105, parent_call_id="inv1", call_id="inv1"),
@@ -106,27 +119,37 @@ class TestScopedHistoryOrdering:
             _make_part("user", "What tasks exist?", seq=301, parent_call_id="inv3"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
-        assert len(history) == 5
-        assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant", "user"]
-        assert history[1]["content"] == "Working on it...\n\nTask A created."
-        assert history[3]["content"] == "On it.\n\nTask B created."
+        assert [m["role"] for m in history] == [
+            "user",
+            "assistant",
+            "assistant",
+            "user",
+            "assistant",
+            "assistant",
+            "user",
+        ]
+        assert history[1]["content"] == "Working on it..."
+        assert history[2]["content"] == "Task A created."
+        assert history[4]["content"] == "On it."
+        assert history[5]["content"] == "Task B created."
 
     def test_empty_parts(self):
         assert Agent._build_sub_agent_scoped_history([]) == []
         assert Agent._build_sub_agent_scoped_history(None) == []
 
-    def test_tool_parts_excluded(self):
-        """Only user and agent parts are included; tool parts are filtered out."""
+    def test_unrelated_part_types_ignored(self):
+        """sub_agent_request / system_event rows aren't part of the LLM history."""
         parts = [
             _make_part("user", "Do something", seq=101, parent_call_id="inv1"),
             _make_part("agent_text", "Will do.", seq=105, parent_call_id="inv1", call_id="inv1"),
-            _make_part("tool", None, seq=106, parent_call_id="inv1", call_id="t1"),
+            _make_part("system_event", "<system_events>x</system_events>", seq=106, parent_call_id="inv1"),
             _make_part("agent_text", "Done.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
         history = Agent._build_sub_agent_scoped_history(parts)
-        assert len(history) == 2
+        assert len(history) == 3
         assert history[0]["role"] == "user"
-        assert history[1]["content"] == "Will do.\n\nDone."
+        assert history[1] == {"role": "assistant", "content": "Will do."}
+        assert history[2] == {"role": "assistant", "content": "Done."}
 
 
 class TestInitialSeqPropagation:

@@ -141,6 +141,31 @@ DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
+# ============ CONVERSATION HISTORY MANAGEMENT ============
+# Proactive compaction threshold as a percentage of the model's context window.
+# After every LLM call, the actual provider-reported ``context_usage_percentage``
+# is compared against this threshold; on exceed, the next iteration's history
+# is compacted before the LLM call. Replaces the older 85% force-final-turn
+# escape hatch — compaction preserves continued tool use instead of cutting off.
+HISTORY_COMPACTION_THRESHOLD_PCT = float(os.getenv("HISTORY_COMPACTION_THRESHOLD_PCT", "90"))
+
+# Recent-tail size after compaction. Used by both the proactive trigger and
+# the reactive ``ContextWindowExceededError`` recovery path. Single source of
+# truth — the same constant gates both paths so operators tune one knob.
+HISTORY_KEEP_MESSAGES = int(os.getenv("HISTORY_KEEP_MESSAGES", "5"))
+
+# Per-call token ceiling on the recent tail expressed as a fraction of the
+# active model's context window. After ``_calculate_recent_count`` produces a
+# count-based recent slice, ``fit_recent_tail_to_budget`` recursively shrinks
+# it (oldest first, with tool-boundary protection) until the slice fits this
+# token budget. Models without a registered context window skip the ceiling.
+HISTORY_RECENT_TAIL_PCT = float(os.getenv("HISTORY_RECENT_TAIL_PCT", "0.40"))
+
+# Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's
+# output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call.
+HISTORY_SUMMARY_MAX_TOKENS = int(os.getenv("HISTORY_SUMMARY_MAX_TOKENS", "10000"))
+HISTORY_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("HISTORY_SUMMARY_TIMEOUT_SECONDS", "30"))
+
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10
 DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
@@ -368,6 +393,12 @@ __all__ = [
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "DEFAULT_MAX_TURNS",
+    # Conversation history management
+    "HISTORY_COMPACTION_THRESHOLD_PCT",
+    "HISTORY_KEEP_MESSAGES",
+    "HISTORY_RECENT_TAIL_PCT",
+    "HISTORY_SUMMARY_MAX_TOKENS",
+    "HISTORY_SUMMARY_TIMEOUT_SECONDS",
     # Title generation
     "DEFAULT_TITLE_LLM_MODEL",
     "DEFAULT_TITLE_LLM_TEMPERATURE",

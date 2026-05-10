@@ -2,7 +2,12 @@ import types
 
 import pytest
 
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import (
+    ConversationMemoryManager,
+    MemoryCheckpoint,
+    MemoryConfig,
+)
+from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
 
 
@@ -116,8 +121,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -200,8 +204,7 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -253,8 +256,7 @@ async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=50,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -302,8 +304,7 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
             "summary_text": "prior summary",
             "covered_until_seq": 3,
             "max_conversation_messages": 4,
-            "target_conversation_messages": 2,
-            "preserve_recent_turns": 1,
+            "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -327,8 +328,7 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -378,8 +378,7 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -412,8 +411,7 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=_FailingLLMService(),
     )
@@ -441,13 +439,20 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_user_role_system_event_messages_do_not_count_as_user_turns_or_summary_input():
+async def test_system_event_messages_in_body_get_summarized_with_chronological_flow():
+    """System_event messages (durable user-role with <system_events>) stay in
+    chronological order. When they fall in the summarized prefix the
+    incremental summary absorbs them (the prior summary's text goes into
+    the new summary's input), then the new summary replaces the prefix.
+
+    This is the expected chronological-order behavior: only the FIRST
+    system message at index 0 anchors; everything else flows naturally.
+    """
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -466,8 +471,11 @@ async def test_user_role_system_event_messages_do_not_count_as_user_turns_or_sum
 
     pruned = await manager.manage_conversation_history(history, conversation_id="conv_summary_event_role")
 
-    assert pruned[1] is system_event
-    assert "prior summary" not in llm.prompts[0]
+    # Anchored system prompt at index 0, summary at index 1 (replacing the
+    # absorbed prefix), recent tail follows.
+    assert pruned[0]["content"] == "system prompt"
+    _assert_conversation_summary_event(pruned[1])
+    # Summary input includes the body messages chronologically.
     assert "User: u1" in llm.prompts[0]
 
 
@@ -493,8 +501,7 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -547,8 +554,7 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=0,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -595,8 +601,7 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -605,13 +610,12 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         "summary_text": "x" * 13_000,
         "covered_until_seq": 3,
         "max_conversation_messages": 4,
-        "target_conversation_messages": 2,
-        "preserve_recent_turns": 1,
+        "keep_messages": 2,
         "summary_model": "openai/gpt-5.4-mini",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
 
-    # History has 5 messages. With max=4 / target=2 / preserve_recent_turns=1,
+    # History has 5 messages. With max=4 / target=2,
     # the recent count is 2, so target_covered_count = 3.
     # The seeded checkpoint has covered_until_seq=3 which covers exactly 3
     # messages (seqs 1, 2, 3), matching target_covered_count.
@@ -642,8 +646,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
             "summary_text": "initial",
             "covered_until_seq": 2,
             "max_conversation_messages": 4,
-            "target_conversation_messages": 2,
-            "preserve_recent_turns": 1,
+            "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -677,8 +680,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -738,8 +740,7 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     manager = ConversationMemoryManager(
         config=MemoryConfig(
             max_conversation_messages=4,
-            target_conversation_messages=2,
-            preserve_recent_turns=1,
+            keep_messages=2,
         ),
         llm_service=llm,
     )
@@ -762,3 +763,151 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     # Verify the lock exists and is released (unlocked) after manage completes.
     assert conv_id in manager._conversation_locks
     assert not manager._conversation_locks[conv_id].locked()
+
+
+def test_memory_checkpoint_accepts_keep_messages_field():
+    """``MemoryCheckpoint`` deserializes a persisted checkpoint dict."""
+    raw = {
+        "summary_text": "summary",
+        "covered_until_seq": 9,
+        "max_conversation_messages": 50,
+        "keep_messages": 5,
+        "summary_model": "openai/gpt-5.4",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+    checkpoint = MemoryCheckpoint.model_validate(raw)
+    assert checkpoint.keep_messages == 5
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summary(monkeypatch):
+    """When ``old_msgs[0]`` is a ``<conversation_summary>`` event message, the
+    summarizer is called with ``prior_summary`` set and the summary message
+    excluded from the LLM input — re-summarizing the summary blob would waste
+    tokens and drift quality."""
+
+    async def _get_checkpoint(conversation_id: str):  # noqa: ARG001
+        return None
+
+    async def _compare_and_set(conversation_id, checkpoint, expected_updated_at):  # noqa: ARG001
+        return True
+
+    async def _add_event(**kwargs):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_event))
+
+    captured: dict[str, object] = {}
+
+    async def _fake_summarize(self, messages, *, prior_summary=None):  # noqa: ARG001
+        captured["messages"] = list(messages)
+        captured["prior_summary"] = prior_summary
+        return "fresh summary"
+
+    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=llm,
+    )
+
+    summary_msg = {"role": "user", "content": conversation_summary_event("prior summary text")}
+    history = [{"role": "system", "content": "system"}, summary_msg]
+    for i in range(6):
+        history.append({"role": "user", "content": f"u{i}"})
+        history.append({"role": "assistant", "content": f"a{i}"})
+
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_n9",
+        seq_map=[None] + list(range(1, len(history))),
+        force_refresh_summary=True,
+    )
+
+    # The summarizer received prior_summary set to the inner text (markers stripped)
+    # and old_msgs WITHOUT the leading summary message.
+    assert captured["prior_summary"] == "prior summary text"
+    assert all(
+        "<conversation_summary>" not in (m.get("content") or "")
+        for m in captured["messages"]
+        if isinstance(m.get("content"), str)
+    )
+
+
+@pytest.mark.asyncio
+async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatch):
+    """When the incremental-delta path runs and ``delta_msgs[0]`` is a
+    ``<conversation_summary>`` event message (its seq sits past the
+    checkpoint's ``covered_until_seq``), it must be stripped before being
+    handed to the summarizer. Otherwise the LLM is asked to re-summarize the
+    existing summary alongside the delta."""
+
+    checkpoint_store: dict[str, dict] = {
+        "conv_incremental_summary": {
+            "summary_text": "checkpoint summary",
+            "covered_until_seq": 0,
+            "max_conversation_messages": 4,
+            "keep_messages": 2,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id, checkpoint, expected_updated_at):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    async def _add_event(**kwargs):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_event))
+
+    captured: dict[str, object] = {}
+
+    async def _fake_summarize(self, messages, *, prior_summary=None):  # noqa: ARG001
+        captured["messages"] = list(messages)
+        captured["prior_summary"] = prior_summary
+        return "incremental summary"
+
+    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=llm,
+    )
+
+    summary_msg = {"role": "user", "content": conversation_summary_event("prior summary text")}
+    history = [{"role": "system", "content": "system"}, summary_msg]
+    for i in range(6):
+        history.append({"role": "user", "content": f"u{i}"})
+        history.append({"role": "assistant", "content": f"a{i}"})
+
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_incremental_summary",
+        seq_map=[None] + list(range(1, len(history))),
+        allow_background_checkpoint_refresh=False,
+    )
+
+    # The summarizer hit the incremental-delta path: prior_summary comes from
+    # the existing checkpoint, and the summary message is excluded from the
+    # messages-to-summarize arg.
+    assert captured["prior_summary"] == "checkpoint summary"
+    assert all(
+        "<conversation_summary>" not in (m.get("content") or "")
+        for m in captured["messages"]
+        if isinstance(m.get("content"), str)
+    )

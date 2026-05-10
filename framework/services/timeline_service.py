@@ -411,6 +411,33 @@ class TimelineBuilder:
                 elif is_execution_request_part_type(child.part_type):
                     nested_events, seq_cursor = self._build_tool_events(child, start_seq_override=seq_cursor)
                     events.extend(nested_events)
+                elif child.part_type in SYSTEM_EVENT_PART_TYPES:
+                    if child_extra.get("show_in_timeline") is False:
+                        continue
+                    default_trigger_type = (
+                        LEGACY_SYSTEM_CONTEXT_PART_TYPE
+                        if child.part_type == LEGACY_SYSTEM_CONTEXT_PART_TYPE
+                        else SYSTEM_EVENT_PART_TYPE
+                    )
+                    events.append(
+                        {
+                            "type": "event",
+                            "id": child.id,
+                            "role": "event",
+                            "content": str(child_extra.get("trigger_display", "System update")),
+                            "call_id": ep.call_id,
+                            "parent_call_id": ep.parent_call_id,
+                            "root_call_id": ep.root_call_id or ep.call_id,
+                            "timestamp": self._to_timestamp_ms(child.started_at, child.completed_at),
+                            "call_type": call_type,
+                            "call_name": ep.tool_name,
+                            "seq": seq_cursor,
+                            "metadata": {
+                                "trigger_type": str(child_extra.get("trigger_type", default_trigger_type)),
+                            },
+                        }
+                    )
+                    seq_cursor += 1
                 elif child.part_type == "user" and child.content and child_extra.get("injected"):
                     events.append(
                         {
