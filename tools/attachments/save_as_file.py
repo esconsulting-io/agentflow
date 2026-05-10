@@ -366,7 +366,7 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
 def _coerce_row(record: Any, fields: list[str]) -> list[Any]:
     """Project a single record into ``fields`` order. Non-scalars become JSON strings.
 
-    Records may be dicts (the typical execute_sql_query shape) or lists already
+    Records may be dicts (the typical execute_sql shape) or lists already
     in column order. Nested values are stringified so CSV/XLSX writers don't
     choke on them.
     """

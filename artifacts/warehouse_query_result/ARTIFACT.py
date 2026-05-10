@@ -1,4 +1,4 @@
-"""Artifact for `execute_sql_query` tool results.
+"""Artifact for `execute_sql` tool results.
 
 Tool-result driven (no LLM-emitted XML). The cache summarizer doubles as the
 artifact preview generator; the same dict drives the chip + canvas render.
@@ -29,7 +29,7 @@ _SAMPLE_ROW_COUNT = 5
     supports_streaming=False,
     display_mode="canvas",
     description="A tabular view of rows returned by a warehouse SQL query.",
-    # The producing tool `execute_sql_query` lives on SnowflakeAgent; the
+    # The producing tool `execute_sql` lives on SnowflakeAgent; the
     # `agent_artifacts` junction must include both so the canvas renders
     # whether MainAgent emits the result directly or hands off via the
     # sub-agent.
@@ -37,7 +37,7 @@ _SAMPLE_ROW_COUNT = 5
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Query Result:**
-    Tabular result returned by `execute_sql_query`. Reference by `art_xxx` (artifact id) or `cr_xxx` (cache id).
+    Tabular result returned by `execute_sql`. Reference by `art_xxx` (artifact id) or `cr_xxx` (cache id).
     To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
     """
     records = result.get("records") or []
@@ -72,7 +72,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
 
 
 register_cached_tool(
-    tool_name="execute_sql_query",
+    tool_name="execute_sql",
     summarizer=summarize,
     ttl_seconds=TTL_CRM,
     cache_threshold=ALWAYS_CACHE,
