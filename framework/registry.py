@@ -193,6 +193,7 @@ class TenantToolState:
                         "show_prompt_to_user": getattr(tool, "show_prompt_to_user", False),
                         "show_in_timeline": getattr(tool, "show_in_timeline", True),
                         "show_in_panel": getattr(tool, "show_in_panel", False),
+                        "evictable": bool(getattr(tool, "evictable", False)),
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
                         "approval_config": approval_payload,
                         "target_agents": target_agents,
@@ -506,6 +507,33 @@ class GlobalToolRegistry:
                 return self._tools_by_id[name_or_id]
 
             return None
+
+    def is_evictable(self, tool_name: str, tenant_id: str | None = None) -> bool:
+        """Whether the named tool's response payload is evictable.
+
+        Resolves both ``@tool``-decorator tools (``_tools_by_name``) and, when
+        ``tenant_id`` is supplied, the tenant's user-created tools cached on
+        ``TenantToolState._user_tools``. The tenant lookup is sync-only — it
+        inspects the in-memory state, never triggers a DB load.
+
+        Callers that omit ``tenant_id`` get a global-only check (used by tests
+        and any legacy call site without a tenant). Real callers (the hydration
+        sweep) pass the active tenant.
+        """
+        with self._lock:
+            global_tool = self._tools_by_name.get(tool_name)
+            if global_tool is not None and global_tool.evictable:
+                return True
+
+        if tenant_id is None:
+            return False
+
+        with self._tenant_lock:
+            state = self._tenant_states.get(tenant_id)
+        if state is None:
+            return False
+        user_tool = state.get_user_tool(tool_name)
+        return user_tool is not None and bool(user_tool.evictable)
 
     def get_tools_for_agent(self, agent_name: str) -> list[Tool]:
         """

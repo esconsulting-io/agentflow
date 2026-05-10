@@ -144,6 +144,78 @@ def test_tenant_tool_state_explicit_inactive_assignment_hides_code_tool():
     assert state.get_tools_for_agent("MainAgent", code_tools={code_tool.name: code_tool}) == []
 
 
+def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
+    """``GlobalToolRegistry.is_evictable`` must resolve both decorator-registered
+    tools and the supplied tenant's loaded user tools so the hydration sweep
+    can stub API-created tools registered with ``evictable=True``.
+    """
+    from framework.registry import GlobalToolRegistry
+
+    registry = GlobalToolRegistry()
+
+    # Decorator-registered global tool, evictable.
+    global_tool = Tool(
+        name="global_evictable_tool",
+        description="global",
+        func=lambda: "ok",
+        evictable=True,
+    )
+    registry._tools_by_name[global_tool.name] = global_tool
+    registry._tools_by_id[global_tool.id] = global_tool
+
+    # API-created user tool, evictable, in tenant "tenant-xyz".
+    user_tool = Tool(
+        name="api_created_tool",
+        description="user",
+        func=lambda: "ok",
+        evictable=True,
+    )
+    state = TenantToolState()
+    state._user_tools[user_tool.name] = user_tool
+    registry._tenant_states["tenant-xyz"] = state
+
+    # Global tool: evictable regardless of tenant arg.
+    assert registry.is_evictable("global_evictable_tool") is True
+    assert registry.is_evictable("global_evictable_tool", tenant_id="tenant-xyz") is True
+
+    # User tool: only evictable when its tenant is supplied.
+    assert registry.is_evictable("api_created_tool") is False
+    assert registry.is_evictable("api_created_tool", tenant_id="tenant-xyz") is True
+    assert registry.is_evictable("api_created_tool", tenant_id="tenant-other") is False
+
+    # Unknown name: False.
+    assert registry.is_evictable("does_not_exist", tenant_id="tenant-xyz") is False
+
+
+def test_global_registry_is_evictable_respects_evictable_flag():
+    """Tools without ``evictable=True`` must return False even when resolved."""
+    from framework.registry import GlobalToolRegistry
+
+    registry = GlobalToolRegistry()
+
+    non_evictable_global = Tool(
+        name="non_evictable_global",
+        description="global",
+        func=lambda: "ok",
+        evictable=False,
+    )
+    registry._tools_by_name[non_evictable_global.name] = non_evictable_global
+    registry._tools_by_id[non_evictable_global.id] = non_evictable_global
+
+    non_evictable_user = Tool(
+        name="non_evictable_user",
+        description="user",
+        func=lambda: "ok",
+        evictable=False,
+    )
+    state = TenantToolState()
+    state._user_tools[non_evictable_user.name] = non_evictable_user
+    registry._tenant_states["tenant-xyz"] = state
+
+    assert registry.is_evictable("non_evictable_global") is False
+    assert registry.is_evictable("non_evictable_user", tenant_id="tenant-xyz") is False
+
+
 @pytest.mark.asyncio
 async def test_register_tool_continues_after_target_assignment_failure(monkeypatch: pytest.MonkeyPatch):
     import importlib
@@ -300,6 +372,112 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert created_tool_kwargs[0]["source_type"] == "phone_call"
     assert created_tool_kwargs[0]["show_in_timeline"] is False
     assert created_tool_kwargs[0]["show_in_panel"] is True
+
+
+@pytest.mark.asyncio
+async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pytest.MonkeyPatch):
+    """POST /tools with evictable=true reaches ToolService.create_tool and the runtime Tool."""
+    import importlib
+    from pathlib import Path
+    import sys
+    import types
+
+    from framework.services.tool_service import ToolData, ToolService
+    import framework.tools.tool as tool_module
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+
+    management_endpoints = importlib.import_module("app.endpoints.management")
+    shared_endpoints = importlib.import_module("app.endpoints.shared")
+    ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
+
+    created_tool_kwargs: list[dict[str, object]] = []
+
+    class _FakeTool:
+        def __init__(self, name: str, **kwargs: object):
+            self.name = name
+            self._id = "runtime_tool_id"
+            self.kwargs = kwargs
+            self.evictable = bool(kwargs.get("evictable", False))
+            created_tool_kwargs.append(kwargs)
+
+        @property
+        def id(self) -> str:
+            return self._id
+
+    class _FakeToolManager:
+        def __init__(self):
+            self._tools_by_id: dict[str, _FakeTool] = {}
+            self._tools_by_name: dict[str, _FakeTool] = {}
+
+        def get_tool_by_id(self, tool_id: str):
+            return self._tools_by_id.get(tool_id)
+
+        def get_tool(self, tool_name: str):
+            return self._tools_by_name.get(tool_name)
+
+    class _FakeAgent:
+        def __init__(self, name: str):
+            self.name = name
+            self.tool_manager = _FakeToolManager()
+            self.registered_tools: list[_FakeTool] = []
+
+        def register_tool(self, tool: _FakeTool) -> None:
+            self.tool_manager._tools_by_id[tool.id] = tool
+            self.tool_manager._tools_by_name[tool.name] = tool
+            self.registered_tools.append(tool)
+
+    class _FakeDB:
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            return True
+
+    primary_agent = _FakeAgent("primary")
+    db = _FakeDB()
+    invalidations: list[bool] = []
+
+    monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
+    create_tool_mock = AsyncMock(
+        return_value=ToolData(
+            id="tool_evictable",
+            name="evictable_tool",
+            description="hello tool",
+            function_code="def evictable_tool() -> dict:\n    return {'ok': True}\n",
+            configuration={"evictable": True, "secure_execution": True},
+        )
+    )
+    monkeypatch.setattr(ToolService, "create_tool", create_tool_mock)
+    monkeypatch.setattr(tool_module, "Tool", _FakeTool)
+    monkeypatch.setattr(
+        management_endpoints,
+        "tool_registry",
+        SimpleNamespace(invalidate_tenant_state=lambda: invalidations.append(True)),
+    )
+
+    request = ToolRegistrationRequest(
+        name="evictable_tool",
+        description="hello tool",
+        function_code="def evictable_tool() -> dict:\n    return {'ok': True}\n",
+        evictable=True,
+    )
+
+    result = await management_endpoints.register_tool(
+        request=request,
+        id="primary-agent",
+        current_user=SimpleNamespace(
+            auth0_user_id="dev|local-dev-user",
+            principal_type="user",
+            token_scopes=["tools:write"],
+            raw_token=None,
+        ),
+    )
+
+    assert result["persisted"] is True
+    assert create_tool_mock.await_args.kwargs["evictable"] is True
+    assert created_tool_kwargs[0]["evictable"] is True
+    assert primary_agent.registered_tools[0].evictable is True
 
 
 def test_stringify_user_input_for_capabilities_extracts_text_parts():

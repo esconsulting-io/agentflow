@@ -129,6 +129,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "show_in_timeline": config.get("show_in_timeline", True),
         "show_in_panel": config.get("show_in_panel", False),
         "secure_execution": config.get("secure_execution", True),
+        "evictable": config.get("evictable", False),
         "llm_usage": config.get("llm_usage"),
         "credentials": _decrypt_tool_credentials(config),
         "client_dependencies": config.get("client_dependencies", []),
@@ -175,6 +176,7 @@ class ToolService:
         credentials: dict[str, Any] | None = None,
         client_dependencies: list[str] | None = None,
         require_approval: bool = False,
+        evictable: bool = False,
         tool_type: str = "custom",
     ) -> ToolData:
         """Create a new user tool."""
@@ -201,6 +203,7 @@ class ToolService:
             "credentials": _encrypt_tool_credentials(credentials),
             "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
+            "evictable": evictable,
             "parameters": parameters or {},
         }
 

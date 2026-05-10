@@ -574,6 +574,7 @@ async def register_tool(
                 credentials=request.credentials,
                 client_dependencies=request.client_dependencies,
                 require_approval=request.require_approval,
+                evictable=request.evictable,
             )
         except IntegrityError as exc:
             raise HTTPException(
@@ -961,6 +962,7 @@ async def update_tool(
             "secure_execution",
             "execution_timeout",
             "require_approval",
+            "evictable",
             "llm_usage",
             "credentials",
             "client_dependencies",

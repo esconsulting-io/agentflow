@@ -712,6 +712,7 @@ class ToolRegistrationRequest(BaseModel):
     show_in_timeline: bool = True
     show_in_panel: bool = False
     require_approval: bool = False
+    evictable: bool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
@@ -763,6 +764,7 @@ class ToolUpdateRequest(BaseModel):
     secure_execution: bool | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     require_approval: bool | None = None
+    evictable: bool | None = None
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] | None = None

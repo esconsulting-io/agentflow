@@ -20,10 +20,11 @@ from framework.agents.hydration_retention import (
     evict_stale_tool_results,
 )
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database
+from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.enums import MessageRole
-from framework.registry import tool_registry
+from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
 
 # These six framework tools must be importable so their @tool registrations run
@@ -540,3 +541,111 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
         )
     finally:
         await ConversationService.delete_conversation(conversation_id)
+
+
+def _install_tenant_user_tool(tenant_id: str, tool_obj: Tool) -> None:
+    """Pin ``tool_obj`` into the tenant's ``TenantToolState._user_tools`` so the
+    eviction sweep can resolve it the same way an API-created tool would after
+    the per-tenant lazy-load runs."""
+    state = tool_registry._tenant_states.get(tenant_id)
+    if state is None:
+        state = TenantToolState()
+        tool_registry._tenant_states[tenant_id] = state
+    state._user_tools[tool_obj.name] = tool_obj
+
+
+def test_api_created_tool_evictable_true_is_stubbed_for_active_tenant():
+    """An API-created (TenantToolState._user_tools) tool with ``evictable=True``
+    must be stubbed by the sweep when the tenant context matches the tenant
+    holding the tool. This is the Bugbot regression: prior to the
+    ``is_evictable(tenant_id)`` path the sweep saw only globals and silently
+    skipped SDK-registered evictable tools.
+    """
+    tenant_id = f"hr-tenant-{uuid.uuid4().hex[:8]}"
+    user_tool = Tool(
+        name=f"api_tool_evictable_{uuid.uuid4().hex[:8]}",
+        description="api tool",
+        func=lambda: "ok",
+        evictable=True,
+    )
+    _install_tenant_user_tool(tenant_id, user_tool)
+    call_id = f"call_{user_tool.name}"
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call(user_tool.name, call_id=call_id),
+        _tool_message(user_tool.name, tool_call_id=call_id),
+        _user("next request"),
+    ]
+
+    set_current_tenant(tenant_id)
+    try:
+        evict_stale_tool_results(history, conversation_id="conv-api-tool")
+    finally:
+        set_current_tenant(None)
+        tool_registry._tenant_states.pop(tenant_id, None)
+
+    _assert_stub(history[2]["content"], tool_name=user_tool.name, call_id=call_id)
+
+
+def test_api_created_tool_evictable_false_is_not_stubbed():
+    """The same plumbing must respect ``evictable=False`` (the default for
+    API-created tools): the response stays inlined."""
+    tenant_id = f"hr-tenant-{uuid.uuid4().hex[:8]}"
+    user_tool = Tool(
+        name=f"api_tool_non_evictable_{uuid.uuid4().hex[:8]}",
+        description="api tool",
+        func=lambda: "ok",
+        evictable=False,
+    )
+    _install_tenant_user_tool(tenant_id, user_tool)
+    call_id = f"call_{user_tool.name}"
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call(user_tool.name, call_id=call_id),
+        _tool_message(user_tool.name, tool_call_id=call_id),
+        _user("next request"),
+    ]
+    original_content = history[2]["content"]
+    assert len(original_content) > EVICTION_SIZE_THRESHOLD
+
+    set_current_tenant(tenant_id)
+    try:
+        evict_stale_tool_results(history, conversation_id="conv-api-tool")
+    finally:
+        set_current_tenant(None)
+        tool_registry._tenant_states.pop(tenant_id, None)
+
+    assert history[2]["content"] == original_content
+
+
+def test_api_created_tool_evictable_scoped_to_owning_tenant():
+    """An evictable tool registered to tenant A must NOT cause eviction when
+    the sweep runs in tenant B's context, even if tenant B's history contains
+    a tool message with the same name."""
+    tenant_a = f"hr-tenant-a-{uuid.uuid4().hex[:8]}"
+    tenant_b = f"hr-tenant-b-{uuid.uuid4().hex[:8]}"
+    shared_name = f"per_tenant_tool_{uuid.uuid4().hex[:8]}"
+    tenant_a_tool = Tool(
+        name=shared_name,
+        description="tenant-a evictable tool",
+        func=lambda: "ok",
+        evictable=True,
+    )
+    _install_tenant_user_tool(tenant_a, tenant_a_tool)
+    call_id = f"call_{shared_name}"
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call(shared_name, call_id=call_id),
+        _tool_message(shared_name, tool_call_id=call_id),
+        _user("next request"),
+    ]
+    original_content = history[2]["content"]
+
+    set_current_tenant(tenant_b)
+    try:
+        evict_stale_tool_results(history, conversation_id="conv-cross-tenant")
+    finally:
+        set_current_tenant(None)
+        tool_registry._tenant_states.pop(tenant_a, None)
+
+    assert history[2]["content"] == original_content

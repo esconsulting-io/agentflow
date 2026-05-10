@@ -9,6 +9,7 @@ file) is unchanged, so the model can re-fetch on demand. The audit trail
 
 from typing import Any
 
+from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.registry import tool_registry
@@ -35,9 +36,17 @@ def evict_stale_tool_results(
     place; the matching message dicts are replaced with new dicts so callers
     that share references to the originals (e.g. the cached history snapshot
     in ``history_rebuilder``) are unaffected. Idempotent.
+
+    Evictability resolves against both global decorator-registered tools and
+    the active tenant's user-created tools. The active tenant is read from the
+    request contextvar (set by Auth0 middleware); when no tenant is set —
+    unit tests, scripts — only global tools are checked. ``conversation_id``
+    is included in eviction log records for traceability.
     """
     if not history:
         return history
+
+    tenant_id = get_current_tenant()
 
     user_turn_suffix_counts = [0] * len(history)
     running = 0
@@ -55,8 +64,7 @@ def evict_stale_tool_results(
         tool_name = message.get("name")
         if not isinstance(tool_name, str):
             continue
-        registered = tool_registry.get_tool(tool_name)
-        if registered is None or not registered.evictable:
+        if not tool_registry.is_evictable(tool_name, tenant_id):
             continue
         content = message.get("content")
         if not isinstance(content, str):
