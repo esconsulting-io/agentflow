@@ -76,7 +76,8 @@ block, tool, or migration revision, verify it in the current tree with `rg` or
   once slot release.
 - Acquire SSE capacity before creating provider streams or other expensive resources,
   and release capacity on setup failure, `CancelledError`, `GeneratorExit`, timeout,
-  and normal completion. Cursor Bugbot repeatedly found slot and lease leaks here.
+  and normal completion. Treat slot and lease cleanup as a first-class correctness
+  check, not a best-effort cleanup detail.
 - `POST /api/v1/agent/{agent_id}/chat` is the canonical customer streaming path.
   Preserve `call_id`, `parent_call_id`, `root_call_id`, event ordering, sequence
   allocation, request lock release, and cooperative cancellation.
@@ -250,13 +251,12 @@ block, tool, or migration revision, verify it in the current tree with `rg` or
 - For docs-only changes, at minimum run `git diff --check` and a Markdown sanity check.
   If the doc names current commands, routes, env vars, or files, verify those names in
   the tree.
-- Do not accept "covered by CI" when the diff touches behavior that CI's docs-only
-  filters might skip, draft PRs that skip automated Synclinator, or code paths gated by
-  external providers.
+- Do not accept "covered by CI" when the diff touches behavior that docs-only filters,
+  draft-state review automation, or external-provider gates might skip.
 
-## Cursor Bugbot Signals To Internalize
+## Recurring Review Patterns To Internalize
 
-Last-30-day Cursor review comments are a strong signal for recurring blind spots:
+Bias review effort toward these recurring blind spots:
 
 - High-risk hot files: `app/endpoints/execution.py`,
   `framework/agents/agent.py`, `framework/llm/litellm_service.py`,
@@ -271,8 +271,8 @@ Last-30-day Cursor review comments are a strong signal for recurring blind spots
   handlers in best-effort paths, missing cleanup on assertion or setup failure,
   ContextVar mismatches, stale cached objects, partial rollback gaps, SQL string
   assembly defects, and tests patched against nonexistent attributes.
-- Treat Bugbot comments as prompts to verify reality, not as proof. Re-check the
-  current diff and surrounding code before repeating a historical finding.
+- Use these patterns as prompts to verify reality, not as proof. Re-check the current
+  diff and surrounding code before repeating a prior finding.
 
 ## Review Output Expectations
 
