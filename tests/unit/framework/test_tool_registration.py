@@ -187,6 +187,15 @@ class TestToolDecorator:
         assert tool_instance.max_retry_time == 20.0
         assert tool_instance._retry_config["retry_enabled"] is True
 
+    def test_tool_timeout_is_applied(self, isolated_service_registry):  # noqa: ARG002
+        """Test timeout decorator kwarg reaches the Tool instance via Executable."""
+
+        @tool(name="timed_tool", timeout=600)
+        async def timed_function():
+            return "ok"
+
+        assert timed_function.get().timeout == 600
+
     def test_tool_approval_config_accepts_dict_and_model(self, isolated_service_registry):  # noqa: ARG002
         """Test require_approval accepts full ApprovalConfig inputs."""
 

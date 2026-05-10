@@ -288,6 +288,7 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
+    timeout: float | None = None,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -311,6 +312,7 @@ def tool(
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: Any | None = None,
+    timeout: float | None = None,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -339,6 +341,7 @@ def tool(
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
         icon_variant: Icon variant (outline, solid)
         retry_config: Retry configuration for error handling
+        timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
@@ -446,6 +449,7 @@ def tool(
         # coerce back to None so the registry knows to skip agent-scoping.
         approval_config = _process_approval_config(require_approval, func_name)
         retry_kwargs = _process_retry_config(retry_config, func_name)
+        tool_extra_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
         declared_client_dependencies = set_client_dependencies(func, client_dependencies or ())
         from framework.content_layout import normalize_agents
 
@@ -477,6 +481,9 @@ def tool(
                 if label is not None:
                     tool_instance.label = label
                     logger.debug(f"Updated label for existing tool '{func_name}'")
+                if timeout is not None:
+                    tool_instance.timeout = timeout
+                    logger.debug(f"Updated timeout for existing tool '{func_name}'")
                 if retry_kwargs:
                     _apply_retry_kwargs(tool_instance, retry_kwargs)
                     logger.debug(f"Updated retry_config for existing tool '{func_name}'")
@@ -508,6 +515,7 @@ def tool(
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 client_dependencies=declared_client_dependencies,
                 **retry_kwargs,
+                **tool_extra_kwargs,
             )
 
             # Register with global registry
