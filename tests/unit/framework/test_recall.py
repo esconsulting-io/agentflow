@@ -48,9 +48,9 @@ def test_archival_recall_sql_handles_empty_query_branch():
 
 
 def test_archival_recall_sql_casts_min_score_for_asyncpg():
-    """asyncpg can't infer the type of a NULL bind parameter, so the SQL
-    must cast ``:min_score`` to double precision explicitly. Otherwise
-    ``min_score=None`` raises an AmbiguousParameterError at query time."""
+    """asyncpg requires an explicit type for any bind parameter compared
+    against a typed expression; the SQL casts ``:min_score`` to double
+    precision to match ``ts_rank``'s output type."""
     assert "CAST(:min_score AS double precision)" in ARCHIVAL_RECALL_SQL
 
 
@@ -153,5 +153,5 @@ async def test_recall_archival_blocks_rejects_non_positive_limit(bad_limit: int)
             agent_id=None,
             block_type="archival",
             limit=bad_limit,
-            min_score=None,
+            min_score=0.0,
         )

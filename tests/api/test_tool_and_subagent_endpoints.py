@@ -530,6 +530,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     # MUST NOT appear in ``agent_id`` — otherwise the sub-agent cannot recall
     # this conversation on later turns and the parent would accidentally
     # surface it.
+
     assert len(created_conversations) == 1
     create_kwargs = created_conversations[0]
     assert create_kwargs["agent_id"] == "db-sub-seqmini"

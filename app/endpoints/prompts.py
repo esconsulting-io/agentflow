@@ -21,6 +21,7 @@ from app.endpoints.shared import (
     PromptConfigurationResponse,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
+    _inject_memory_reminders,
     _resolve_agent_db_id,
     get_agent_by_id,
     logger,
@@ -66,7 +67,6 @@ from framework.prompts.runtime_blocks import (
     add_user_blocks_to_request_context,
     route_prompt_blocks,
 )
-from framework.prompts.system_context import named_context_block
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.vision import get_default_vision_model
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -399,10 +399,14 @@ async def preview_system_prompt(
             conversation_recall_body = None
 
         memory_reminder_blocks: list[str] = []
-        if archival_recall_results:
-            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
-        if conversation_recall_body:
-            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
+        # The preview endpoint doesn't persist enrichment data — the dict
+        # returned by the helper is dropped on purpose.
+        _inject_memory_reminders(
+            archival_recall_results,
+            conversation_recall_body,
+            memory_reminder_blocks,
+            None,
+        )
 
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,

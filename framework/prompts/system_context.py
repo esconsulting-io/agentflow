@@ -22,9 +22,16 @@ def _attrs(attrs: Mapping[str, object | None] | None) -> str:
     return f" {' '.join(rendered)}" if rendered else ""
 
 
+def _escape_closing_tags(body: str) -> str:
+    # Prevent untrusted body content (past conversations, archival memory) from
+    # injecting a premature ``</tag>`` that closes the wrapper. ``<\/`` still
+    # parses cleanly for the LLM but is no longer a literal closing tag.
+    return body.replace("</", "<\\/")
+
+
 def named_context_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:
     """Render one child block inside a system context/event envelope."""
-    return f"<{name}{_attrs(attrs)}>\n{body.strip()}\n</{name}>"
+    return f"<{name}{_attrs(attrs)}>\n{_escape_closing_tags(body.strip())}\n</{name}>"
 
 
 def wrap_system_context(body: str) -> str:

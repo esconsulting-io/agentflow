@@ -70,7 +70,7 @@ from framework.database.migration_models import (
     active_parts_filter,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import ARCHIVAL_RECALL_SQL, ArchivalBlockMatch
+from framework.memory.recall import ARCHIVAL_RECALL_SQL, FTS_QUERY_TSQUERY_SQL, ArchivalBlockMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -3188,7 +3188,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
-        min_score: float | None = None,
+        min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content using Postgres full-text search.
 
@@ -3299,7 +3299,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str,
         agent_id: str,
         limit: int = 5,
-        min_score: float | None = None,
+        min_score: float = 0.0,
         exclude_source: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank conversations + their best-matching anchor part for recall.
@@ -3376,7 +3376,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int,
         user_id: str | None = None,
         agent_id: str | None = None,
-        min_score: float | None,
+        min_score: float,
         exclude_source: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return one (conversation_id, anchor_seq, score) row per conversation.
@@ -3400,28 +3400,24 @@ class PostgreSQLDatabase(DatabaseInterface):
         ``limit`` caps the number of ranked conversations returned so a
         common-term query against a large corpus doesn't materialise one
         row per matching conversation in Python before the caller truncates.
+
+        ``min_score`` is a required float — callers that want no floor pass
+        ``0.0`` so ``ts_rank`` always clears it.
+
+        ``DISTINCT ON`` requires the leading ORDER BY column to match the
+        distinct key, so the score-ordered LIMIT is applied via a wrapping
+        SELECT rather than directly on the DISTINCT query.
         """
         excluded_sources = [part.strip() for part in (exclude_source or "").split(",") if part.strip()]
-        # ``NULLIF(...,'')::tsquery`` guards stopword-only queries (e.g.
-        # ``"what is the"``): ``plainto_tsquery`` returns the empty tsquery
-        # for those, and ``''::tsquery`` raises a syntax error. Casting NULL
-        # to tsquery is fine; ``tsvector @@ NULL`` is NULL → row excluded.
-        #
-        # ``DISTINCT ON`` requires the leading ORDER BY column to match the
-        # distinct key, so the score-ordered LIMIT is applied via a wrapping
-        # SELECT rather than directly on the DISTINCT query.
         result = await session.execute(
             text(
-                """
+                f"""
                 SELECT conversation_id, anchor_seq, score
                 FROM (
                     SELECT DISTINCT ON (cp.conversation_id)
                         cp.conversation_id,
                         cp.seq AS anchor_seq,
-                        ts_rank(
-                            cp.content_tsvector,
-                            NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
-                        ) AS score
+                        ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) AS score
                     FROM conversation_parts cp
                     JOIN conversations c ON c.id = cp.conversation_id
                     WHERE cp.replaced_at IS NULL
@@ -3430,16 +3426,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                       AND COALESCE(cp.extra_metadata->>'ui_hidden', 'false') <> 'true'
                       AND COALESCE(cp.extra_metadata->>'hidden', 'false') <> 'true'
                       AND COALESCE(cp.extra_metadata->>'injected', 'false') <> 'true'
-                      AND cp.content_tsvector @@ NULLIF(
-                          replace(plainto_tsquery('english', :query)::text, '&', '|'), ''
-                      )::tsquery
-                      AND (
-                          CAST(:min_score AS double precision) IS NULL
-                          OR ts_rank(
-                              cp.content_tsvector,
-                              NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
-                          ) >= CAST(:min_score AS double precision)
-                      )
+                      AND cp.content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
+                      AND ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
                       AND (
                           CAST(:user_id AS TEXT) IS NULL
@@ -4365,7 +4353,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         agent_id: str | None = None,
         block_type: str = "archival",
         limit: int,
-        min_score: float | None = None,
+        min_score: float = 0.0,
     ) -> list[ArchivalBlockMatch] | None:
         """Rank archival memory blocks by ``ts_rank`` for ``user_id``.
 
@@ -4436,7 +4424,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         subject_id=row["subject_id"],
                         block_type=row["block_type"],
                         content=row["content"],
-                        score=float(row["score"]) if row["score"] is not None else 0.0,
+                        # ``score`` is computed via a CASE that always returns
+                        # a value (1.0 for empty query, ts_rank otherwise) —
+                        # if a NULL ever appears here the query has regressed
+                        # and we want the error, not a silent 0.0.
+                        score=float(row["score"]),
                         updated_at=row["updated_at"],
                     )
                     for row in rows

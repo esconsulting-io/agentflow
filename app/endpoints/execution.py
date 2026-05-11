@@ -45,6 +45,7 @@ from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
+    _inject_memory_reminders,
     _resolve_agent_db_id,
     collect_events_to_json,
     compact_metadata_values,
@@ -110,7 +111,7 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.prompts.system_context import conversation_summary_event, named_context_block
+from framework.prompts.system_context import conversation_summary_event
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
 from framework.services.execution_service import ExecutionService
@@ -135,7 +136,7 @@ from framework.utils.sse import (
     try_acquire_sse_slot,
 )
 from framework.vision import get_default_vision_model
-from tools.conversations._render import count_rendered_conversations, format_conversation_recall_best_effort
+from tools.conversations._render import format_conversation_recall_best_effort
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -1764,23 +1765,12 @@ async def chat_with_agent(
             conversation_recall_body = None
 
         memory_reminder_blocks: list[str] = []
-        if archival_recall_results:
-            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
-            if enrichment_data is None:
-                enrichment_data = {}
-            enrichment_data["archival_recall"] = {"count": len(archival_recall_results)}
-        if conversation_recall_body:
-            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
-            if enrichment_data is None:
-                enrichment_data = {}
-            # Count rendered sections in the body, NOT raw FTS candidates. The
-            # recall layer overfetches by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER``
-            # and the format step skips matches whose history rebuild fails, so
-            # ``len(conversation_recall_matches)`` would over-report the number
-            # of conversations the LLM actually sees.
-            enrichment_data["conversation_recall"] = {
-                "count": count_rendered_conversations(conversation_recall_body),
-            }
+        enrichment_data = _inject_memory_reminders(
+            archival_recall_results,
+            conversation_recall_body,
+            memory_reminder_blocks,
+            enrichment_data,
+        )
 
         # Final user content: enriched text for normal messages,
         # structured content-parts (text + image URLs) for vision.
@@ -2616,22 +2606,12 @@ async def run_sub_agent_directly(
             request_context["memory_policy"] = request.memory_policy.model_dump()
 
         memory_reminder_blocks: list[str] = []
-        enrichment_data: dict[str, Any] | None = None
-        if archival_recall_results:
-            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
-            enrichment_data = {"archival_recall": {"count": len(archival_recall_results)}}
-        if conversation_recall_body:
-            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
-            if enrichment_data is None:
-                enrichment_data = {}
-            # Count rendered sections in the body, NOT raw FTS candidates. The
-            # recall layer overfetches by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER``
-            # and the format step skips matches whose history rebuild fails, so
-            # ``len(conversation_recall_matches)`` would over-report the number
-            # of conversations the LLM actually sees.
-            enrichment_data["conversation_recall"] = {
-                "count": count_rendered_conversations(conversation_recall_body),
-            }
+        enrichment_data = _inject_memory_reminders(
+            archival_recall_results,
+            conversation_recall_body,
+            memory_reminder_blocks,
+            None,
+        )
 
         prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
         if prompt_block_overrides:

@@ -249,7 +249,7 @@ async def _run_archival_queries() -> list[tuple[str, str, float, str]]:
             agent_id=_CAL_AGENT_ID,
             block_type="archival",
             limit=10,
-            min_score=None,
+            min_score=0.0,
         )
         if primary is not None:
             for match in primary:
@@ -267,7 +267,7 @@ async def _run_archival_queries() -> list[tuple[str, str, float, str]]:
             agent_id=None,
             block_type="archival",
             limit=10,
-            min_score=None,
+            min_score=0.0,
         )
         if noise is not None:
             for match in noise:
@@ -290,7 +290,7 @@ async def _run_conversation_queries() -> list[tuple[str, str, float, str]]:
             user_id=_CAL_USER_ID,
             agent_id=_CAL_AGENT_ID,
             limit=10,
-            min_score=None,
+            min_score=0.0,
         )
         for match in matches:
             rows.append(

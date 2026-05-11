@@ -150,7 +150,7 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
     # title-only matches some slack before truncating to ``limit``.
     assert fts_params == {
         "query": "renewal",
-        "min_score": None,
+        "min_score": 0.0,
         "agent_text_type": "agent_text",
         "user_id": "auth0|user_test",
         "agent_id": None,

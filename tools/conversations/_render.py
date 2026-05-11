@@ -72,6 +72,25 @@ def _seq_prefix(seq: int | None) -> str:
     return f"seq:{seq}" if isinstance(seq, int) else "seq:?"
 
 
+def _render_tool_args_line(prefix: str, tool_name: str, raw_args: Any) -> str:
+    """Render a tool-call args line, signalling truncation distinctly from full args.
+
+    Full args render as ``args={...}`` so the LLM can recognise them as the
+    real (often JSON-shaped) tool input. Truncated args render as
+    ``args~=<repr> (truncated, full len <N>)`` so the LLM doesn't try to parse
+    a mid-string cut as JSON — the ``~=`` marker and ``repr``-quoting make the
+    excerpt obvious.
+
+    Empty / missing args render as ``args={}`` so the LLM sees an explicit
+    empty object instead of a bare ``args=``.
+    """
+    raw = stringify(raw_args or "{}").replace("\n", " ")
+    if len(raw) <= MAX_TOOL_ARGS_CHARS:
+        return f"[{prefix} | Tool:{tool_name}] args={raw}"
+    excerpt = raw[: max(0, MAX_TOOL_ARGS_CHARS - 30)]
+    return f"[{prefix} | Tool:{tool_name}] args~={excerpt!r} (truncated, full len {len(raw)})"
+
+
 def render_message_lines(message: dict[str, Any], seq: int | None) -> list[str]:
     """Render one LLM history message into one or more ``[seq:N | Role] ...`` lines.
 
@@ -103,11 +122,7 @@ def render_message_lines(message: dict[str, Any], seq: int | None) -> list[str]:
                 if not isinstance(function, dict):
                     continue
                 name = truncate(stringify(function.get("name") or "tool"), 100)
-                args = truncate(
-                    stringify(function.get("arguments") or "{}").replace("\n", " "),
-                    MAX_TOOL_ARGS_CHARS,
-                )
-                lines.append(f"[{prefix} | Tool:{name}] args={args}")
+                lines.append(_render_tool_args_line(prefix, name, function.get("arguments")))
 
         return lines
 
@@ -144,9 +159,7 @@ def render_part_line(part: Any) -> list[str]:
 
     if part_type in EXECUTION_REQUEST_PART_TYPES:
         tool_name = truncate(stringify(getattr(part, "tool_name", None) or "tool"), 100)
-        input_data = getattr(part, "input_data", None)
-        args = truncate(stringify(input_data or {}).replace("\n", " "), MAX_TOOL_ARGS_CHARS)
-        return [f"[{prefix} | Tool:{tool_name}] args={args}"]
+        return [_render_tool_args_line(prefix, tool_name, getattr(part, "input_data", None))]
 
     if part_type in EXECUTION_RESPONSE_PART_TYPES:
         tool_name = truncate(stringify(getattr(part, "tool_name", None) or "tool"), 100)

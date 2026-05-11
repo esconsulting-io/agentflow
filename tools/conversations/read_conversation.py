@@ -38,8 +38,10 @@ _NOT_FOUND = "Conversation not found"
     description=(
         "Read messages from a past conversation that THIS agent had with the user. "
         "Use after `search_past_conversations` when the windowed result doesn't have "
-        "enough context. Paginate by passing `from_seq=<last_seq + 1>`. "
-        "Returns ToolError if the conversation was not run by this agent or this user."
+        "enough context. The result is terminated by either `[next_seq: N]` (more "
+        "available — pass that exact N back as `from_seq` to continue) or "
+        "`[end_of_conversation]`. Returns ToolError if the conversation was not run "
+        "by this agent or this user."
     ),
     tags=["memory", "conversations"],
     group="Agent Capabilities",
@@ -56,12 +58,14 @@ async def read_conversation(
     Args:
         conversation_id: The conversation id (as returned by `search_past_conversations`).
         from_seq: Lowest `seq` to include (inclusive). ``None`` or ``0`` starts
-            from the very first part. Must be non-negative.
+            from the very first part. Must be non-negative. When paginating,
+            pass the exact integer from a prior call's `[next_seq: N]` marker.
         limit: Max parts to render (clamped to [1, 200]). Default 50.
 
     Returns:
         Rendered messages in `[seq:N | Role] ...` format, terminated by either
-        `[next_seq: <N>]` (more available) or `[end_of_conversation]`.
+        `[next_seq: N]` (more available — pass N as the next call's `from_seq`)
+        or `[end_of_conversation]`.
     """
     conv_id = stringify(conversation_id).strip()
     if not conv_id:

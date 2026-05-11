@@ -30,22 +30,37 @@ class ArchivalBlockMatch:
     updated_at: datetime
 
 
+# SQL fragment that rewrites a bind-parameter query string into a tsquery
+# with OR semantics, with two guards baked in:
+#  * ``replace(..., '&', '|')`` turns the default AND join from
+#    ``plainto_tsquery`` into an OR — matches the looser ranking the KB
+#    pgvector keyword path uses.
+#  * ``NULLIF(..., '')`` traps stopword-only queries (e.g. ``"what is the"``)
+#    that ``plainto_tsquery`` returns as the empty tsquery: ``''::tsquery``
+#    raises ``syntax error in tsquery``, but ``NULL::tsquery`` is fine and
+#    ``tsvector @@ NULL`` evaluates to NULL → the row is excluded by the
+#    surrounding WHERE.
+#
+# The fragment references the same ``:query`` bind every site uses; embed it
+# inline wherever a tsquery is built so both recall paths stay in sync.
+FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery"
+
+
 # Empty query returns blocks in stable scope-priority + updated_at order with
 # score 1.0 (the score is meaningless for "view all" but the ranking still
 # needs to be deterministic). ``min_score`` is bypassed in that branch.
 #
 # User-scope blocks rank above agent-scope on score ties via the secondary
 # sort key — preserves the priority the BM25-lite path enforced in Python.
-# ``NULLIF(...,'')::tsquery`` guards stopword-only queries (e.g. ``"what is
-# the"``): ``plainto_tsquery`` returns the empty tsquery for those, and
-# ``''::tsquery`` raises a syntax error. Casting NULL to tsquery is fine and
-# ``tsvector @@ NULL`` evaluates to NULL → row excluded in WHERE.
+#
+# ``min_score`` is a required float (callers default to ``0.0`` for "no
+# floor"); no NULL guard needed.
 #
 # Agent-scope branch is guarded by ``CAST(:agent_subject_id AS TEXT) IS NOT
 # NULL`` so callers without an agent bind ``None`` and the OR collapses to
-# the user-scope branch only — matches the narrower presence check above
-# (no chance of an agent-scope block with ``subject_id = ''`` leaking in).
-ARCHIVAL_RECALL_SQL = """
+# the user-scope branch only — no chance of an agent-scope block with
+# ``subject_id = ''`` leaking in.
+ARCHIVAL_RECALL_SQL = f"""
 SELECT
     id::text AS block_id,
     subject_type,
@@ -55,10 +70,7 @@ SELECT
     updated_at,
     CASE
         WHEN :query = '' THEN 1.0
-        ELSE ts_rank(
-            content_tsvector,
-            NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
-        )
+        ELSE ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL})
     END AS score
 FROM memory_blocks
 WHERE owner_user_id = :user_id
@@ -74,15 +86,11 @@ WHERE owner_user_id = :user_id
   )
   AND (
       :query = ''
-      OR content_tsvector @@ NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
+      OR content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
   )
   AND (
       :query = ''
-      OR CAST(:min_score AS double precision) IS NULL
-      OR ts_rank(
-          content_tsvector,
-          NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
-      ) >= CAST(:min_score AS double precision)
+      OR ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
   )
 ORDER BY
     score DESC,

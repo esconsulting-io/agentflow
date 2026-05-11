@@ -77,10 +77,11 @@ async def update_memory(
     name="recall_memory",
     label="Recall Memory",
     description=(
-        "Search your memory for specific details about the current user. "
-        "Returns matching facts based on your query. Use this when you need "
-        "details about specific accounts, projects, deadlines, or past decisions. "
-        "Pass an empty query to retrieve all stored details."
+        "Search your archival memory for stored facts about the current user. "
+        "Matching is keyword-based via Postgres full-text search, so use the "
+        "concrete terms you expect to appear in the note (account names, "
+        "project codenames, deadlines, decisions) rather than full sentences. "
+        "Pass an empty query to retrieve all stored entries in scope-then-recency order."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -89,7 +90,8 @@ async def update_memory(
 async def recall_memory(query: str = "") -> str:
     """
     Args:
-        query: Search text. Empty string returns all archival memory.
+        query: Keyword search text. Empty string returns all archival memory
+            entries in scope-then-recency order.
     """
     results = await recall_archival(get_user_id(), query, agent_id=get_agent_id())
     if results is None:

@@ -741,7 +741,7 @@ class DatabaseInterface(ABC):
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
-        min_score: float | None = None,
+        min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content."""
         pass
@@ -754,7 +754,7 @@ class DatabaseInterface(ABC):
         user_id: str,
         agent_id: str,
         limit: int = 5,
-        min_score: float | None = None,
+        min_score: float = 0.0,
         exclude_source: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """Rank conversations by part-level FTS for the recall tool layer."""
@@ -769,7 +769,7 @@ class DatabaseInterface(ABC):
         agent_id: str | None = None,
         block_type: str = "archival",
         limit: int,
-        min_score: float | None = None,
+        min_score: float = 0.0,
     ) -> "list[ArchivalBlockMatch] | None":
         """Rank archival memory blocks by FTS ``ts_rank`` for ``user_id``.
 

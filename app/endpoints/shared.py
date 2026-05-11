@@ -311,6 +311,44 @@ def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
     return fallback_id
 
 
+def _inject_memory_reminders(
+    archival_results: list[str] | None,
+    conversation_body: str | None,
+    memory_reminder_blocks: list[str],
+    enrichment_data: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Append archival/conversation recall reminders + record their counts.
+
+    Mutates ``memory_reminder_blocks`` in place with the rendered
+    ``<archival_memory>`` / ``<past_conversations>`` envelopes. Returns the
+    updated ``enrichment_data`` dict (or the same one passed in) so callers
+    can do ``enrichment_data = _inject_memory_reminders(...)``.
+
+    Used by the chat, direct-sub-agent, and prompt-preview endpoints — all
+    three need the same per-turn injection shape. The conversation count is
+    derived from rendered section markers in ``conversation_body`` so the
+    telemetry reflects what the LLM actually sees, not the raw FTS candidate
+    list (which overshoots by the overfetch buffer + matches whose history
+    rebuild failed).
+    """
+    # Local imports avoid potential cycles between app.endpoints.shared and
+    # the framework/tools modules during application bootstrap.
+    from framework.prompts.system_context import named_context_block
+    from tools.conversations._render import count_rendered_conversations
+
+    if archival_results:
+        memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_results)))
+        if enrichment_data is None:
+            enrichment_data = {}
+        enrichment_data["archival_recall"] = {"count": len(archival_results)}
+    if conversation_body:
+        memory_reminder_blocks.append(named_context_block("past_conversations", conversation_body))
+        if enrichment_data is None:
+            enrichment_data = {}
+        enrichment_data["conversation_recall"] = {"count": count_rendered_conversations(conversation_body)}
+    return enrichment_data
+
+
 class MemoryPolicy(BaseModel):
     """Per-request memory retrieval and injection controls.
 
@@ -375,7 +413,19 @@ async def recall_archival_for_memory_policy(
         logger.warning(f"Archival memory recall timed out after {timeout_label}s (non-fatal): {label}")
         return None
     except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
-        logger.warning(f"Archival memory recall failed (non-fatal): {e}")
+        logger.warning(
+            "memory recall failed (non-fatal)",
+            event="memory_recall_failure",
+            data={
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "scope": "archival",
+                "query_len": len(message or ""),
+                "error_type": type(e).__name__,
+                "error": str(e),
+                "label": label,
+            },
+        )
         return None
 
 
@@ -435,7 +485,19 @@ async def recall_conversations_for_memory_policy(
         logger.warning(f"Conversation memory recall timed out after {timeout_label}s (non-fatal): {label}")
         return None
     except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
-        logger.warning(f"Conversation memory recall failed (non-fatal): {e}")
+        logger.warning(
+            "memory recall failed (non-fatal)",
+            event="memory_recall_failure",
+            data={
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "scope": "conversation",
+                "query_len": len(normalized_query),
+                "error_type": type(e).__name__,
+                "error": str(e),
+                "label": label,
+            },
+        )
         return None
 
 

@@ -1,0 +1,116 @@
+"""Unit tests for ``tools/conversations/_render.py``."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from framework.database.base import AGENT_TEXT_PART_TYPE, EXECUTION_REQUEST_PART_TYPES
+from tools.conversations._render import (
+    MAX_TOOL_ARGS_CHARS,
+    render_message_lines,
+    render_part_line,
+)
+
+
+def test_render_message_lines_renders_short_tool_args_as_full_json():
+    message = {
+        "role": "assistant",
+        "content": "calling tool",
+        "tool_calls": [
+            {
+                "function": {
+                    "name": "lookup_user",
+                    "arguments": '{"user_id": "u_42"}',
+                }
+            }
+        ],
+    }
+    rendered = render_message_lines(message, seq=10)
+    assert any(line.startswith("[seq:10 | Assistant] calling tool") for line in rendered)
+    args_line = next(line for line in rendered if "Tool:lookup_user" in line)
+    assert args_line == '[seq:10 | Tool:lookup_user] args={"user_id": "u_42"}'
+
+
+def test_render_message_lines_truncates_long_tool_args_with_excerpt_marker():
+    long_arg_value = "x" * 5000
+    arguments_json = f'{{"foo": "{long_arg_value}"}}'
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "function": {
+                    "name": "noisy_tool",
+                    "arguments": arguments_json,
+                }
+            }
+        ],
+    }
+    rendered = render_message_lines(message, seq=42)
+    assert len(rendered) == 1
+    args_line = rendered[0]
+
+    # Truncated calls use ``args~=`` to flag the line is an excerpt, never
+    # ``args=`` which would suggest the value is parseable JSON.
+    assert " args~=" in args_line
+    assert " args=" not in args_line
+    # Truncation marker includes the original length so the LLM (or a human
+    # debugging) can see how much was dropped.
+    assert f"(truncated, full len {len(arguments_json)})" in args_line
+    # The excerpt itself must be ``repr``-quoted, never a bare opening brace
+    # that looks like the start of valid JSON.
+    assert "args~='" in args_line or 'args~="' in args_line
+    assert "args~={" not in args_line
+    # Line stays within a reasonable upper bound — excerpt is capped near
+    # ``MAX_TOOL_ARGS_CHARS`` plus the marker tail.
+    assert len(args_line) <= MAX_TOOL_ARGS_CHARS + 100
+
+
+def test_render_message_lines_handles_empty_arguments():
+    message = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "function": {
+                    "name": "no_args",
+                    "arguments": "",
+                }
+            }
+        ],
+    }
+    rendered = render_message_lines(message, seq=3)
+    assert rendered == ["[seq:3 | Tool:no_args] args={}"]
+
+
+def test_render_part_line_uses_same_truncation_marker_for_request_parts():
+    sample_request_type = next(iter(EXECUTION_REQUEST_PART_TYPES))
+    huge_payload = {"payload": "y" * 5000}
+    part = SimpleNamespace(
+        seq=7,
+        part_type=sample_request_type,
+        tool_name="oversized_tool",
+        input_data=huge_payload,
+        content=None,
+    )
+    rendered = render_part_line(part)
+    assert len(rendered) == 1
+    line = rendered[0]
+    assert line.startswith("[seq:7 | Tool:oversized_tool]")
+    assert " args~=" in line
+    assert "(truncated, full len " in line
+
+
+def test_render_part_line_renders_assistant_text():
+    part = SimpleNamespace(
+        seq=9,
+        part_type=AGENT_TEXT_PART_TYPE,
+        content="hello world",
+    )
+    rendered = render_part_line(part)
+    assert rendered == ["[seq:9 | Assistant] hello world"]
+
+
+def test_render_message_lines_skips_system_role():
+    rendered = render_message_lines({"role": "system", "content": "secret"}, seq=0)
+    assert rendered == []

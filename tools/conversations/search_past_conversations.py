@@ -28,8 +28,12 @@ _EMPTY_CONTEXT = "No relevant prior conversation context found."
     description=(
         "Search this agent's past conversations with the current user and return "
         "one reconstructed context block with user messages, assistant responses, "
-        "and tool usage. Each message line is prefixed with [seq:N | Role] so you "
-        "can pass `from_seq=N` to `read_conversation` to drill in further."
+        "and tool usage. Matching is keyword-based via Postgres full-text search "
+        "(not semantic), so pass the concrete terms you expect to appear in those "
+        "past turns. An empty/whitespace query is rejected with a ToolError — call "
+        "`recall_memory` with an empty query if you want all stored archival memory. "
+        "Each message line is prefixed with [seq:N | Role] so you can pass the "
+        "[next_seq: N] marker from `read_conversation` to drill in further."
     ),
     tags=["memory", "search", "conversations"],
     group="Agent Capabilities",
@@ -40,7 +44,9 @@ async def search_past_conversations(query: str) -> str:
     Search conversation history and return one context string for prompt injection.
 
     Args:
-        query: Search text describing prior topics or decisions to recall.
+        query: Keyword search text describing prior topics or decisions to recall.
+            Must be non-empty after whitespace stripping — an empty query raises
+            a ToolError. Matching uses Postgres FTS, not semantic similarity.
 
     Returns:
         Reconstructed conversation context string, or the empty-context

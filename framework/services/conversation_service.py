@@ -274,7 +274,7 @@ class ConversationService:
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
-        min_score: float | None = None,
+        min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content (PG FTS-ranked).
 
@@ -303,7 +303,7 @@ class ConversationService:
         user_id: str,
         agent_id: str,
         limit: int = 5,
-        min_score: float | None = None,
+        min_score: float = 0.0,
         exclude_source: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank past conversations for the recall tool layer.
