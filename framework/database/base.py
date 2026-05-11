@@ -768,10 +768,13 @@ class DatabaseInterface(ABC):
         *,
         agent_id: str | None = None,
         block_type: str = "archival",
-        limit: int | None = 10,
+        limit: int,
         min_score: float | None = None,
     ) -> "list[ArchivalBlockMatch] | None":
         """Rank archival memory blocks by FTS ``ts_rank`` for ``user_id``.
+
+        ``limit`` is required and must be a positive integer; callers own the
+        cap (MemoryPolicy enforces 1..50 at the API surface).
 
         Returns ``None`` when the user has zero archival blocks stored; an
         empty list means "blocks exist but nothing cleared ``min_score``" so

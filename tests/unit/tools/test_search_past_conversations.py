@@ -133,6 +133,30 @@ async def test_history_rebuild_failure_is_logged_and_skipped():
     assert result == spc._EMPTY_CONTEXT
 
 
+async def test_history_rebuild_db_error_is_swallowed():
+    """Per-turn auto-recall paths run inside ``asyncio.gather`` with no
+    surrounding try/except — a ``SQLAlchemyError`` (or any uncategorized
+    DB-layer exception) escaping ``_rebuild_llm_history_from_parts`` would
+    fail the user's chat turn. The renderer must absorb all exceptions and
+    treat them as "skip this match"."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    match = _make_match("conv_db_err")
+    rebuild = AsyncMock(side_effect=SQLAlchemyError("connection lost"))
+
+    with (
+        patch.object(
+            spc.ConversationService,
+            "search_conversations_for_recall",
+            new=AsyncMock(return_value=[match]),
+        ),
+        patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild),
+    ):
+        result = await spc.search_past_conversations("renewal")
+
+    assert result == spc._EMPTY_CONTEXT
+
+
 async def test_passes_agent_id_filter_to_service():
     set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="SubAgentX")
     with patch.object(
@@ -170,3 +194,114 @@ async def test_anchor_seq_from_match_drives_window():
     assert "[seq:19 | User] msg 19" in result
     # seq 12 and below should be excluded.
     assert "[seq:12 | User] msg 12" not in result
+
+
+async def test_render_drops_failed_matches_and_consumes_overfetched_candidates():
+    """``render_conversation_recall`` must skip matches whose history rebuild
+    raises and continue rendering the remaining candidates. Combined with the
+    FTS overfetch buffer in ``recall_conversations_for_memory_policy``, this
+    keeps the visible section count at ``max_matches`` even when a few
+    matches fail mid-render. Without the buffer + skip, the user would see
+    fewer than the requested ``conversation_limit`` blocks."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from tools.conversations._render import render_conversation_recall
+
+    matches = [_make_match(f"conv_{i}", anchor_seq=11) for i in range(5)]
+
+    # First two rebuilds fail (e.g. transient DB hiccup), last three succeed.
+    side_effects = [
+        SQLAlchemyError("connection lost"),
+        SQLAlchemyError("connection lost"),
+        (_HISTORY, _SEQ_MAP),
+        (_HISTORY, _SEQ_MAP),
+        (_HISTORY, _SEQ_MAP),
+    ]
+    rebuild = AsyncMock(side_effect=side_effects)
+
+    with patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild):
+        result = await render_conversation_recall(
+            matches,
+            max_total_chars=12_000,
+            max_matches=3,
+        )
+
+    # Exactly three rendered sections — failures were skipped, not counted.
+    assert result.count('[Conversation] title="Renewal chat"') == 3
+    # The three successful matches are the last three (conv_2, conv_3, conv_4).
+    assert 'id="conv_0"' not in result
+    assert 'id="conv_1"' not in result
+    assert 'id="conv_2"' in result
+    assert 'id="conv_3"' in result
+    assert 'id="conv_4"' in result
+
+
+async def test_render_returns_empty_string_when_all_matches_fail():
+    """When every match's history rebuild fails, the renderer returns ``""``.
+    ``format_conversation_recall`` then collapses that to ``None`` so the
+    chat / sub-agent / preview call sites short-circuit the
+    ``named_context_block("past_conversations", ...)`` injection rather than
+    emitting an empty block."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from tools.conversations._render import format_conversation_recall, render_conversation_recall
+
+    matches = [_make_match(f"conv_{i}", anchor_seq=11) for i in range(3)]
+    rebuild = AsyncMock(side_effect=SQLAlchemyError("connection lost"))
+
+    with patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild):
+        rendered = await render_conversation_recall(matches, max_total_chars=12_000, max_matches=3)
+        formatted = await format_conversation_recall(matches, max_total_chars=12_000, max_matches=3)
+
+    assert rendered == ""
+    assert formatted is None
+
+
+async def test_count_rendered_conversations_reflects_rendered_sections_not_raw_matches():
+    """``enrichment_data["conversation_recall"]["count"]`` must reflect what
+    the LLM actually sees, not the size of the raw FTS candidate list.
+
+    Setup: ``conversation_limit=1`` + 4 input matches (the recall layer's
+    overfetch buffer pulls 3 extra so a render failure or two doesn't
+    starve the user). The first two matches fail
+    ``_rebuild_llm_history_from_parts``; the remaining two succeed, but
+    ``max_matches=1`` caps the visible count at 1.
+
+    Without the fix, the chat/sub-agent endpoints reported
+    ``count=4`` (raw match list length). With the fix they report
+    ``count=1`` (one ``[Conversation]`` section header in the body).
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from tools.conversations._render import count_rendered_conversations, render_conversation_recall
+
+    matches = [_make_match(f"conv_{i}", anchor_seq=11) for i in range(4)]
+    rebuild = AsyncMock(
+        side_effect=[
+            SQLAlchemyError("connection lost"),
+            SQLAlchemyError("connection lost"),
+            (_HISTORY, _SEQ_MAP),
+            (_HISTORY, _SEQ_MAP),
+        ]
+    )
+
+    with patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild):
+        body = await render_conversation_recall(matches, max_total_chars=12_000, max_matches=1)
+
+    assert count_rendered_conversations(body) == 1
+    # Sanity check: the rendered body shows exactly one conversation section.
+    assert body.count("[Conversation] ") == 1
+    # And the raw match list (which the buggy code counted) is 4 — verifying
+    # the regression scenario this test guards against is non-trivial.
+    assert len(matches) == 4
+
+
+async def test_count_rendered_conversations_handles_none_and_empty():
+    """The helper is called from the endpoints inside a truthy gate on the
+    rendered body, but defend the empty/``None`` shapes anyway — telemetry
+    must not raise from auxiliary call sites."""
+    from tools.conversations._render import count_rendered_conversations
+
+    assert count_rendered_conversations(None) == 0
+    assert count_rendered_conversations("") == 0
+    assert count_rendered_conversations("no markers here") == 0

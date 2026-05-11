@@ -45,6 +45,7 @@ from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
+    _resolve_agent_db_id,
     collect_events_to_json,
     compact_metadata_values,
     get_agent_by_id,
@@ -52,6 +53,7 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
+    recall_conversations_for_memory_policy,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
@@ -133,6 +135,7 @@ from framework.utils.sse import (
     try_acquire_sse_slot,
 )
 from framework.vision import get_default_vision_model
+from tools.conversations._render import count_rendered_conversations, format_conversation_recall_best_effort
 
 # Create router with authentication required for all routes
 router = APIRouter(
@@ -152,6 +155,16 @@ _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
 _GATHER_TIMEOUT_KB_SEARCH = 10.0
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
+# Declared here for Stage 5 to wire conversation recall into the per-turn
+# ``asyncio.gather``. Stage 4 calls ``recall_conversations_for_memory_policy``
+# sequentially after the gather completes, where this timeout is applied.
+_GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
+# ``format_conversation_recall`` re-hydrates each matched conversation via
+# ``Agent._rebuild_llm_history_from_parts`` (DB read per match). The recall
+# search itself is bounded by ``_GATHER_TIMEOUT_CONVERSATION_RECALL`` above;
+# this bounds the rendering step so a stalled DB connection on the rebuild
+# side can't hang the turn either.
+_FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
 _USER_INTERACTION_EVENT_TYPE_VALUES = {event_type.value for event_type in USER_INTERACTION_EVENT_TYPES}
@@ -1400,6 +1413,7 @@ async def chat_with_agent(
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
             set_agent_name(agent.name)
+        agent_db_id = _resolve_agent_db_id(agent, id)
 
         allowed_kb_ids: list[str] | None = None
         if request.knowledge_bases:
@@ -1688,7 +1702,7 @@ async def chat_with_agent(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
                 message=request.message,
-                agent_id=agent._db_agent_id,
+                agent_id=agent_db_id,
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
                 label="chat archival_recall",
             ),
@@ -1732,12 +1746,51 @@ async def chat_with_agent(
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
 
-        archival_reminder_blocks: list[str] = []
+        # Conversation auto-recall runs sequentially after the gather in
+        # Stage 4 so the change stays reviewable; Stage 5 folds it into the
+        # parallel fan-out above. ``recall_conversations_for_memory_policy``
+        # is gated on the policy flag and short-circuits to ``None`` on empty
+        # query / no matches / timeout, so this call is a no-op when the
+        # caller hasn't opted in. ``Conversation.agent_id`` stores the
+        # ``agents.id`` (FK), so pass ``agent_db_id`` to match — same value
+        # used by archival recall above.
+        conversation_recall_matches = await recall_conversations_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            agent_id=agent_db_id,
+            query=request.message,
+            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+            label="chat conversation_recall",
+        )
+        if request.memory_policy is not None and conversation_recall_matches:
+            conversation_recall_body = await format_conversation_recall_best_effort(
+                conversation_recall_matches,
+                max_total_chars=request.memory_policy.conversation_max_chars,
+                max_matches=request.memory_policy.conversation_limit,
+                timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
+                label="chat format_conversation_recall",
+            )
+        else:
+            conversation_recall_body = None
+
+        memory_reminder_blocks: list[str] = []
         if archival_recall_results:
-            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
+            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
             if enrichment_data is None:
                 enrichment_data = {}
             enrichment_data["archival_recall"] = {"count": len(archival_recall_results)}
+        if conversation_recall_body:
+            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
+            if enrichment_data is None:
+                enrichment_data = {}
+            # Count rendered sections in the body, NOT raw FTS candidates. The
+            # recall layer overfetches by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER``
+            # and the format step skips matches whose history rebuild fails, so
+            # ``len(conversation_recall_matches)`` would over-report the number
+            # of conversations the LLM actually sees.
+            enrichment_data["conversation_recall"] = {
+                "count": count_rendered_conversations(conversation_recall_body),
+            }
 
         # Final user content: enriched text for normal messages,
         # structured content-parts (text + image URLs) for vision.
@@ -1784,14 +1837,14 @@ async def chat_with_agent(
         add_user_blocks_to_request_context(
             request_context,
             prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
         )
         persisted_turn_input = _build_persisted_turn_input(
             agent_input,
             request_context=request_context,
             runtime_prompt_groups=runtime_prompt_groups,
             registered_prompt_groups=registered_prompt_groups,
-            reminder_blocks=archival_reminder_blocks,
+            reminder_blocks=memory_reminder_blocks,
         )
         # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
@@ -2205,6 +2258,7 @@ async def run_tool_directly(
         # would still attribute LLM calls to the parent.
         set_agent_id(tool_owner._db_agent_id)
         set_agent_name(tool_owner.name)
+        tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
 
         idempotency_key = request.idempotency_key or (
             idempotency_key_header.strip() if idempotency_key_header else None
@@ -2274,7 +2328,7 @@ async def run_tool_directly(
                 message_id=message_id,
                 root_call_id=runtime_call_id,
                 user_id=current_user.auth0_user_id,
-                agent_id=getattr(tool_owner, "_db_agent_id", None) or id,
+                agent_id=tool_owner_db_id,
                 stream=request.stream,
                 source="direct_tool",
             )
@@ -2446,6 +2500,7 @@ async def run_sub_agent_directly(
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
             set_agent_name(sub_agent.name)
+        sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
 
         conversation_id, message_id = extract_client_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
@@ -2467,6 +2522,12 @@ async def run_sub_agent_directly(
         _request_lock_key = (conversation_id, message_id)
 
         # Ensure conversation exists (race-safe under concurrent first writes).
+        # The conversation is persisted under the sub-agent's id so the
+        # sub-agent's per-agent-scoped recall (auto-recall +
+        # ``search_past_conversations`` + ``read_conversation``) can see it on
+        # later turns. Sub-agent invocations from inside a parent's turn keep
+        # the parent's conversation id — that path goes through
+        # ``part_type='sub_agent'`` parts, not this endpoint.
         conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
             request,
             default_source="playground",
@@ -2478,7 +2539,7 @@ async def run_sub_agent_directly(
         await _ensure_conversation_exists(
             conversation_id=conversation_id,
             current_user=current_user,
-            agent_id=id,
+            agent_id=sub_agent_db_id,
             metadata=conv_metadata,
             source=source,
             source_id=source_id,
@@ -2517,7 +2578,7 @@ async def run_sub_agent_directly(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
                 message=request.message,
-                agent_id=getattr(sub_agent, "_db_agent_id", None),
+                agent_id=sub_agent_db_id,
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
                 label="direct_sub_agent archival_recall",
             ),
@@ -2526,6 +2587,32 @@ async def run_sub_agent_directly(
             build_registered_prompt_blocks(sub_agent.name, registry=prompt_block_registry),
         )
         _context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
+
+        # Sub-agent conversation auto-recall runs sequentially after the
+        # gather above; Stage 5 will fold it into the parallel fan-out. Stage 2
+        # enforces per-agent scoping on conversation rows so a sub-agent only
+        # sees its own conversations — ``sub_agent_db_id`` resolves to the
+        # sub-agent's own db id (falling back to the URL path id only when
+        # the sub-agent has no persisted db row, e.g. in-memory test
+        # fixtures) so the WHERE clause matches what was persisted above.
+        conversation_recall_matches = await recall_conversations_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            agent_id=sub_agent_db_id,
+            query=request.message,
+            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+            label="direct_sub_agent conversation_recall",
+        )
+        if request.memory_policy is not None and conversation_recall_matches:
+            conversation_recall_body = await format_conversation_recall_best_effort(
+                conversation_recall_matches,
+                max_total_chars=request.memory_policy.conversation_max_chars,
+                max_matches=request.memory_policy.conversation_limit,
+                timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
+                label="direct_sub_agent format_conversation_recall",
+            )
+        else:
+            conversation_recall_body = None
 
         request_context = _build_request_context(
             current_user=current_user,
@@ -2539,11 +2626,23 @@ async def run_sub_agent_directly(
         if request.memory_policy:
             request_context["memory_policy"] = request.memory_policy.model_dump()
 
-        archival_reminder_blocks: list[str] = []
+        memory_reminder_blocks: list[str] = []
         enrichment_data: dict[str, Any] | None = None
         if archival_recall_results:
-            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
+            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
             enrichment_data = {"archival_recall": {"count": len(archival_recall_results)}}
+        if conversation_recall_body:
+            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
+            if enrichment_data is None:
+                enrichment_data = {}
+            # Count rendered sections in the body, NOT raw FTS candidates. The
+            # recall layer overfetches by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER``
+            # and the format step skips matches whose history rebuild fails, so
+            # ``len(conversation_recall_matches)`` would over-report the number
+            # of conversations the LLM actually sees.
+            enrichment_data["conversation_recall"] = {
+                "count": count_rendered_conversations(conversation_recall_body),
+            }
 
         prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
         if prompt_block_overrides:
@@ -2568,14 +2667,14 @@ async def run_sub_agent_directly(
         add_user_blocks_to_request_context(
             request_context,
             prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
         )
         persisted_turn_input = _build_persisted_turn_input(
             request.message,
             request_context=request_context,
             runtime_prompt_groups=runtime_prompt_groups,
             registered_prompt_groups=registered_prompt_groups,
-            reminder_blocks=archival_reminder_blocks,
+            reminder_blocks=memory_reminder_blocks,
         )
         sub_agent_input = request.message
 
@@ -2596,7 +2695,7 @@ async def run_sub_agent_directly(
             message_id=message_id,
             root_call_id=runtime_call_id,
             user_id=current_user.auth0_user_id,
-            agent_id=getattr(sub_agent, "_db_agent_id", None) or id,
+            agent_id=sub_agent_db_id,
             stream=request.stream,
             source="direct_sub_agent",
             client_call_id=request.call_id,

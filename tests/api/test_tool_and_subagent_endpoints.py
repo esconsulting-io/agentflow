@@ -85,6 +85,11 @@ def test_registry(monkeypatch):
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        execution_endpoints,
+        "recall_conversations_for_memory_policy",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
@@ -298,6 +303,11 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         return 5
 
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(
+        execution_endpoints,
+        "recall_conversations_for_memory_policy",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
@@ -435,6 +445,109 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
     assert user_parts[0]["seq"] == 17
 
     assert SeqCapturingSubAgent.seen_initial_seq == 18
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test_registry, monkeypatch):
+    """Direct sub-agent runs create a conversation owned by the sub-agent.
+
+    Per the per-agent scoping invariant: a conversation persisted by the
+    direct sub-agent endpoint must be readable by the sub-agent's own
+    auto-recall + ``search_past_conversations`` + ``read_conversation``
+    (which all key on ``conversations.agent_id == sub_agent._db_agent_id``)
+    and must NOT be readable by the parent agent or by sibling sub-agents
+    sharing the same parent.
+    """
+    master = Agent(name="MainAgent", description="direct sub-agent ownership")
+    master._db_agent_id = "db-parent-main"
+    sub = SeqCapturingSubAgent()
+    sub._db_agent_id = "db-sub-seqmini"
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    created_conversations: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(_conversation_id: str):
+        return None
+
+    async def _mock_create_conversation(**kwargs):
+        created_conversations.append(kwargs)
+        return {"conversation_id": kwargs.get("conversation_id")}
+
+    async def _mock_add_user_message_part(**_kwargs):
+        return None
+
+    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+        return 1
+
+    # Capture the (user_id, agent_id) the recall paths see — the sub-agent's
+    # own conversation auto-recall must look under the sub-agent's id, never
+    # under the parent's.
+    recall_archival_calls: list[dict[str, object]] = []
+    recall_conversation_calls: list[dict[str, object]] = []
+
+    async def _capture_archival_recall(**kwargs):
+        recall_archival_calls.append(kwargs)
+        return None
+
+    async def _capture_conversation_recall(**kwargs):
+        recall_conversation_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
+    monkeypatch.setattr(execution_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "remember Acme",
+            "conversation_id": "c_f1_direct",
+            "message_id": "m_f1_direct",
+            "stream": False,
+            "verbose": True,
+            "memory_policy": {"conversation_auto_recall": True},
+        }
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+
+    # The new conversation row is owned by the sub-agent. The parent's id
+    # MUST NOT appear in ``agent_id`` — otherwise the sub-agent cannot recall
+    # this conversation on later turns and the parent would accidentally
+    # surface it.
+    assert len(created_conversations) == 1
+    create_kwargs = created_conversations[0]
+    assert create_kwargs["agent_id"] == "db-sub-seqmini"
+    assert create_kwargs["agent_id"] != "db-parent-main"
+    assert create_kwargs["agent_id"] != agent_id  # URL path id, also wrong
+    metadata = create_kwargs.get("metadata")
+    assert isinstance(metadata, dict)
+    assert metadata.get("direct_sub_agent") is True
+    assert metadata.get("sub_agent_id") == "SeqMini"
+
+    # Per-agent recall scoping: the sub-agent endpoint's gather block keys
+    # both recall paths on the sub-agent's id so subsequent turns can see
+    # this conversation. Parent-scoped recall (same user, parent's id) would
+    # return nothing — verified indirectly via the asserted scope below.
+    assert len(recall_conversation_calls) == 1
+    assert recall_conversation_calls[0]["agent_id"] == "db-sub-seqmini"
+    assert len(recall_archival_calls) == 1
+    assert recall_archival_calls[0]["agent_id"] == "db-sub-seqmini"
 
 
 @pytest.mark.asyncio

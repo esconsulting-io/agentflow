@@ -4364,7 +4364,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         agent_id: str | None = None,
         block_type: str = "archival",
-        limit: int | None = 10,
+        limit: int,
         min_score: float | None = None,
     ) -> list[ArchivalBlockMatch] | None:
         """Rank archival memory blocks by ``ts_rank`` for ``user_id``.
@@ -4374,10 +4374,15 @@ class PostgreSQLDatabase(DatabaseInterface):
         blocks, plus ``subject_type='agent' AND subject_id='{user_id}:{agent_id}'``
         when ``agent_id`` is provided.
 
+        ``limit`` is required and must be a positive integer; callers own the
+        cap (MemoryPolicy enforces 1..50 at the API surface).
+
         Returns ``None`` only when the user has zero archival blocks stored;
         an empty list means "blocks exist but nothing cleared ``min_score``"
         so the tool surface can tell those cases apart.
         """
+        if limit <= 0:
+            raise ValueError(f"recall_archival_blocks: limit must be a positive integer, got {limit}")
         try:
             async with self.async_session_factory() as session:
                 # ``None`` (not ``""``) when no agent — keeps the SQL agent
@@ -4411,7 +4416,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return None
 
                 normalized_query = query.strip()
-                effective_limit = limit if isinstance(limit, int) and limit > 0 else 50
 
                 result = await session.execute(
                     text(ARCHIVAL_RECALL_SQL),
@@ -4421,7 +4425,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "agent_subject_id": agent_subject_id,
                         "query": normalized_query,
                         "min_score": min_score,
-                        "limit": effective_limit,
+                        "limit": limit,
                     },
                 )
                 rows = result.mappings().all()

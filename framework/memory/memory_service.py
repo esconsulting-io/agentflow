@@ -308,7 +308,7 @@ async def recall_archival(
     query: str,
     *,
     agent_id: str | None = None,
-    limit: int | None = 10,
+    limit: int = 10,
     min_score: float | None = None,
 ) -> list[str] | None:
     """Return matching archival blocks (whole content) ranked by PG FTS.
@@ -338,7 +338,7 @@ async def recall_archival_entries(
     query: str,
     *,
     agent_id: str | None = None,
-    limit: int | None = 10,
+    limit: int = 10,
     min_score: float | None = None,
 ) -> list[MemoryRecallResult] | None:
     """Structured archival recall across user scope plus optional agent scope."""

@@ -515,6 +515,11 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         _fake_prime_tenant_artifact_types_best_effort,
     )
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        execution_endpoints,
+        "recall_conversations_for_memory_policy",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)

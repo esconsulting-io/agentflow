@@ -26,6 +26,7 @@ from app.endpoints.shared import (
     ToolCallRequest,
     ToolGenerationRequest,
     recall_archival_for_memory_policy,
+    recall_conversations_for_memory_policy,
 )
 from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
@@ -222,6 +223,195 @@ class TestRemovedFieldsRejected:
 
         assert result is None
         recall_archival_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_recall_archival_for_memory_policy_normalizes_empty_list_to_none(self, monkeypatch):
+        """Empty-result short-circuit: stored blocks but none clear ``min_score`` → None.
+
+        Load-bearing for the token-saving invariant. The reminder-injection guard
+        in execution.py uses ``if results:``, so ``[]`` would also work — but the
+        contract is that this layer converts both nullish forms to ``None`` so the
+        guard is unambiguous.
+        """
+        recall_archival_mock = AsyncMock(return_value=[])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+
+        result = await recall_archival_for_memory_policy(
+            memory_policy=MemoryPolicy(archival_auto_recall=True),
+            user_id="auth0|user",
+            message="nothing-matches",
+            agent_id="agent-123",
+            timeout_sec=1.0,
+        )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_recall_archival_for_memory_policy_passes_none_through(self, monkeypatch):
+        """Underlying ``recall_archival`` returns ``None`` when no blocks exist at all."""
+        recall_archival_mock = AsyncMock(return_value=None)
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+
+        result = await recall_archival_for_memory_policy(
+            memory_policy=MemoryPolicy(archival_auto_recall=True),
+            user_id="auth0|user",
+            message="anything",
+            agent_id="agent-123",
+            timeout_sec=1.0,
+        )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_uses_auto_policy(self, monkeypatch):
+        """Happy path: opted-in policy threads through to the FTS search.
+
+        FTS is asked for ``conversation_limit + overfetch_buffer`` candidates
+        so the downstream renderer can still hit the requested section count
+        when a few matches fail ``_rebuild_llm_history_from_parts``.
+        """
+        from app.endpoints.shared import _CONVERSATION_RECALL_OVERFETCH_BUFFER
+
+        match_sentinel = object()
+        search_mock = AsyncMock(return_value=[match_sentinel])
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(
+                conversation_auto_recall=True,
+                conversation_limit=2,
+                min_score=0.20,
+            ),
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="When does Acme renewal close?",
+            timeout_sec=1.0,
+        )
+
+        assert result == [match_sentinel]
+        search_mock.assert_awaited_once()
+        _, kwargs = search_mock.call_args
+        assert kwargs["user_id"] == "auth0|user"
+        assert kwargs["agent_id"] == "agent-123"
+        assert kwargs["limit"] == 2 + _CONVERSATION_RECALL_OVERFETCH_BUFFER
+        assert kwargs["min_score"] == 0.20
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_disabled_by_default(self, monkeypatch):
+        search_mock = AsyncMock(return_value=[object()])
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(),  # default: conversation_auto_recall=False
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="anything",
+            timeout_sec=1.0,
+        )
+
+        assert result is None
+        search_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_no_policy_returns_none(self, monkeypatch):
+        search_mock = AsyncMock(return_value=[object()])
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=None,
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="anything",
+        )
+
+        assert result is None
+        search_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_empty_query_returns_none(self, monkeypatch):
+        """Whitespace queries can't produce useful FTS matches — short-circuit early."""
+        search_mock = AsyncMock(return_value=[object()])
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(conversation_auto_recall=True),
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="   \t  \n",
+        )
+
+        assert result is None
+        search_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_no_matches_returns_none(self, monkeypatch):
+        """Empty FTS result list collapses to ``None`` so the reminder is skipped."""
+        search_mock = AsyncMock(return_value=[])
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(conversation_auto_recall=True),
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="nothing matches above min_score",
+        )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_swallows_exceptions(self, monkeypatch):
+        """Best-effort enrichment: any FTS failure logs + returns None, never raises."""
+        search_mock = AsyncMock(side_effect=RuntimeError("FTS backend offline"))
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(conversation_auto_recall=True),
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="anything",
+        )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_recall_conversations_for_memory_policy_times_out(self, monkeypatch):
+        import asyncio
+
+        async def _hang(*_args, **_kwargs):
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            _hang,
+        )
+
+        result = await recall_conversations_for_memory_policy(
+            memory_policy=MemoryPolicy(conversation_auto_recall=True),
+            user_id="auth0|user",
+            agent_id="agent-123",
+            query="anything",
+            timeout_sec=0.05,
+        )
+
+        assert result is None
 
 
 class TestModelOverrideValidation:

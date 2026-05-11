@@ -135,6 +135,56 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_conversations_pushes_limit_into_fts_query() -> None:
+    """FTS rank query must cap rows in SQL so common-term queries don't
+    materialize one row per matching conversation before the caller trims."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations("renewal", user_id="auth0|user_test", limit=20)
+
+    fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert "LIMIT :limit" in str(fts_statement)
+    # ``search_conversations`` overfetches 2x to give the in-Python merge with
+    # title-only matches some slack before truncating to ``limit``.
+    assert fts_params == {
+        "query": "renewal",
+        "min_score": None,
+        "agent_text_type": "agent_text",
+        "user_id": "auth0|user_test",
+        "agent_id": None,
+        "excluded_sources": None,
+        "limit": 40,
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> None:
+    """Recall path passes its own ``limit`` directly — no overfetch needed
+    because there is no title-fallback merge to make room for."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal", user_id="auth0|user_test", agent_id="MainAgent", limit=7, min_score=0.05
+    )
+
+    fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert "LIMIT :limit" in str(fts_statement)
+    assert fts_params == {
+        "query": "renewal",
+        "min_score": 0.05,
+        "agent_text_type": "agent_text",
+        "user_id": "auth0|user_test",
+        "agent_id": "MainAgent",
+        "excluded_sources": None,
+        "limit": 7,
+    }
+
+
+@pytest.mark.asyncio
 async def test_fts_rank_excludes_inactive_and_filtered_sources_at_rank_step() -> None:
     """Conversation-level visibility (``is_active``, ``exclude_source``) must
     be enforced inside the FTS rank SQL so ranked rows can never include a

@@ -127,3 +127,38 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         assert "Conversation not found" in str(exc_info.value)
     finally:
         clear_context()
+
+
+async def test_recall_conversations_for_memory_policy_respects_agent_scope(seeded_two_agent_conversations):
+    """Stage 4 auto-recall must inherit Stage 2's per-agent scoping invariant.
+
+    The Stage 4 ``recall_conversations_for_memory_policy`` wraps the same
+    ``ConversationService.search_conversations_for_recall`` the tool uses, so
+    a sub-agent's auto-recall can only see conversations it ran — even though
+    both agents store conversations under the same user.
+    """
+    from app.endpoints.shared import MemoryPolicy, recall_conversations_for_memory_policy
+
+    main_id = seeded_two_agent_conversations["main"]
+    sub_id = seeded_two_agent_conversations["sub"]
+    policy = MemoryPolicy(conversation_auto_recall=True, conversation_limit=5, min_score=0.0)
+
+    main_matches = await recall_conversations_for_memory_policy(
+        memory_policy=policy,
+        user_id=_USER_ID,
+        agent_id=_MAIN_AGENT,
+        query="Acme renewal",
+    )
+    main_ids = {match.conversation.id for match in (main_matches or [])}
+    assert main_id in main_ids
+    assert sub_id not in main_ids
+
+    sub_matches = await recall_conversations_for_memory_policy(
+        memory_policy=policy,
+        user_id=_USER_ID,
+        agent_id=_SUB_AGENT,
+        query="Acme renewal",
+    )
+    sub_ids = {match.conversation.id for match in (sub_matches or [])}
+    assert sub_id in sub_ids
+    assert main_id not in sub_ids

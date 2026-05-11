@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
-from app.endpoints.shared import get_agent_by_id
+from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.attachments import get_attachment_content
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -187,7 +187,7 @@ async def get_attachment_document_view(
         agent_scope_id = None
         if normalized_agent_id:
             agent = await get_agent_by_id(normalized_agent_id)
-            agent_scope_id = getattr(agent, "_db_agent_id", None) or normalized_agent_id
+            agent_scope_id = _resolve_agent_db_id(agent, normalized_agent_id)
 
         metadata = await get_authorized_attachment_metadata(normalized_file_id, current_user)
 

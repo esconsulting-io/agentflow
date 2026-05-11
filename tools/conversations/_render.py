@@ -1,25 +1,53 @@
 """
 Shared rendering helpers for conversation tools.
 
-Both ``search_past_conversations`` and ``read_conversation`` emit messages in
-the same ``[seq:N | Role] ...`` shape so the agent has a consistent visual
-model across the find/drill-in pair.
+``search_past_conversations``, ``read_conversation``, and the per-turn
+``recall_conversations_for_memory_policy`` auto-recall path all emit messages
+in the same ``[seq:N | Role] ...`` shape so the agent has a consistent visual
+model whether it sees a tool result or an auto-injected reminder block.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
+    ConversationRecallMatch,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
+
+logger = get_logger()
 
 MAX_CONTEXT_CHARS = 12_000
 MAX_LINE_CHARS = 700
 MAX_TOOL_ARGS_CHARS = 300
+MESSAGE_WINDOW = 5
+SECTION_SEPARATOR = "\n\n---\n\n"
+
+# Prefix emitted as the first line of every rendered conversation section.
+# Callers count occurrences of this marker in the rendered body to derive the
+# number of conversations actually surfaced to the LLM (post-skip,
+# post-truncation), which is the right value for telemetry. The raw FTS
+# candidate list overshoots by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER`` and
+# also includes matches whose history rebuild failed.
+CONVERSATION_SECTION_HEADER_PREFIX = "[Conversation] "
+
+
+def count_rendered_conversations(body: str | None) -> int:
+    """Return the number of rendered conversation sections in ``body``.
+
+    Used by the chat and sub-agent endpoints to populate
+    ``enrichment_data["conversation_recall"]["count"]`` with the count that
+    the LLM actually sees, not the count of raw FTS candidates.
+    """
+    if not body:
+        return 0
+    return body.count(CONVERSATION_SECTION_HEADER_PREFIX)
 
 
 def truncate(text: str, max_chars: int) -> str:
@@ -128,3 +156,223 @@ def render_part_line(part: Any) -> list[str]:
 
     # system_event, refinement_event, etc. — skip in user-facing output.
     return []
+
+
+def _anchor_index_for_seq(seq_map: list[int | None], target_seq: int) -> int:
+    """Return the history index whose seq matches ``target_seq``.
+
+    Falls back to the closest preceding seq when the FTS-ranked part has
+    been filtered out of the rebuilt history (rare — would mean a part is
+    visible to FTS but pruned by the history rebuilder). Final fallback is
+    the last index so the window still anchors near the conversation end.
+    """
+    best_index = len(seq_map) - 1
+    best_seq = -1
+    for index, seq in enumerate(seq_map):
+        if seq is None:
+            continue
+        if seq == target_seq:
+            return index
+        if seq < target_seq and seq > best_seq:
+            best_seq = seq
+            best_index = index
+    return best_index
+
+
+def _is_assistant_tool_call(message: dict[str, Any]) -> bool:
+    if normalize_role(message.get("role")) != "assistant":
+        return False
+    tool_calls = message.get("tool_calls")
+    return isinstance(tool_calls, list) and len(tool_calls) > 0
+
+
+def _expand_tool_boundaries(
+    history: list[dict[str, Any]],
+    start: int,
+    end: int,
+) -> tuple[int, int]:
+    """Grow the window edges so tool-call + tool-result pairs stay intact."""
+    # If window starts in tool results, back up to include the assistant tool-call message.
+    while start > 0 and normalize_role(history[start].get("role")) == "tool":
+        start -= 1
+
+    # If window ends in the middle of a tool block, include the remaining tool results.
+    while end + 1 < len(history):
+        current = history[end]
+        next_message = history[end + 1]
+
+        current_role = normalize_role(current.get("role"))
+        next_role = normalize_role(next_message.get("role"))
+
+        if _is_assistant_tool_call(current) and next_role == "tool":
+            end += 1
+            continue
+        if current_role == "tool" and next_role == "tool":
+            end += 1
+            continue
+        break
+
+    return start, end
+
+
+def _render_match_section(
+    match: ConversationRecallMatch,
+    history: list[dict[str, Any]],
+    seq_map: list[int | None],
+) -> str:
+    """Render a single recall match as a ``[Conversation] ... [seq:N | Role] ...`` block."""
+    if not isinstance(history, list) or not history:
+        return ""
+
+    seq_list = seq_map if isinstance(seq_map, list) else [None] * len(history)
+    anchor_index = _anchor_index_for_seq(seq_list, match.anchor_seq)
+    start = max(0, anchor_index - MESSAGE_WINDOW)
+    end = min(len(history) - 1, anchor_index + MESSAGE_WINDOW)
+    start, end = _expand_tool_boundaries(history, start, end)
+    window = history[start : end + 1]
+    window_seqs = seq_list[start : end + 1]
+    if not window:
+        return ""
+
+    conversation = match.conversation
+    title = stringify(conversation.title or "New Conversation").replace('"', "'")
+    created_at = conversation.created_at.isoformat() if conversation.created_at else ""
+    updated_at = conversation.updated_at.isoformat() if conversation.updated_at else ""
+
+    lines = [
+        (
+            f'{CONVERSATION_SECTION_HEADER_PREFIX}title="{title}" '
+            f'id="{conversation.id}" created_at="{created_at}" updated_at="{updated_at}"'
+        )
+    ]
+    for message, seq in zip(window, window_seqs, strict=False):
+        if isinstance(message, dict):
+            lines.extend(render_message_lines(message, seq))
+
+    return "\n".join(line for line in lines if line)
+
+
+async def render_conversation_recall(
+    matches: list[ConversationRecallMatch],
+    *,
+    max_total_chars: int,
+    max_matches: int,
+) -> str:
+    """Reconstruct conversation matches into one rendered, char-bounded string.
+
+    Used by both ``search_past_conversations`` (tool surface, large budget) and
+    the per-turn auto-recall reminder path (small budget set by
+    ``MemoryPolicy.conversation_max_chars``). Returns ``""`` when no match
+    yields a non-empty section so callers can short-circuit on falsy output.
+    """
+    if not matches or max_total_chars <= 0 or max_matches <= 0:
+        return ""
+
+    # Imported lazily to avoid module import cycles during bootstrap — the
+    # rebuilder pulls in the full Agent class.
+    from framework.agents.agent import Agent
+
+    sections: list[str] = []
+    current_size = 0
+    for match in matches:
+        try:
+            history, seq_map = await Agent._rebuild_llm_history_from_parts(
+                match.conversation.id,
+                None,
+                True,
+            )
+        except Exception as e:  # noqa: BLE001 — best-effort recall: per-turn callers must not raise on DB/LLM errors
+            logger.warning(
+                "render_conversation_recall: failed to rebuild conversation history",
+                data={"conversation_id": match.conversation.id, "error": str(e)},
+            )
+            continue
+
+        section = _render_match_section(match, history, seq_map)
+        if not section:
+            continue
+
+        separator_size = len(SECTION_SEPARATOR) if sections else 0
+        remaining = max_total_chars - current_size - separator_size
+        if remaining <= 0:
+            break
+        section = truncate(section, remaining)
+        if not section:
+            continue
+
+        sections.append(section)
+        current_size += separator_size + len(section)
+        if current_size >= max_total_chars or len(sections) >= max_matches:
+            break
+
+    return SECTION_SEPARATOR.join(sections)
+
+
+async def format_conversation_recall(
+    matches: list[ConversationRecallMatch] | None,
+    *,
+    max_total_chars: int,
+    max_matches: int,
+) -> str | None:
+    """Auto-recall convenience wrapper around ``render_conversation_recall``.
+
+    Collapses both "no matches" and "matches rendered to empty string" into
+    ``None`` so the chat / sub-agent / preview endpoints can gate
+    ``named_context_block`` injection on a single truthiness check. Used at
+    three call sites; ``render_conversation_recall`` itself is also called
+    directly by ``search_past_conversations`` where the empty-result case
+    needs a sentinel string rather than ``None``.
+    """
+    if not matches:
+        return None
+    body = await render_conversation_recall(
+        matches,
+        max_total_chars=max_total_chars,
+        max_matches=max_matches,
+    )
+    return body or None
+
+
+async def format_conversation_recall_best_effort(
+    matches: list[ConversationRecallMatch] | None,
+    *,
+    max_total_chars: int,
+    max_matches: int,
+    timeout_sec: float,
+    label: str,
+) -> str | None:
+    """Time-bounded, fail-soft wrapper around ``format_conversation_recall``.
+
+    The rendering step re-hydrates each match via
+    ``Agent._rebuild_llm_history_from_parts`` (DB read per match). A stalled
+    connection there would otherwise hang the per-turn pre-LLM phase
+    indefinitely — the recall search itself is already bounded, but the
+    format step wasn't.
+
+    Returns ``None`` on timeout or any internal failure so the caller's
+    ``named_context_block`` injection short-circuits — mirrors the
+    best-effort contract of ``recall_conversations_for_memory_policy``.
+    """
+    if not matches:
+        return None
+    try:
+        return await asyncio.wait_for(
+            format_conversation_recall(
+                matches,
+                max_total_chars=max_total_chars,
+                max_matches=max_matches,
+            ),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "format_conversation_recall_best_effort: timed out",
+            data={"label": label, "timeout_sec": timeout_sec, "match_count": len(matches)},
+        )
+        return None
+    except Exception as e:  # noqa: BLE001 — best-effort recall must not crash the turn
+        logger.warning(
+            "format_conversation_recall_best_effort: failed",
+            data={"label": label, "error": str(e), "match_count": len(matches)},
+        )
+        return None

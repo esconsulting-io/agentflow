@@ -21,10 +21,12 @@ from app.endpoints.shared import (
     PromptConfigurationResponse,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
+    _resolve_agent_db_id,
     get_agent_by_id,
     logger,
     prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
+    recall_conversations_for_memory_policy,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -67,6 +69,7 @@ from framework.prompts.runtime_blocks import (
 from framework.prompts.system_context import named_context_block
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.vision import get_default_vision_model
+from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -75,6 +78,10 @@ router = APIRouter(
 )
 security = HTTPBearer(auto_error=False)
 _PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
+_PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
+# Bounds the format step (DB-bound conversation rehydrate); search-side
+# timeout is _PREVIEW_CONVERSATION_RECALL_TIMEOUT above.
+_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -98,13 +105,6 @@ def _get_default_config(agent_name: str) -> PromptConfigurationResponse:
         custom_instructions=None,
         last_updated=None,
     )
-
-
-def _get_prompt_config_agent_id(agent: Any, fallback_id: str) -> str:
-    db_agent_id = getattr(agent, "_db_agent_id", None)
-    if isinstance(db_agent_id, str) and db_agent_id.strip():
-        return db_agent_id
-    return fallback_id
 
 
 def _validate_prompt_config(agent_name: str, request: PromptConfigurationRequest) -> None:
@@ -212,7 +212,7 @@ async def get_prompt_configuration(
 ):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
-    config_key = _get_prompt_config_agent_id(agent, id)
+    config_key = _resolve_agent_db_id(agent, id)
     return await _load_config(config_key, agent.name, current_user)
 
 
@@ -224,7 +224,7 @@ async def save_prompt_configuration(
 ):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
-    config_key = _get_prompt_config_agent_id(agent, id)
+    config_key = _resolve_agent_db_id(agent, id)
     return await _save_and_persist(config_key, agent.name, request, current_user)
 
 
@@ -245,7 +245,7 @@ async def reset_prompt_configuration(
 ):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
-    config_key = _get_prompt_config_agent_id(agent, id)
+    config_key = _resolve_agent_db_id(agent, id)
     await _reset_config(config_key, current_user)
     return await _load_config(config_key, agent.name, current_user)
 
@@ -291,6 +291,7 @@ async def preview_system_prompt(
         # during the gather() below; without it the catalog comes back empty.
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
+        agent_db_id = _resolve_agent_db_id(agent, id)
 
         async def _resolve_context_refs() -> list[dict[str, Any]]:
             if not request.context_refs:
@@ -346,7 +347,7 @@ async def preview_system_prompt(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
                 message=request.message,
-                agent_id=getattr(agent, "_db_agent_id", None),
+                agent_id=agent_db_id,
                 timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
                 label="prompt_preview archival_recall",
             ),
@@ -377,9 +378,32 @@ async def preview_system_prompt(
             )
             llm_input = packed.llm_input
 
-        archival_reminder_blocks: list[str] = []
+        # Mirror chat's sequential conversation auto-recall so preview shows
+        # the same ``<past_conversations>`` block the live turn would inject.
+        conversation_recall_matches = await recall_conversations_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            agent_id=agent_db_id,
+            query=message_text,
+            timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
+            label="prompt_preview conversation_recall",
+        )
+        if request.memory_policy is not None and conversation_recall_matches:
+            conversation_recall_body = await format_conversation_recall_best_effort(
+                conversation_recall_matches,
+                max_total_chars=request.memory_policy.conversation_max_chars,
+                max_matches=request.memory_policy.conversation_limit,
+                timeout_sec=_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT,
+                label="prompt_preview format_conversation_recall",
+            )
+        else:
+            conversation_recall_body = None
+
+        memory_reminder_blocks: list[str] = []
         if archival_recall_results:
-            archival_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
+            memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_recall_results)))
+        if conversation_recall_body:
+            memory_reminder_blocks.append(named_context_block("past_conversations", conversation_recall_body))
 
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,
@@ -413,7 +437,7 @@ async def preview_system_prompt(
         add_user_blocks_to_request_context(
             request_context,
             prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *archival_reminder_blocks],
+            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
         )
         if context_blocks_snapshot:
             request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
@@ -536,7 +560,7 @@ async def get_subagent_prompt_configuration(
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
 
-    config_agent_id = _get_prompt_config_agent_id(sub_agent, subagent_id)
+    config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _load_config(config_agent_id, sub_agent.name, current_user)
 
 
@@ -555,7 +579,7 @@ async def save_subagent_prompt_configuration(
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
 
-    config_key = _get_prompt_config_agent_id(sub_agent, subagent_id)
+    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _save_and_persist(config_key, sub_agent.name, request, current_user)
 
 
@@ -588,7 +612,7 @@ async def reset_subagent_prompt_configuration(
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
 
-    config_key = _get_prompt_config_agent_id(sub_agent, subagent_id)
+    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     await _reset_config(config_key, current_user)
     return await _load_config(config_key, sub_agent.name, current_user)
 

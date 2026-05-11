@@ -162,6 +162,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_recall_archival(**_kwargs: Any) -> list[Any]:
         return []
 
+    async def _stub_recall_conversations(**_kwargs: Any) -> None:
+        return None
+
     async def _stub_fetch_user_profile() -> dict[str, Any]:
         return {}
 
@@ -190,6 +193,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
     monkeypatch.setattr(execution_module, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
     monkeypatch.setattr(execution_module, "recall_archival_for_memory_policy", _stub_recall_archival)
+    monkeypatch.setattr(execution_module, "recall_conversations_for_memory_policy", _stub_recall_conversations)
     monkeypatch.setattr(execution_module, "_fetch_user_profile", _stub_fetch_user_profile)
     monkeypatch.setattr(execution_module, "_load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)

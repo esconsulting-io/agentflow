@@ -32,6 +32,7 @@ from app.endpoints.shared import (
     ToolPersistenceRequest,
     ToolRegistrationRequest,
     ToolUpdateRequest,
+    _resolve_agent_db_id,
     config_to_dict,
     get_agent_by_id,
     get_agent_registry,
@@ -465,7 +466,7 @@ async def update_tool_approval(
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
-        agent_id = getattr(agent, "_db_agent_id", None) or id
+        agent_id = _resolve_agent_db_id(agent, id)
         db = await get_database()
         persisted = await db.update_agent_tool_config(
             agent_id,

@@ -18,6 +18,7 @@ from app.schemas.knowledge_bases import RetrievalOptions
 # Import framework components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.database.base import ConversationRecallMatch
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import normalize_style, normalize_voice
@@ -52,6 +53,17 @@ JSON_MAX_DEPTH = 6
 JSON_MAX_ITEMS = 200
 JSON_MAX_STRING_CHARS = 8_000
 SUPPORTED_IMAGE_DETAIL_VALUES = ("low", "high", "auto")
+
+# Conversation auto-recall overfetch buffer: ``render_conversation_recall``
+# silently drops matches whose ``_rebuild_llm_history_from_parts`` fails
+# (DB hiccup, pruned parts, empty window). With the default
+# ``conversation_limit=1`` and zero buffer, a single rebuild failure leaves
+# the user with no recall block at all. Request a few extra candidates from
+# FTS so the format step has headroom; the render layer caps the final
+# output at ``conversation_limit`` regardless. Mirrors the
+# ``_SEARCH_LIMIT`` / ``_MAX_MATCHES`` overfetch in
+# ``tools/conversations/search_past_conversations.py``.
+_CONVERSATION_RECALL_OVERFETCH_BUFFER = 3
 
 
 def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -286,6 +298,19 @@ class ToolInfo(BaseModel):
     updated_at: str | None = None
 
 
+def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
+    """Resolve an agent's DB id, falling back to the URL path id when missing.
+
+    Sub-agents loaded via ``require_sub_agent`` typically have ``_db_agent_id``
+    populated; in-memory test fixtures may not. The fallback keeps recall and
+    persistence keys stable for fixtures that omit a DB id.
+    """
+    db_agent_id = getattr(agent, "_db_agent_id", None)
+    if isinstance(db_agent_id, str) and db_agent_id.strip():
+        return db_agent_id
+    return fallback_id
+
+
 class MemoryPolicy(BaseModel):
     """Per-request memory retrieval and injection controls.
 
@@ -320,8 +345,11 @@ async def recall_archival_for_memory_policy(
 ) -> list[str] | None:
     """Recall archival memory when the request policy opts into automatic recall.
 
-    This is best-effort enrichment: failures and timeouts should not fail the
-    user turn or prompt preview.
+    Returns ``None`` when disabled, on empty / below-threshold matches, on
+    timeout, or on any failure. ``recall_archival`` already distinguishes
+    "no blocks stored" (None) from "stored but no matches" ([]); we collapse
+    both into ``None`` here so the reminder-injection guard at the call site
+    is a simple truthiness check.
     """
     if not memory_policy or not memory_policy.archival_auto_recall:
         return None
@@ -329,16 +357,14 @@ async def recall_archival_for_memory_policy(
     async def _recall() -> list[str] | None:
         from framework.memory.memory_service import recall_archival
 
-        return (
-            await recall_archival(
-                user_id,
-                message or "",
-                agent_id=agent_id,
-                limit=memory_policy.archival_limit,
-                min_score=memory_policy.min_score,
-            )
-            or None
+        results = await recall_archival(
+            user_id,
+            message or "",
+            agent_id=agent_id,
+            limit=memory_policy.archival_limit,
+            min_score=memory_policy.min_score,
         )
+        return results if results else None
 
     try:
         if timeout_sec is None:
@@ -350,6 +376,66 @@ async def recall_archival_for_memory_policy(
         return None
     except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
         logger.warning(f"Archival memory recall failed (non-fatal): {e}")
+        return None
+
+
+async def recall_conversations_for_memory_policy(
+    *,
+    memory_policy: MemoryPolicy | None,
+    user_id: str,
+    agent_id: str,
+    query: str,
+    timeout_sec: float | None = None,
+    label: str = "conversation_recall",
+) -> list[ConversationRecallMatch] | None:
+    """Best-effort conversation recall for the per-turn gather.
+
+    Mirrors ``recall_archival_for_memory_policy``: returns ``None`` when the
+    policy disables auto-recall, when the query is empty/whitespace, when the
+    underlying FTS search returns no matches above ``min_score``, on timeout,
+    or on any internal failure. Never raises — failures are logged and
+    converted to ``None`` so the user turn proceeds without enrichment.
+
+    ``agent_id`` is required and threaded through to enforce the per-agent
+    scoping invariant established in Stage 2: a sub-agent's auto-recall can
+    only surface conversations whose ``conversations.agent_id`` matches.
+
+    FTS is asked for ``conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER``
+    candidates so the downstream render step (which silently drops matches
+    that fail ``_rebuild_llm_history_from_parts``) can still meet the
+    requested count when a few matches fail. The render layer caps the final
+    section count at ``conversation_limit`` regardless.
+    """
+    if not memory_policy or not memory_policy.conversation_auto_recall:
+        return None
+
+    normalized_query = (query or "").strip()
+    if not normalized_query:
+        return None
+
+    async def _recall() -> list[ConversationRecallMatch] | None:
+        from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
+
+        matches = await ConversationService.search_conversations_for_recall(
+            normalized_query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=memory_policy.conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER,
+            min_score=memory_policy.min_score,
+            exclude_source=DAY_AT_A_GLANCE_SOURCE,
+        )
+        return matches if matches else None
+
+    try:
+        if timeout_sec is None:
+            return await _recall()
+        return await asyncio.wait_for(_recall(), timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
+        logger.warning(f"Conversation memory recall timed out after {timeout_label}s (non-fatal): {label}")
+        return None
+    except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
+        logger.warning(f"Conversation memory recall failed (non-fatal): {e}")
         return None
 
 

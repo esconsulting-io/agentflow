@@ -120,7 +120,7 @@ async def test_recall_archival_blocks_binds_none_for_agent_subject_id_when_no_ag
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_blocks("u1", "renewal", agent_id=None)
+    await db.recall_archival_blocks("u1", "renewal", agent_id=None, limit=10)
 
     # Last execute is the FTS query (presence check runs first).
     _, fts_params = session.calls[-1]
@@ -133,7 +133,25 @@ async def test_recall_archival_blocks_binds_subject_id_when_agent_present():
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_blocks("u1", "renewal", agent_id="agent-x")
+    await db.recall_archival_blocks("u1", "renewal", agent_id="agent-x", limit=10)
 
     _, fts_params = session.calls[-1]
     assert fts_params["agent_subject_id"] == "u1:agent-x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_limit", [0, -1, -100])
+async def test_recall_archival_blocks_rejects_non_positive_limit(bad_limit: int):
+    """``limit`` is required and must be positive — silent coercion of None/0
+    to a hidden default (50) hides caller bugs, so the function refuses
+    invalid limits up front."""
+    db = make_postgresql_db()
+    with pytest.raises(ValueError, match="limit must be a positive integer"):
+        await db.recall_archival_blocks(
+            "u1",
+            "query",
+            agent_id=None,
+            block_type="archival",
+            limit=bad_limit,
+            min_score=None,
+        )

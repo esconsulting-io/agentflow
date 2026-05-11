@@ -496,6 +496,8 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     recall_archival_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(prompts_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    recall_conversations_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(prompts_endpoints, "recall_conversations_for_memory_policy", recall_conversations_mock)
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
@@ -513,6 +515,7 @@ def prompt_api_harness(monkeypatch):
             "prompt_config_service": prompt_config_service,
             "captures": captures,
             "recall_archival": recall_archival_mock,
+            "recall_conversations": recall_conversations_mock,
         }
     finally:
         if previous_user_override is None:
@@ -871,6 +874,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert "<system_reminders>" in user_content
     assert "<archival_memory>" in user_content
     assert "Acme renewal: CFO wants options by May 12." in user_content
+    assert "<past_conversations>" not in user_content
     recall_archival.assert_awaited_once()
     recall_kwargs = recall_archival.await_args.kwargs
     assert recall_kwargs["user_id"] == "auth0|prompt-test-user"
@@ -882,3 +886,148 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert recall_kwargs["memory_policy"].archival_limit == 3
     assert recall_kwargs["memory_policy"].min_score == 0.5
     assert agent.system_message_requests[0]["memory_policy"]["archival_auto_recall"] is True
+
+
+async def test_full_prompt_preview_skips_conversation_recall_by_default(prompt_api_harness):
+    """Default policy has both auto-recall flags off; preview must not call conversation recall."""
+    agent_id = prompt_api_harness["agent_id"]
+    recall_conversations = prompt_api_harness["recall_conversations"]
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"message": "Hello there"},
+    )
+
+    assert resp.status_code == 200
+    # Function is invoked but short-circuits on missing policy — assert no reminder.
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<past_conversations>" not in user_content
+    # The shared function is called with memory_policy=None and returns None.
+    recall_conversations.assert_awaited_once()
+    kwargs = recall_conversations.await_args.kwargs
+    assert kwargs["memory_policy"] is None
+
+
+async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations(prompt_api_harness, monkeypatch):
+    """With ``conversation_auto_recall=True`` + matches present, the preview surfaces a ``<past_conversations>`` block.
+
+    The match list is opaque to the recall function (mocked here); the renderer
+    converts it into a rendered string. We mock the renderer to assert the
+    block body wiring without depending on FTS / history rebuild internals.
+    """
+    agent_id = prompt_api_harness["agent_id"]
+    agent = prompt_api_harness["primary_agent"]
+    recall_conversations = prompt_api_harness["recall_conversations"]
+    match_sentinel = object()
+    recall_conversations.return_value = [match_sentinel]
+
+    rendered_body = (
+        '[Conversation] title="Renewal chat" id="conv_abc" created_at="" updated_at=""\n'
+        "[seq:11 | User] When does Acme renewal close?\n"
+        "[seq:12 | Assistant] It closes Q3 this year."
+    )
+    render_mock = AsyncMock(return_value=rendered_body)
+    monkeypatch.setattr(prompts_endpoints, "format_conversation_recall_best_effort", render_mock)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Remind me about Acme renewal",
+            "memory_policy": {
+                "conversation_auto_recall": True,
+                "conversation_limit": 2,
+                "conversation_max_chars": 1500,
+                "min_score": 0.10,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<system_reminders>" in user_content
+    assert "<past_conversations>" in user_content
+    assert "[seq:11 | User] When does Acme renewal close?" in user_content
+    assert "<archival_memory>" not in user_content
+    recall_conversations.assert_awaited_once()
+    kwargs = recall_conversations.await_args.kwargs
+    assert kwargs["user_id"] == "auth0|prompt-test-user"
+    assert kwargs["agent_id"] == agent_id
+    assert kwargs["query"] == "Remind me about Acme renewal"
+    assert kwargs["label"] == "prompt_preview conversation_recall"
+    assert kwargs["memory_policy"].conversation_auto_recall is True
+    render_mock.assert_awaited_once()
+    render_kwargs = render_mock.await_args.kwargs
+    assert render_kwargs["max_total_chars"] == 1500
+    assert render_kwargs["max_matches"] == 2
+    assert agent.system_message_requests[0]["memory_policy"]["conversation_auto_recall"] is True
+
+
+async def test_full_prompt_preview_injects_both_archival_and_past_conversations(prompt_api_harness, monkeypatch):
+    """Both flags on with matches in both stores → both named blocks appear."""
+    agent_id = prompt_api_harness["agent_id"]
+    recall_archival = prompt_api_harness["recall_archival"]
+    recall_archival.return_value = ["Acme renewal closes 2026-09-30."]
+    recall_conversations = prompt_api_harness["recall_conversations"]
+    recall_conversations.return_value = [object()]
+
+    rendered_body = (
+        '[Conversation] title="Renewal chat" id="conv_xyz" created_at="" updated_at=""\n'
+        "[seq:5 | User] What's the latest on Acme?"
+    )
+    render_mock = AsyncMock(return_value=rendered_body)
+    monkeypatch.setattr(prompts_endpoints, "format_conversation_recall_best_effort", render_mock)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Latest on Acme renewal?",
+            "memory_policy": {
+                "archival_auto_recall": True,
+                "conversation_auto_recall": True,
+                "min_score": 0.08,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<archival_memory>" in user_content
+    assert "Acme renewal closes 2026-09-30." in user_content
+    assert "<past_conversations>" in user_content
+    assert "What's the latest on Acme?" in user_content
+    # Token-saving invariant: when matches exist in both stores, both blocks
+    # appear. Conversely, when both return None (covered by the default test
+    # above), no reminder block leaks.
+
+
+async def test_full_prompt_preview_skips_blocks_when_both_flags_on_but_no_matches(
+    prompt_api_harness,
+):
+    """Both flags on but neither store yields matches → no reminder, no token cost."""
+    agent_id = prompt_api_harness["agent_id"]
+    prompt_api_harness["recall_archival"].return_value = None
+    prompt_api_harness["recall_conversations"].return_value = None
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Anything about Acme?",
+            "memory_policy": {
+                "archival_auto_recall": True,
+                "conversation_auto_recall": True,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<archival_memory>" not in user_content
+    assert "<past_conversations>" not in user_content
+    # No <system_reminders> envelope should land when both stores are empty
+    # — the only remaining reminder sources are runtime prompt blocks, which
+    # this harness leaves untouched, so an empty list yields no envelope.
+    assert "<system_reminders>" not in user_content
