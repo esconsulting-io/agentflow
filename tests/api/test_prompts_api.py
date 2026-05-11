@@ -859,7 +859,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
         json={
             "message": "What should I remember about Acme?",
             "memory_policy": {
-                "archival_mode": "auto",
+                "archival_auto_recall": True,
                 "archival_limit": 3,
                 "archival_min_score": 0.5,
             },
@@ -878,7 +878,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert recall_kwargs["agent_id"] == agent_id
     assert recall_kwargs["timeout_sec"] == prompts_endpoints._PREVIEW_ARCHIVAL_RECALL_TIMEOUT
     assert recall_kwargs["label"] == "prompt_preview archival_recall"
-    assert recall_kwargs["memory_policy"].archival_mode == "auto"
+    assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
     assert recall_kwargs["memory_policy"].archival_min_score == 0.5
-    assert agent.system_message_requests[0]["memory_policy"]["archival_mode"] == "auto"
+    assert agent.system_message_requests[0]["memory_policy"]["archival_auto_recall"] is True

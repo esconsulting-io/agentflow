@@ -291,7 +291,7 @@ class MemoryPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    archival_mode: Literal["tool_only", "auto", "off"] = "tool_only"
+    archival_auto_recall: bool = False
     archival_limit: int = Field(default=10, ge=1, le=50)
     archival_min_score: float | None = Field(default=None, ge=0.0)
     include_user_core: bool = True
@@ -312,7 +312,7 @@ async def recall_archival_for_memory_policy(
     This is best-effort enrichment: failures and timeouts should not fail the
     user turn or prompt preview.
     """
-    if not memory_policy or memory_policy.archival_mode != "auto":
+    if not memory_policy or not memory_policy.archival_auto_recall:
         return None
 
     async def _recall() -> list[str] | None:

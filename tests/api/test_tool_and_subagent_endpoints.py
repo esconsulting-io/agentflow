@@ -313,7 +313,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
             "message_id": "m_direct_memory",
             "stream": False,
             "memory_policy": {
-                "archival_mode": "auto",
+                "archival_auto_recall": True,
                 "archival_limit": 3,
                 "archival_min_score": 0.25,
             },
@@ -330,7 +330,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     # bare user message and the reminder block lands in the request context.
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
-    assert InputCapturingSubAgent.captured_request_context["memory_policy"]["archival_mode"] == "auto"
+    assert InputCapturingSubAgent.captured_request_context["memory_policy"]["archival_auto_recall"] is True
     reminder_blocks = InputCapturingSubAgent.captured_request_context.get("_user_prompt_reminder_blocks")
     assert isinstance(reminder_blocks, list)
     assert any(
@@ -343,7 +343,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert recall_kwargs["agent_id"] == "db-sub-agent-memory"
     assert recall_kwargs["timeout_sec"] == execution_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
     assert recall_kwargs["label"] == "direct_sub_agent archival_recall"
-    assert recall_kwargs["memory_policy"].archival_mode == "auto"
+    assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
     assert recall_kwargs["memory_policy"].archival_min_score == 0.25
     assert len(user_parts) == 1

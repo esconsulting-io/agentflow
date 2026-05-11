@@ -162,22 +162,22 @@ class TestRemovedFieldsRejected:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            memory_policy=MemoryPolicy(archival_mode="auto", archival_limit=5, archival_min_score=0.25),
+            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=5, archival_min_score=0.25),
         )
 
         assert request.memory_policy is not None
-        assert request.memory_policy.archival_mode == "auto"
+        assert request.memory_policy.archival_auto_recall is True
         assert request.memory_policy.archival_limit == 5
         assert request.memory_policy.archival_min_score == 0.25
 
-        with pytest.raises(ValidationError, match="archival_mode"):
-            MemoryPolicy(archival_mode="ranked")
+        with pytest.raises(ValidationError, match="archival_auto_recall"):
+            MemoryPolicy(archival_auto_recall="ranked")
 
         with pytest.raises(ValidationError, match="archival_limit"):
             MemoryPolicy(archival_limit=0)
 
-        with pytest.raises(ValidationError, match="include_use_core"):
-            MemoryPolicy(include_use_core=False)
+        with pytest.raises(ValidationError, match="unknown_field"):
+            MemoryPolicy(unknown_field=False)  # type: ignore[call-arg]
 
     @pytest.mark.asyncio
     async def test_recall_archival_for_memory_policy_uses_auto_policy(self, monkeypatch):
@@ -185,7 +185,7 @@ class TestRemovedFieldsRejected:
         monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
 
         result = await recall_archival_for_memory_policy(
-            memory_policy=MemoryPolicy(archival_mode="auto", archival_limit=3, archival_min_score=0.25),
+            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, archival_min_score=0.25),
             user_id="auth0|user",
             message="What about Acme?",
             agent_id="agent-123",
