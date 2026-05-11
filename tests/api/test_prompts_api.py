@@ -861,7 +861,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
             "memory_policy": {
                 "archival_auto_recall": True,
                 "archival_limit": 3,
-                "archival_min_score": 0.5,
+                "min_score": 0.5,
             },
         },
     )
@@ -880,5 +880,5 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert recall_kwargs["label"] == "prompt_preview archival_recall"
     assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
-    assert recall_kwargs["memory_policy"].archival_min_score == 0.5
+    assert recall_kwargs["memory_policy"].min_score == 0.5
     assert agent.system_message_requests[0]["memory_policy"]["archival_auto_recall"] is True

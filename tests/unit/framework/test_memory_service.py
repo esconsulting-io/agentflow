@@ -358,97 +358,97 @@ async def test_memory_update_user_scope_rejects_agent_id():
 
 
 # --- recall_archival ------------------------------------------------------
+#
+# Recall delegates ranking to Postgres FTS via
+# ``PostgreSQLDatabase.recall_archival_blocks`` (see migration 0064 for the
+# ``content_tsvector`` column). Tests here mock that DB method to assert the
+# service-level contract — None vs []/list, scope metadata propagation,
+# kwargs threaded through. End-to-end ranking on a real database lives in
+# ``tests/integration``.
+
+
+def _make_archival_match(
+    content: str,
+    *,
+    subject_type: str = "user",
+    subject_id: str = "u1",
+    score: float = 0.5,
+):
+    from framework.memory.recall import ArchivalBlockMatch
+
+    return ArchivalBlockMatch(
+        block_id="b1",
+        subject_type=subject_type,
+        subject_id=subject_id,
+        block_type="archival",
+        content=content,
+        score=score,
+        updated_at="2026-01-01T00:00:00",  # type: ignore[arg-type]
+    )
 
 
 async def test_recall_archival_returns_none_when_no_blocks_exist():
-    with patch.object(memory_service, "get_memory_block", new=AsyncMock(return_value=None)):
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(return_value=None)
+    with patch.object(memory_service, "get_database", return_value=mock_db):
         result = await memory_service.recall_archival("u1", "query")
 
     assert result is None
 
 
-async def test_recall_archival_returns_none_when_user_block_is_empty_and_no_agent():
-    with patch.object(
-        memory_service,
-        "get_memory_block",
-        new=AsyncMock(return_value=_make_block(content="", block_type="archival")),
-    ):
+async def test_recall_archival_returns_empty_list_when_db_returns_empty():
+    """Empty list = blocks exist but nothing cleared ``min_score``; distinct
+    from None = no blocks stored at all."""
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(return_value=[])
+    with patch.object(memory_service, "get_database", return_value=mock_db):
         result = await memory_service.recall_archival("u1", "query")
 
-    assert result is None
+    assert result == []
 
 
-async def test_recall_archival_user_only_searches_user_block():
-    user_block = _make_block(content="user line", block_type="archival")
-    captured_calls: list[dict] = []
+async def test_recall_archival_returns_block_contents_as_strings():
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(return_value=[_make_archival_match("user block content", score=0.7)])
+    with patch.object(memory_service, "get_database", return_value=mock_db):
+        result = await memory_service.recall_archival("u1", "query")
 
-    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        captured_calls.append({"scope": scope, "agent_id": agent_id})
-        return user_block
-
-    with patch.object(memory_service, "get_memory_block", new=fake_get):
-        result = await memory_service.recall_archival("u1", "line")
-
-    assert result == ["user line"]
-    # Only one call (user-scope); agent-scope skipped when agent_id is None.
-    assert captured_calls == [{"scope": "user", "agent_id": None}]
+    assert result == ["user block content"]
 
 
-async def test_recall_archival_searches_user_and_agent_when_agent_id_given():
-    """When agent is active, both blocks are searched and ranked together."""
-    blocks_by_scope = {
-        "user": _make_block(content="user fact one\nuser fact two", block_type="archival"),
-        "agent": _make_block(
-            content="agent fact one", block_type="archival", subject_type="agent", subject_id="u1:agent-x"
-        ),
-    }
-    captured_calls: list[dict] = []
+async def test_recall_archival_threads_agent_id_and_min_score_to_db_layer():
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(return_value=[])
+    with patch.object(memory_service, "get_database", return_value=mock_db):
+        await memory_service.recall_archival("u1", "acme", agent_id="agent-x", limit=5, min_score=0.1)
 
-    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        captured_calls.append({"scope": scope, "agent_id": agent_id})
-        return blocks_by_scope[scope]
-
-    with patch.object(memory_service, "get_memory_block", new=fake_get):
-        result = await memory_service.recall_archival("u1", "agent", agent_id="agent-x")
-
-    assert result == ["agent fact one"]
-    assert captured_calls == [
-        {"scope": "user", "agent_id": None},
-        {"scope": "agent", "agent_id": "agent-x"},
-    ]
+    mock_db.recall_archival_blocks.assert_awaited_once_with(
+        "u1",
+        "acme",
+        agent_id="agent-x",
+        block_type="archival",
+        limit=5,
+        min_score=0.1,
+    )
 
 
-async def test_recall_archival_returns_results_when_only_agent_block_exists():
-    """User block missing/empty but agent has content — recall still works."""
-    blocks_by_scope: dict = {
-        "user": None,
-        "agent": _make_block(content="agent only", block_type="archival"),
-    }
-
-    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        return blocks_by_scope[scope]
-
-    with patch.object(memory_service, "get_memory_block", new=fake_get):
-        result = await memory_service.recall_archival("u1", "agent", agent_id="agent-x")
-
-    assert result == ["agent only"]
-
-
-async def test_recall_archival_entries_preserve_scope_metadata_and_min_score():
-    blocks_by_scope = {
-        "user": _make_block(content="acme renewal deadline\nmisc note", block_type="archival"),
-        "agent": _make_block(
-            content="acme email template",
-            block_type="archival",
-            subject_type="agent",
-            subject_id="u1:agent-x",
-        ),
-    }
-
-    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        return blocks_by_scope[scope]
-
-    with patch.object(memory_service, "get_memory_block", new=fake_get):
+async def test_recall_archival_entries_preserve_scope_metadata():
+    """Service translates DB ``subject_type`` → ``scope`` and re-attaches the
+    caller's ``agent_id`` for agent-scope rows so tool surface keeps the
+    same MemoryRecallResult shape."""
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(
+        return_value=[
+            _make_archival_match("acme renewal block", subject_type="user", subject_id="u1", score=0.6),
+            _make_archival_match(
+                "acme agent block",
+                subject_type="agent",
+                subject_id="u1:agent-x",
+                score=0.5,
+            ),
+        ]
+    )
+    with patch.object(memory_service, "get_database", return_value=mock_db):
         results = await memory_service.recall_archival_entries(
             "u1",
             "acme",
@@ -458,28 +458,19 @@ async def test_recall_archival_entries_preserve_scope_metadata_and_min_score():
         )
 
     assert results is not None
-    assert [(result.scope, result.agent_id, result.content, result.line_number) for result in results] == [
-        ("user", None, "acme renewal deadline", 1),
-        ("agent", "agent-x", "acme email template", 1),
+    assert [(r.scope, r.agent_id, r.content, r.score) for r in results] == [
+        ("user", None, "acme renewal block", 0.6),
+        ("agent", "agent-x", "acme agent block", 0.5),
     ]
 
 
-async def test_recall_archival_entries_empty_query_still_applies_limit():
-    blocks_by_scope = {
-        "user": _make_block(content="user one\nuser two\nuser three", block_type="archival"),
-        "agent": _make_block(
-            content="agent one\nagent two\nagent three",
-            block_type="archival",
-            subject_type="agent",
-            subject_id="u1:agent-x",
-        ),
-    }
+async def test_recall_archival_entries_passes_block_type_archival():
+    """The service hard-codes ``block_type='archival'`` so core memory blocks
+    can never accidentally surface through the recall path."""
+    mock_db = AsyncMock()
+    mock_db.recall_archival_blocks = AsyncMock(return_value=[])
+    with patch.object(memory_service, "get_database", return_value=mock_db):
+        await memory_service.recall_archival_entries("u1", "anything")
 
-    async def fake_get(user_id, block_type, *, scope="user", agent_id=None):
-        return blocks_by_scope[scope]
-
-    with patch.object(memory_service, "get_memory_block", new=fake_get):
-        results = await memory_service.recall_archival_entries("u1", "   ", agent_id="agent-x", limit=2)
-
-    assert results is not None
-    assert [result.content for result in results] == ["user one", "user two"]
+    _, kwargs = mock_db.recall_archival_blocks.call_args
+    assert kwargs["block_type"] == "archival"

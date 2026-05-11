@@ -22,6 +22,7 @@ from framework.database.base import (
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
+    ConversationRecallMatch,
     ConversationRunData,
 )
 from framework.database.connection import get_database
@@ -273,13 +274,15 @@ class ConversationService:
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
+        min_score: float | None = None,
     ) -> list[ConversationData]:
-        """Search conversations by content.
+        """Search conversations by content (PG FTS-ranked).
 
         When ``agent_id`` is provided, results are restricted to conversations
         whose ``agent_id`` column matches. Callers driving per-agent memory
         retrieval should always pass it so a sub-agent cannot read another
-        agent's conversation history.
+        agent's conversation history. ``min_score`` is the part-level
+        ``ts_rank`` threshold; title-only matches bypass it.
         """
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         db = await get_database()
@@ -290,6 +293,33 @@ class ConversationService:
             agent_id=agent_id,
             exclude_source=exclude_source,
             attention_user_id=resolved_attention_user_id,
+            min_score=min_score,
+        )
+
+    @staticmethod
+    async def search_conversations_for_recall(
+        query: str,
+        *,
+        user_id: str,
+        agent_id: str,
+        limit: int = 5,
+        min_score: float | None = None,
+        exclude_source: str | None = None,
+    ) -> list[ConversationRecallMatch]:
+        """FTS-rank past conversations for the recall tool layer.
+
+        Returns one ``ConversationRecallMatch`` per conversation (best
+        anchor seq + score) ordered by score. The tool reconstructs the ±5
+        message window around ``anchor_seq``.
+        """
+        db = await get_database()
+        return await db.search_conversations_for_recall(
+            query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=limit,
+            min_score=min_score,
+            exclude_source=exclude_source,
         )
 
     @staticmethod

@@ -1,131 +1,139 @@
-"""Unit tests for the BM25-lite archival memory scorer."""
+"""Sanity tests for the archival recall SQL constants.
+
+The full FTS query runs against a real Postgres database; behavioural tests
+live in ``tests/integration``. Here we only assert the SQL surface — bind
+parameters and FTS shape — to catch accidental edits to the constant.
+"""
+
+from typing import Any
 
 import pytest
 
-from framework.memory.recall import search_archival_memory
-
-pytestmark = [pytest.mark.unit]
-
-
-def test_empty_content_returns_empty_list():
-    assert search_archival_memory("", "anything") == []
+from framework.memory.recall import ARCHIVAL_RECALL_SQL
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
-def test_whitespace_only_content_returns_empty_list():
-    assert search_archival_memory("   \n\n   \n", "anything") == []
+def test_archival_recall_sql_uses_or_semantics():
+    """Mirror the KB pgvector path: rewrite plainto_tsquery with `|` so a
+    multi-word query matches blocks that contain ANY of the tokens, not all
+    of them. AND-semantics would be too restrictive for short archival
+    blocks against multi-word queries."""
+    assert "replace(plainto_tsquery('english', :query)::text, '&', '|')" in ARCHIVAL_RECALL_SQL
 
 
-def test_empty_query_returns_all_non_empty_lines():
-    content = "first line\n\nsecond line\n   \nthird line"
-    assert search_archival_memory(content, "") == ["first line", "second line", "third line"]
+def test_archival_recall_sql_guards_empty_tsquery_with_nullif():
+    """``plainto_tsquery`` returns the empty tsquery for stopword-only inputs
+    like ``"what is the"``. Casting that to ``tsquery`` raises a syntax
+    error; ``NULLIF(..., '')`` converts the empty text to NULL so the cast
+    yields NULL, ``tsvector @@ NULL`` is NULL, and the WHERE clause cleanly
+    excludes the row."""
+    assert "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery" in ARCHIVAL_RECALL_SQL
+    # The raw form (no NULLIF) must not appear anywhere — every cast must be
+    # guarded.
+    assert "replace(plainto_tsquery('english', :query)::text, '&', '|')::tsquery" not in ARCHIVAL_RECALL_SQL
 
 
-def test_whitespace_only_query_returns_all_non_empty_lines():
-    content = "alpha\nbeta"
-    assert search_archival_memory(content, "   ") == ["alpha", "beta"]
+def test_archival_recall_sql_threads_all_bind_params():
+    """Every required parameter must appear so the caller can't silently
+    omit one and have the query do the wrong thing."""
+    for param in (":user_id", ":block_type", ":agent_subject_id", ":query", ":min_score", ":limit"):
+        assert param in ARCHIVAL_RECALL_SQL
 
 
-def test_phrase_match_outranks_pure_token_overlap():
-    # Both lines share the tokens "project" and "deadline", but only one
-    # contains the phrase "project deadline" verbatim.
-    content = "\n".join(
-        [
-            "the deadline for our shipping project is firm",  # tokens only
-            "project deadline confirmed for next quarter",  # phrase match
-        ]
-    )
-    results = search_archival_memory(content, "project deadline")
-    assert results[0] == "project deadline confirmed for next quarter"
+def test_archival_recall_sql_handles_empty_query_branch():
+    """Empty query must short-circuit to view-all (score=1.0) without
+    invoking ts_rank or min_score filtering."""
+    assert "WHEN :query = '' THEN 1.0" in ARCHIVAL_RECALL_SQL
+    assert ":query = ''\n      OR" in ARCHIVAL_RECALL_SQL
 
 
-def test_stemming_matches_plural_query_to_singular_line():
-    content = "we kicked off three new projects this quarter\nstandalone item"
-    [top] = search_archival_memory(content, "project")
-    assert top == "we kicked off three new projects this quarter"
+def test_archival_recall_sql_casts_min_score_for_asyncpg():
+    """asyncpg can't infer the type of a NULL bind parameter, so the SQL
+    must cast ``:min_score`` to double precision explicitly. Otherwise
+    ``min_score=None`` raises an AmbiguousParameterError at query time."""
+    assert "CAST(:min_score AS double precision)" in ARCHIVAL_RECALL_SQL
 
 
-def test_stemming_matches_singular_query_to_plural_line():
-    content = "the launch project is on track\nunrelated note"
-    [top] = search_archival_memory(content, "projects")
-    assert top == "the launch project is on track"
+def test_archival_recall_sql_orders_user_scope_above_agent_scope():
+    """User-scope ranks above agent-scope on score ties (matches the
+    BM25-lite priority that lived in `recall_archival_entries`)."""
+    assert "CASE WHEN subject_type = 'user' THEN 0 ELSE 1 END" in ARCHIVAL_RECALL_SQL
 
 
-def test_length_normalization_prefers_focused_line():
-    short_line = "alpha beta gamma"
-    long_line = (
-        "alpha beta gamma "
-        + "filler one two three four five six seven eight nine ten "
-        + "eleven twelve thirteen fourteen fifteen sixteen seventeen"
-    )
-    content = f"{long_line}\n{short_line}"
-    results = search_archival_memory(content, "alpha beta gamma")
-    # Both lines contain the phrase, so both get the +1.0 phrase bonus, but
-    # the short line's smaller token count yields a larger normalized score.
-    assert results[0] == short_line
-    assert results[1] == long_line
+def test_archival_recall_sql_guards_agent_branch_against_null_subject_id():
+    """When the caller has no agent, ``:agent_subject_id`` is bound as NULL
+    and the agent-scope OR-branch must short-circuit — otherwise a stray
+    block with ``subject_id = ''`` (or any other agent row) could leak into
+    a user-only recall."""
+    assert "CAST(:agent_subject_id AS TEXT) IS NOT NULL" in ARCHIVAL_RECALL_SQL
 
 
-def test_max_results_truncates_to_top_n():
-    content = "\n".join(f"alpha line number {i}" for i in range(20))
-    results = search_archival_memory(content, "alpha", max_results=5)
-    assert len(results) == 5
+# ---------------------------------------------------------------------------
+# DB-layer call-site bindings: ``recall_archival_blocks`` must pass ``None``
+# (not ``""``) as ``:agent_subject_id`` when the caller has no agent, so the
+# guarded SQL branch above can short-circuit. These tests capture the bind
+# params from a synthetic AsyncSession.
+# ---------------------------------------------------------------------------
 
 
-def test_zero_overlap_lines_are_excluded():
-    content = "\n".join(
-        [
-            "alpha beta gamma",
-            "delta epsilon zeta",
-            "alpha eta theta",
-        ]
-    )
-    results = search_archival_memory(content, "alpha")
-    assert "delta epsilon zeta" not in results
-    assert set(results) == {"alpha beta gamma", "alpha eta theta"}
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def execute(self, statement, params: Any | None = None):
+        self.calls.append((statement, params or {}))
+
+        class _Result:
+            def scalar_one(self_inner) -> int:  # noqa: N805
+                # Presence check uses ``scalar_one()`` — return a positive
+                # count so the early-None branch doesn't fire.
+                return 1
+
+            def mappings(self_inner):  # noqa: N805
+                class _Empty:
+                    def all(self_inner2) -> list[Any]:  # noqa: N805
+                        return []
+
+                return _Empty()
+
+        return _Result()
 
 
-def test_punctuation_in_query_does_not_break_tokenization():
-    content = "q2 launch deadline scheduled\nunrelated note"
-    [top] = search_archival_memory(content, "q2-launch")
-    assert top == "q2 launch deadline scheduled"
+class _SessionCtx:
+    def __init__(self, session: _RecordingSession) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> _RecordingSession:
+        return self._session
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
 
 
-def test_punctuation_in_line_does_not_break_tokenization():
-    content = "ship-date: 2026/05/01 (firm)\nholiday picnic notes"
-    [top] = search_archival_memory(content, "ship date")
-    assert top == "ship-date: 2026/05/01 (firm)"
+@pytest.mark.asyncio
+async def test_recall_archival_blocks_binds_none_for_agent_subject_id_when_no_agent():
+    """Regression: passing ``agent_id=None`` previously bound ``""`` as
+    ``:agent_subject_id``, which could have matched agent-scope rows with
+    ``subject_id = ''``. After the fix the bind must be ``None`` so the
+    NULL-cast guard short-circuits the agent OR-branch in SQL."""
+    db = make_postgresql_db()
+    session = _RecordingSession()
+    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
+
+    await db.recall_archival_blocks("u1", "renewal", agent_id=None)
+
+    # Last execute is the FTS query (presence check runs first).
+    _, fts_params = session.calls[-1]
+    assert fts_params["agent_subject_id"] is None
 
 
-def test_default_max_results_is_ten():
-    content = "\n".join(f"alpha entry {i}" for i in range(25))
-    results = search_archival_memory(content, "alpha")
-    assert len(results) == 10
+@pytest.mark.asyncio
+async def test_recall_archival_blocks_binds_subject_id_when_agent_present():
+    db = make_postgresql_db()
+    session = _RecordingSession()
+    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
+    await db.recall_archival_blocks("u1", "renewal", agent_id="agent-x")
 
-def test_short_query_tokens_are_ignored_but_phrase_still_matches():
-    # "to" and "do" are below the 3-char minimum, so they contribute no
-    # token overlap. The phrase bonus alone should still surface the line.
-    content = "things to do today\ncompletely unrelated text"
-    [top] = search_archival_memory(content, "to do")
-    assert top == "things to do today"
-
-
-def test_phrase_match_works_when_line_has_no_long_tokens():
-    # All tokens in "i am ok" are below the 3-char minimum, so the line
-    # produces zero stemmed tokens. The phrase match must still find it —
-    # otherwise short-but-real lines silently disappear from recall.
-    content = "i am ok\ncompletely unrelated text"
-    [top] = search_archival_memory(content, "i am")
-    assert top == "i am ok"
-
-
-def test_results_are_ordered_by_descending_score():
-    content = "\n".join(
-        [
-            "alpha beta",  # 2 token matches, short -> high score
-            "alpha only here",  # 1 token match
-            "alpha beta gamma delta epsilon zeta eta theta iota kappa",  # 2 matches but long
-        ]
-    )
-    results = search_archival_memory(content, "alpha beta")
-    assert results[0] == "alpha beta"
+    _, fts_params = session.calls[-1]
+    assert fts_params["agent_subject_id"] == "u1:agent-x"

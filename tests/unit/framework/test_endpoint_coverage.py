@@ -162,13 +162,18 @@ class TestRemovedFieldsRejected:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=5, archival_min_score=0.25),
+            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=5, min_score=0.25),
         )
 
         assert request.memory_policy is not None
         assert request.memory_policy.archival_auto_recall is True
         assert request.memory_policy.archival_limit == 5
-        assert request.memory_policy.archival_min_score == 0.25
+        assert request.memory_policy.min_score == 0.25
+        # Stage 3 unified the score threshold so the same value gates both
+        # archival recall and (Stage 4) conversation auto-recall.
+        assert request.memory_policy.conversation_auto_recall is False
+        assert request.memory_policy.conversation_limit == 1
+        assert request.memory_policy.conversation_max_chars == 3000
 
         with pytest.raises(ValidationError, match="archival_auto_recall"):
             MemoryPolicy(archival_auto_recall="ranked")
@@ -185,7 +190,7 @@ class TestRemovedFieldsRejected:
         monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
 
         result = await recall_archival_for_memory_policy(
-            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, archival_min_score=0.25),
+            memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, min_score=0.25),
             user_id="auth0|user",
             message="What about Acme?",
             agent_id="agent-123",

@@ -40,6 +40,7 @@ from framework.database.base import (
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
+    ConversationRecallMatch,
     ConversationRunData,
     DatabaseConfig,
     DatabaseInterface,
@@ -69,6 +70,7 @@ from framework.database.migration_models import (
     active_parts_filter,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.recall import ARCHIVAL_RECALL_SQL, ArchivalBlockMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -76,6 +78,22 @@ from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
+
+
+def _normalize_optional_scope_value(value: str | None) -> str | None:
+    """Strip and collapse empty-after-strip to ``None``.
+
+    The FTS raw SQL guards filters with ``CAST(:value AS TEXT) IS NULL``
+    while the ORM ``_conversation_list_filters`` uses Python truthiness
+    (``if value:``). Empty / whitespace-only strings must collapse to
+    ``None`` so both paths agree on "no filter" — otherwise the FTS step
+    would literally match rows with ``= ''`` while the ORM step would
+    disable the filter, making FTS strictly more restrictive.
+    """
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
 class PostgreSQLDatabase(DatabaseInterface):
@@ -3170,67 +3188,102 @@ class PostgreSQLDatabase(DatabaseInterface):
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
+        min_score: float | None = None,
     ) -> list[ConversationData]:
-        """Search conversations by content.
+        """Search conversations by content using Postgres full-text search.
+
+        Ranks conversations by the best ``ts_rank`` against any visible
+        ``conversation_parts.content_tsvector`` row. Title matches use a
+        prefix-trigram-style ``ILIKE`` fallback OR'd in so renaming a
+        conversation still surfaces it for short queries even when none of
+        the parts cleared ``min_score``.
 
         ``agent_id`` is threaded through to ``_conversation_list_filters`` so
         a caller scoping to one agent (the memory tools) cannot match
-        conversations another agent ran with the same user.
+        conversations another agent ran with the same user. ``min_score``
+        applies to the part-level ``ts_rank``; title-only matches are not
+        score-gated.
         """
         try:
             async with self.async_session_factory() as session:
-                normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
-                normalized_agent_id = agent_id.strip() if isinstance(agent_id, str) else None
+                # Empty-after-strip collapses to ``None`` so the FTS SQL
+                # ``CAST(:user_id AS TEXT) IS NULL`` guard mirrors the ORM's
+                # Python-truthiness check in ``_conversation_list_filters`` —
+                # otherwise the FTS step would literally match rows whose
+                # ``user_id`` is ``''`` (none) while the ORM step would
+                # disable the filter, yielding strictly fewer rows out of
+                # FTS than the wrapping hydrate would accept.
+                normalized_user_id = _normalize_optional_scope_value(user_id)
+                normalized_agent_id = _normalize_optional_scope_value(agent_id)
+                normalized_query = query.strip()
+                if not normalized_query:
+                    return []
 
-                tokens = [t for t in query.split() if len(t) >= 2] or [query]
-                escaped_tokens = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in tokens]
-                token_conditions = [
-                    or_(
-                        Conversation.title.ilike(f"%{t}%", escape="\\"),
-                        exists(
-                            select(ConversationPart.conversation_id).where(
-                                and_(
-                                    ConversationPart.conversation_id == Conversation.id,
-                                    active_parts_filter(),
-                                    ConversationPart.parent_call_id.is_(None),
-                                    ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-                                    text(
-                                        "COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"
-                                    ),
-                                    text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
-                                    text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
-                                    ConversationPart.content.ilike(f"%{t}%", escape="\\"),
-                                )
-                            )
-                        ),
-                    )
-                    for t in escaped_tokens
-                ]
+                ranked = await self._fts_rank_conversation_parts(
+                    session,
+                    normalized_query,
+                    limit=limit * 2,
+                    user_id=normalized_user_id,
+                    agent_id=normalized_agent_id,
+                    min_score=min_score,
+                    exclude_source=exclude_source,
+                )
+                ranked_ids = [row["conversation_id"] for row in ranked]
 
-                conditions = [
-                    *self._conversation_list_filters(
-                        user_id=normalized_user_id,
-                        agent_id=normalized_agent_id,
-                        exclude_source=exclude_source,
-                    ),
-                    *token_conditions,
-                ]
-
-                matching_ids = select(Conversation.id).where(and_(*conditions)).distinct()
-
-                search_stmt = (
-                    select(Conversation)
-                    .where(Conversation.id.in_(matching_ids))
-                    .order_by(desc(Conversation.updated_at))
-                    .limit(limit)
+                scope_filters = self._conversation_list_filters(
+                    user_id=normalized_user_id,
+                    agent_id=normalized_agent_id,
+                    exclude_source=exclude_source,
                 )
 
-                result = await session.execute(search_stmt)
-                conversations = result.scalars().all()
+                escaped_title = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                title_match = Conversation.title.ilike(f"%{escaped_title}%", escape="\\")
+
+                # Score-ranked path: hydrate every FTS-ranked conversation that
+                # passes scope, then walk ``ranked`` in score-DESC order. The
+                # outer LIMIT lives in Python so a high-score row with an old
+                # ``updated_at`` cannot be evicted by a low-score recent row.
+                ranked_by_id: dict[str, Conversation] = {}
+                if ranked_ids:
+                    ranked_stmt = select(Conversation).where(and_(*scope_filters, Conversation.id.in_(ranked_ids)))
+                    ranked_result = await session.execute(ranked_stmt)
+                    ranked_by_id = {row.id: row for row in ranked_result.scalars().all()}
+
+                ordered: list[Conversation] = []
+                for row in ranked:
+                    conv = ranked_by_id.get(row["conversation_id"])
+                    if conv is None:
+                        # Filtered out by scope (user/agent/source) — skip.
+                        continue
+                    ordered.append(conv)
+                    if len(ordered) >= limit:
+                        break
+
+                # Title-only fallback for renamed conversations whose parts
+                # never cleared ``min_score``. Backfills remaining slots in
+                # ``updated_at`` order, score=0. Exclude the ids already in
+                # ``ordered`` so a conversation that both FTS-ranked AND
+                # title-matched can't appear twice — using ``ordered`` (not
+                # ``ranked_ids``) means a row dropped by scope at hydration
+                # still has a chance to come back via the title path.
+                if len(ordered) < limit:
+                    remaining = limit - len(ordered)
+                    ordered_ids = [conv.id for conv in ordered]
+                    title_only_filter = (
+                        and_(title_match, Conversation.id.notin_(ordered_ids)) if ordered_ids else title_match
+                    )
+                    title_stmt = (
+                        select(Conversation)
+                        .where(and_(*scope_filters, title_only_filter))
+                        .order_by(desc(Conversation.updated_at))
+                        .limit(remaining)
+                    )
+                    title_result = await session.execute(title_stmt)
+                    ordered.extend(title_result.scalars().all())
 
                 return await self._list_conversation_data_with_run_flags(
                     session,
-                    conversations,
+                    ordered,
                     include_message_counts=False,
                     attention_user_id=attention_user_id,
                 )
@@ -3238,6 +3291,187 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(f"Failed to search conversations: {e}")
             raise
+
+    async def search_conversations_for_recall(
+        self,
+        query: str,
+        *,
+        user_id: str,
+        agent_id: str,
+        limit: int = 5,
+        min_score: float | None = None,
+        exclude_source: str | None = None,
+    ) -> list[ConversationRecallMatch]:
+        """FTS-rank conversations + their best-matching anchor part for recall.
+
+        Returns one ``ConversationRecallMatch`` per conversation, ordered by
+        the best part-level ``ts_rank``. The tool layer uses ``anchor_seq``
+        as the centre of the ±5 message reconstruction window — replacing
+        the in-Python anchor scoring that lived in
+        ``tools/conversations/search_past_conversations.py``.
+
+        Per-agent scoping is enforced via ``agent_id`` — both args are
+        required (the recall path always knows the active agent).
+        """
+        normalized_query = query.strip()
+        if not normalized_query:
+            return []
+        # Defensive normalization: callers should always pass real ids here,
+        # but if a blank string slipped through, collapsing to ``None`` keeps
+        # the FTS SQL guard and the ORM-truthiness filter in agreement.
+        normalized_user_id = _normalize_optional_scope_value(user_id)
+        normalized_agent_id = _normalize_optional_scope_value(agent_id)
+        try:
+            async with self.async_session_factory() as session:
+                ranked = await self._fts_rank_conversation_parts(
+                    session,
+                    normalized_query,
+                    limit=limit,
+                    user_id=normalized_user_id,
+                    agent_id=normalized_agent_id,
+                    min_score=min_score,
+                    exclude_source=exclude_source,
+                )
+                if not ranked:
+                    return []
+                ranked_ids = [row["conversation_id"] for row in ranked]
+
+                conditions = [
+                    *self._conversation_list_filters(
+                        user_id=normalized_user_id,
+                        agent_id=normalized_agent_id,
+                        exclude_source=exclude_source,
+                    ),
+                    Conversation.id.in_(ranked_ids),
+                ]
+                conv_rows = (await session.execute(select(Conversation).where(and_(*conditions)))).scalars().all()
+                conv_by_id = {row.id: row for row in conv_rows}
+
+                matches: list[ConversationRecallMatch] = []
+                for row in ranked:
+                    conv = conv_by_id.get(row["conversation_id"])
+                    if conv is None:
+                        # Filtered out by user/agent/source scope — skip.
+                        continue
+                    matches.append(
+                        ConversationRecallMatch(
+                            conversation=self._conversation_to_data(conv),
+                            anchor_seq=int(row["anchor_seq"]),
+                            score=float(row["score"]),
+                        )
+                    )
+                    if len(matches) >= limit:
+                        break
+                return matches
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to recall conversations for {user_id}/{agent_id}: {e}")
+            raise
+
+    async def _fts_rank_conversation_parts(
+        self,
+        session: AsyncSession,
+        query: str,
+        *,
+        limit: int,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        min_score: float | None,
+        exclude_source: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return one (conversation_id, anchor_seq, score) row per conversation.
+
+        Filters parts to the same visibility surface the legacy ILIKE search
+        applied: active-view rows, root-level user/agent_text parts, with
+        ``extra_metadata`` flags ``ui_hidden`` / ``hidden`` / ``injected`` not
+        set to ``true``. Within each conversation, the highest-scoring part
+        wins via ``DISTINCT ON``.
+
+        Conversation-level filters (``c.is_active``, user/trigger scope,
+        agent scope, source-exclude) are pushed into the FTS JOIN so PG can
+        skip ranking parts from conversations the caller isn't allowed to
+        see and so rows returned to the caller already match the visibility
+        rules enforced by ``_conversation_list_filters``. ``exclude_source``
+        accepts a comma-separated list and is matched against
+        ``COALESCE(c.source, c.extra_metadata->>'source')`` — the same
+        promoted-column-with-metadata-fallback used by the list/search
+        wrappers.
+
+        ``limit`` caps the number of ranked conversations returned so a
+        common-term query against a large corpus doesn't materialise one
+        row per matching conversation in Python before the caller truncates.
+        """
+        excluded_sources = [part.strip() for part in (exclude_source or "").split(",") if part.strip()]
+        # ``NULLIF(...,'')::tsquery`` guards stopword-only queries (e.g.
+        # ``"what is the"``): ``plainto_tsquery`` returns the empty tsquery
+        # for those, and ``''::tsquery`` raises a syntax error. Casting NULL
+        # to tsquery is fine; ``tsvector @@ NULL`` is NULL → row excluded.
+        #
+        # ``DISTINCT ON`` requires the leading ORDER BY column to match the
+        # distinct key, so the score-ordered LIMIT is applied via a wrapping
+        # SELECT rather than directly on the DISTINCT query.
+        result = await session.execute(
+            text(
+                """
+                SELECT conversation_id, anchor_seq, score
+                FROM (
+                    SELECT DISTINCT ON (cp.conversation_id)
+                        cp.conversation_id,
+                        cp.seq AS anchor_seq,
+                        ts_rank(
+                            cp.content_tsvector,
+                            NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
+                        ) AS score
+                    FROM conversation_parts cp
+                    JOIN conversations c ON c.id = cp.conversation_id
+                    WHERE cp.replaced_at IS NULL
+                      AND cp.parent_call_id IS NULL
+                      AND cp.part_type IN ('user', :agent_text_type)
+                      AND COALESCE(cp.extra_metadata->>'ui_hidden', 'false') <> 'true'
+                      AND COALESCE(cp.extra_metadata->>'hidden', 'false') <> 'true'
+                      AND COALESCE(cp.extra_metadata->>'injected', 'false') <> 'true'
+                      AND cp.content_tsvector @@ NULLIF(
+                          replace(plainto_tsquery('english', :query)::text, '&', '|'), ''
+                      )::tsquery
+                      AND (
+                          CAST(:min_score AS double precision) IS NULL
+                          OR ts_rank(
+                              cp.content_tsvector,
+                              NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery
+                          ) >= CAST(:min_score AS double precision)
+                      )
+                      AND c.is_active = TRUE
+                      AND (
+                          CAST(:user_id AS TEXT) IS NULL
+                          OR c.user_id = :user_id
+                          OR c.extra_metadata->>'triggered_by_user_id' = :user_id
+                      )
+                      AND (CAST(:agent_id AS TEXT) IS NULL OR c.agent_id = :agent_id)
+                      AND (
+                          CAST(:excluded_sources AS TEXT[]) IS NULL
+                          OR COALESCE(c.source, c.extra_metadata->>'source') IS NULL
+                          OR NOT (
+                              COALESCE(c.source, c.extra_metadata->>'source')
+                              = ANY(CAST(:excluded_sources AS TEXT[]))
+                          )
+                      )
+                    ORDER BY cp.conversation_id, score DESC, cp.seq ASC
+                ) ranked
+                ORDER BY score DESC
+                LIMIT :limit
+                """
+            ),
+            {
+                "query": query,
+                "min_score": min_score,
+                "agent_text_type": AGENT_TEXT_PART_TYPE,
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "excluded_sources": excluded_sources or None,
+                "limit": limit,
+            },
+        )
+        return [dict(r) for r in result.mappings().all()]
 
     async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
         """Get user settings by Auth0 user ID."""
@@ -4122,3 +4356,87 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
+
+    async def recall_archival_blocks(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        agent_id: str | None = None,
+        block_type: str = "archival",
+        limit: int | None = 10,
+        min_score: float | None = None,
+    ) -> list[ArchivalBlockMatch] | None:
+        """Rank archival memory blocks by ``ts_rank`` for ``user_id``.
+
+        ``user_id`` is matched on ``owner_user_id``. Visibility is
+        ``subject_type='user' AND subject_id=user_id`` for cross-agent
+        blocks, plus ``subject_type='agent' AND subject_id='{user_id}:{agent_id}'``
+        when ``agent_id`` is provided.
+
+        Returns ``None`` only when the user has zero archival blocks stored;
+        an empty list means "blocks exist but nothing cleared ``min_score``"
+        so the tool surface can tell those cases apart.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                # ``None`` (not ``""``) when no agent — keeps the SQL agent
+                # branch NULL-guarded so it can't match rogue blocks with
+                # ``subject_id = ''``. See ``ARCHIVAL_RECALL_SQL``.
+                agent_subject_id = f"{user_id}:{agent_id}" if agent_id else None
+
+                # Are there any blocks at all? Cheaper than counting FTS
+                # matches — we only need to distinguish "nothing stored"
+                # (return None) from "stored but below threshold" (return []).
+                user_scope = and_(MemoryBlock.subject_type == "user", MemoryBlock.subject_id == user_id)
+                if agent_subject_id is not None:
+                    agent_scope = and_(
+                        MemoryBlock.subject_type == "agent",
+                        MemoryBlock.subject_id == agent_subject_id,
+                    )
+                    scope_filter = or_(user_scope, agent_scope)
+                else:
+                    scope_filter = user_scope
+                presence_stmt = (
+                    select(func.count(MemoryBlock.id))
+                    .where(
+                        MemoryBlock.owner_user_id == user_id,
+                        MemoryBlock.block_type == block_type,
+                        MemoryBlock.content != "",
+                    )
+                    .where(scope_filter)
+                )
+                presence = (await session.execute(presence_stmt)).scalar_one()
+                if not presence:
+                    return None
+
+                normalized_query = query.strip()
+                effective_limit = limit if isinstance(limit, int) and limit > 0 else 50
+
+                result = await session.execute(
+                    text(ARCHIVAL_RECALL_SQL),
+                    {
+                        "user_id": user_id,
+                        "block_type": block_type,
+                        "agent_subject_id": agent_subject_id,
+                        "query": normalized_query,
+                        "min_score": min_score,
+                        "limit": effective_limit,
+                    },
+                )
+                rows = result.mappings().all()
+                return [
+                    ArchivalBlockMatch(
+                        block_id=row["block_id"],
+                        subject_type=row["subject_type"],
+                        subject_id=row["subject_id"],
+                        block_type=row["block_type"],
+                        content=row["content"],
+                        score=float(row["score"]) if row["score"] is not None else 0.0,
+                        updated_at=row["updated_at"],
+                    )
+                    for row in rows
+                ]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to recall archival blocks for {user_id}: {e}")
+            raise

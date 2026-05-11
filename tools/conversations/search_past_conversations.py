@@ -4,7 +4,6 @@ Search past conversations and return one reconstructed context block.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from framework.context.tool_context import get_agent_id, get_user_id
@@ -28,64 +27,24 @@ _MESSAGE_WINDOW = 5
 _EMPTY_CONTEXT = "No relevant prior conversation context found."
 
 
-def _tokenize_query(query: str) -> list[str]:
-    return [token for token in re.split(r"[^a-z0-9]+", query.lower()) if len(token) >= 3]
+def _anchor_index_for_seq(seq_map: list[int | None], target_seq: int) -> int:
+    """Return the history index whose seq matches ``target_seq``.
 
-
-def _message_search_text(message: dict[str, Any]) -> str:
-    parts: list[str] = []
-    content = stringify(message.get("content")).strip()
-    if content:
-        parts.append(content)
-
-    role = normalize_role(message.get("role"))
-    if role == "tool":
-        name = stringify(message.get("name")).strip()
-        if name:
-            parts.append(name)
-
-    tool_calls = message.get("tool_calls")
-    if isinstance(tool_calls, list):
-        for tool_call in tool_calls:
-            if not isinstance(tool_call, dict):
-                continue
-            function = tool_call.get("function")
-            if not isinstance(function, dict):
-                continue
-            fn_name = stringify(function.get("name")).strip()
-            fn_args = stringify(function.get("arguments")).strip()
-            if fn_name:
-                parts.append(fn_name)
-            if fn_args:
-                parts.append(fn_args)
-
-    return " ".join(parts).lower()
-
-
-def _find_anchor_index(
-    history: list[dict[str, Any]],
-    query_lower: str,
-    query_tokens: list[str],
-) -> int:
-    best_index = len(history) - 1
-    best_score = -1
-
-    for index, message in enumerate(history):
-        haystack = _message_search_text(message)
-        if not haystack:
+    Falls back to the closest preceding seq when the FTS-ranked part has
+    been filtered out of the rebuilt history (rare — would mean a part is
+    visible to FTS but pruned by the history rebuilder). Final fallback is
+    the last index so the window still anchors near the conversation end.
+    """
+    best_index = len(seq_map) - 1
+    best_seq = -1
+    for index, seq in enumerate(seq_map):
+        if seq is None:
             continue
-
-        score = 0
-        if query_lower in haystack:
-            score += 100
-        for token in query_tokens:
-            if token in haystack:
-                score += 3
-
-        if score > best_score:
-            best_score = score
+        if seq == target_seq:
+            return index
+        if seq < target_seq and seq > best_seq:
+            best_seq = seq
             best_index = index
-
     return best_index
 
 
@@ -170,25 +129,23 @@ async def search_past_conversations(query: str) -> str:
             tool_name="search_past_conversations",
         )
 
-    candidates = await ConversationService.search_conversations(
+    matches = await ConversationService.search_conversations_for_recall(
         normalized_query,
-        limit=_SEARCH_LIMIT,
         user_id=user_id,
         agent_id=agent_id,
+        limit=_SEARCH_LIMIT,
         exclude_source=DAY_AT_A_GLANCE_SOURCE,
     )
-    if not candidates:
+    if not matches:
         return _EMPTY_CONTEXT
 
     # Import lazily to avoid module import cycles during bootstrap.
     from framework.agents.agent import Agent
 
-    query_lower = normalized_query.lower()
-    query_tokens = _tokenize_query(normalized_query)
-
     context_sections: list[str] = []
     current_size = 0
-    for conversation in candidates:
+    for match in matches:
+        conversation = match.conversation
         try:
             history, seq_map = await Agent._rebuild_llm_history_from_parts(
                 conversation.id,
@@ -205,12 +162,13 @@ async def search_past_conversations(query: str) -> str:
         if not isinstance(history, list) or not history:
             continue
 
-        anchor_index = _find_anchor_index(history, query_lower, query_tokens)
+        seq_list = seq_map if isinstance(seq_map, list) else [None] * len(history)
+        anchor_index = _anchor_index_for_seq(seq_list, match.anchor_seq)
         start = max(0, anchor_index - _MESSAGE_WINDOW)
         end = min(len(history) - 1, anchor_index + _MESSAGE_WINDOW)
         start, end = _expand_tool_boundaries(history, start, end)
         window = history[start : end + 1]
-        window_seqs = seq_map[start : end + 1] if isinstance(seq_map, list) else [None] * len(window)
+        window_seqs = seq_list[start : end + 1]
         if not window:
             continue
 

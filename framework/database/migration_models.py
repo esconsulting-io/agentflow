@@ -348,6 +348,12 @@ class ConversationPart(Base):
     seq = Column(Integer, nullable=False)
 
     content = Column(Text)  # Transcript text only (user/system/agent)
+    # content may be NULL for tool/system parts; coalesce keeps the generated
+    # column total so the GIN index covers every row.
+    content_tsvector = Column(
+        TSVECTOR,
+        sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
+    )
     enrichment_data = Column(JSON)  # User-turn enrichment and hidden replay input
 
     call_id = Column(String(255))  # Execution ID (NULL for user/system)
@@ -421,6 +427,7 @@ class ConversationPart(Base):
         Index("idx_cp_status", "status"),
         Index("idx_cp_started_at", "started_at"),
         Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
+        Index("idx_conversation_parts_fts", "content_tsvector", postgresql_using="gin"),
     )
 
 
@@ -763,12 +770,17 @@ class MemoryBlock(Base):
     subject_id = Column(String(255), nullable=False)
     block_type = Column(String(100), nullable=False)
     content = Column(Text, nullable=False, server_default="")
+    content_tsvector = Column(
+        TSVECTOR,
+        sa.Computed("to_tsvector('english', content)", persisted=True),
+    )
     owner_user_id = Column(String(255), nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
         Index("idx_memory_blocks_owner_subject", "owner_user_id", "subject_type"),
+        Index("idx_memory_blocks_fts", "content_tsvector", postgresql_using="gin"),
         sa.UniqueConstraint(
             "subject_type",
             "subject_id",

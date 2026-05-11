@@ -32,14 +32,12 @@ scope.
 Content is **full replace per block**, never a patch.
 """
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
 from framework.database.base import MemoryBlockData
 from framework.database.connection import get_database
-from framework.memory.recall import search_archival_memory_scored
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 
 BLOCK_SIZE_LIMITS = {"core": 4000, "archival": 8000}
@@ -89,14 +87,18 @@ class MemoryBlockConflict(RuntimeError):
 
 @dataclass(kw_only=True)
 class MemoryRecallResult:
-    """Structured archival-memory recall match."""
+    """Structured archival-memory recall match (one whole block).
+
+    Match unit is the whole archival block — there is at most one block per
+    ``(owner_user_id, subject_type, subject_id, block_type)``, ranked by
+    Postgres FTS against the query.
+    """
 
     content: str
     score: float
     block_type: str
     scope: Scope
     agent_id: str | None
-    line_number: int
     updated_at: datetime
 
 
@@ -309,7 +311,16 @@ async def recall_archival(
     limit: int | None = 10,
     min_score: float | None = None,
 ) -> list[str] | None:
-    """Return matching archival lines from user-scope, plus agent-scope when active."""
+    """Return matching archival blocks (whole content) ranked by PG FTS.
+
+    Empty query falls back to view-all: returns every archival block visible
+    to the user (user-scope, plus agent-scope when ``agent_id`` is set), in
+    stable scope-then-recency order. Score-based filtering is skipped in that
+    branch.
+
+    Returns ``None`` only when the user has no archival blocks at all, so the
+    caller can distinguish "no memories stored" from "no matching memories".
+    """
     entries = await recall_archival_entries(
         user_id,
         query,
@@ -331,42 +342,30 @@ async def recall_archival_entries(
     min_score: float | None = None,
 ) -> list[MemoryRecallResult] | None:
     """Structured archival recall across user scope plus optional agent scope."""
-    blocks: list[tuple[Scope, str | None, MemoryBlockData]] = []
-    if agent_id:
-        user_block, agent_block = await asyncio.gather(
-            get_memory_block(user_id, "archival"),
-            get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id),
-        )
-    else:
-        user_block = await get_memory_block(user_id, "archival")
-        agent_block = None
-
-    if user_block and user_block.content:
-        blocks.append(("user", None, user_block))
-    if agent_id and agent_block and agent_block.content:
-        blocks.append(("agent", agent_id, agent_block))
-    if not blocks:
+    db = await get_database()
+    rows = await db.recall_archival_blocks(
+        user_id,
+        query,
+        agent_id=agent_id,
+        block_type="archival",
+        limit=limit,
+        min_score=min_score,
+    )
+    if rows is None:
         return None
 
     results: list[MemoryRecallResult] = []
-    search_limit = None if not query.strip() else limit
-    for scope, scoped_agent_id, block in blocks:
-        for match in search_archival_memory_scored(block.content, query, max_results=search_limit):
-            if min_score is not None and match.score < min_score:
-                continue
-            results.append(
-                MemoryRecallResult(
-                    content=match.content,
-                    score=match.score,
-                    block_type=block.block_type,
-                    scope=scope,
-                    agent_id=scoped_agent_id,
-                    line_number=match.line_number,
-                    updated_at=block.updated_at,
-                )
+    for row in rows:
+        scope: Scope = "user" if row.subject_type == "user" else "agent"
+        scoped_agent_id = agent_id if scope == "agent" else None
+        results.append(
+            MemoryRecallResult(
+                content=row.content,
+                score=row.score,
+                block_type=row.block_type,
+                scope=scope,
+                agent_id=scoped_agent_id,
+                updated_at=row.updated_at,
             )
-
-    results.sort(key=lambda result: (-result.score, 0 if result.scope == "user" else 1, result.line_number))
-    if limit is None:
-        return results
-    return results[:limit]
+        )
+    return results

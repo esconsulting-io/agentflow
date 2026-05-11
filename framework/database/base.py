@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from framework.models.enums import ExecutionType
 
 if TYPE_CHECKING:
+    from framework.memory.recall import ArchivalBlockMatch
     from framework.models.agent_models import AgentConfig
 
 
@@ -115,6 +116,21 @@ class ConversationData(BaseModel):
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: str | None = None
+
+
+class ConversationRecallMatch(BaseModel):
+    """One FTS-ranked conversation + its anchor seq for window reconstruction.
+
+    Returned by ``PostgreSQLDatabase.search_conversations_for_recall`` and
+    consumed by ``tools/conversations/search_past_conversations.py``. The
+    ``anchor_seq`` is the ``conversation_parts.seq`` of the highest-scoring
+    part within the conversation — the tool reconstructs a ±5 message window
+    around that anchor for the agent.
+    """
+
+    conversation: ConversationData
+    anchor_seq: int
+    score: float
 
 
 class ConversationRunData(BaseModel):
@@ -725,8 +741,42 @@ class DatabaseInterface(ABC):
         agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
+        min_score: float | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content."""
+        pass
+
+    @abstractmethod
+    async def search_conversations_for_recall(
+        self,
+        query: str,
+        *,
+        user_id: str,
+        agent_id: str,
+        limit: int = 5,
+        min_score: float | None = None,
+        exclude_source: str | None = None,
+    ) -> list[ConversationRecallMatch]:
+        """Rank conversations by part-level FTS for the recall tool layer."""
+        pass
+
+    @abstractmethod
+    async def recall_archival_blocks(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        agent_id: str | None = None,
+        block_type: str = "archival",
+        limit: int | None = 10,
+        min_score: float | None = None,
+    ) -> "list[ArchivalBlockMatch] | None":
+        """Rank archival memory blocks by FTS ``ts_rank`` for ``user_id``.
+
+        Returns ``None`` when the user has zero archival blocks stored; an
+        empty list means "blocks exist but nothing cleared ``min_score``" so
+        the tool surface can distinguish "no data" from "no match".
+        """
         pass
 
     # Agent operations

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -14,17 +17,27 @@ class _EmptyScalarResult:
         return []
 
 
+class _EmptyMappingResult:
+    def all(self) -> list[Any]:
+        return []
+
+
 class _EmptyExecuteResult:
     def scalars(self) -> _EmptyScalarResult:
         return _EmptyScalarResult()
+
+    def mappings(self) -> _EmptyMappingResult:
+        return _EmptyMappingResult()
 
 
 class _CapturingSession:
     def __init__(self) -> None:
         self.statement = None
+        self.statements: list[Any] = []
 
-    async def execute(self, statement):
+    async def execute(self, statement, params: Any | None = None):
         self.statement = statement
+        self.statements.append((statement, params))
         return _EmptyExecuteResult()
 
 
@@ -92,13 +105,107 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
 
     await db.search_conversations("renewal", user_id="auth0|user_test", exclude_source="day-at-a-glance")
 
-    sql = compile_postgresql_sql(session.statement)
-    assert "coalesce(conversations.source" in sql
-    assert "!= 'day-at-a-glance'" in sql
-    assert "conversation_parts.parent_call_id IS NULL" in sql
-    assert "conversation_parts.extra_metadata->>'ui_hidden'" in sql
-    assert "conversation_parts.extra_metadata->>'hidden'" in sql
-    assert "conversation_parts.extra_metadata->>'injected'" in sql
+    # Two statements run: the FTS rank query (raw SQL) and the final
+    # Conversation SELECT (SQLAlchemy ORM). Both must apply the same scope
+    # and visibility filters so a sub-agent can't accidentally surface
+    # another agent's history or hidden/injected parts. The FTS rank step
+    # also enforces ``c.is_active`` and the source-exclude list directly so
+    # ranked rows never include conversations the wrapping SELECT would
+    # filter out (defense-in-depth + correctness when ranked rows are
+    # consumed without a wrapping SELECT, as the recall path does on miss).
+    rendered = [
+        compile_postgresql_sql(stmt) if hasattr(stmt, "compile") else str(stmt) for stmt, _ in session.statements
+    ]
+    fts_stmt, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    fts_sql = str(fts_stmt)
+    final_sql = rendered[-1]
+
+    assert "content_tsvector" in fts_sql
+    assert "plainto_tsquery('english'" in fts_sql
+    assert "cp.parent_call_id IS NULL" in fts_sql
+    assert "cp.extra_metadata->>'ui_hidden'" in fts_sql
+    assert "cp.extra_metadata->>'hidden'" in fts_sql
+    assert "cp.extra_metadata->>'injected'" in fts_sql
+    assert "c.is_active = TRUE" in fts_sql
+    assert "COALESCE(c.source, c.extra_metadata->>'source')" in fts_sql
+    assert fts_params["excluded_sources"] == ["day-at-a-glance"]
+
+    assert "coalesce(conversations.source" in final_sql
+    assert "!= 'day-at-a-glance'" in final_sql
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_excludes_inactive_and_filtered_sources_at_rank_step() -> None:
+    """Conversation-level visibility (``is_active``, ``exclude_source``) must
+    be enforced inside the FTS rank SQL so ranked rows can never include a
+    soft-deleted conversation or a source the caller explicitly excluded.
+
+    The wrapping ``Conversation`` SELECT also re-filters via
+    ``_conversation_list_filters`` for defense-in-depth, but the recall
+    path returns the rank rows directly via ``anchor_seq`` lookup — so a
+    rank step missing these filters would surface inactive / day-at-a-glance
+    conversations to the recall tool layer."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="MainAgent",
+        limit=5,
+        exclude_source="day-at-a-glance",
+    )
+
+    fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    fts_sql = str(fts_statement)
+
+    assert "c.is_active = TRUE" in fts_sql
+    assert "COALESCE(c.source, c.extra_metadata->>'source')" in fts_sql
+    assert ":excluded_sources" in fts_sql
+    assert fts_params["excluded_sources"] == ["day-at-a-glance"]
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_accepts_multiple_excluded_sources() -> None:
+    """``exclude_source`` is split on commas the same way
+    ``_conversation_list_filters`` splits it, so the recall path can pass
+    multiple sources in a single string."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="MainAgent",
+        limit=5,
+        exclude_source="day-at-a-glance, sidebar",
+    )
+
+    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert fts_params["excluded_sources"] == ["day-at-a-glance", "sidebar"]
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_treats_empty_exclude_source_as_no_filter() -> None:
+    """An empty / whitespace-only ``exclude_source`` must bind ``None`` so
+    the SQL guard short-circuits — otherwise we'd send an empty array and
+    no rows would ever match."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="MainAgent",
+        limit=5,
+        exclude_source="   ,  ",
+    )
+
+    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert fts_params["excluded_sources"] is None
 
 
 def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
@@ -141,3 +248,332 @@ def test_attention_status_without_viewer_only_considers_global_markers() -> None
     sql = compile_postgresql_sql(stmt)
     assert "conversation_markers.user_id IS NULL" in sql
     assert "conversation_markers.user_id =" not in sql
+
+
+def _conversation_row(conversation_id: str, *, updated_at: datetime, title: str = "chat") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=conversation_id,
+        user_id="auth0|user_test",
+        title=title,
+        agent_id="agent_1",
+        agent_config=None,
+        extra_metadata={},
+        source=None,
+        source_id=None,
+        source_metadata=None,
+        last_read_at=None,
+        created_at=updated_at,
+        updated_at=updated_at,
+        is_active=True,
+        replay_version=0,
+    )
+
+
+class _ScalarResult:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def all(self) -> list[Any]:
+        return self._items
+
+
+class _ExecuteResult:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def scalars(self) -> _ScalarResult:
+        return _ScalarResult(self._items)
+
+
+class _ProgrammableSession:
+    """Returns canned scalar results in order — one per session.execute call."""
+
+    def __init__(self, returns: list[list[Any]]) -> None:
+        self._returns = list(returns)
+
+    async def execute(self, statement, params: Any | None = None):  # noqa: ARG002
+        if not self._returns:
+            return _ExecuteResult([])
+        return _ExecuteResult(self._returns.pop(0))
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_returns_high_score_over_recent_low_score() -> None:
+    """Regression: a high FTS score with an OLD ``updated_at`` must beat a low
+    FTS score with a NEW ``updated_at`` when ``limit=1``.
+
+    The pre-fix SQL ``ORDER BY updated_at DESC LIMIT limit*2`` would silently
+    evict the high-score-but-old row before the Python sort ever saw it.
+    """
+    now = datetime(2026, 5, 1, 12, 0, 0)
+    conv_old_high = _conversation_row("conv_old_high", updated_at=now - timedelta(days=30))
+    conv_new_low = _conversation_row("conv_new_low", updated_at=now)
+
+    db = make_postgresql_db()
+    # FTS rank: A wins on score even though it's older.
+    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+        return_value=[
+            {"conversation_id": "conv_old_high", "anchor_seq": 11, "score": 0.95},
+            {"conversation_id": "conv_new_low", "anchor_seq": 22, "score": 0.10},
+        ]
+    )
+    # Make ``_list_conversation_data_with_run_flags`` a no-op pass-through so
+    # we can inspect the ordering decided by ``search_conversations``.
+    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda _session, conversations, **_kwargs: [
+            SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
+        ]
+    )
+
+    # First (and only) session.execute is the in-set hydrate for the ranked
+    # ids — return them in arbitrary order; ``search_conversations`` must
+    # re-order by score, not by SQL row order.
+    session = _ProgrammableSession([[conv_new_low, conv_old_high]])
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    result = await db.search_conversations("renewal", limit=1, user_id="auth0|user_test")
+
+    assert len(result) == 1
+    assert result[0].id == "conv_old_high", "high FTS score must beat a more-recent low-score row"
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_does_not_cap_ranked_pool_by_recency() -> None:
+    """A more-detailed version of the regression covering ``limit=2`` over a
+    larger ranked pool: every high-scoring row passes scope, so the result
+    must be score-ordered without recency-based eviction.
+    """
+    now = datetime(2026, 5, 1, 12, 0, 0)
+    # Three rows: best-score is the oldest; second-best is mid-age; lowest
+    # is newest. With ``limit=2`` we expect best-score + second-best, NOT
+    # second-best + newest.
+    best_old = _conversation_row("conv_best_old", updated_at=now - timedelta(days=90))
+    mid = _conversation_row("conv_mid", updated_at=now - timedelta(days=30))
+    worst_new = _conversation_row("conv_worst_new", updated_at=now)
+
+    db = make_postgresql_db()
+    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+        return_value=[
+            {"conversation_id": "conv_best_old", "anchor_seq": 1, "score": 0.90},
+            {"conversation_id": "conv_mid", "anchor_seq": 2, "score": 0.50},
+            {"conversation_id": "conv_worst_new", "anchor_seq": 3, "score": 0.05},
+        ]
+    )
+    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda _session, conversations, **_kwargs: [
+            SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
+        ]
+    )
+    # Return the hydrate query rows in updated_at-DESC order — i.e. the same
+    # order the pre-fix SQL would have produced when it pre-LIMITed by
+    # recency. The new logic must NOT rely on this ordering.
+    session = _ProgrammableSession([[worst_new, mid, best_old]])
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    result = await db.search_conversations("renewal", limit=2, user_id="auth0|user_test")
+
+    assert [conv.id for conv in result] == ["conv_best_old", "conv_mid"]
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_title_fallback_excludes_already_displayed() -> None:
+    """A conversation that BOTH FTS-ranks (passes scope so it lands in
+    ``ordered``) AND matches the title ILIKE must appear EXACTLY ONCE — the
+    title fallback runs as a SQL query in the same session and the dedup
+    happens via ``Conversation.id.notin_(ordered_ids)``.
+    """
+    now = datetime(2026, 5, 1, 12, 0, 0)
+    both_match = _conversation_row("conv_both", updated_at=now, title="renewal notes")
+
+    db = make_postgresql_db()
+    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+        return_value=[{"conversation_id": "conv_both", "anchor_seq": 7, "score": 0.80}],
+    )
+    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda _session, conversations, **_kwargs: [
+            SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
+        ]
+    )
+
+    captured_title_stmt: list[Any] = []
+
+    class _CapturingTitleSession:
+        """Hydrate returns the row; title fallback captures its statement and
+        returns an empty result (simulating PG correctly excluding ``conv_both``)."""
+
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def execute(self, statement, params: Any | None = None):  # noqa: ARG002
+            self._calls += 1
+            if self._calls == 1:
+                return _ExecuteResult([both_match])
+            captured_title_stmt.append(statement)
+            return _ExecuteResult([])
+
+    session = _CapturingTitleSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment, return-value]
+
+    result = await db.search_conversations("renewal", limit=5, user_id="auth0|user_test")
+
+    assert [conv.id for conv in result] == ["conv_both"], "conv_both must appear exactly once"
+    assert len(captured_title_stmt) == 1, "title fallback must run when ordered < limit"
+    title_sql = compile_postgresql_sql(captured_title_stmt[0])
+    assert "conv_both" in title_sql, "title fallback must exclude the already-displayed id"
+    assert "NOT IN" in title_sql, "exclusion is via SQL NOT IN, not Python filtering"
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_title_fallback_can_recover_scope_filtered_fts_row() -> None:
+    """A conversation that FTS-ranked but was rejected by scope at hydration
+    is NOT in ``ordered`` — so it must NOT be excluded from the title
+    fallback. The wrapping title query re-applies ``scope_filters`` anyway,
+    so the row is dropped if-and-only-if scope rejects it both times.
+
+    This test simulates the case where the FTS rank step and
+    ``_conversation_list_filters`` legitimately disagree (an extreme defense-
+    in-depth scenario): the conversation must still be reachable via the
+    title path if title scope-filters accept it.
+    """
+    now = datetime(2026, 5, 1, 12, 0, 0)
+    title_recovered = _conversation_row("conv_recovered", updated_at=now, title="renewal docs")
+
+    db = make_postgresql_db()
+    # FTS ranks the row, but the hydrate query returns no row — i.e. scope
+    # rejected it at hydration time.
+    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+        return_value=[{"conversation_id": "conv_recovered", "anchor_seq": 1, "score": 0.50}],
+    )
+    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda _session, conversations, **_kwargs: [
+            SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
+        ]
+    )
+
+    captured_title_stmt: list[Any] = []
+
+    class _RecoverySession:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def execute(self, statement, params: Any | None = None):  # noqa: ARG002
+            self._calls += 1
+            if self._calls == 1:
+                # Hydrate of ranked ids — scope dropped it.
+                return _ExecuteResult([])
+            captured_title_stmt.append(statement)
+            # Title fallback path accepts it.
+            return _ExecuteResult([title_recovered])
+
+    session = _RecoverySession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment, return-value]
+
+    result = await db.search_conversations("renewal", limit=5, user_id="auth0|user_test")
+
+    assert [conv.id for conv in result] == ["conv_recovered"], (
+        "scope-filtered FTS row must come back through title fallback when title path accepts it"
+    )
+    title_sql = compile_postgresql_sql(captured_title_stmt[0])
+    # The exclusion list is the displayed ids (``ordered``), not the raw FTS
+    # ids — so the recovered conversation must NOT be in any NOT IN clause.
+    assert "conv_recovered" not in title_sql or "NOT IN" not in title_sql, (
+        "title fallback must not exclude an FTS-ranked row that scope dropped at hydration"
+    )
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_pushes_limit_into_sql_for_spa_search() -> None:
+    """Regression: ``search_conversations`` must bind a SQL-side ``LIMIT`` on
+    the FTS rank step so a common-term query against a corpus with many
+    matching conversations doesn't materialise one row per match in Python
+    before truncating. The SPA search caller overfetches 2x to leave room
+    for the in-Python merge with the title-only fallback.
+    """
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations("renewal", limit=20, user_id="auth0|user_test")
+
+    fts_stmt, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    fts_sql = str(fts_stmt)
+
+    assert "LIMIT :limit" in fts_sql, "FTS rank SQL must apply a SQL-side LIMIT"
+    assert fts_params["limit"] == 40, "search_conversations overfetches 2x (limit=20 → 40) for title-fallback merge"
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_pushes_limit_into_sql_for_recall() -> None:
+    """The recall path has no title fallback, so it passes the caller's
+    ``limit`` directly — no 2x overfetch needed.
+    """
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="MainAgent",
+        limit=5,
+    )
+
+    fts_stmt, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    fts_sql = str(fts_stmt)
+
+    assert "LIMIT :limit" in fts_sql
+    assert fts_params["limit"] == 5, "recall path passes caller's limit directly (no title fallback to make room for)"
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_binds_none_for_empty_user_id_to_match_orm_filter() -> None:
+    """Regression: the raw FTS SQL guards ``user_id`` with
+    ``CAST(:user_id AS TEXT) IS NULL``, but ``_conversation_list_filters``
+    uses Python truthiness (``if user_id:``). An empty / whitespace-only
+    user_id must collapse to ``None`` so both paths agree on "no filter" —
+    otherwise the FTS step would literally match rows with ``user_id = ''``
+    while the ORM step would disable the filter, making FTS strictly more
+    restrictive and silently dropping conversations from the ranked pool.
+    """
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations("renewal", user_id="   ")
+
+    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert fts_params["user_id"] is None, "whitespace-only user_id must bind None, not ''"
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_binds_none_for_empty_agent_id_to_match_orm_filter() -> None:
+    """Same divergence as user_id but on the agent scope filter."""
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations("renewal", user_id="auth0|user_test", agent_id="")
+
+    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert fts_params["agent_id"] is None, "empty agent_id must bind None, not ''"
+
+
+@pytest.mark.asyncio
+async def test_fts_rank_for_recall_normalizes_blank_agent_id_defensively() -> None:
+    """``search_conversations_for_recall`` types ``user_id``/``agent_id`` as
+    required ``str`` but a defensive normalization keeps the SQL guard and
+    the ORM truthiness check in sync if a blank string slips through.
+    """
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="   ",
+        limit=5,
+    )
+
+    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    assert fts_params["agent_id"] is None, "blank agent_id must bind None so SQL filter matches ORM behaviour"

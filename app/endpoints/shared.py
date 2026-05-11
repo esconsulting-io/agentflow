@@ -287,13 +287,24 @@ class ToolInfo(BaseModel):
 
 
 class MemoryPolicy(BaseModel):
-    """Per-request memory retrieval and injection controls."""
+    """Per-request memory retrieval and injection controls.
+
+    ``min_score`` is the unified PG FTS ``ts_rank`` threshold applied to both
+    archival recall and conversation auto-recall (Stage 4). The default was
+    calibrated against seeded archival blocks and conversation parts via
+    ``scripts/calibrate_recall_min_score.py``: scores above this cut had clear
+    topical overlap with the query; below it ranked at conversational-stopword
+    noise.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     archival_auto_recall: bool = False
+    conversation_auto_recall: bool = False
+    min_score: float = Field(default=0.05, ge=0.0)
     archival_limit: int = Field(default=10, ge=1, le=50)
-    archival_min_score: float | None = Field(default=None, ge=0.0)
+    conversation_limit: int = Field(default=1, ge=1, le=5)
+    conversation_max_chars: int = Field(default=3000, ge=500, le=12000)
     include_user_core: bool = True
     include_agent_core: bool = True
 
@@ -324,7 +335,7 @@ async def recall_archival_for_memory_policy(
                 message or "",
                 agent_id=agent_id,
                 limit=memory_policy.archival_limit,
-                min_score=memory_policy.archival_min_score,
+                min_score=memory_policy.min_score,
             )
             or None
         )

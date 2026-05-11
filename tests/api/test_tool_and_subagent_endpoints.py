@@ -315,7 +315,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
             "memory_policy": {
                 "archival_auto_recall": True,
                 "archival_limit": 3,
-                "archival_min_score": 0.25,
+                "min_score": 0.25,
             },
         }
         resp = await ac.post(
@@ -345,7 +345,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert recall_kwargs["label"] == "direct_sub_agent archival_recall"
     assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
-    assert recall_kwargs["memory_policy"].archival_min_score == 0.25
+    assert recall_kwargs["memory_policy"].min_score == 0.25
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "What should I do about Acme?"
     assert user_parts[0]["enrichment_data"] == {"archival_recall": {"count": 1}}

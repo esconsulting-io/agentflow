@@ -51,7 +51,6 @@ class MemoryRecallResultResponse(BaseModel):
     block_type: str
     scope: Literal["user", "agent"]
     agent_id: str | None = None
-    line_number: int
     updated_at: str
 
 
@@ -202,7 +201,6 @@ async def recall_memory_endpoint(
             block_type=result.block_type,
             scope=result.scope,
             agent_id=result.agent_id,
-            line_number=result.line_number,
             updated_at=result.updated_at.isoformat(),
         )
         for result in results

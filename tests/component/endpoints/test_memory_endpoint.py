@@ -201,7 +201,6 @@ def test_recall_memory_returns_lightweight_metadata():
                     block_type="archival",
                     scope="user",
                     agent_id=None,
-                    line_number=3,
                     updated_at=updated_at,
                 )
             ]
@@ -217,7 +216,6 @@ def test_recall_memory_returns_lightweight_metadata():
             "block_type": "archival",
             "scope": "user",
             "agent_id": None,
-            "line_number": 3,
             "updated_at": updated_at.isoformat(),
         }
     ]
