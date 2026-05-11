@@ -1,0 +1,251 @@
+"""Shared building blocks for warehouse SQL validators.
+
+Used by:
+- ``framework.services.snowflake_sql_validator``
+- ``demos.atscale_bmw.validator``
+
+Per-warehouse validators add their own scope rules around this base
+(Snowflake adds tenant-schema gating + bare-table auto-prefix; AtScale
+adds nothing extra — the BMW cube lives unprefixed in a single
+in-process DuckDB).
+
+The dataclasses, statement-type tuples, and AST helpers here are the
+truly shared pieces. Per-validator message wording is supplied by the
+caller so each validator can keep its own user-facing copy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError
+
+DEFAULT_ROW_LIMIT = 1000
+
+# Statement-type tuples — both validators use them for whitelist + nested-DML walks.
+SELECT_LIKE_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
+    exp.Select,
+    # Set operations are read-only and analytically useful; they support the
+    # same `limit` slot as Select.
+    exp.Union,
+    exp.Except,
+    exp.Intersect,
+)
+ALLOWED_STATEMENT_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
+    *SELECT_LIKE_TYPES,
+    exp.Show,
+    exp.Describe,
+)
+
+# Walked recursively after the top-level whitelist so DML hidden inside a CTE
+# (e.g. ``WITH x AS (DELETE FROM t RETURNING id) SELECT * FROM x``) is rejected.
+# ``Command`` is sqlglot's fallback for syntax it doesn't fully parse (CALL,
+# GRANT, future verbs); catching it nested as well as at top-level guards
+# against future grammar additions.
+FORBIDDEN_NESTED_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Merge,
+    exp.Create,
+    exp.Drop,
+    exp.Alter,
+    exp.TruncateTable,
+    exp.Command,
+)
+
+
+@dataclass(slots=True)
+class ValidationIssue:
+    level: str  # "error" | "warning" | "info"
+    code: str
+    message: str
+
+
+@dataclass(slots=True)
+class ValidationResult:
+    ok: bool
+    repaired_sql: str
+    issues: list[ValidationIssue] = field(default_factory=list)
+    effective_limit: int | None = None
+    """The LIMIT value that will actually run — either the user's explicit
+    LIMIT or the auto-injected default. ``None`` for non-SELECT statements."""
+    dialect: str | None = None
+    """When set, included in :meth:`to_dict` output. Snowflake omits it (legacy
+    tool envelope shape); AtScale includes it so downstream UIs can syntax-color."""
+
+    def to_dict(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "ok": self.ok,
+            "repaired_sql": self.repaired_sql,
+            "issues": [{"level": i.level, "code": i.code, "message": i.message} for i in self.issues],
+            "effective_limit": self.effective_limit,
+        }
+        if self.dialect is not None:
+            out["dialect"] = self.dialect
+        return out
+
+
+def parse_single_statement(sql: str, *, dialect: str) -> tuple[exp.Expression | None, ValidationIssue | None]:  # type: ignore[reportPrivateImportUsage]
+    """Parse ``sql`` and ensure it contains exactly one statement.
+
+    Returns ``(stmt, None)`` on success or ``(None, issue)`` on failure.
+    Trailing ``;`` followed by a comment is tolerated — sqlglot emits a stray
+    ``Semicolon`` token for that case which is not a second statement.
+    """
+    if not sql or not sql.strip():
+        return None, ValidationIssue("error", "SYNTAX", "SQL is empty.")
+
+    try:
+        parsed = sqlglot.parse(sql, dialect=dialect)
+    except ParseError as e:
+        return None, ValidationIssue("error", "SYNTAX", f"Could not parse SQL: {e}")
+
+    parsed = [stmt for stmt in parsed if stmt is not None and not isinstance(stmt, exp.Semicolon)]
+    if not parsed:
+        return None, ValidationIssue("error", "SYNTAX", "No parseable SQL statement found.")
+    if len(parsed) > 1:
+        return None, ValidationIssue(
+            "error",
+            "MULTI_STATEMENT",
+            f"Expected a single statement, got {len(parsed)}. Submit one statement at a time.",
+        )
+    return parsed[0], None  # type: ignore[reportReturnType]
+
+
+def check_statement_whitelist(
+    stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
+    *,
+    allowed_suffix: str,
+) -> ValidationIssue | None:
+    """Reject any statement whose top-level node isn't in the read-only whitelist.
+
+    ``allowed_suffix`` is the warehouse-specific tail of the error message
+    (e.g. ``"schema-scoped SHOW, and DESCRIBE TABLE"`` for Snowflake,
+    ``"SHOW, and DESCRIBE"`` for AtScale).
+    """
+    if isinstance(stmt, ALLOWED_STATEMENT_TYPES):
+        return None
+    return ValidationIssue(
+        "error",
+        "WRITE_BLOCKED",
+        f"Statement type {type(stmt).__name__} is not allowed. "
+        f"Only SELECT, WITH ... SELECT, {allowed_suffix} are permitted.",
+    )
+
+
+def check_no_nested_dml(
+    stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
+    *,
+    allowed_suffix: str,
+) -> ValidationIssue | None:
+    """Reject DML/DDL hidden inside CTE bodies or sub-queries.
+
+    ``allowed_suffix`` mirrors :func:`check_statement_whitelist` — it lets
+    each warehouse keep its own wording for the read-only forms.
+    """
+    nested = next((node for node in stmt.find_all(*FORBIDDEN_NESTED_TYPES) if node is not stmt), None)
+    if nested is None:
+        return None
+    return ValidationIssue(
+        "error",
+        "WRITE_BLOCKED",
+        f"DML/DDL ({type(nested).__name__}) found nested inside the statement. "
+        f"Only read-only SELECT, WITH ... SELECT, {allowed_suffix} bodies are permitted.",
+    )
+
+
+def check_no_proc_in_from(
+    stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
+    *,
+    rationale: str,
+) -> ValidationIssue | None:
+    """Reject stored-proc / table-function invocations used as a FROM source.
+
+    ``rationale`` is the warehouse-specific second sentence (Snowflake
+    explains the owner's-rights bypass; AtScale just says they're not allowed).
+    """
+    name = find_function_in_from(stmt)
+    if name is None:
+        return None
+    return ValidationIssue(
+        "error",
+        "PROC_BLOCKED",
+        f"Function call `{name}(...)` used as a FROM source. {rationale}",
+    )
+
+
+def find_function_in_from(stmt: exp.Expression) -> str | None:  # type: ignore[reportPrivateImportUsage]
+    """Return the name of any unrecognised function used as a FROM source.
+
+    sqlglot parses bare function calls in FROM as ``exp.Anonymous`` nodes
+    (anything it doesn't recognise as a built-in function); any Anonymous
+    that resolves to a FROM-source ancestor is treated as a user-defined
+    call. Schema-qualified table-function calls (``TABLE(my_schema.proc())``)
+    introduce an intermediate ``Dot`` node between the Anonymous and the
+    ``TableFromRows`` parent, so the walk hops past ``Dot`` ancestors.
+    """
+    for anon in stmt.find_all(exp.Anonymous):
+        node = anon.parent
+        while isinstance(node, exp.Dot):
+            node = node.parent
+        if isinstance(node, (exp.Table, exp.TableFromRows)):
+            return anon.name
+    return None
+
+
+def inject_limit_if_missing(
+    stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
+    default_limit: int,
+    issues: list[ValidationIssue],
+) -> None:
+    """Append a default LIMIT to the outer select-like node when one is missing.
+
+    Both ``exp.Select`` and the set-operation nodes (``Union``/``Except``/
+    ``Intersect``) expose a ``limit`` slot via ``args`` and accept
+    ``set("limit", ...)``.
+    """
+    if stmt.args.get("limit") is not None:
+        return
+    stmt.set("limit", exp.Limit(expression=exp.Literal.number(default_limit)))
+    issues.append(
+        ValidationIssue(
+            "info",
+            "LIMIT_INJECTED",
+            f"No LIMIT clause found; appended LIMIT {default_limit}.",
+        )
+    )
+
+
+def read_limit(stmt: exp.Expression) -> int | None:  # type: ignore[reportPrivateImportUsage]
+    """Pull the integer LIMIT off the outer node, if any — used to set a precise
+    ``truncated`` flag in tool callers without re-parsing."""
+    limit_node = stmt.args.get("limit")
+    if limit_node is None:
+        return None
+    expression = limit_node.expression if hasattr(limit_node, "expression") else None
+    if expression is None or not isinstance(expression, exp.Literal):
+        return None
+    try:
+        return int(expression.this)
+    except (TypeError, ValueError):
+        return None
+
+
+def warn_on_select_star(
+    stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
+    issues: list[ValidationIssue],
+    *,
+    message: str,
+) -> None:
+    """Walk every Select inside the statement; set ops nest two of them.
+
+    ``message`` is the warehouse-specific warning copy — Snowflake uses
+    "result payloads", AtScale uses "payloads".
+    """
+    for select in stmt.find_all(exp.Select):
+        if any(isinstance(node, exp.Star) for node in select.expressions):
+            issues.append(ValidationIssue("warning", "SELECT_STAR", message))
+            return

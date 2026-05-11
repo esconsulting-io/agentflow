@@ -2,6 +2,7 @@
 
 import importlib
 import inspect
+import os
 import pkgutil
 import sys
 
@@ -104,3 +105,9 @@ __all__ = [
     "SnowflakeAgent",
     "register_agent_implementations",
 ]
+
+
+# Demo agents — registered only when explicitly enabled via env var.
+# See demos/atscale_bmw/__init__.py for the prod fail-loud guard.
+if os.getenv("ATSCALE_DEMO_ENABLED") == "1":
+    import demos.atscale_bmw  # noqa: F401, E402 — side-effect import registers agent + tools

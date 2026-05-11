@@ -29,11 +29,7 @@ _SAMPLE_ROW_COUNT = 5
     supports_streaming=False,
     display_mode="canvas",
     description="A tabular view of rows returned by a warehouse SQL query.",
-    # The producing tool `execute_sql` lives on SnowflakeAgent; the
-    # `agent_artifacts` junction must include both so the canvas renders
-    # whether MainAgent emits the result directly or hands off via the
-    # sub-agent.
-    agent=["MainAgent", "SnowflakeAgent"],
+    agent=["MainAgent", "SnowflakeAgent", "AtScaleAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Query Result:**
@@ -77,3 +73,8 @@ register_cached_tool(
     ttl_seconds=TTL_CRM,
     cache_threshold=ALWAYS_CACHE,
 )
+
+# `execute_atscale_query` registers against this same summarizer, but does so
+# from `demos.atscale_bmw` so the registration only runs when
+# ATSCALE_DEMO_ENABLED=1 — keeping prod's tool-result-summarizer registry
+# free of demo-only entries.
