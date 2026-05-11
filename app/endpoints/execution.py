@@ -155,9 +155,6 @@ _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
 _GATHER_TIMEOUT_KB_SEARCH = 10.0
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
-# Declared here for Stage 5 to wire conversation recall into the per-turn
-# ``asyncio.gather``. Stage 4 calls ``recall_conversations_for_memory_policy``
-# sequentially after the gather completes, where this timeout is applied.
 _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 # ``format_conversation_recall`` re-hydrates each matched conversation via
 # ``Agent._rebuild_llm_history_from_parts`` (DB read per match). The recall
@@ -1685,6 +1682,7 @@ async def chat_with_agent(
             kb_results,
             prompt_block_sources,
             archival_recall_results,
+            conversation_recall_matches,
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
@@ -1705,6 +1703,14 @@ async def chat_with_agent(
                 agent_id=agent_db_id,
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
                 label="chat archival_recall",
+            ),
+            recall_conversations_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                query=request.message,
+                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+                label="chat conversation_recall",
             ),
             _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile"),
             _with_timeout(
@@ -1746,22 +1752,6 @@ async def chat_with_agent(
             llm_input = packed.llm_input
             enrichment_data = packed.enrichment_data
 
-        # Conversation auto-recall runs sequentially after the gather in
-        # Stage 4 so the change stays reviewable; Stage 5 folds it into the
-        # parallel fan-out above. ``recall_conversations_for_memory_policy``
-        # is gated on the policy flag and short-circuits to ``None`` on empty
-        # query / no matches / timeout, so this call is a no-op when the
-        # caller hasn't opted in. ``Conversation.agent_id`` stores the
-        # ``agents.id`` (FK), so pass ``agent_db_id`` to match — same value
-        # used by archival recall above.
-        conversation_recall_matches = await recall_conversations_for_memory_policy(
-            memory_policy=request.memory_policy,
-            user_id=current_user.auth0_user_id,
-            agent_id=agent_db_id,
-            query=request.message,
-            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-            label="chat conversation_recall",
-        )
         if request.memory_policy is not None and conversation_recall_matches:
             conversation_recall_body = await format_conversation_recall_best_effort(
                 conversation_recall_matches,
@@ -2573,7 +2563,13 @@ async def run_sub_agent_directly(
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
-        archival_recall_results, user_profile, prompt_configs, prompt_block_sources = await asyncio.gather(
+        (
+            archival_recall_results,
+            conversation_recall_matches,
+            user_profile,
+            prompt_configs,
+            prompt_block_sources,
+        ) = await asyncio.gather(
             recall_archival_for_memory_policy(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
@@ -2582,27 +2578,20 @@ async def run_sub_agent_directly(
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
                 label="direct_sub_agent archival_recall",
             ),
+            recall_conversations_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                agent_id=sub_agent_db_id,
+                query=request.message,
+                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+                label="direct_sub_agent conversation_recall",
+            ),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
             build_registered_prompt_blocks(sub_agent.name, registry=prompt_block_registry),
         )
         _context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
 
-        # Sub-agent conversation auto-recall runs sequentially after the
-        # gather above; Stage 5 will fold it into the parallel fan-out. Stage 2
-        # enforces per-agent scoping on conversation rows so a sub-agent only
-        # sees its own conversations — ``sub_agent_db_id`` resolves to the
-        # sub-agent's own db id (falling back to the URL path id only when
-        # the sub-agent has no persisted db row, e.g. in-memory test
-        # fixtures) so the WHERE clause matches what was persisted above.
-        conversation_recall_matches = await recall_conversations_for_memory_policy(
-            memory_policy=request.memory_policy,
-            user_id=current_user.auth0_user_id,
-            agent_id=sub_agent_db_id,
-            query=request.message,
-            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-            label="direct_sub_agent conversation_recall",
-        )
         if request.memory_policy is not None and conversation_recall_matches:
             conversation_recall_body = await format_conversation_recall_best_effort(
                 conversation_recall_matches,

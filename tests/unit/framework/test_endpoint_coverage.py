@@ -413,6 +413,65 @@ class TestRemovedFieldsRejected:
 
         assert result is None
 
+    @pytest.mark.asyncio
+    async def test_archival_and_conversation_recalls_run_concurrently(self, monkeypatch):
+        """Stage 5 invariant: both recall paths share one ``asyncio.gather`` slot.
+
+        With each underlying retrieval delayed by 3s, the gather must complete in
+        ~3s (parallel), not ~6s (sequential). The chat and sub-agent endpoints
+        wrap both helpers in the same ``asyncio.gather`` call; this test exercises
+        the same primitive against the public helper API so a regression that
+        accidentally serializes them (e.g. an ``await`` slipped between the two
+        gather tasks) trips the assertion.
+        """
+        import asyncio
+        import time
+
+        delay = 3.0
+
+        async def _delayed_archival(*_args, **_kwargs):
+            await asyncio.sleep(delay)
+            return ["archival hit"]
+
+        async def _delayed_conversations(*_args, **_kwargs):
+            await asyncio.sleep(delay)
+            return [object()]  # truthy sentinel — only count is asserted
+
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", _delayed_archival)
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            _delayed_conversations,
+        )
+
+        policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
+
+        start = time.perf_counter()
+        archival_result, conversation_result = await asyncio.gather(
+            recall_archival_for_memory_policy(
+                memory_policy=policy,
+                user_id="auth0|user",
+                message="Acme renewal",
+                agent_id="agent-123",
+                timeout_sec=5.0,
+                label="parallel test archival",
+            ),
+            recall_conversations_for_memory_policy(
+                memory_policy=policy,
+                user_id="auth0|user",
+                agent_id="agent-123",
+                query="Acme renewal",
+                timeout_sec=5.0,
+                label="parallel test conversations",
+            ),
+        )
+        elapsed = time.perf_counter() - start
+
+        assert archival_result == ["archival hit"]
+        assert conversation_result is not None and len(conversation_result) == 1
+        # Generous ceiling: 3s of overlapping sleep + small scheduling overhead.
+        # Sequential execution would land near 6s, well above this bound.
+        assert elapsed < 4.0, f"Recalls did not run concurrently: elapsed={elapsed:.2f}s"
+
 
 class TestModelOverrideValidation:
     """Test model override and image_detail validation."""

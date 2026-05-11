@@ -277,9 +277,9 @@ async def render_conversation_recall(
     for match in matches:
         try:
             history, seq_map = await Agent._rebuild_llm_history_from_parts(
-                match.conversation.id,
-                None,
-                True,
+                conversation_id=match.conversation.id,
+                parent_call_id=None,
+                include_seq_map=True,
             )
         except Exception as e:  # noqa: BLE001 — best-effort recall: per-turn callers must not raise on DB/LLM errors
             logger.warning(

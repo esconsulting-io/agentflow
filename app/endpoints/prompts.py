@@ -336,6 +336,7 @@ async def preview_system_prompt(
             kb_results,
             prompt_block_sources,
             archival_recall_results,
+            conversation_recall_matches,
             user_profile,
             prompt_configs,
         ) = await asyncio.gather(
@@ -351,9 +352,17 @@ async def preview_system_prompt(
                 timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
                 label="prompt_preview archival_recall",
             ),
+            recall_conversations_for_memory_policy(
+                memory_policy=request.memory_policy,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                query=request.message or "",
+                timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
+                label="prompt_preview conversation_recall",
+            ),
             _fetch_user_profile(),
             _load_prompt_configs(current_user.auth0_user_id),
-        )
+        )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
         context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
@@ -378,16 +387,6 @@ async def preview_system_prompt(
             )
             llm_input = packed.llm_input
 
-        # Mirror chat's sequential conversation auto-recall so preview shows
-        # the same ``<past_conversations>`` block the live turn would inject.
-        conversation_recall_matches = await recall_conversations_for_memory_policy(
-            memory_policy=request.memory_policy,
-            user_id=current_user.auth0_user_id,
-            agent_id=agent_db_id,
-            query=message_text,
-            timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
-            label="prompt_preview conversation_recall",
-        )
         if request.memory_policy is not None and conversation_recall_matches:
             conversation_recall_body = await format_conversation_recall_best_effort(
                 conversation_recall_matches,
