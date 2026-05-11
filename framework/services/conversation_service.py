@@ -270,16 +270,24 @@ class ConversationService:
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
     ) -> list[ConversationData]:
-        """Search conversations by content."""
+        """Search conversations by content.
+
+        When ``agent_id`` is provided, results are restricted to conversations
+        whose ``agent_id`` column matches. Callers driving per-agent memory
+        retrieval should always pass it so a sub-agent cannot read another
+        agent's conversation history.
+        """
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         db = await get_database()
         return await db.search_conversations(
             query,
             limit,
             user_id=user_id,
+            agent_id=agent_id,
             exclude_source=exclude_source,
             attention_user_id=resolved_attention_user_id,
         )

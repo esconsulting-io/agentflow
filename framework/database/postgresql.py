@@ -3167,13 +3167,20 @@ class PostgreSQLDatabase(DatabaseInterface):
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
     ) -> list[ConversationData]:
-        """Search conversations by content."""
+        """Search conversations by content.
+
+        ``agent_id`` is threaded through to ``_conversation_list_filters`` so
+        a caller scoping to one agent (the memory tools) cannot match
+        conversations another agent ran with the same user.
+        """
         try:
             async with self.async_session_factory() as session:
                 normalized_user_id = user_id.strip() if isinstance(user_id, str) else None
+                normalized_agent_id = agent_id.strip() if isinstance(agent_id, str) else None
 
                 tokens = [t for t in query.split() if len(t) >= 2] or [query]
                 escaped_tokens = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in tokens]
@@ -3201,7 +3208,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 ]
 
                 conditions = [
-                    *self._conversation_list_filters(user_id=normalized_user_id, exclude_source=exclude_source),
+                    *self._conversation_list_filters(
+                        user_id=normalized_user_id,
+                        agent_id=normalized_agent_id,
+                        exclude_source=exclude_source,
+                    ),
                     *token_conditions,
                 ]
 

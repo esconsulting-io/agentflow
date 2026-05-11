@@ -722,6 +722,7 @@ class DatabaseInterface(ABC):
         query: str,
         limit: int = 20,
         user_id: str | None = None,
+        agent_id: str | None = None,
         attention_user_id: str | None = None,
         exclude_source: str | None = None,
     ) -> list[ConversationData]:
