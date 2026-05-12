@@ -26,11 +26,11 @@ concurrency:
 jobs:
   digest:
     name: Generate Daily PR Digest
-    uses: SynclyUS/actions/.github/workflows/daily-pr-digest.yml@main
+    uses: esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main
     secrets: inherit
     with:
-      repo_display_name: SynclyUS/agentflow
-      base_ref: dev
+      repo_display_name: esconsulting-io/agentflow
+      base_ref: main
       digest_timezone: UTC
       digest_date: ${{ inputs.digest_date || '' }}
       dry_run: ${{ inputs.dry_run || false }}

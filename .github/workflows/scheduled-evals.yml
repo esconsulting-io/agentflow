@@ -33,7 +33,7 @@ jobs:
   run:
     name: Run Eval Pipeline
     runs-on: ubuntu-latest
-    environment: dev-next
+    environment: dev
 
     steps:
       - name: Check out repository
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          BASE_URL="${AGENTFLOW_URL:-https://agent.next.syncly-dev.net}"
+          BASE_URL="${AGENTFLOW_URL:-https://api-dev.useagentflow.co}"
           TENANT="${EVAL_M2M_TENANT}"
           if [ -z "$TENANT" ]; then
             echo "::error::Missing tenant. Set env var EVAL_M2M_TENANT."

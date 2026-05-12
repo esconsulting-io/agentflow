@@ -1,0 +1,153 @@
+name: Publish Image
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - ".cursor/**"
+      - ".github/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target AWS/ECR environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+        default: dev
+      image_tag:
+        description: "Optional image tag. Defaults to git-<short-sha>."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-image-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: Publish ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }} image
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+    timeout-minutes: 45
+    env:
+      DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      IMAGE_TAG_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      image_tag: ${{ steps.image.outputs.image_tag }}
+      repository: ${{ steps.image.outputs.repository }}
+    steps:
+      - name: Validate environment configuration
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in AWS_ACCOUNT_ID AWS_REGION AWS_ROLE_TO_ASSUME; do
+            if [ -z "${!key:-}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required ${DEPLOY_ENV} GitHub environment configuration: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
+          role-session-name: agentflow-image-${{ github.run_id }}
+
+      - name: Verify AWS account
+        run: |
+          set -euo pipefail
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          if [ "${actual_account_id}" != "${AWS_ACCOUNT_ID}" ]; then
+            echo "::error::Expected AWS account ${AWS_ACCOUNT_ID} for ${DEPLOY_ENV}, got ${actual_account_id}"
+            exit 1
+          fi
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Generate image metadata
+        id: image
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::12}"
+          image_tag="${IMAGE_TAG_INPUT:-git-${short_sha}}"
+          if [[ ! "${image_tag}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::image_tag may contain only letters, numbers, '.', '_', and '-'"
+            exit 1
+          fi
+
+          repository="${ECR_REPOSITORY:-agentflow-${DEPLOY_ENV}}"
+          registry="${{ steps.login-ecr.outputs.registry }}"
+          image="${registry}/${repository}:${image_tag}"
+          latest_image="${registry}/${repository}:latest"
+
+          aws ecr describe-repositories --repository-names "${repository}" >/dev/null
+
+          {
+            echo "image=${image}"
+            echo "image_tag=${image_tag}"
+            echo "latest_image=${latest_image}"
+            echo "repository=${repository}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Pull build cache image
+        continue-on-error: true
+        run: docker pull "${{ steps.image.outputs.latest_image }}"
+
+      - name: Build image
+        run: |
+          docker build \
+            --target production \
+            --cache-from "${{ steps.image.outputs.latest_image }}" \
+            --tag "${{ steps.image.outputs.image }}" \
+            --tag "${{ steps.image.outputs.latest_image }}" \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
+            --label "git.sha=${{ github.sha }}" \
+            --label "environment=${DEPLOY_ENV}" \
+            .
+
+      - name: Push image
+        run: |
+          docker push "${{ steps.image.outputs.image }}"
+          docker push "${{ steps.image.outputs.latest_image }}"
+
+      - name: Summarize image
+        run: |
+          {
+            echo "## Published AgentFlow image"
+            echo
+            echo "- Environment: ${DEPLOY_ENV}"
+            echo "- Repository: ${{ steps.image.outputs.repository }}"
+            echo "- Image tag: ${{ steps.image.outputs.image_tag }}"
+            echo "- Image: ${{ steps.image.outputs.image }}"
+            echo
+            echo "Deploy with agentflow-infra terraform-deploy using image_tag=${{ steps.image.outputs.image_tag }}."
+          } >> "$GITHUB_STEP_SUMMARY"

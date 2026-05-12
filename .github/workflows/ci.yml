@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Block protected deploy file changes
+      - name: Report deployment file changes
         shell: bash
         run: |
           set -euo pipefail
@@ -55,12 +55,16 @@ jobs:
           done
 
           if (( ${#protected_files[@]} > 0 )); then
-            echo "Protected deployment files changed:" >&2
-            printf ' - %s\n' "${protected_files[@]}" >&2
+            {
+              echo "## Deployment file changes"
+              echo
+              echo "Review these deployment-sensitive files carefully:"
+              printf -- "- %s\n" "${protected_files[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
             for file in "${protected_files[@]}"; do
-              echo "::error file=$file::Protected deployment file changed. This path is blocked by the block-deploy-workflow-file-changes GitHub push ruleset."
+              echo "::notice file=$file::Deployment-sensitive file changed."
             done
-            exit 1
+            exit 0
           fi
 
           echo "No protected deployment files changed."

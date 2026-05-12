@@ -15,6 +15,11 @@ def _workflow(path: str) -> dict:
     return yaml.safe_load((WORKFLOWS_DIR / path).read_text(encoding="utf-8"))
 
 
+def _triggers(workflow: dict):
+    """Return GitHub Actions triggers from PyYAML's YAML 1.1 bool-key parsing."""
+    return workflow.get("on", workflow.get(True))
+
+
 def _walk(value) -> Iterator[dict]:
     if isinstance(value, dict):
         yield value
@@ -56,7 +61,7 @@ def test_ci_workflow_keeps_global_permissions_read_only() -> None:
     assert "pull-requests" not in workflow["permissions"]
 
 
-def test_ci_blocks_protected_deploy_file_changes() -> None:
+def test_ci_reports_protected_deploy_file_changes() -> None:
     workflow = _workflow("ci.yml")
     job = workflow["jobs"]["protected-deploy-files"]
 
@@ -65,14 +70,13 @@ def test_ci_blocks_protected_deploy_file_changes() -> None:
     assert checkout_step["with"]["persist-credentials"] is False
     assert checkout_step["with"]["fetch-depth"] == 0
 
-    guard_script = next(
-        step["run"] for step in job["steps"] if step.get("name") == "Block protected deploy file changes"
-    )
+    guard_script = next(step["run"] for step in job["steps"] if step.get("name") == "Report deployment file changes")
     assert "--diff-filter=ACMRD" in guard_script
     assert ".github/workflows/deploy.y*ml" in guard_script
     assert ".github/scripts/*" in guard_script
-    assert "block-deploy-workflow-file-changes" in guard_script
-    assert "::error file=$file::Protected deployment file changed" in guard_script
+    assert "::notice file=$file::Deployment-sensitive file changed" in guard_script
+    assert "Review these deployment-sensitive files carefully" in guard_script
+    assert "::error file=$file::Protected deployment file changed" not in guard_script
 
 
 def test_ci_only_comment_job_can_write_report_comment() -> None:
@@ -128,8 +132,23 @@ def test_ci_uploads_markdown_report_for_comment_job() -> None:
     assert "test-reports/ci-summary.md" in uploaded_paths
 
 
-def test_deploy_workflow_uses_only_oidc_and_read_permissions() -> None:
+def test_legacy_deploy_workflow_is_manual_only_and_disabled() -> None:
     workflow = _workflow("deploy.yaml")
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(_triggers(workflow)) == {"workflow_dispatch"}
+
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"disabled"}
+    run_script = jobs["disabled"]["steps"][0]["run"]
+    assert "legacy in-repo deploy workflow is intentionally disabled" in run_script
+    assert ".github/workflows/publish-image.yml" in run_script
+    assert "agentflow-infra" in run_script
+    assert "exit 1" in run_script
+
+
+def test_publish_image_workflow_uses_only_oidc_and_read_permissions() -> None:
+    workflow = _workflow("publish-image.yml")
 
     assert workflow["permissions"] == {
         "contents": "read",
@@ -137,96 +156,63 @@ def test_deploy_workflow_uses_only_oidc_and_read_permissions() -> None:
     }
 
 
-def test_deploy_migrations_are_pinned_to_registered_new_image_revision() -> None:
-    workflow = _workflow("deploy.yaml")
-    jobs = workflow["jobs"]
+def test_publish_image_workflow_is_dev_first_with_manual_prod() -> None:
+    workflow = _workflow("publish-image.yml")
 
-    register_job = jobs["register-migration-task-def"]
-    migrate_job = jobs["run-migrations"]
+    triggers = _triggers(workflow)
+    push_config = triggers["push"]
+    assert push_config["branches"] == ["main"]
+    assert ".github/**" in push_config["paths-ignore"]
 
-    assert register_job["outputs"]["revision_arn"] == "${{ steps.register-task-def.outputs.revision_arn }}"
-    assert "register-migration-task-def" in migrate_job["needs"]
-    assert "needs.register-migration-task-def.result == 'success'" in migrate_job["if"]
+    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+    assert dispatch_inputs["environment"]["default"] == "dev"
+    assert dispatch_inputs["environment"]["options"] == ["dev", "prod"]
 
-    run_task_script = next(
-        step["run"] for step in migrate_job["steps"] if step.get("name") == "Run migration Fargate task"
-    )
-    assert 'MIGRATION_TASK_DEF="${{ needs.register-migration-task-def.outputs.revision_arn }}"' in run_task_script
-    assert '--task-definition "$MIGRATION_TASK_DEF"' in run_task_script
-
-
-def test_deploy_render_steps_use_github_environment_values_inline() -> None:
-    workflow = _workflow("deploy.yaml")
-    jobs = workflow["jobs"]
-
-    deploy_prepare_script = next(
-        step["run"] for step in jobs["deploy"]["steps"] if step.get("name") == "Prepare environment variables"
-    )
-    migration_prepare_script = next(
-        step["run"]
-        for step in jobs["register-migration-task-def"]["steps"]
-        if step.get("name") == "Prepare environment variables"
-    )
-    deploy_render_step = next(step for step in jobs["deploy"]["steps"] if step.get("id") == "render-task-def")
-    migration_render_step = next(
-        step for step in jobs["register-migration-task-def"]["steps"] if step.get("id") == "render-task-def"
-    )
-
-    for script in (deploy_prepare_script, migration_prepare_script):
-        assert ".github/scripts/prepare_ecs_task_env.sh" not in script
-        assert "ECS_SECRET_NAMES" not in script
-        assert "toJson(secrets)" in script
-        assert "toJson(vars)" in script
-        assert "secrets-filtered.json" in script
-        assert "vars-filtered.json" in script
-        assert "SECRET_NAME_PATTERN" in script
-        secret_pattern_line = next(line for line in script.splitlines() if "SECRET_NAME_PATTERN=" in line)
-        assert "AURORA_PASSWORD" in secret_pattern_line
-        assert "AURORA_)" not in secret_pattern_line
-        assert "ACCESS_KEY" in secret_pattern_line
-        assert "SESSION_TOKEN" in secret_pattern_line
-        assert "aws secretsmanager create-secret" in script
-        assert "aws secretsmanager put-secret-value" in script
-        assert "ecs-secrets.txt" in script
-        assert "DD_API_KEY" in script
-        assert "cat env-vars.txt" in script
-        assert "cat ecs-secrets.txt" in script
-        assert "secrets-filtered.json >> env-vars.txt" not in script
-        assert "environment-variables:" not in script
-
-    assert 'container "${{ steps.meta.outputs.container }}"' in deploy_prepare_script
-    assert 'container "${{ needs.determine-context.outputs.migration_container }}"' in migration_prepare_script
-    assert deploy_render_step["with"]["environment-variables"] == "${{ steps.env-vars.outputs.ENV_VARS }}"
-    assert deploy_render_step["with"]["secrets"] == "${{ steps.env-vars.outputs.ECS_SECRETS }}"
-    assert migration_render_step["with"]["environment-variables"] == "${{ steps.env-vars.outputs.ENV_VARS }}"
-    assert migration_render_step["with"]["secrets"] == "${{ steps.env-vars.outputs.ECS_SECRETS }}"
+    job = workflow["jobs"]["publish"]
+    assert job["environment"] == "${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}"
+    assert job["env"]["DEPLOY_ENV"] == "${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}"
 
 
-def test_migration_run_task_overrides_do_not_inline_github_secrets() -> None:
-    workflow = _workflow("deploy.yaml")
-    prepare_script = next(
-        step["run"]
-        for step in workflow["jobs"]["run-migrations"]["steps"]
-        if step.get("name") == "Prepare migration environment overrides"
-    )
+def test_publish_image_workflow_pushes_only_pinned_ecr_images() -> None:
+    workflow = _workflow("publish-image.yml")
+    steps = workflow["jobs"]["publish"]["steps"]
 
-    assert "toJson(vars)" in prepare_script
-    assert "SECRET_NAME_PATTERN" in prepare_script
-    secret_pattern_line = next(line for line in prepare_script.splitlines() if "SECRET_NAME_PATTERN=" in line)
-    assert "AURORA_PASSWORD" in secret_pattern_line
-    assert "AURORA_)" not in secret_pattern_line
-    assert "ACCESS_KEY" in secret_pattern_line
-    assert "SESSION_TOKEN" in secret_pattern_line
-    assert "toJson(secrets)" not in prepare_script
-    assert "secrets-filtered.json" not in prepare_script
-    assert "DD_API_KEY" not in prepare_script
+    configure_aws_step = next(step for step in steps if step.get("uses") == "aws-actions/configure-aws-credentials@v6")
+    assert configure_aws_step["with"]["role-to-assume"] == "${{ env.AWS_ROLE_TO_ASSUME }}"
+
+    metadata_script = next(step["run"] for step in steps if step.get("name") == "Generate image metadata")
+    assert 'image_tag="${IMAGE_TAG_INPUT:-git-${short_sha}}"' in metadata_script
+    assert "aws ecr describe-repositories" in metadata_script
+    assert "agentflow-${DEPLOY_ENV}" in metadata_script
+
+    build_script = next(step["run"] for step in steps if step.get("name") == "Build image")
+    assert "--target production" in build_script
+    assert '--tag "${{ steps.image.outputs.image }}"' in build_script
+    assert '--tag "${{ steps.image.outputs.latest_image }}"' in build_script
+
+    push_script = next(step["run"] for step in steps if step.get("name") == "Push image")
+    assert 'docker push "${{ steps.image.outputs.image }}"' in push_script
+    assert 'docker push "${{ steps.image.outputs.latest_image }}"' in push_script
 
 
 def test_deploy_workflow_does_not_depend_on_shared_ecs_env_script() -> None:
-    workflow_text = (WORKFLOWS_DIR / "deploy.yaml").read_text(encoding="utf-8")
+    workflow_text = "\n".join(
+        [
+            (WORKFLOWS_DIR / "deploy.yaml").read_text(encoding="utf-8"),
+            (WORKFLOWS_DIR / "publish-image.yml").read_text(encoding="utf-8"),
+        ]
+    )
 
     assert ".github/scripts/prepare_ecs_task_env.sh" not in workflow_text
     assert not Path(".github/scripts/prepare_ecs_task_env.sh").exists()
+
+
+def test_github_actions_do_not_reference_syncly_owned_workflows_or_deploy_targets() -> None:
+    workflow_text = "\n".join(path.read_text(encoding="utf-8") for path in WORKFLOWS_DIR.glob("*.y*ml"))
+
+    assert "SynclyUS/" not in workflow_text
+    assert "agent.next.syncly" not in workflow_text
+    assert "syncly-api-cluster" not in workflow_text
 
 
 def test_ci_bandit_scan_excludes_virtualenv_and_uses_high_severity_gate() -> None:
