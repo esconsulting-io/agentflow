@@ -74,7 +74,16 @@ register_cached_tool(
     cache_threshold=ALWAYS_CACHE,
 )
 
-# `execute_atscale_query` registers against this same summarizer, but does so
-# from `demos.atscale_bmw` so the registration only runs when
-# ATSCALE_DEMO_ENABLED=1 — keeping prod's tool-result-summarizer registry
-# free of demo-only entries.
+# `execute_atscale_query` (demos.atscale_bmw, env-gated) flows through the
+# same summarizer. Registered here at module load — the alternative of
+# importing `summarize` from this file inside the demo module triggers a
+# second module instance via the regular import path that conflicts with
+# the discovery walk's synthetic `framework.artifacts._discovered.<type>`
+# import, producing a duplicate-@artifact-registration warning at startup.
+# In prod (demo unused) this is a dormant string in the cache registry.
+register_cached_tool(
+    tool_name="execute_atscale_query",
+    summarizer=summarize,
+    ttl_seconds=TTL_CRM,
+    cache_threshold=ALWAYS_CACHE,
+)
