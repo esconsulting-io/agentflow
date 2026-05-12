@@ -130,6 +130,11 @@ warnings.filterwarnings(
     message="builtin type swigvarlink has no __module__ attribute",
     category=DeprecationWarning,
 )
+warnings.filterwarnings(
+    "ignore",
+    message=r"urllib3 \(.*\) or chardet \(.*\)/charset_normalizer \(.*\) doesn't match a supported version!",
+    module=r"snowflake\.connector\.vendored\.requests",
+)
 
 # Pydantic warning filter removed - issue has been fixed by renaming conflicting parameter
 
