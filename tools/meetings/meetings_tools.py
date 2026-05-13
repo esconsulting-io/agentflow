@@ -756,6 +756,7 @@ async def create_meeting(
     attendeeEmails: list[str] | None = None,
     sendUpdates: SendUpdates | None = None,
     createMeetLink: bool = True,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Create a meeting in the user's connected calendar.
@@ -773,6 +774,10 @@ async def create_meeting(
         attendeeEmails: Attendee email addresses. These users will receive calendar invitations.
         sendUpdates: Who receives email notifications about this event.
         createMeetLink: Auto-create a video meeting link for the event.
+        attachments: List of ``{file_id, name}`` dicts. When provided, the
+            corresponding files are attached to the calendar event (Google Drive
+            links for Google Calendar; inline attachments for Outlook). Entries
+            without a ``file_id`` are skipped.
     """
     input_payload: dict[str, Any] = {
         "name": name,
@@ -798,6 +803,14 @@ async def create_meeting(
         input_payload["attendeeEmails"] = attendeeEmails
     if sendUpdates is not None:
         input_payload["sendUpdates"] = sendUpdates
+    if attachments:
+        mapped = [
+            {"fileId": a["file_id"], "name": a.get("name")}
+            for a in attachments
+            if isinstance(a, dict) and a.get("file_id")
+        ]
+        if mapped:
+            input_payload["attachments"] = mapped
 
     data = await execute_graphql(
         "NewMeeting",

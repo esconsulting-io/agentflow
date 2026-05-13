@@ -297,6 +297,12 @@ class ScheduleMeetingFromArtifactRequest(BaseModel):
     timezone: str | None = None
     description: str | None = None
     attendee_emails: list[str] | None = None
+    # Authoritative attachment file_ids live on ``artifact.content.attachments``
+    # (materialized by the streaming middleware from ``art_id`` references).
+    # This field is declared so the SPA payload — which echoes the artifact
+    # content for symmetry — is accepted rather than silently dropped by
+    # Pydantic. The endpoint reads from ``artifact.content`` regardless.
+    attachments: list[dict[str, Any]] | None = None
 
 
 class ScheduleMeetingFromArtifactResponse(BaseModel):
@@ -1010,6 +1016,10 @@ async def schedule_meeting_from_artifact(
                 # router for tenants that never schedule meetings.
                 from tools.meetings.meetings_tools import create_meeting
 
+                artifact_content = artifact.content if isinstance(artifact.content, dict) else {}
+                content_attachments = artifact_content.get("attachments")
+                attachments = content_attachments if isinstance(content_attachments, list) else None
+
                 result = await create_meeting(
                     name=name,
                     startDateTime=body.start_date_time,
@@ -1017,6 +1027,7 @@ async def schedule_meeting_from_artifact(
                     timezone=body.timezone,
                     description=body.description,
                     attendeeEmails=body.attendee_emails,
+                    attachments=attachments,
                 )
 
                 meeting = result.get("meeting") if isinstance(result, dict) else None

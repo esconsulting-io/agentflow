@@ -2703,6 +2703,7 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
         timezone="America/New_York",
         description="Quarterly check-in",
         attendeeEmails=["a@example.com", "b@example.com"],
+        attachments=None,
     )
 
     # ``scheduling=True`` mid-flight flag is what serializes concurrent
@@ -2727,6 +2728,304 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
     # view; the action-context write is what teaches the agent the user
     # confirmed the invite. Both must fire.
     write_action_mock.assert_awaited_once()
+
+
+def test_schedule_meeting_passes_artifact_attachments_to_create_meeting():
+    """``artifact.content.attachments`` (materialized to ``file_id`` by the
+    streaming middleware) must flow through to ``create_meeting`` so the
+    GraphQL ``NewMeetingInput.attachments`` field is populated.
+
+    The endpoint reads from the artifact (server-authoritative), not the
+    request body, so a SPA that echoes the field or omits it cannot bypass
+    the middleware's access-checked materialization.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    attachments_payload = [
+        {"file_id": "file_abc", "name": "Q1 Plan.pdf"},
+        {"file_id": "file_def", "name": "Roadmap.docx"},
+    ]
+    draft = _artifact(
+        artifact_id="art_meeting_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync", "attachments": attachments_payload},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync", "attachments": attachments_payload},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_attach_1",
+            "meeting_link": "https://meet.example.com/abc",
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(
+                return_value={
+                    "meeting": {
+                        "uuid": "meeting_attach_1",
+                        "name": "Sync",
+                        "meeting_link": "https://meet.example.com/abc",
+                    },
+                }
+            ),
+        ) as create_meeting_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(scheduled, {})),
+        ),
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_attach/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200, response.json()
+    create_meeting_mock.assert_awaited_once()
+    kwargs = create_meeting_mock.await_args.kwargs
+    assert kwargs["attachments"] == attachments_payload
+
+
+def test_schedule_meeting_handles_missing_attachments_on_artifact():
+    """An artifact without ``content.attachments`` keeps the original
+    ``attachments=None`` passthrough — behavior is unchanged for drafts
+    that the agent emitted before attachment support landed.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_no_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_no_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_no_attach_1",
+            "meeting_link": None,
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(
+                return_value={
+                    "meeting": {"uuid": "meeting_no_attach_1", "name": "Sync"},
+                }
+            ),
+        ) as create_meeting_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(scheduled, {})),
+        ),
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_no_attach/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200, response.json()
+    create_meeting_mock.assert_awaited_once()
+    assert create_meeting_mock.await_args.kwargs["attachments"] is None
+
+
+def test_schedule_meeting_ignores_non_list_attachments_on_artifact():
+    """Malformed ``content.attachments`` (e.g. a dict or string) collapses
+    to ``None`` rather than 500-ing the request. Belt-and-suspenders for
+    drafts that bypass the middleware materializer.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_bad_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync", "attachments": "not-a-list"},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_bad_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync", "attachments": "not-a-list"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_bad_attach_1",
+            "meeting_link": None,
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(return_value={"meeting": {"uuid": "meeting_bad_attach_1", "name": "Sync"}}),
+        ) as create_meeting_mock,
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(scheduled, {})),
+        ),
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_bad_attach/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 200, response.json()
+    create_meeting_mock.assert_awaited_once()
+    assert create_meeting_mock.await_args.kwargs["attachments"] is None
+
+
+def test_schedule_meeting_request_accepts_attachments_in_body():
+    """The Pydantic model accepts ``attachments`` from the SPA payload so
+    it's not silently dropped by validation. The server still reads from
+    ``artifact.content`` as the authoritative source, but the field on
+    the request must not 4xx — the SPA echoes it for symmetry with the
+    artifact content shape.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    draft = _artifact(
+        artifact_id="art_meeting_body_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={},
+    )
+    scheduled = _artifact(
+        artifact_id="art_meeting_body_attach",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={
+            "scheduled": True,
+            "meeting_uuid": "meeting_body_attach_1",
+            "meeting_link": None,
+        },
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(return_value={"meeting": {"uuid": "meeting_body_attach_1", "name": "Sync"}}),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_with_previous",
+            new=AsyncMock(return_value=(scheduled, {})),
+        ),
+        patch.object(
+            artifacts,
+            "_write_action_context_if_transitioned",
+            new=AsyncMock(),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_body_attach/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+                "attachments": [{"file_id": "file_body", "name": "Body.pdf"}],
+            },
+        )
+
+    assert response.status_code == 200, response.json()
 
 
 def test_schedule_meeting_from_artifact_seeds_tool_context_for_create_meeting_under_web_request():
