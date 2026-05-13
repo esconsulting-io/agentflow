@@ -214,6 +214,12 @@ ARTIFACT_MARKER_TAG_PATTERN = re.compile(
     r"(?:\s+[a-z_]+=\"[^\"]*\")+"
     r"\s*/>"
 )
+# Draft artifact types that carry an ``attachments`` field. The middleware
+# applies the same auto-materialization + metadata enrichment pipeline to all
+# of them so the agent can attach self-generated artifacts via a bare
+# ``{art_id: "art_..."}`` reference regardless of the carrier draft type.
+_ATTACHMENT_CARRIER_TYPES: frozenset[str] = frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"})
+
 VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error"}
 ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     None: {"in_progress"},
@@ -963,8 +969,10 @@ class ArtifactMiddleware:
         # Still waiting for closing tag - keep buffering
         return ""
 
-    async def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
-        """Enrich draft_email attachments with file metadata from conversation.
+    async def _enrich_attachment_carrying_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+        """Normalize, auto-materialize ``art_id``, and enrich ``attachments`` for any
+        draft artifact that carries an ``attachments`` field
+        (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
 
         Three responsibilities:
           1. Coerce a comma-separated string into a list.
@@ -985,11 +993,11 @@ class ArtifactMiddleware:
         if not isinstance(attachments, list):
             return content
 
-        attachments = await self._auto_materialize_art_id_attachments(attachments)
+        attachments = await self._auto_materialize_art_id_attachments(attachments, artifact_type)
 
         # Look up conversation attachments to get file metadata.
         # Cache the result for the lifetime of this stream so repeated
-        # draft_email artifacts don't each fire a DB round-trip.
+        # draft artifacts don't each fire a DB round-trip.
         if not hasattr(self, "_conv_attachments_cache"):
             self._conv_attachments_cache = await search_attachment_files(
                 conversation_id=self.conversation_id,
@@ -1037,14 +1045,15 @@ class ArtifactMiddleware:
         content["attachments"] = enriched
         return content
 
-    async def _auto_materialize_art_id_attachments(self, attachments: list[Any]) -> list[Any]:
+    async def _auto_materialize_art_id_attachments(self, attachments: list[Any], carrier_type: str) -> list[Any]:
         """Resolve ``{art_id: "art_..."}`` attachment entries into real attachments.
 
-        The agent is allowed to emit ``<draft_email attachments=[{art_id: "art_xxx"}]>``
-        without first calling ``save_as_file``. We splice in the ``file_id``,
-        ``name``, ``size``, and ``content_type`` produced by the same core
-        materializer the tool uses. Entries that already carry ``file_id`` pass
-        through unchanged.
+        The agent is allowed to emit ``<{carrier_type} attachments=[{art_id: "art_xxx"}]>``
+        without first calling ``save_as_file`` — applies to any draft artifact that
+        carries ``attachments`` (email, slack message, meeting invite). We splice
+        in the ``file_id``, ``name``, ``size``, and ``content_type`` produced by
+        the same core materializer the tool uses. Entries that already carry
+        ``file_id`` pass through unchanged.
 
         Failures are logged loudly but do not abort the draft. ``art_id`` and
         ``format`` are stripped from every entry that carried them — downstream
@@ -1071,11 +1080,11 @@ class ArtifactMiddleware:
                 continue
 
             cleaned_art_id = art_id.strip()
-            fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id)
+            fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id, carrier_type)
             if not fmt:
                 logger.warning(
-                    "draft_email attachment art_id has no resolvable format; stripping art_id",
-                    event="draft_email.auto_attach.format_unresolved",
+                    f"{carrier_type} attachment art_id has no resolvable format; stripping art_id",
+                    event=f"{carrier_type}.auto_attach.format_unresolved",
                     data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
                 )
                 resolved.append(_strip_art_id_keys(att))
@@ -1083,8 +1092,8 @@ class ArtifactMiddleware:
 
             if not tenant_id:
                 logger.warning(
-                    "draft_email attachment auto-materialize requires tenant context; stripping art_id",
-                    event="draft_email.auto_attach.missing_tenant",
+                    f"{carrier_type} attachment auto-materialize requires tenant context; stripping art_id",
+                    event=f"{carrier_type}.auto_attach.missing_tenant",
                     data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
                 )
                 resolved.append(_strip_art_id_keys(att))
@@ -1100,7 +1109,7 @@ class ArtifactMiddleware:
             except Exception as exc:  # noqa: BLE001 — keep the draft alive; send-time surfaces the missing file_id
                 logger.warning(
                     "Failed to auto-materialize art_id attachment",
-                    event="draft_email.auto_attach.failed",
+                    event=f"{carrier_type}.auto_attach.failed",
                     data={
                         "art_id": cleaned_art_id,
                         "fmt": fmt,
@@ -1116,11 +1125,11 @@ class ArtifactMiddleware:
 
         return resolved
 
-    async def _infer_format_from_art_id(self, art_id: str) -> str | None:
+    async def _infer_format_from_art_id(self, art_id: str, carrier_type: str) -> str | None:
         """Look up an artifact's type and return its canonical default format.
 
-        Memoised across the stream so multiple ``draft_email`` artifacts that
-        reference the same ``art_id`` only hit the DB once.
+        Memoised across the stream so multiple draft artifacts that reference
+        the same ``art_id`` only hit the DB once.
         """
         from tools.attachments.save_as_file import infer_default_format
 
@@ -1134,8 +1143,8 @@ class ArtifactMiddleware:
             artifact = await ArtifactService.get_artifact(art_id)
         except Exception as exc:  # noqa: BLE001 — never blow up the draft on inference
             logger.warning(
-                "Artifact lookup failed during draft_email format inference",
-                event="draft_email.auto_attach.lookup_failed",
+                "Artifact lookup failed during draft attachment format inference",
+                event=f"{carrier_type}.auto_attach.lookup_failed",
                 data={"art_id": art_id, "conversation_id": self.conversation_id, "error": str(exc)},
             )
             cache[art_id] = None
@@ -1809,8 +1818,8 @@ class ArtifactMiddleware:
                 content = parse_artifact_xml(artifact_type, artifact_xml)
         else:
             content = parse_artifact_xml(artifact_type, artifact_xml)
-        if artifact_type == "draft_email":
-            content = await self._enrich_email_attachments(content)
+        if artifact_type in _ATTACHMENT_CARRIER_TYPES:
+            content = await self._enrich_attachment_carrying_content(artifact_type, content)
 
         cache_id = content.pop("_cache_id", None)
 
@@ -1882,9 +1891,9 @@ class ArtifactMiddleware:
         else:
             content = parse_artifact_xml(self.tag_type, artifact_xml)
 
-        # Enrich draft_email attachments with file sizes
-        if self.tag_type == "draft_email":
-            content = await self._enrich_email_attachments(content)
+        # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
+        if self.tag_type in _ATTACHMENT_CARRIER_TYPES:
+            content = await self._enrich_attachment_carrying_content(self.tag_type, content)
 
         cache_id = content.pop("_cache_id", None)
 

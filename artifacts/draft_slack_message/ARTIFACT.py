@@ -20,10 +20,13 @@ from framework.artifacts import StateAction, artifact
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Slack Draft:**
-    `<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts><scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at></draft_slack_message>`
-    Required: channel, text. Optional: thread_ts, scheduled_at.
+    `<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts><scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at><attachments>[{"file_id":"...","name":"..."}]</attachments></draft_slack_message>`
+    Required: channel, text. Optional: thread_ts, scheduled_at, attachments.
     Use `scheduled_at` only for scheduled Slack delivery and provide it as an absolute ISO 8601 datetime with `Z` or an explicit timezone offset.
     Use this when drafting a Slack message for user review/edit before sending or scheduling.
+    Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: comma-separated names.
+    To attach a self-generated report, magazine, podcast episode, or cached query result, first call `save_as_file(ref="art_xxx", format="docx")` (or `"html"` / `"mp3"` / `"csv"` / `"xlsx"`) to get a `file_id`, then include `{"file_id": <returned>, "name": <returned>}` in the attachments array.
+    Or use the short form `{"art_id": "art_xxx", "format": "docx"}` — the system auto-materializes it server-side.
     To revise: add `id="art_xxx"` attribute.
     """
     text = content.get("text") or ""

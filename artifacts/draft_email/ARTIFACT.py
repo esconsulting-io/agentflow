@@ -41,6 +41,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     When attachments are relevant, include attachment filenames from user-uploaded conversation files.
     Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: comma-separated names.
     To attach a self-generated report, magazine, podcast episode, or cached query result, first call `save_as_file(ref="art_xxx", format="docx")` (or `"html"` / `"mp3"` / `"csv"` / `"xlsx"`) to get a `file_id`, then include `{"file_id": <returned>, "name": <returned>}` in the attachments array.
+    Or use the short form `{"art_id": "art_xxx", "format": "docx"}` — the system auto-materializes it server-side.
     To revise: add `id="art_xxx"` attribute.
     """
     body = content.get("body") or ""

@@ -118,7 +118,9 @@ async def test_auto_materializes_bare_art_id_attachment(
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_magazine_auto"}]})
+        enriched = await middleware._enrich_attachment_carrying_content(
+            "draft_email", {"attachments": [{"art_id": "art_magazine_auto"}]}
+        )
 
     [att] = enriched["attachments"]
     assert att["file_id"] == "file-auto-1"
@@ -148,7 +150,9 @@ async def test_auto_materialize_respects_caller_supplied_format(
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=spy),
         patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup_spy),
     ):
-        await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]})
+        await middleware._enrich_attachment_carrying_content(
+            "draft_email", {"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]}
+        )
 
     spy.assert_awaited_once()
     awaited_kwargs = spy.await_args.kwargs
@@ -169,8 +173,9 @@ async def test_auto_materialize_skips_when_file_id_already_present(
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=untouched),
         patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup),
     ):
-        enriched = await middleware._enrich_email_attachments(
-            {"attachments": [{"art_id": "art_x", "file_id": "file-already", "name": "Done.html"}]}
+        enriched = await middleware._enrich_attachment_carrying_content(
+            "draft_email",
+            {"attachments": [{"art_id": "art_x", "file_id": "file-already", "name": "Done.html"}]},
         )
 
     [att] = enriched["attachments"]
@@ -200,7 +205,9 @@ async def test_auto_materialize_falls_through_on_failure(
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_dead"}]})
+        enriched = await middleware._enrich_attachment_carrying_content(
+            "draft_email", {"attachments": [{"art_id": "art_dead"}]}
+        )
 
     [att] = enriched["attachments"]
     assert "file_id" not in att or att.get("file_id") is None
@@ -226,7 +233,9 @@ async def test_auto_materialize_warns_when_format_unresolvable(
             new=AsyncMock(return_value=artifact),
         ),
     ):
-        enriched = await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_unknown"}]})
+        enriched = await middleware._enrich_attachment_carrying_content(
+            "draft_email", {"attachments": [{"art_id": "art_unknown"}]}
+        )
 
     [att] = enriched["attachments"]
     assert att == {}
@@ -257,8 +266,8 @@ async def test_auto_materialize_caches_artifact_lookup_across_drafts(
         patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
         patch("framework.streaming.artifact_middleware.ArtifactService.get_artifact", new=lookup),
     ):
-        await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_shared"}]})
-        await middleware._enrich_email_attachments({"attachments": [{"art_id": "art_shared"}]})
+        await middleware._enrich_attachment_carrying_content("draft_email", {"attachments": [{"art_id": "art_shared"}]})
+        await middleware._enrich_attachment_carrying_content("draft_email", {"attachments": [{"art_id": "art_shared"}]})
 
     assert lookup.await_count == 1
     assert materialize.await_count == 2
