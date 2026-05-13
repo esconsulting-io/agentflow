@@ -8,6 +8,7 @@ directly into the LLM context.
 Metadata is stored in PostgreSQL database (attachments table).
 """
 
+from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
 from framework.attachments.ingestion import (
     delete_attachment,
     fetch_attachment_bytes,
@@ -25,6 +26,7 @@ from framework.attachments.resolve import resolve_file_attachments
 __all__ = [
     "PARSER_REGISTRY",
     "FileParser",
+    "collect_file_ids_from_artifact_content",
     "ingest_file",
     "ingest_bytes",
     "fetch_attachment_bytes",

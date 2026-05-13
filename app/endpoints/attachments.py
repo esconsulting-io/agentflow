@@ -8,10 +8,14 @@ Handles file upload, processing, and management for agent conversations.
 import os
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from pydantic import BaseModel
 
-from app.endpoints.attachment_access import filter_authorized_attachments, get_authorized_attachment_metadata
+from app.endpoints.attachment_access import (
+    filter_authorized_attachments,
+    get_authorized_attachment_metadata,
+    require_attachment_access_via_artifact,
+)
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -732,12 +736,28 @@ async def delete_universal_attachment(
 @universal_router.get("/{file_id}/download")
 async def download_universal_attachment(
     file_id: str = Path(..., description="The file ID"),
+    artifact_id: str | None = Query(
+        None,
+        description=(
+            "Optional owning artifact id. When provided, authorization runs against "
+            "the artifact's conversation_id instead of the attachment's, surviving "
+            "the ondelete=SET NULL orphan-attachment race for replayed conversations."
+        ),
+    ),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Download the original attachment file."""
 
     try:
-        metadata = await get_authorized_attachment_metadata(file_id, current_user)
+        artifact_id_value = artifact_id.strip() if isinstance(artifact_id, str) else None
+        if artifact_id_value:
+            metadata = await require_attachment_access_via_artifact(
+                file_id=file_id,
+                artifact_id=artifact_id_value,
+                current_user=current_user,
+            )
+        else:
+            metadata = await get_authorized_attachment_metadata(file_id, current_user)
 
         # Get file from S3 (no local fallback)
         s3_key = metadata.get("s3_key")

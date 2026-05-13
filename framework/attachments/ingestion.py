@@ -263,6 +263,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             file_path=metadata.get("file_path", ""),
             metadata={
                 "agent_id": metadata.get("agent_id"),
+                "conversation_id": metadata.get("conversation_id"),
                 "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
                 "estimated_tokens": metadata.get("estimated_tokens"),
                 "summary": metadata.get("summary"),
@@ -503,6 +504,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "file_type": attachment.file_type,
             "file_size": attachment.file_size,
             "conversation_id": attachment.conversation_id,
+            "metadata": attachment.metadata or {},
             "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
             "file_path": attachment.file_path,
             "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,

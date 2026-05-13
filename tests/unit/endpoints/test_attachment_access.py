@@ -37,6 +37,19 @@ async def test_attachment_access_rejects_unassigned_attachment_for_other_user() 
     assert exc_info.value.status_code == 404
 
 
+async def test_attachment_access_does_not_use_immutable_metadata_conversation() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access(
+            {
+                "conversation_id": None,
+                "metadata": {"conversation_id": "conv-1", "uploaded_by_user_id": "auth0|owner"},
+            },
+            _user(user_id="auth0|x"),
+        )
+
+    assert exc_info.value.status_code == 404
+
+
 async def test_attachment_access_delegates_linked_conversation_access(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
