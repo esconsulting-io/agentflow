@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import mimetypes
 import os
 import threading
-from typing import Any
+from typing import Any, Literal, overload
 
 import boto3
 from botocore.exceptions import ClientError, NoCredentialsError
@@ -151,6 +151,14 @@ class S3Service:
         logger.info(f"Uploaded to S3: {s3_key} ({os.path.getsize(local_file_path):,} bytes)")
         return s3_key
 
+    @overload
+    async def download_file(
+        self, s3_key: str, local_file_path: str | None = ..., *, return_content: Literal[True]
+    ) -> bytes: ...
+    @overload
+    async def download_file(
+        self, s3_key: str, local_file_path: str | None = ..., *, return_content: Literal[False] = False
+    ) -> str: ...
     async def download_file(
         self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
     ) -> str | bytes:
@@ -294,7 +302,7 @@ class S3Service:
 
     async def download_kb_file(self, s3_key: str, local_file_path: str | None = None) -> str:
         """Download a KB file by its full S3 key. Returns local file path."""
-        return await self.download_file(s3_key, local_file_path=local_file_path)  # type: ignore[return-value]
+        return await self.download_file(s3_key, local_file_path=local_file_path)
 
     async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:
         """Delete S3 files for a knowledge base. Returns count deleted.

@@ -733,6 +733,17 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def search_attachments(
+        self,
+        query: str = "",
+        file_type: str | None = None,
+        conversation_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Search attachments by filename substring, file type, and/or conversation."""
+        pass
+
+    @abstractmethod
     async def search_conversations(
         self,
         query: str,
