@@ -2,14 +2,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+from framework.artifacts import ProgressPhrase, StateAction, artifact
 
 MOTION_HTML_CANVAS_PROGRESS_UPDATES = (
-    ArtifactProgressUpdate(phase="storyboard", status="Storyboarding the frame sequence..."),
-    ArtifactProgressUpdate(phase="timing", status="Timing the beats..."),
-    ArtifactProgressUpdate(phase="motion", status="Tuning motion and readability..."),
-    ArtifactProgressUpdate(phase="validation", status="Checking the frame contract..."),
-    ArtifactProgressUpdate(phase="polish", status="Preparing playback..."),
+    ProgressPhrase(phase="storyboard", status="Storyboarding the frame sequence..."),
+    ProgressPhrase(phase="timing", status="Timing the beats..."),
+    ProgressPhrase(phase="motion", status="Tuning motion and readability..."),
+    ProgressPhrase(phase="validation", status="Checking the frame contract..."),
+    ProgressPhrase(phase="polish", status="Preparing playback..."),
 )
 
 

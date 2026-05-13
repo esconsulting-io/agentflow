@@ -13,7 +13,7 @@ from framework.artifacts.catalog import (
 )
 from framework.artifacts.defaults import (
     ArtifactAutoOpen as ArtifactAutoOpen,
-    ArtifactProgressUpdate as ArtifactProgressUpdate,
+    ProgressPhrase as ProgressPhrase,
 )
 from framework.artifacts.preview import (
     compute_artifact_preview as compute_artifact_preview,

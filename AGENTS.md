@@ -25,6 +25,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 | `05-testing-and-ops` | Test runner, quality standards, Makefile, migrations, Docker, debugging |
 | `06-pre-commit-lint` | Required pre-commit ruff checks |
 | `07-enhanced-logger-usage` | EnhancedLogger method signatures and no `%`-style positional format args |
+| `08-status-progress` | Inline progress copy via `progress_updates=(ProgressPhrase(...),)` on `@artifact`, `@tool`, and `@sub_agent` |
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.

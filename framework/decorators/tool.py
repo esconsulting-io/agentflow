@@ -50,6 +50,7 @@ except ImportError:
 
 import docstring_parser
 
+from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client_dependencies, set_client_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -296,6 +297,9 @@ def tool(
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    progress_updates: tuple[Any, ...] | list[Any] = (),
+    progress_update_interval_seconds: float = 4.0,
+    randomize_progress: bool = False,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
@@ -321,6 +325,9 @@ def tool(
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    progress_updates: tuple[Any, ...] | list[Any] = (),
+    progress_update_interval_seconds: float = 4.0,
+    randomize_progress: bool = False,
 ) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
@@ -493,9 +500,23 @@ def tool(
                     logger.debug(f"Updated retry_config for existing tool '{func_name}'")
                 if declared_client_dependencies:
                     set_client_dependencies(tool_instance, declared_client_dependencies)
-            except (ValueError, TypeError, RuntimeError):
-                # Be resilient if the existing instance doesn't expose the attribute as expected
+            except (AttributeError, ValueError, TypeError, RuntimeError):
+                # Be resilient if the existing instance doesn't expose an expected
+                # attribute or rejects legacy field sync during a re-import.
                 pass
+            if progress_updates:
+                normalized_progress_updates = normalize_progress_phrases(
+                    progress_updates, owner_label=f"Tool {func_name!r}"
+                )
+                try:
+                    tool_instance.progress_updates = normalized_progress_updates
+                    tool_instance.progress_update_interval_seconds = float(progress_update_interval_seconds)
+                    tool_instance.randomize_progress = bool(randomize_progress)
+                except AttributeError:
+                    # Validation errors from ``normalize_progress_phrases`` are not caught:
+                    # malformed ``progress_updates=`` must fail re-decoration just like
+                    # first decoration. Attribute drift on an old instance remains harmless.
+                    pass
             # Keep global target-agent mapping in sync for re-decorated tools.
             tool_instance = tool_registry.register_tool(tool_instance, target_agents)
         else:
@@ -519,6 +540,9 @@ def tool(
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 evictable=bool(evictable) if evictable is not None else False,
                 client_dependencies=declared_client_dependencies,
+                progress_updates=progress_updates,
+                progress_update_interval_seconds=progress_update_interval_seconds,
+                randomize_progress=randomize_progress,
                 **retry_kwargs,
                 **tool_extra_kwargs,
             )

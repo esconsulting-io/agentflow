@@ -43,16 +43,18 @@ from framework.tools.progress import ToolProgress
 from tools.internal._jedi_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_MODELS,
-    CASTING_STATUS_LINES,
+    CASTING_STATUS,
     COMPLETE_STATUS,
     JEDI_ABSENT_LINES,
     JEDI_ROSTER,
-    JEDI_SPEAKING_STATUS_LINES,
+    JEDI_SPEAKING_TEMPLATE,
     MODEL_POOL,
     POV_EXAMPLES,
-    SYNTHESIS_STATUS_LINES,
+    ROUND_FINAL_STATUS,
+    ROUND_MIDDLE_STATUS,
+    ROUND_OPENING_STATUS,
+    SYNTHESIS_STATUS,
     SYNTHESIZER_MODELS,
-    round_status_pool,
 )
 from tools.internal._jedi_council_prompts import (
     CASTING_RESPONSE_FORMAT,
@@ -79,12 +81,13 @@ def _clamp(value: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, value))
 
 
-def _pick_status(pool: list[str]) -> str:
-    return random.choice(pool)
-
-
-def _jedi_speaking_line(name: str) -> str:
-    return random.choice(JEDI_SPEAKING_STATUS_LINES).format(name=name)
+def _round_status(round_num: int, total_rounds: int) -> str:
+    """Pick the artifact panel-header status for ``round_num`` of ``total_rounds``."""
+    if round_num == total_rounds:
+        return ROUND_FINAL_STATUS
+    if round_num == 1:
+        return ROUND_OPENING_STATUS
+    return ROUND_MIDDLE_STATUS
 
 
 def _finalized_transcript(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -97,9 +100,15 @@ def _completed_turn_count(turns: list[dict[str, Any]]) -> int:
 
 
 def _jedi_progress(artifact_id: str, phase: str, **extra: Any) -> ToolProgress:
+    # ``status_label`` drives the artifact panel header; ``status`` is the
+    # canonical field the inline chat loading message reads. Carry the same
+    # copy in both so a ``ToolProgress`` delta never clears the user-visible
+    # loading line just because ``status`` was missing.
+    status = extra.get("status_label")
     return ToolProgress(
         artifact_id=artifact_id,
         phase=phase,
+        status=status,
         **extra,
     )
 
@@ -115,7 +124,7 @@ async def _create_initial_artifact(
         content={
             "question": question,
             "phase": "casting",
-            "status_label": _pick_status(CASTING_STATUS_LINES),
+            "status_label": CASTING_STATUS,
             "cast": [],
             "turns": [],
             "synthesis": None,
@@ -597,7 +606,7 @@ async def jedi_council(
     content: dict[str, Any] = {
         "question": question,
         "phase": "casting",
-        "status_label": _pick_status(CASTING_STATUS_LINES),
+        "status_label": CASTING_STATUS,
         "cast": [],
         "turns": [],
         "synthesis": None,
@@ -629,7 +638,7 @@ async def jedi_council(
         # --- 2. Debate rounds (sequential within round) ---------------------
         for r in range(1, rounds + 1):
             content["phase"] = f"round_{r}"
-            content["status_label"] = _pick_status(round_status_pool(r, rounds))
+            content["status_label"] = _round_status(r, rounds)
             await _update_artifact(artifact_id, content, message_id)
             yield _jedi_progress(
                 artifact_id,
@@ -654,7 +663,7 @@ async def jedi_council(
                         "streaming": True,
                     }
                 )
-                content["status_label"] = _jedi_speaking_line(jedi["name"])
+                content["status_label"] = JEDI_SPEAKING_TEMPLATE.format(name=jedi["name"])
                 await _update_artifact(artifact_id, content, message_id)
                 yield _jedi_progress(
                     artifact_id,
@@ -692,11 +701,12 @@ async def jedi_council(
                     speaker=jedi["name"],
                     completed_turns=_completed_turn_count(content["turns"]),
                     total_turns=len(cast) * rounds,
+                    status_label=content["status_label"],
                 )
 
         # --- 3. Synthesis ---------------------------------------------------
         content["phase"] = "synthesizing"
-        content["status_label"] = _pick_status(SYNTHESIS_STATUS_LINES)
+        content["status_label"] = SYNTHESIS_STATUS
         await _update_artifact(artifact_id, content, message_id)
         yield _jedi_progress(
             artifact_id,

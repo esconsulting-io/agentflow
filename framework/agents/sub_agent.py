@@ -14,7 +14,8 @@ Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+import contextlib
 import copy
 from functools import cached_property
 import json
@@ -27,9 +28,10 @@ from framework.agents.agent import Agent
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.personalization import STYLE_OPTIONS, VOICE_OPTIONS, normalize_style, normalize_voice
 from framework.tools.clean_validation import get_parameter_schema_clean
+from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
 
@@ -37,6 +39,19 @@ logger = get_logger()
 
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking", "voice", "style"})
 _LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model"})
+
+
+def _sub_agent_progress_event(payload: Any, context: ExecutionContext) -> Event:
+    """Wrap a ``ToolProgress`` payload as a live-stream ``Event.delta``."""
+    live_metadata = (context.metadata or EventMetadata()).with_live_output(payload.type)
+    return Event.delta(
+        call_id=context.call_id,
+        content=payload.model_dump(),
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        metadata=live_metadata,
+        seq=context.next_seq(),
+    )
 
 
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
@@ -356,11 +371,76 @@ class SubAgent(Agent):
             yield event
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """Override Agent._do to handle JSON input."""
-        message = self._extract_message_from_tool_input(input)
+        """Override Agent._do to handle JSON input and emit declared progress.
 
-        async for event in super()._do(message, context, **kwargs):
-            yield event
+        Sub-agents that declare ``progress_updates`` on ``@sub_agent`` get an
+        inline status pump that runs alongside the parent ``Agent._do`` loop.
+        Each tick yields a live-stream ``Event.delta`` carrying the next
+        ``ToolProgress`` payload from the declared rotation.
+        """
+        message = self._extract_message_from_tool_input(input)
+        phrases = getattr(type(self), "_sub_agent_progress_phrases", ())
+        if not phrases:
+            async for event in super()._do(message, context, **kwargs):
+                yield event
+            return
+
+        emitter = DeclarativeProgressEmitter(
+            phrases,
+            interval_seconds=getattr(type(self), "_sub_agent_progress_interval", 4.0),
+            randomize=getattr(type(self), "_sub_agent_progress_randomize", False),
+        )
+        emitter.start()
+
+        # ``async def ... yield ...`` returns an ``AsyncGenerator``; the
+        # parent signature widens it to ``AsyncIterator`` so cast back here
+        # to keep ``aclose()`` callable without a type: ignore.
+        inner_iter = cast(AsyncGenerator[Event, None], super()._do(message, context, **kwargs))
+        next_event_task: asyncio.Task[Event] | None = asyncio.create_task(inner_iter.__anext__())
+        try:
+            while True:
+                queue_task = asyncio.create_task(emitter.queue.get())
+                try:
+                    done, _ = await asyncio.wait(
+                        {next_event_task, queue_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except BaseException:
+                    queue_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await queue_task
+                    raise
+
+                if queue_task in done:
+                    payload = queue_task.result()
+                    yield _sub_agent_progress_event(payload, context)
+                else:
+                    queue_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await queue_task
+
+                if next_event_task in done:
+                    try:
+                        event = next_event_task.result()
+                    except StopAsyncIteration:
+                        next_event_task = None
+                        # Drain any queued progress published just before the
+                        # inner iterator finished so late ticks still reach the
+                        # consumer instead of being dropped on teardown.
+                        while not emitter.queue.empty():
+                            payload = emitter.queue.get_nowait()
+                            yield _sub_agent_progress_event(payload, context)
+                        break
+                    yield event
+                    next_event_task = asyncio.create_task(inner_iter.__anext__())
+        finally:
+            if next_event_task is not None and not next_event_task.done():
+                next_event_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await next_event_task
+            await emitter.stop()
+            with contextlib.suppress(Exception):
+                await inner_iter.aclose()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert sub-agent to dictionary."""

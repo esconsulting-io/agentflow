@@ -64,62 +64,10 @@ POV_EXAMPLES: list[str] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Status-line flavor pools — rendered in the inline card and panel header.
+# Lifecycle copy. Inline rotating status lines are declared on the @tool via
+# ``progress_updates`` (see ``jedi_council.py``); these are the artifact-side
+# panel-header strings written at specific phase transitions.
 # ---------------------------------------------------------------------------
-
-CASTING_STATUS_LINES: list[str] = [
-    "Firing up the midichlorians...",
-    "Consulting the Force...",
-    "Reading the Jedi Archives...",
-    "Lighting the sabers...",
-    "Summoning the Council...",
-    "The holocron spins...",
-    "The Temple doors open...",
-    "A tremor in the Force, you sense...",
-]
-
-ROUND_OPENING_STATUS_LINES: list[str] = [
-    "Opening arguments...",
-    "The deliberation begins...",
-    "First voices rise...",
-    "Young Padawans take notes...",
-    "The Council clears its throat...",
-]
-
-ROUND_MIDDLE_STATUS_LINES: list[str] = [
-    "Rebuttal...",
-    "The sabers clash (gently)...",
-    "Arguments sharpen...",
-    "Master Windu raises an eyebrow...",
-    "Disagreement, the Council voices...",
-    "The air grows thick with debate...",
-]
-
-ROUND_FINAL_STATUS_LINES: list[str] = [
-    "Final deliberations...",
-    "Last words spoken...",
-    "The Council nears consensus...",
-    "Kenobi makes his closing point...",
-    "The Force guides their final words...",
-]
-
-# Rendered with ``{name}`` placeholder — the tool formats per Jedi.
-JEDI_SPEAKING_STATUS_LINES: list[str] = [
-    "{name} speaks...",
-    "{name} meditates on the question...",
-    "{name} consults the Force...",
-    "{name} draws breath...",
-    "{name} weighs their words...",
-]
-
-SYNTHESIS_STATUS_LINES: list[str] = [
-    "The Force converges...",
-    "The Council aligns...",
-    "A verdict takes shape...",
-    "Balance, we seek...",
-    "The Chair weighs every argument...",
-    "Wisdom distills...",
-]
 
 # Rendered when every model in a Jedi's fallback chain has failed — their
 # argument text in the transcript uses one of these lines instead of a bland
@@ -137,18 +85,10 @@ JEDI_ABSENT_LINES: list[str] = [
 ]
 
 CAST_ASSEMBLED_TEMPLATE: str = "The Council is seated: {names}"
+CASTING_STATUS: str = "Summoning the Council..."
+ROUND_OPENING_STATUS: str = "The deliberation begins..."
+ROUND_MIDDLE_STATUS: str = "The air grows thick with debate..."
+ROUND_FINAL_STATUS: str = "Final deliberations..."
+JEDI_SPEAKING_TEMPLATE: str = "{name} weighs their words..."
+SYNTHESIS_STATUS: str = "The Council aligns..."
 COMPLETE_STATUS: str = "The Council has spoken."
-
-
-def round_status_pool(round_num: int, total_rounds: int) -> list[str]:
-    """Pick the flavor pool appropriate for ``round_num`` of ``total_rounds``.
-
-    The final-round check wins for ``rounds=1`` (where the only round is also
-    the closing one) so a single-round debate gets a closing-flavored status
-    line rather than an opening one.
-    """
-    if round_num == total_rounds:
-        return ROUND_FINAL_STATUS_LINES
-    if round_num == 1:
-        return ROUND_OPENING_STATUS_LINES
-    return ROUND_MIDDLE_STATUS_LINES

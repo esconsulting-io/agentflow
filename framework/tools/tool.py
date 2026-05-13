@@ -19,6 +19,7 @@ import time
 from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
 import uuid
 
+from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import get_user_id
@@ -53,6 +54,8 @@ from framework.tools.clean_validation import (
     validate_parameters_clean,
 )
 from framework.tools.progress import (
+    DeclarativeProgressEmitter,
+    ToolProgress,
     get_live_stream_content_type,
     persist_live_stream_delta,
 )
@@ -68,6 +71,7 @@ class _Sentinel:
 
 
 _UNSET = _Sentinel()
+
 
 FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
     {
@@ -218,6 +222,10 @@ class Tool(Executable):
         client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
+        # Declarative inline progress copy — auto-rotated on a background timer.
+        progress_updates: "tuple[Any, ...] | list[Any]" = (),
+        progress_update_interval_seconds: float = 4.0,
+        randomize_progress: bool = False,
         **kwargs,
     ):
         """
@@ -300,6 +308,17 @@ class Tool(Executable):
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
         set_client_dependencies(self, client_dependencies or ())
+
+        # Declarative progress copy — normalized to ``ProgressPhrase`` once at
+        # construction. The decorator may pass tuples/dicts for convenience.
+        self.progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"Tool {name!r}")
+        if progress_update_interval_seconds <= 0:
+            raise ValueError(
+                f"Tool {name!r} progress_update_interval_seconds must be greater than zero; "
+                f"got {progress_update_interval_seconds!r}"
+            )
+        self.progress_update_interval_seconds = float(progress_update_interval_seconds)
+        self.randomize_progress = bool(randomize_progress)
 
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -1358,33 +1377,163 @@ class Tool(Executable):
         ):
             yield event
 
-        # 3. Execute with retry
+        # 3. Drive the wrapped function alongside any declared progress rotation.
+        # One emitter lifecycle wraps the entire result-consumption path:
+        # awaiting ``_execute_with_retry`` (where coroutine tools do their work)
+        # AND iterating ``_emit_result_events`` (where async-generator tools
+        # actually run). Async-generator tools return the generator object
+        # synchronously from ``_execute_with_retry`` and only do work when
+        # consumed — so the emitter must stay alive through that consumption,
+        # not stop the moment the retry coroutine returns.
+        async for event in self._drive_with_progress_emission(validated_args, context, kwargs):
+            yield event
+
+    async def _drive_with_progress_emission(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any],
+    ) -> AsyncIterator[Event]:
+        """Run the wrapped function and emit declarative progress in parallel.
+
+        Yields three kinds of events, interleaved:
+        - ``ToolProgress`` deltas from the declarative rotation (when phrases declared)
+        - ``Event``s emitted by the wrapped function (async-generator tools)
+        - The terminal result delta(s)
+
+        The emitter's lifecycle and the wrapped-work cleanup both live in a
+        single ``finally:`` so external cancellation (consumer cancel,
+        generator ``aclose()``) — which propagates as ``asyncio.CancelledError``
+        (a ``BaseException``) past every typed ``except`` block — never leaks
+        the background tasks the tool spawned.
+        """
+        emitter: DeclarativeProgressEmitter | None = None
+        if self.progress_updates:
+            emitter = DeclarativeProgressEmitter(
+                self.progress_updates,
+                interval_seconds=self.progress_update_interval_seconds,
+                randomize=self.randomize_progress,
+            )
+            emitter.start()
+
         execution_started_at = time.monotonic()
+        work_iter = self._tool_work_event_stream(validated_args, context, runtime_kwargs, execution_started_at)
+        next_work_task: asyncio.Task[Event] | None = asyncio.create_task(work_iter.__anext__())
         try:
-            result = await self._execute_with_retry(
+            while next_work_task is not None:
+                if emitter is None:
+                    # No declared progress — drive the work stream directly,
+                    # without timer churn.
+                    try:
+                        event = await next_work_task
+                    except StopAsyncIteration:
+                        next_work_task = None
+                        break
+                    yield event
+                    next_work_task = asyncio.create_task(work_iter.__anext__())
+                    continue
+
+                queue_task = asyncio.create_task(emitter.queue.get())
+                try:
+                    done, _ = await asyncio.wait(
+                        {next_work_task, queue_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except BaseException:
+                    queue_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await queue_task
+                    raise
+
+                if queue_task in done:
+                    payload = queue_task.result()
+                    progress_event = self._build_progress_event(payload, context)
+                    await self._persist_live_output_delta(progress_event, context)
+                    yield progress_event
+                else:
+                    queue_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await queue_task
+
+                if next_work_task in done:
+                    try:
+                        event = next_work_task.result()
+                    except StopAsyncIteration:
+                        next_work_task = None
+                        # Drain any queued progress published just before the
+                        # work finished so the final rotation reaches the user.
+                        while not emitter.queue.empty():
+                            payload = emitter.queue.get_nowait()
+                            drain_event = self._build_progress_event(payload, context)
+                            await self._persist_live_output_delta(drain_event, context)
+                            yield drain_event
+                        break
+                    yield event
+                    next_work_task = asyncio.create_task(work_iter.__anext__())
+        finally:
+            if next_work_task is not None and not next_work_task.done():
+                next_work_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await next_work_task
+            with contextlib.suppress(Exception):
+                await work_iter.aclose()
+            if emitter is not None:
+                await emitter.stop()
+
+    async def _tool_work_event_stream(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime_kwargs: dict[str, Any],
+        execution_started_at: float,
+    ) -> AsyncIterator[Event]:
+        """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
+
+        Cleanup of the inner ``_execute_with_retry`` task lives in ``finally:``
+        so external cancellation (``asyncio.CancelledError``, ``GeneratorExit``)
+        never leaks the task — the retry coroutine and any sub-agent loops it
+        spawned get cancelled along with this generator.
+        """
+        execute_task: asyncio.Task[Any] = asyncio.create_task(
+            self._execute_with_retry(
                 validated_args,
                 context,
-                runtime_kwargs=kwargs,
+                runtime_kwargs=runtime_kwargs,
             )
-        except OperationCancelled:
-            raise
-        except Exception as e:
-            logger.error(f"Tool '{self.name}' execution failed: {e}")
-            raise
+        )
+        try:
+            result = await execute_task
+            # Share a single timeout budget across execution + async-generator consumption.
+            stream_timeout_seconds: float | None = None
+            if _is_async_iterable_result(result):
+                execution_elapsed = time.monotonic() - execution_started_at
+                stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
 
-        # 4. Emit result events
-        # Share a single timeout budget across execution + async-generator consumption.
-        stream_timeout_seconds: float | None = None
-        if _is_async_iterable_result(result):
-            execution_elapsed = time.monotonic() - execution_started_at
-            stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+            async for event in self._emit_result_events(
+                result,
+                context,
+                timeout_seconds=stream_timeout_seconds,
+            ):
+                yield event
+        finally:
+            if not execute_task.done():
+                execute_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await execute_task
 
-        async for event in self._emit_result_events(
-            result,
-            context,
-            timeout_seconds=stream_timeout_seconds,
-        ):
-            yield event
+    def _build_progress_event(self, payload: ToolProgress, context: ExecutionContext) -> Event:
+        """Wrap a ``ToolProgress`` payload as a live-stream ``Event.delta``."""
+        live_metadata = (context.metadata or EventMetadata()).with_live_output(
+            payload.type,
+        )
+        return Event.delta(
+            call_id=context.call_id,
+            content=payload.model_dump(),
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=live_metadata,
+            seq=context.next_seq(),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """

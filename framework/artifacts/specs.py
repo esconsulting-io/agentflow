@@ -34,7 +34,13 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
-from framework.artifacts.defaults import ArtifactAutoOpen, ArtifactDefault, ArtifactProgressUpdate, register_default
+from framework.artifacts.defaults import (
+    ArtifactAutoOpen,
+    ArtifactDefault,
+    ProgressPhrase,
+    normalize_progress_phrases,
+    register_default,
+)
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
 from framework.content_layout import normalize_agents
 
@@ -158,7 +164,7 @@ def artifact(
     auto_open: ArtifactAutoOpen = "on_complete",
     stream_progress: bool = False,
     stream_result: bool = True,
-    progress_updates: Sequence[ArtifactProgressUpdate | tuple[str, str] | dict[str, str]] = (),
+    progress_updates: Sequence[ProgressPhrase | tuple[str, str] | dict[str, str]] = (),
     progress_update_interval_bytes: int = 1600,
     backend_actions: Sequence[str] = (),
     description: str = "",
@@ -287,7 +293,9 @@ def artifact(
             )
 
     default_agents = normalize_agents(agent)
-    normalized_progress_updates = tuple(_normalize_progress_update(type_name, update) for update in progress_updates)
+    normalized_progress_updates = normalize_progress_phrases(
+        progress_updates, owner_label=f"@artifact(artifact_type={type_name!r})"
+    )
     normalized_backend_actions = tuple(
         _normalize_action_name(type_name, action, field_name="backend_actions") for action in backend_actions
     )
@@ -347,32 +355,6 @@ def _normalize_action_name(type_name: str, action_name: str, *, field_name: str)
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) {field_name} entry {action_name!r} must match "
             f"{_NAME_PATTERN.pattern}."
-        )
-    return normalized
-
-
-def _normalize_progress_update(
-    type_name: str,
-    update: ArtifactProgressUpdate | tuple[str, str] | dict[str, str],
-) -> ArtifactProgressUpdate:
-    if isinstance(update, ArtifactProgressUpdate):
-        normalized = update
-    elif isinstance(update, tuple) and len(update) == 2:
-        normalized = ArtifactProgressUpdate(phase=str(update[0]), status=str(update[1]))
-    elif isinstance(update, dict):
-        normalized = ArtifactProgressUpdate(
-            phase=str(update.get("phase") or ""),
-            status=str(update.get("status") or ""),
-        )
-    else:
-        raise TypeError(
-            f"@artifact(artifact_type={type_name!r}) progress_updates entries must be "
-            "ArtifactProgressUpdate, (phase, status), or {'phase': ..., 'status': ...}."
-        )
-
-    if not normalized.phase or not normalized.status:
-        raise ValueError(
-            f"@artifact(artifact_type={type_name!r}) progress_updates entries require non-empty phase and status."
         )
     return normalized
 

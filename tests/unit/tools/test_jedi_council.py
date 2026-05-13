@@ -424,15 +424,63 @@ async def test_personas_helpers():
     from tools.internal._jedi_council_personas import (
         JEDI_ROSTER,
         MODEL_POOL,
-        ROUND_FINAL_STATUS_LINES,
-        ROUND_OPENING_STATUS_LINES,
-        round_status_pool,
+        ROUND_FINAL_STATUS,
+        ROUND_MIDDLE_STATUS,
+        ROUND_OPENING_STATUS,
     )
+    from tools.internal.jedi_council import _round_status
 
     assert len(JEDI_ROSTER) >= 5
     assert len(set(JEDI_ROSTER)) == len(JEDI_ROSTER), "roster must have no duplicates"
     providers = {get_model_provider(model, default="") for model in MODEL_POOL}
     assert {"anthropic", "openai", "xai", "google"}.issubset(providers)
 
-    assert round_status_pool(1, 3) is ROUND_OPENING_STATUS_LINES
-    assert round_status_pool(3, 3) is ROUND_FINAL_STATUS_LINES
+    # Opening / middle / final must be distinct phrases so the panel header
+    # actually progresses across rounds instead of repeating the same line.
+    assert ROUND_OPENING_STATUS != ROUND_MIDDLE_STATUS
+    assert ROUND_MIDDLE_STATUS != ROUND_FINAL_STATUS
+    assert ROUND_OPENING_STATUS != ROUND_FINAL_STATUS
+
+    # Opening round picks the opening status; final round (== total) picks the final status.
+    assert _round_status(1, 3) == ROUND_OPENING_STATUS
+    assert _round_status(3, 3) == ROUND_FINAL_STATUS
+
+
+@pytest.mark.parametrize(
+    ("round_num", "total_rounds", "expected_name"),
+    [
+        (1, 1, "ROUND_FINAL_STATUS"),  # Single-round debate is its own final round.
+        (1, 2, "ROUND_OPENING_STATUS"),
+        (2, 2, "ROUND_FINAL_STATUS"),
+        (1, 3, "ROUND_OPENING_STATUS"),
+        (2, 3, "ROUND_MIDDLE_STATUS"),
+        (3, 3, "ROUND_FINAL_STATUS"),
+        (1, 4, "ROUND_OPENING_STATUS"),
+        (2, 4, "ROUND_MIDDLE_STATUS"),
+        (3, 4, "ROUND_MIDDLE_STATUS"),
+        (4, 4, "ROUND_FINAL_STATUS"),
+    ],
+)
+async def test_round_status_picks_three_way_flavor(round_num, total_rounds, expected_name):
+    """Middle rounds get their own status line — they must not collapse to the opening line."""
+    from tools.internal import _jedi_council_personas
+    from tools.internal.jedi_council import _round_status
+
+    expected = getattr(_jedi_council_personas, expected_name)
+    assert _round_status(round_num, total_rounds) == expected
+
+
+async def test_jedi_council_does_not_declare_decorator_progress_phrases():
+    """``jedi_council`` yields its own ``ToolProgress`` deltas per artifact transition
+    (casting → cast_assembled → round_*_turn → synthesizing → complete), so declaring
+    ``progress_updates=`` on the decorator would race the body's status writes against
+    a filler rotation. The unified emit pathway and the per-tool yields are
+    mutually exclusive — see ``.cursor/rules/08-status-progress.mdc`` "When NOT to use it".
+    """
+    from tools.internal.jedi_council import jedi_council
+
+    tool_instance = jedi_council.get()
+    assert tool_instance.progress_updates == (), (
+        "jedi_council yields its own ToolProgress per phase — adding decorator rotation "
+        "would conflict with the body's status writes."
+    )

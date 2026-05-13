@@ -1,0 +1,169 @@
+---
+description: Declarative inline status copy for artifacts, tools, and sub-agents (progress_updates / ProgressPhrase)
+alwaysApply: false
+---
+# Inline Progress Status — `progress_updates`
+
+A unified declarative pattern for **inline rotating status copy** on anything that runs
+long enough for the user to wait. One author-facing shape — `ProgressPhrase(phase, status)`
+— surfaces on all three extension points.
+
+## What it is
+
+Any `@artifact`, `@tool`, or `@sub_agent` can declare a tuple of phased status lines:
+
+```python
+from framework.artifacts import ProgressPhrase
+```
+
+```python
+progress_updates=(
+    ProgressPhrase(phase="brief", status="Reading the brief..."),
+    ProgressPhrase(phase="composition", status="Sketching the layout..."),
+    ProgressPhrase(phase="polish", status="Final polish..."),
+)
+```
+
+The framework advances through the phrases on a configurable cadence while the wrapped
+work runs. Each tick emits a live-stream `ToolProgress` (for tools / sub-agents) or
+`ArtifactProgress` (for artifacts) delta carrying the next phrase. Frontends render the
+`status` field as the inline `loadingMessage` on `StructuredLoadingVariant`; artifact
+panels also read `status_label` from the artifact's runtime state.
+
+## Three surfaces
+
+| Surface | Cadence knob | Default | Mechanism |
+|---|---|---|---|
+| `@artifact(progress_updates=(...))` | `progress_update_interval_bytes=` | `1600` | Byte-interval — advances as XML body bytes stream in (`framework/streaming/artifact_middleware.py`). |
+| `@tool(progress_updates=(...))` | `progress_update_interval_seconds=` | `4.0` | Time-interval — background task wrapping `Tool._tool_work_event_stream` (which drives `_execute_with_retry` then `_emit_result_events`) so the rotation spans both coroutine and async-generator tools. |
+| `@sub_agent(progress_updates=(...))` | `progress_update_interval_seconds=` | `4.0` | Time-interval — background task wrapping `SubAgent._do`'s `super()._do(...)` iteration. |
+
+All three share the same `progress_updates: tuple[ProgressPhrase, ...]` field shape.
+
+## Sequential vs randomized
+
+```python
+randomize_progress=False  # default — index 0 → N, clamps at last entry
+randomize_progress=True   # random.choice each tick, never repeats the previous entry
+```
+
+Artifacts default to sequential because phase index roughly mirrors generation progress.
+Tools and sub-agents default to sequential too; sub-agents whose work spans multiple
+loose phases can opt into randomized for flavor variety.
+
+## When to use it
+
+- The work runs **>2 seconds** where a single static label would feel dead.
+- The phases are coarse-grained (you don't have richer real-time signal).
+- The surface is a `@sub_agent` (sub-agent loops don't yield their own `ToolProgress`),
+  or a `@tool` / `@artifact` whose body does NOT already yield phase-specific
+  `ToolProgress` / `ArtifactProgress` deltas of its own.
+
+## When NOT to use it
+
+- Sub-second tools — the user never sees the rotation.
+- **Tools that already yield rich `ToolProgress(phase=..., status=...)` deltas with each
+  meaningful step.** Adding declarative rotation on top would inject filler copy between
+  real signals, and the two streams race for the inline `loadingMessage` slot. Examples
+  that already do this and therefore must NOT declare `progress_updates=`:
+  `tools/internal/jedi_council.py`, `tools/research/deep_research.py`,
+  `tools/research/search_web.py`, `tools/research/account_research/company_news.py`.
+- Async-generator tools in general — they have a natural seam to publish their own
+  `ToolProgress` at meaningful boundaries. Prefer that over decorator-rotation filler.
+
+## Voice and copy guidelines
+
+- **Present continuous tense** — "Reading the brief", "Threading captions into place",
+  not "Read the brief" or "Will read the brief".
+- **3–6 words per phrase** — short enough to read at a glance, long enough to feel
+  intentional.
+- **Domain nouns from the surface's own world** — cover, lede, pull-quotes for the
+  magazine artifact; tables, columns, SELECT for `SnowflakeAgent`.
+- **8–14 entries per pool** — enough for ~30–60 seconds of variety at a 4s cadence.
+- **Match the surface's voice** — `SnowflakeAgent` leans dry ("Validating the SQL...");
+  the `magazine` artifact leans editorial ("Setting the pull quotes just so...").
+
+## Examples
+
+### Artifact (`artifacts/magazine/ARTIFACT.py`)
+
+```python
+from framework.artifacts import ProgressPhrase, StateAction, artifact
+
+MAGAZINE_PROGRESS_UPDATES = (
+    ProgressPhrase(phase="cover", status="Choosing the cover energy..."),
+    ProgressPhrase(phase="pull_quotes", status="Setting the pull quotes just so..."),
+    ProgressPhrase(phase="feature_spread", status="Laying out the feature spread..."),
+    ProgressPhrase(phase="headline", status="Giving the headline a little sparkle..."),
+    ProgressPhrase(phase="captions", status="Threading captions into place..."),
+    ProgressPhrase(phase="masthead", status="Dusting off the masthead..."),
+    ProgressPhrase(phase="polish", status="Sending the layout through glam..."),
+)
+
+@artifact(
+    artifact_type="magazine",
+    label="Magazine",
+    stream_progress=True,
+    progress_updates=MAGAZINE_PROGRESS_UPDATES,
+    progress_update_interval_bytes=1600,
+    ...
+)
+def summarize(content): ...
+```
+
+### Sub-agent (`agents/research_agent.py`)
+
+```python
+from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
+from framework.decorators import sub_agent
+
+@sub_agent(
+    parents=[MAIN_AGENT_NAME],
+    label="Research",
+    progress_updates=(
+        ProgressPhrase(phase="brief", status="Reading the assignment..."),
+        ProgressPhrase(phase="search", status="Searching the web..."),
+        ProgressPhrase(phase="read", status="Reading the top sources..."),
+        ProgressPhrase(phase="cross_reference", status="Cross-referencing claims..."),
+        ProgressPhrase(phase="compose", status="Composing the findings..."),
+        ProgressPhrase(phase="cite", status="Attributing every fact..."),
+    ),
+)
+class ResearchAgent(SubAgent):
+    """Handles web and account intelligence research tasks."""
+```
+
+## Where the renderer reads from
+
+- **Conversation event stream** — `Event.delta(content=ToolProgress(...).model_dump())`
+  is forwarded to the frontend timeline. Vue's `StructuredLoadingVariant` reads the
+  `status` field on `tool_progress` content as the `loadingMessage` prop.
+- **Artifact panel header** — `state.status_label` on the artifact's runtime state,
+  populated by `framework.artifacts.progress.artifact_progress_state`. The artifact
+  middleware writes both `progress_phase` and `status_label` whenever it advances.
+
+## Migration note
+
+Bespoke `random.choice(STATUS_LINES)` patterns scattered across **sub-agent** files
+should migrate to `randomize_progress=True` on the decorator. The unified pattern:
+
+- One declaration site (decorator), one tuple.
+- One source of truth for the cadence (`progress_update_interval_seconds`).
+- One emission path (the framework's `DeclarativeProgressEmitter`).
+
+For tools that already yield their own `ToolProgress` deltas at meaningful boundaries,
+prefer those yields over decorator rotation — see "When NOT to use it" above.
+
+## Anti-patterns
+
+- **Long static `description=` strings as a substitute** — `description` is the
+  LLM-visible tool description, not user-facing rotating status copy.
+- **Duplicating the artifact's `status_label` writes in the chat status** — the
+  artifact panel already shows the panel-header copy; the inline chat status is a
+  *separate* surface for variety. Do not mirror them.
+- **`progress_updates=()` with `progress_update_interval_seconds=0`** — both no-op
+  and the latter raises. Pick one: either declare phrases or don't.
+- **Inline `ProgressPhrase(...)` strings that read like commit messages** — declared
+  copy should sound like a present-tense action the system is currently doing, not a
+  past-tense changelog entry.

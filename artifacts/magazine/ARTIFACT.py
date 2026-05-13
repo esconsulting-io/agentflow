@@ -2,7 +2,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+from framework.artifacts import ProgressPhrase, StateAction, artifact
 
 
 class MagazineContent(BaseModel):
@@ -11,13 +11,13 @@ class MagazineContent(BaseModel):
 
 
 MAGAZINE_PROGRESS_UPDATES = (
-    ArtifactProgressUpdate(phase="cover", status="Choosing the cover energy..."),
-    ArtifactProgressUpdate(phase="pull_quotes", status="Setting the pull quotes just so..."),
-    ArtifactProgressUpdate(phase="feature_spread", status="Laying out the feature spread..."),
-    ArtifactProgressUpdate(phase="headline", status="Giving the headline a little sparkle..."),
-    ArtifactProgressUpdate(phase="captions", status="Threading captions into place..."),
-    ArtifactProgressUpdate(phase="masthead", status="Dusting off the masthead..."),
-    ArtifactProgressUpdate(phase="polish", status="Sending the layout through glam..."),
+    ProgressPhrase(phase="cover", status="Choosing the cover energy..."),
+    ProgressPhrase(phase="pull_quotes", status="Setting the pull quotes just so..."),
+    ProgressPhrase(phase="feature_spread", status="Laying out the feature spread..."),
+    ProgressPhrase(phase="headline", status="Giving the headline a little sparkle..."),
+    ProgressPhrase(phase="captions", status="Threading captions into place..."),
+    ProgressPhrase(phase="masthead", status="Dusting off the masthead..."),
+    ProgressPhrase(phase="polish", status="Sending the layout through glam..."),
 )
 
 

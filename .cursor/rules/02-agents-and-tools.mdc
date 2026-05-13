@@ -247,9 +247,12 @@ tenant `artifacts` table:
   surface in generated dev manifests as `"route": "backend"`.
 - `requires_review=True` plus `review_resolves_on=(...)` projects an active `needs_review`
   conversation marker until one of the named actions is recorded.
-- `stream_progress`, `stream_result`, `progress_updates=(ArtifactProgressUpdate(...),)`,
+- `stream_progress`, `stream_result`, `progress_updates=(ProgressPhrase(...),)`,
   `progress_update_interval_bytes`, `auto_open`, and `display_mode` configure live
   `ArtifactProgress` deltas and the inline / panel / canvas frontend hint.
+  The same `progress_updates=(ProgressPhrase(...),)` field also exists on `@tool`
+  and `@sub_agent` (time-based cadence via `progress_update_interval_seconds`);
+  see `.cursor/rules/08-status-progress.mdc`.
 
 Event actions can declare a Pydantic `summary_schema` via
 `EventAction(summary_schema=MyModel)`; `POST /api/v1/artifacts/{id}/action` validates the

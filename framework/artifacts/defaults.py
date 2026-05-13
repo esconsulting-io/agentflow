@@ -20,11 +20,12 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
 import sys
-from typing import Literal
+from typing import Any, Literal
 import uuid
 
 from framework.content_paths import customer_artifact_roots
@@ -42,10 +43,53 @@ def artifact_id_for(name: str) -> str:
     return str(uuid.uuid5(_ARTIFACT_ID_NAMESPACE, name))
 
 
-@dataclass(slots=True)
-class ArtifactProgressUpdate:
+@dataclass(slots=True, frozen=True)
+class ProgressPhrase:
+    """One declarative ``(phase, status)`` rendered as inline status copy.
+
+    Used everywhere a long-running surface (artifact, tool, or sub-agent)
+    wants to cycle through a tuple of human-readable status lines while the
+    work is in flight. The renderer reads ``status`` as the ``status_label``
+    in the conversation event stream.
+    """
+
     phase: str
     status: str
+
+
+def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -> tuple[ProgressPhrase, ...]:
+    """Coerce a decorator ``progress_updates`` value into ``tuple[ProgressPhrase, ...]``.
+
+    Accepts ``ProgressPhrase``, ``(phase, status)`` tuples, or
+    ``{"phase": ..., "status": ...}`` dicts. Shared by ``@artifact``,
+    ``@tool``, and ``@sub_agent`` so the three surfaces present one
+    author-facing shape with one validation path.
+
+    ``owner_label`` is prefixed onto the raised error so a malformed entry
+    points back at the specific decorator that loaded it.
+    """
+    if not raw:
+        return ()
+    normalized: list[ProgressPhrase] = []
+    for entry in raw:
+        if isinstance(entry, ProgressPhrase):
+            phrase = entry
+        elif isinstance(entry, tuple) and len(entry) == 2:
+            phrase = ProgressPhrase(phase=str(entry[0]), status=str(entry[1]))
+        elif isinstance(entry, dict):
+            phrase = ProgressPhrase(
+                phase=str(entry.get("phase") or ""),
+                status=str(entry.get("status") or ""),
+            )
+        else:
+            raise TypeError(
+                f"{owner_label} progress_updates entries must be ProgressPhrase, "
+                f"(phase, status), or {{'phase': ..., 'status': ...}}; got {type(entry).__name__}"
+            )
+        if not phrase.phase or not phrase.status:
+            raise ValueError(f"{owner_label} progress_updates entries require non-empty phase and status.")
+        normalized.append(phrase)
+    return tuple(normalized)
 
 
 ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
@@ -74,7 +118,7 @@ class ArtifactDefault:
     auto_open: ArtifactAutoOpen = "on_complete"
     stream_progress: bool = False
     stream_result: bool = True
-    progress_updates: tuple[ArtifactProgressUpdate, ...] = field(default_factory=tuple)
+    progress_updates: tuple[ProgressPhrase, ...] = field(default_factory=tuple)
     progress_update_interval_bytes: int = 1600
     summarizer_name: str | None = None
     default_agents: list[str] = field(default_factory=list)
@@ -251,10 +295,11 @@ def register_default(default: ArtifactDefault) -> None:
 __all__ = [
     "ArtifactAutoOpen",
     "ArtifactDefault",
-    "ArtifactProgressUpdate",
+    "ProgressPhrase",
     "artifact_id_for",
     "get_artifact_default",
     "get_artifact_runtime_config",
     "load_artifact_defaults",
+    "normalize_progress_phrases",
     "register_default",
 ]

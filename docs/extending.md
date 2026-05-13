@@ -77,7 +77,7 @@ artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
+from framework.artifacts import ProgressPhrase, StateAction, artifact
 
 
 @artifact(
@@ -89,8 +89,8 @@ from framework.artifacts import ArtifactProgressUpdate, StateAction, artifact
     auto_open="on_complete",
     stream_progress=True,
     progress_updates=(
-        ArtifactProgressUpdate(phase="drafting", status="Drafting the follow-up..."),
-        ArtifactProgressUpdate(phase="polishing", status="Polishing the final details..."),
+        ProgressPhrase(phase="drafting", status="Drafting the follow-up..."),
+        ProgressPhrase(phase="polishing", status="Polishing the final details..."),
     ),
 )
 def summarize(content):
@@ -102,7 +102,7 @@ def summarize(content):
 
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
-- **Streaming hints** — `stream_progress` emits declared `ArtifactProgressUpdate` statuses while generation runs, `stream_result` controls partial result persistence, and `auto_open` controls when the frontend may open the artifact surface.
+- **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, `stream_result` controls partial result persistence, and `auto_open` controls when the frontend may open the artifact surface.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 

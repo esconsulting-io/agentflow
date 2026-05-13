@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from framework.artifacts.defaults import normalize_progress_phrases
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.models.agent_models import AgentConfig
@@ -48,6 +49,9 @@ def sub_agent(
     max_reflection_attempts: int | None = None,
     require_approval: ApprovalConfigInput = False,
     evictable: bool | None = None,
+    progress_updates: tuple[Any, ...] | list[Any] = (),
+    progress_update_interval_seconds: float = 4.0,
+    randomize_progress: bool = False,
 ) -> Callable:
     """
     Decorator to configure a SubAgent class. Validates SubAgent inheritance,
@@ -141,6 +145,20 @@ def sub_agent(
         from framework.registry import tool_registry
 
         tool_registry.register_sub_agent_evictability(agent_name, cls._sub_agent_evictable)
+
+        # Declarative inline progress copy — surfaced by ``SubAgent._do``
+        # while the per-turn loop runs. Normalized once at decoration time so
+        # construction-time validation errors fire at import.
+        if progress_update_interval_seconds <= 0:
+            raise ValueError(
+                f"@sub_agent {agent_name!r} progress_update_interval_seconds must be greater than zero; "
+                f"got {progress_update_interval_seconds!r}"
+            )
+        cls._sub_agent_progress_phrases = normalize_progress_phrases(
+            progress_updates, owner_label=f"@sub_agent {agent_name!r}"
+        )
+        cls._sub_agent_progress_interval = float(progress_update_interval_seconds)
+        cls._sub_agent_progress_randomize = bool(randomize_progress)
 
         return cls
 

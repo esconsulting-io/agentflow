@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 RESEARCH_ROLE = """You are a specialized research sub-agent for account and web intelligence.
@@ -25,6 +26,20 @@ Never fabricate facts, URLs, IDs, dates, or metrics."""
     icon="magnifying_glass",
     icon_type="heroicon",
     label="Research",
+    progress_updates=(
+        ProgressPhrase(phase="brief", status="Reading the assignment..."),
+        ProgressPhrase(phase="plan", status="Picking the right sources..."),
+        ProgressPhrase(phase="search", status="Searching the web..."),
+        ProgressPhrase(phase="search", status="Pulling primary references..."),
+        ProgressPhrase(phase="read", status="Reading the top sources..."),
+        ProgressPhrase(phase="read", status="Skimming for the signal..."),
+        ProgressPhrase(phase="cross_reference", status="Cross-referencing claims..."),
+        ProgressPhrase(phase="evaluate", status="Weighing source quality..."),
+        ProgressPhrase(phase="evaluate", status="Flagging anything contested..."),
+        ProgressPhrase(phase="compose", status="Composing the findings..."),
+        ProgressPhrase(phase="cite", status="Attributing every fact..."),
+        ProgressPhrase(phase="polish", status="Tightening the brief..."),
+    ),
 )
 class ResearchAgent(SubAgent):
     """Handles web and account intelligence research tasks."""

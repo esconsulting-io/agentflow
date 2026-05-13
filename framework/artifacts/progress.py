@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.artifacts.defaults import ArtifactDefault, ArtifactProgressUpdate, get_artifact_default
+from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
 from framework.tools.progress import ArtifactProgress
 
 
@@ -34,7 +34,7 @@ def artifact_progress_update(
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
-) -> ArtifactProgressUpdate | None:
+) -> ProgressPhrase | None:
     """Return a clamped progress update from an artifact's default metadata."""
     resolved = _resolve_artifact_default(artifact_type, artifact_default)
     if not artifact_uses_progress_stream(artifact_default=resolved):

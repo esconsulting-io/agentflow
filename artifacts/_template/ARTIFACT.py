@@ -46,7 +46,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ArtifactProgressUpdate, EventAction, StateAction, artifact
+from framework.artifacts import EventAction, ProgressPhrase, StateAction, artifact
 
 
 class MyTypeContent(BaseModel):
@@ -79,7 +79,7 @@ class MyTypeState(BaseModel):
     # stream_progress=True,
     # stream_result=True,
     # progress_updates=(
-    #     ArtifactProgressUpdate(phase="drafting", status="Drafting..."),
+    #     ProgressPhrase(phase="drafting", status="Drafting..."),
     # ),
     content_schema=MyTypeContent,
     state_schema=MyTypeState,
@@ -102,4 +102,4 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
 
 
 # Reference unused symbols so linters see them exported for copy targets.
-_ = ArtifactProgressUpdate, EventAction, StateAction, MyTypeEventSummary
+_ = ProgressPhrase, EventAction, StateAction, MyTypeEventSummary
