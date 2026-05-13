@@ -621,6 +621,9 @@ class ComprehensiveAPITests:
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} sub-agents")
 
+        # Sweep leftovers from any prior interrupted run before creating a new sub-agent.
+        self._delete_stale_test_sub_agents()
+
         # Test 7: Create a user sub-agent under the selected parent agent
         print_test("Create user sub-agent")
         unique_suffix = str(int(time.time() * 1000))[-6:]
@@ -1382,18 +1385,68 @@ class ComprehensiveAPITests:
     # CLEANUP TESTS
     # ========================================
 
+    def _delete_stale_test_sub_agents(self, skip_id: str | None = None) -> None:
+        """Delete every ``ComprehensiveTestSubAgent_*`` sub-agent under the parent agent.
+
+        Failures during listing or individual deletes are logged and swallowed — this
+        helper is a safety net and must never raise. A 404 on delete is treated as
+        success (the row is already gone).
+        """
+        try:
+            if not self.test_agent_id:
+                return
+
+            list_result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/subagents")
+            if not list_result.success or not isinstance(list_result.response_data, list):
+                print(f"      ⚠️  Skipping stale sub-agent sweep (list failed: {list_result.message})")
+                return
+
+            stale = [
+                sub
+                for sub in list_result.response_data
+                if isinstance(sub, dict)
+                and isinstance(sub.get("name"), str)
+                and sub["name"].startswith("ComprehensiveTestSubAgent_")
+                and sub.get("id")
+                and sub.get("id") != skip_id
+            ]
+            if not stale:
+                return
+
+            print(f"      Sweeping {len(stale)} stale ComprehensiveTestSubAgent_* row(s)")
+            for sub in stale:
+                sub_id = sub["id"]
+                sub_name = sub.get("name")
+                delete_result = self.client.delete(f"/api/v1/agent/{self.test_agent_id}/subagents/{sub_id}")
+                if delete_result.success or delete_result.status_code == 404:
+                    print(f"      ✅ Removed stale sub-agent {sub_name} ({sub_id})")
+                else:
+                    print(f"      ⚠️  Failed to remove stale sub-agent {sub_name} ({sub_id}): {delete_result.message}")
+        except Exception as e:  # noqa: BLE001 — safety net must never raise per docstring contract
+            print(f"      ⚠️  Stale sub-agent sweep aborted unexpectedly: {e}")
+
     @measure_time
     def test_cleanup(self) -> bool:
         """Clean up test resources."""
         print_section("CLEANUP")
         start_failed_tests = self.failed_tests
 
-        # Test 1: Delete created test sub-agent
+        deleted_id: str | None = None
         if self.test_agent_id and self.test_sub_agent_id:
             print_test("Delete test sub-agent")
             result = self.client.delete(f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}")
-            print_result(result, "Should successfully delete test sub-agent")
+            if result.status_code == 404:
+                result.success = True
+                print(f"   ✅ {result.message} (already deleted)")
+            else:
+                print_result(result, "Should successfully delete test sub-agent")
             self.record_result(result)
+            if result.success:
+                deleted_id = self.test_sub_agent_id
+
+        if self.test_agent_id:
+            print_test("Sweep leftover ComprehensiveTestSubAgent_* rows")
+            self._delete_stale_test_sub_agents(skip_id=deleted_id)
 
         self.assert_no_new_failures(start_failed_tests, "Cleanup")
         return True
@@ -1405,7 +1458,7 @@ class ComprehensiveAPITests:
         """Run all comprehensive API tests."""
         print_section("COMPREHENSIVE API ENDPOINTS TEST SUITE", "=")
 
-        test_categories = [
+        main_categories = [
             ("Health Check and Connectivity", self.test_health_check),
             ("Management Endpoints", self.test_management_endpoints),
             ("Execution Endpoints", self.test_execution_endpoints),
@@ -1418,24 +1471,38 @@ class ComprehensiveAPITests:
             ("Error Handling", self.test_error_handling),
             ("Performance Tests", self.test_performance),
             ("Schema Validation", self.test_schema_validation),
-            ("Cleanup", self.test_cleanup),
         ]
+        cleanup_category = ("Cleanup", self.test_cleanup)
 
         start_time = time.time()
-        category_results = []
+        category_results: list[tuple[str, bool]] = []
 
-        for category_name, test_func in test_categories:
-            print(f"\n🧪 Running: {category_name}")
+        try:
+            for category_name, test_func in main_categories:
+                print(f"\n🧪 Running: {category_name}")
+                try:
+                    success = test_func()
+                    category_results.append((category_name, success))
+                    if success:
+                        print(f"✅ {category_name} - PASSED")
+                    else:
+                        print(f"❌ {category_name} - FAILED")
+                except Exception as e:  # noqa: BLE001 — one bad category must not skip the rest
+                    print(f"💥 {category_name} - ERROR: {e}")
+                    category_results.append((category_name, False))
+        finally:
+            cleanup_name, cleanup_func = cleanup_category
+            print(f"\n🧪 Running: {cleanup_name}")
             try:
-                success = test_func()
-                category_results.append((category_name, success))
-                if success:
-                    print(f"✅ {category_name} - PASSED")
+                cleanup_success = cleanup_func()
+                category_results.append((cleanup_name, cleanup_success))
+                if cleanup_success:
+                    print(f"✅ {cleanup_name} - PASSED")
                 else:
-                    print(f"❌ {category_name} - FAILED")
-            except (RuntimeError, OSError, ValueError) as e:
-                print(f"💥 {category_name} - ERROR: {e}")
-                category_results.append((category_name, False))
+                    print(f"❌ {cleanup_name} - FAILED")
+            except Exception as e:  # noqa: BLE001 — cleanup runs from a finally and must not raise
+                print(f"💥 {cleanup_name} - ERROR: {e}")
+                category_results.append((cleanup_name, False))
 
         # Calculate summary statistics
         total_duration = time.time() - start_time
