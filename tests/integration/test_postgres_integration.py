@@ -22,6 +22,26 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 
 
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _build_test_agent_config(name_prefix: str = "TestIntegrationAgent") -> AgentConfig:
+    suffix = uuid.uuid4().hex[:8]
+    return AgentConfig(
+        id=f"test-agent-{suffix}",
+        name=f"{name_prefix}-{suffix}",
+        description="Agent for integration testing",
+        icon="test",
+        tool_count=0,
+        sub_agent_count=0,
+        llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7},
+        created_at=_utc_now_naive(),
+        updated_at=_utc_now_naive(),
+        is_active=True,
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.skipif(
@@ -46,18 +66,7 @@ class TestPostgreSQLIntegration:
         db = await get_database()
 
         # Create test agent
-        test_agent = AgentConfig(
-            id=f"test-agent-{uuid.uuid4().hex[:8]}",
-            name="TestIntegrationAgent",
-            description="Agent for integration testing",
-            icon="test",
-            tool_count=0,
-            sub_agent_count=0,
-            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7},
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            is_active=True,
-        )
+        test_agent = _build_test_agent_config()
 
         # Test create
         saved_agent = await db.create_agent(test_agent)
@@ -67,11 +76,11 @@ class TestPostgreSQLIntegration:
         # Test retrieve by ID
         retrieved = await db.get_agent(test_agent.id)
         assert retrieved is not None
-        assert retrieved.name == "TestIntegrationAgent"
+        assert retrieved.name == test_agent.name
         assert retrieved.id == test_agent.id
 
         # Test retrieve by name
-        retrieved_by_name = await db.get_agent_by_name("TestIntegrationAgent")
+        retrieved_by_name = await db.get_agent_by_name(test_agent.name)
         assert retrieved_by_name is not None
         assert retrieved_by_name.id == test_agent.id
 
@@ -88,72 +97,81 @@ class TestPostgreSQLIntegration:
     @pytest.mark.asyncio
     async def test_conversation_flow(self):
         """Test complete conversation creation and message flow."""
-        conversation_id = f"test-conv-{uuid.uuid4().hex[:8]}"
+        db = await get_database()
+        test_agent = await db.create_agent(_build_test_agent_config("ConversationFlowAgent"))
+        conversation_id = None
+        try:
+            # Create conversation
+            conversation = await ConversationService.create_conversation(
+                title="Test Conversation",
+                agent_id=test_agent.id,
+            )
 
-        # Create conversation
-        conversation = await ConversationService.create_conversation(
-            conversation_id=conversation_id,
-            title="Test Conversation",
-            agent_id="main-agent-001",
-        )
+            assert conversation is not None
+            assert conversation.id.startswith("conv_")
+            assert conversation.title == "Test Conversation"
+            conversation_id = conversation.id
 
-        assert conversation is not None
-        assert conversation.id == conversation_id
-        assert conversation.title == "Test Conversation"
+            # Add user message part
+            user_part = await ConversationService.add_user_message_part(
+                conversation_id=conversation_id, content="Hello, this is a test message", seq=0
+            )
 
-        # Add user message part
-        user_part = await ConversationService.add_user_message_part(
-            conversation_id=conversation_id, content="Hello, this is a test message", seq=0
-        )
+            assert user_part is not None
+            assert user_part.part_type == "user"
+            assert user_part.content == "Hello, this is a test message"
 
-        assert user_part is not None
-        assert user_part.part_type == "user"
-        assert user_part.content == "Hello, this is a test message"
+            # Add agent text segment
+            agent_part = await ExecutionService.record_agent_text_segment(
+                conversation_id=conversation_id,
+                call_id=f"call-{uuid.uuid4().hex[:8]}",
+                parent_call_id=None,
+                root_call_id=None,
+                content="Hello! I'm here to help with your test.",
+                seq=1,
+            )
 
-        # Add agent text segment
-        agent_part = await ExecutionService.record_agent_text_segment(
-            conversation_id=conversation_id,
-            call_id=f"call-{uuid.uuid4().hex[:8]}",
-            parent_call_id=None,
-            root_call_id=None,
-            content="Hello! I'm here to help with your test.",
-            seq=1,
-        )
+            assert agent_part is not None
+            assert agent_part.part_type == "agent_text"
 
-        assert agent_part is not None
-        assert agent_part.part_type == "agent_text"
+            # Get conversation parts
+            parts = await ConversationService.get_conversation_parts(conversation_id)
 
-        # Get conversation parts
-        parts = await ConversationService.get_conversation_parts(conversation_id)
+            assert len(parts) == 2
+            assert parts[0].part_type == "user"
+            assert parts[1].part_type == "agent_text"
 
-        assert len(parts) == 2
-        assert parts[0].part_type == "user"
-        assert parts[1].part_type == "agent_text"
+            # Update conversation title
+            updated_conv = await ConversationService.update_conversation(
+                conversation_id, title="Updated Test Conversation"
+            )
 
-        # Update conversation title
-        updated_conv = await ConversationService.update_conversation(conversation_id, title="Updated Test Conversation")
+            assert updated_conv is not None
+            assert updated_conv.title == "Updated Test Conversation"
 
-        assert updated_conv is not None
-        assert updated_conv.title == "Updated Test Conversation"
+            # Get conversation stats
+            stats = await ConversationService.get_conversation_stats(conversation_id)
+            assert stats["message_count"] == 2
+            assert "user" in stats["role_counts"]
+            assert "agent_text" in stats["role_counts"]
 
-        # Get conversation stats
-        stats = await ConversationService.get_conversation_stats(conversation_id)
-        assert stats["message_count"] == 2
-        assert "user" in stats["role_counts"]
-        assert "agent" in stats["role_counts"]
-
-        # Cleanup
-        deleted = await ConversationService.delete_conversation(conversation_id)
-        assert deleted is True
+            # Cleanup
+            deleted = await ConversationService.delete_conversation(conversation_id)
+            conversation_id = None
+            assert deleted is True
+        finally:
+            if conversation_id is not None:
+                await ConversationService.delete_conversation(conversation_id)
+            await db.delete_agent(test_agent.id)
 
     @pytest.mark.asyncio
     async def test_tool_execution_tracking(self):
         """Test tool execution tracking and metrics."""
-        conversation_id = f"test-conv-{uuid.uuid4().hex[:8]}"
         call_id = f"call-{uuid.uuid4().hex[:8]}"
 
         # Create conversation first
-        await ConversationService.create_conversation(conversation_id=conversation_id, title="Tool Test")
+        conversation = await ConversationService.create_conversation(title="Tool Test")
+        conversation_id = conversation.id
 
         # Start execution part
         part = await ExecutionService.start_execution_part(
@@ -200,11 +218,11 @@ class TestPostgreSQLIntegration:
     @pytest.mark.asyncio
     async def test_execution_metrics(self):
         """Test execution metrics logging and retrieval."""
-        conversation_id = f"test-conv-{uuid.uuid4().hex[:8]}"
         call_id = f"call-{uuid.uuid4().hex[:8]}"
 
         # Create conversation and execution
-        await ConversationService.create_conversation(conversation_id=conversation_id)
+        conversation = await ConversationService.create_conversation()
+        conversation_id = conversation.id
         await ExecutionService.start_execution_part(
             call_id=call_id,
             conversation_id=conversation_id,
@@ -255,75 +273,82 @@ class TestPostgreSQLIntegration:
     @pytest.mark.asyncio
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
+        db = await get_database()
+        test_agent = await db.create_agent(_build_test_agent_config("ConversationSearchAgent"))
         # Create multiple test conversations
         conv_ids = []
-        for i in range(3):
-            conv_id = f"test-search-{i}-{uuid.uuid4().hex[:6]}"
-            await ConversationService.create_conversation(
-                conversation_id=conv_id,
-                title=f"Search Test {i}",
-                agent_id="test-agent",
+        try:
+            for i in range(3):
+                conv = await ConversationService.create_conversation(
+                    title=f"Search Test {i}",
+                    agent_id=test_agent.id,
+                    user_id="test-user-a",
+                )
+                conv_ids.append(conv.id)
+
+            conv_other = await ConversationService.create_conversation(
+                title="Search Test Other User",
+                agent_id=test_agent.id,
+                user_id="test-user-b",
+            )
+            conv_ids.append(conv_other.id)
+
+            # Test list
+            conversations = await ConversationService.list_conversations(limit=10)
+            assert len(conversations) >= 3
+
+            # Test search
+            search_results = await ConversationService.search_conversations("Search Test", limit=10)
+            assert len(search_results) >= 4
+
+            # Test user-scoped search
+            scoped_results = await ConversationService.search_conversations(
+                "Search Test",
+                limit=10,
                 user_id="test-user-a",
             )
-            conv_ids.append(conv_id)
-
-        conv_other_user = f"test-search-other-{uuid.uuid4().hex[:6]}"
-        await ConversationService.create_conversation(
-            conversation_id=conv_other_user,
-            title="Search Test Other User",
-            agent_id="test-agent",
-            user_id="test-user-b",
-        )
-        conv_ids.append(conv_other_user)
-
-        # Test list
-        conversations = await ConversationService.list_conversations(limit=10)
-        assert len(conversations) >= 3
-
-        # Test search
-        search_results = await ConversationService.search_conversations("Search Test", limit=10)
-        assert len(search_results) >= 4
-
-        # Test user-scoped search
-        scoped_results = await ConversationService.search_conversations(
-            "Search Test",
-            limit=10,
-            user_id="test-user-a",
-        )
-        assert len(scoped_results) >= 3
-        assert all(conv.user_id == "test-user-a" for conv in scoped_results)
-
-        # Cleanup
-        for conv_id in conv_ids:
-            await ConversationService.delete_conversation(conv_id)
-
-    @pytest.mark.asyncio
-    async def test_graceful_degradation_without_database(self):
-        """Test that system works when DATABASE_URL is not set."""
-        # Save current DATABASE_URL
-        original_url = os.environ.get("DATABASE_URL")
-
-        try:
-            # Temporarily unset DATABASE_URL
-            if "DATABASE_URL" in os.environ:
-                del os.environ["DATABASE_URL"]
-
-            # Test that database functions return None or empty gracefully
-            # Reset global instance
-            import framework.database.connection as conn_module
-            from framework.database.connection import get_database
-
-            conn_module._database_instance = None
-
-            db = await get_database()
-            assert db is None, "Database should be None when URL not set"
+            assert len(scoped_results) >= 3
+            assert all(conv.user_id == "test-user-a" for conv in scoped_results)
 
         finally:
-            # Restore DATABASE_URL
-            if original_url:
+            for conv_id in conv_ids:
+                await ConversationService.delete_conversation(conv_id)
+            await db.delete_agent(test_agent.id)
+
+    @pytest.mark.asyncio
+    async def test_database_url_is_required_when_database_is_unconfigured(self):
+        """Database access should fail loudly when no PostgreSQL DSN is configured."""
+        import framework.database.connection as conn_module
+
+        original_url = os.environ.get("DATABASE_URL")
+        original_tenant = os.environ.get("TENANT")
+        original_aurora = {
+            key: os.environ.get(key) for key in ("AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD")
+        }
+
+        try:
+            await conn_module.close_database()
+            os.environ.pop("DATABASE_URL", None)
+            os.environ.pop("AURORA_ENDPOINT", None)
+            os.environ.pop("AURORA_USERNAME", None)
+            os.environ.pop("AURORA_PASSWORD", None)
+            os.environ["TENANT"] = original_tenant or "testtenant"
+
+            with pytest.raises(RuntimeError, match="DATABASE_URL environment variable is required"):
+                await get_database()
+
+        finally:
+            if original_url is not None:
                 os.environ["DATABASE_URL"] = original_url
-
-            # Reset database instance
-            import framework.database.connection as conn_module
-
-            conn_module._database_instance = None
+            else:
+                os.environ.pop("DATABASE_URL", None)
+            if original_tenant is not None:
+                os.environ["TENANT"] = original_tenant
+            else:
+                os.environ.pop("TENANT", None)
+            for key, value in original_aurora.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            await conn_module.close_database()

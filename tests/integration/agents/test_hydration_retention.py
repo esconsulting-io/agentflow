@@ -288,15 +288,13 @@ def _isolated_history_cache(monkeypatch):
 )
 async def test_rebuild_evicts_stale_tool_payload_but_preserves_audit(_isolated_history_cache):
     db = await get_database()
-    conversation_id = f"test-hydration-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     payload_body = "x" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"skill_id": "foo", "body": payload_body}
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="hydration retention integration",
     )
+    conversation_id = conv.id
 
     try:
         parts = [
@@ -383,15 +381,13 @@ async def test_rebuild_evicts_stale_tool_payload_but_preserves_audit(_isolated_h
 )
 async def test_rebuild_keeps_payload_within_same_user_turn(_isolated_history_cache):
     db = await get_database()
-    conversation_id = f"test-hydration-same-turn-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"hits": [{"text": payload_body}]}
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="hydration retention same-turn",
     )
+    conversation_id = conv.id
 
     try:
         parts = [
@@ -463,15 +459,13 @@ async def test_rebuild_keeps_payload_within_same_user_turn(_isolated_history_cac
 )
 async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_history_cache):
     db = await get_database()
-    conversation_id = f"test-hydration-cache-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     payload_body = "z" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"skill_id": "bar", "body": payload_body}
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="hydration retention cache snapshot",
     )
+    conversation_id = conv.id
 
     try:
         parts = [

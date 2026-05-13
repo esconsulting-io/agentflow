@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 
+import asyncpg
 import pytest
 import sqlalchemy as sa
 
@@ -102,6 +103,7 @@ def test_invalidate_tenant_drops_entry_next_call_returns_defaults(isolated_cache
     [
         RuntimeError("database not configured"),
         OSError("connection dropped"),
+        asyncpg.PostgresError("tenant database is missing"),
         sa.exc.SQLAlchemyError("query failed"),
     ],
 )

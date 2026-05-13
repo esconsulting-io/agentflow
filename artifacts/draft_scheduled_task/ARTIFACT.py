@@ -13,7 +13,7 @@ from framework.artifacts import StateAction, artifact
     review_resolves_on=["scheduled", "deleted"],
     in_progress_status="Composing",
     description="A scheduled-task draft the user can review, edit, and save.",
-    agent=["MainAgent"],
+    agent=["MainAgent", "AtScaleAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Scheduled Task Draft:**

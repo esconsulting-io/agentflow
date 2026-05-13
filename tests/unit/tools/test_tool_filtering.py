@@ -143,9 +143,7 @@ class TestKwargsUtilsToolFiltering:
         request.conversation_history = []
         request.max_turns = 5
 
-        kwargs = build_execution_kwargs(
-            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
-        )
+        kwargs = build_execution_kwargs(request, include_llm_overrides=False, include_capabilities=False)
 
         assert "selected_tools" in kwargs
         assert kwargs["selected_tools"] == ["tool_1", "tool_2"]
@@ -159,9 +157,7 @@ class TestKwargsUtilsToolFiltering:
         request.conversation_history = []
         request.max_turns = 5
 
-        kwargs = build_execution_kwargs(
-            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
-        )
+        kwargs = build_execution_kwargs(request, include_llm_overrides=False, include_capabilities=False)
 
         # selected_tools should not be in kwargs when None
         assert "selected_tools" not in kwargs
@@ -179,9 +175,7 @@ class TestKwargsUtilsToolFiltering:
         if hasattr(request, "selected_tools"):
             delattr(request, "selected_tools")
 
-        kwargs = build_execution_kwargs(
-            request, include_ids=False, include_llm_overrides=False, include_capabilities=False
-        )
+        kwargs = build_execution_kwargs(request, include_llm_overrides=False, include_capabilities=False)
 
         # selected_tools should not be in kwargs when attribute doesn't exist
         assert "selected_tools" not in kwargs

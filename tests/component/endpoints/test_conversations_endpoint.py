@@ -424,14 +424,15 @@ def test_create_conversation_returns_persisted_shell():
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_created", agent_id="agent_1", source="sdk")
 
+    # No source_id → the endpoint takes the plain create path.
     with patch.object(
         conversations.ConversationService,
-        "ensure_conversation",
-        new=AsyncMock(return_value=(conv, True)),
-    ) as ensure_mock:
+        "create_conversation",
+        new=AsyncMock(return_value=conv),
+    ) as create_mock:
         response = client.post(
             "/conversations",
-            json={"id": "conv_created", "agent_id": "agent_1", "source": "sdk"},
+            json={"agent_id": "agent_1", "source": "sdk"},
         )
 
     assert response.status_code == 200
@@ -439,9 +440,9 @@ def test_create_conversation_returns_persisted_shell():
     assert body["created"] is True
     assert body["conversation"]["id"] == "conv_created"
     assert body["conversation"]["source"] == "sdk"
-    ensure_mock.assert_awaited_once()
-    assert ensure_mock.await_args.kwargs["user_id"] == "auth0|user_test"
-    assert ensure_mock.await_args.kwargs["agent_id"] == "agent_1"
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    assert create_mock.await_args.kwargs["agent_id"] == "agent_1"
 
 
 def test_conversation_routes_reject_unscoped_machine_principal():
@@ -602,18 +603,17 @@ def test_get_conversation_returns_404_for_nonexistent():
     assert "not found" in response.json()["detail"]
 
 
-def test_create_conversation_persists_explicit_sdk_handle():
+def test_create_conversation_persists_server_generated_handle():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    conv = _make_conversation(conversation_id="conv_sdk", title="SDK", agent_id="agent_123")
-    ensure_mock = AsyncMock(return_value=(conv, True))
+    conv = _make_conversation(conversation_id="conv_sdk_generated", title="SDK", agent_id="agent_123")
+    create_mock = AsyncMock(return_value=conv)
 
-    with patch.object(conversations.ConversationService, "ensure_conversation", new=ensure_mock):
+    with patch.object(conversations.ConversationService, "create_conversation", new=create_mock):
         response = client.post(
             "/conversations",
             json={
-                "id": "conv_sdk",
                 "agent_id": "agent_123",
                 "title": "SDK",
                 "metadata": {"source": "sdk"},
@@ -623,12 +623,44 @@ def test_create_conversation_persists_explicit_sdk_handle():
     assert response.status_code == 200
     body = response.json()
     assert body["created"] is True
-    assert body["conversation"]["id"] == "conv_sdk"
-    ensure_mock.assert_awaited_once()
-    assert ensure_mock.await_args.kwargs["user_id"] == "auth0|user_test"
-    assert ensure_mock.await_args.kwargs["conversation_id"] == "conv_sdk"
-    assert ensure_mock.await_args.kwargs["agent_id"] == "agent_123"
-    assert ensure_mock.await_args.kwargs["metadata"] == {"source": "sdk"}
+    assert body["conversation"]["id"] == "conv_sdk_generated"
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    # Server-generated id; callers cannot supply one.
+    assert "conversation_id" not in create_mock.await_args.kwargs
+
+
+def test_create_conversation_dedups_on_source_and_source_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_42", source="dayatglance")
+    dedup_mock = AsyncMock(return_value=(conv, False))
+
+    with (
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_source", new=dedup_mock) as _,
+        patch(
+            "app.endpoints.conversations.require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        response = client.post(
+            "/conversations",
+            json={
+                "agent_id": "agent_42",
+                "source": "dayatglance",
+                "source_id": "20260512",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is False
+    assert body["conversation"]["id"] == "conv_dedup"
+    dedup_mock.assert_awaited_once()
+    assert dedup_mock.await_args.kwargs["source"] == "dayatglance"
+    assert dedup_mock.await_args.kwargs["source_id"] == "20260512"
+    assert dedup_mock.await_args.kwargs["agent_id"] == "agent_42"
 
 
 def test_list_conversation_messages_returns_flat_user_assistant_page():

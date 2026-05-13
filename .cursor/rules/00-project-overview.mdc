@@ -79,9 +79,10 @@ app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (21 files)
 skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
+demos/                     # Partner demos (env-gated, loaded from `agents/__init__.py`)
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0062_rename_target_conversation_messages_to_keep_messages)
+migrations/versions/       # Alembic migrations (currently through 0064_memory_fts_columns)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)

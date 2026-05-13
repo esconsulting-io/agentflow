@@ -192,6 +192,41 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   endpoint returns `404` / `400` / `409` on missing or already-superseded targets; concurrent
   regenerate races on the same conversation serialize at the row lock and the loser receives `409`.
 
+## Memory Recall & Per-Turn Enrichment
+- `MemoryPolicy` (`app/endpoints/shared.py`) is the per-request policy that controls automatic memory and
+  past-conversation enrichment. The model is `extra="forbid"`. Fields: `archival_auto_recall: bool` (default
+  `False`), `conversation_auto_recall: bool` (default `False`), `min_score: float` (default `0.05`, ge `0.0`),
+  `archival_limit: int` (default `10`, range 1–50), `conversation_limit: int` (default `1`, range 1–5),
+  `conversation_max_chars: int` (default `3000`, range 500–12000), and `include_user_core` /
+  `include_agent_core` (both default `True`). The legacy `archival_mode` enum and `archival_min_score` field
+  were retired; tool availability for `recall_memory` is governed solely by `@tool(agent=[])` on the function,
+  not by the policy.
+- `recall_archival_for_memory_policy(...)` and `recall_conversations_for_memory_policy(...)` are best-effort
+  helpers that the chat endpoint runs in parallel through `asyncio.gather`: both fall through to `None` when
+  the policy disables auto-recall, when the query is empty/whitespace, on empty / below-threshold matches, on
+  timeout, or on any internal failure. Failures never bubble into the user turn — they log
+  `memory_recall_failure` and the request continues without enrichment.
+- Conversation auto-recall overfetches `conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER` (3 extra
+  candidates) from FTS so the downstream `render_conversation_recall` step still meets the requested count
+  when a few `_rebuild_llm_history_from_parts` rebuilds drop out. The render layer caps the final section
+  count at `conversation_limit` regardless.
+- Memory FTS (migration `0064_memory_fts_columns.py`) adds generated `content_tsvector` columns plus
+  `idx_memory_blocks_fts` / `idx_conversation_parts_fts` GIN indexes on `memory_blocks` and
+  `conversation_parts`. `framework/memory/recall.py::ARCHIVAL_RECALL_SQL` and the
+  `search_conversations_for_recall` path in `framework/database/postgresql.py` both rank rows against the
+  same `NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery` expression so OR
+  semantics and stopword-only-query guards are identical across recall paths. Archival match unit is the
+  whole `memory_blocks` row (one per `(owner_user_id, subject_type, subject_id, block_type)`), not per-line
+  snippets.
+- `recall_memory` / `search_past_conversations` / `read_conversation` are registered cross-agent
+  (`@tool(agent=[])`) and rely on per-`(agent, user)` filtering at the service layer.
+  `search_past_conversations` returns a single plain string (no `{"context": ...}` wrapper) and rejects
+  empty/whitespace queries with `ToolError`. `read_conversation` is the paginated drill-in companion: it
+  validates both `conversation.user_id == get_user_id()` and `conversation.agent_id == get_agent_id()` and
+  surfaces the same opaque `ToolError("Conversation not found")` on either mismatch so existence is not
+  leaked across agents or users, emits inclusive `from_seq` slices (negative `from_seq` raises), caps output
+  at ~12K chars, and terminates each response with `[next_seq: N]` or `[end_of_conversation]`.
+
 ## Chat History Compaction & Budgets
 - `config.HISTORY_KEEP_MESSAGES` (default `5`) drives both proactive compaction and reactive
   `ContextWindowExceededError` recovery; the per-agent override column was renamed from

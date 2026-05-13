@@ -111,10 +111,14 @@ def _patch_common_chat_dependencies(
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
         return {}, fake_agent
 
-    async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
+    async def _fake_resolve_or_create_conversation(**kwargs):
         if ensure_conversation_result is not None:
             return ensure_conversation_result
-        return True, None
+        # Default — pass through the resolved conversation_id from the request
+        # so downstream code (title generation, memory scheduling, SSE relay)
+        # sees the same id the lock keyed on.
+        resolved_id = kwargs.get("requested_conversation_id") or "conv_test"
+        return True, SimpleNamespace(id=resolved_id, source=kwargs.get("source"), metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
@@ -152,7 +156,7 @@ def _patch_common_chat_dependencies(
     release_lock_mock = AsyncMock(return_value=None)
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
-    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
@@ -183,6 +187,41 @@ def _patch_common_chat_dependencies(
     return try_lock_mock, release_lock_mock
 
 
+def _patch_direct_subagent_lock_dependencies(
+    monkeypatch,
+    exec_mod,
+    *,
+    lock_acquired: bool = True,
+    resolve_side_effect: Exception | None = None,
+):
+    class _FakeSubAgent:
+        name = "TestSubAgent"
+        _db_agent_id = "sub-agent-db-id"
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, SimpleNamespace(name="ParentAgent")
+
+    async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
+        return _FakeSubAgent()
+
+    async def _fake_resolve_or_create_conversation(**kwargs):
+        if resolve_side_effect is not None:
+            raise resolve_side_effect
+        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+
+    try_lock_mock = AsyncMock(return_value=lock_acquired)
+    release_lock_mock = AsyncMock(return_value=None)
+    resolve_mock = AsyncMock(side_effect=_fake_resolve_or_create_conversation)
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", resolve_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
+    monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
+
+    return try_lock_mock, release_lock_mock, resolve_mock
+
+
 @pytest.mark.asyncio
 async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch):
     from app.endpoints import execution as exec_mod
@@ -199,6 +238,73 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
 
     assert exc_info.value.status_code == 409
     assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_duplicate_request_returns_409_before_conversation_resolution(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    try_lock_mock, release_lock_mock, resolve_mock = _patch_direct_subagent_lock_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=False,
+    )
+    request = exec_mod.SubAgentCallRequest(
+        message="Need earlier context",
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        stream=False,
+    )
+
+    with pytest.raises(HTTPException, match="Duplicate request") as exc_info:
+        await exec_mod.run_sub_agent_directly(
+            request,
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 409
+    try_lock_mock.assert_awaited_once_with(
+        tenant_id="syncly",
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        ttl_sec=30,
+    )
+    resolve_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_new_thread_skips_request_lock_before_server_generated_id(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    try_lock_mock, release_lock_mock, resolve_mock = _patch_direct_subagent_lock_dependencies(
+        monkeypatch,
+        exec_mod,
+        resolve_side_effect=RuntimeError("stop after resolve"),
+    )
+    request = exec_mod.SubAgentCallRequest(
+        message="Need earlier context",
+        message_id="msg-lock",
+        stream=False,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.run_sub_agent_directly(
+            request,
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 500
+    try_lock_mock.assert_not_awaited()
+    resolve_mock.assert_awaited_once()
+    assert resolve_mock.await_args.kwargs["requested_conversation_id"] is None
     release_lock_mock.assert_not_awaited()
 
 
@@ -273,7 +379,7 @@ async def test_existing_conversation_source_controls_day_at_a_glance_side_effect
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        ensure_conversation_result=(False, SimpleNamespace(source="playground", metadata={})),
+        ensure_conversation_result=(False, SimpleNamespace(id="conv_test", source="playground", metadata={})),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
     schedule_memory_mock = Mock()
@@ -288,7 +394,7 @@ async def test_existing_conversation_source_controls_day_at_a_glance_side_effect
 
     assert response == {"events": []}
     schedule_memory_mock.assert_called_once_with(
-        "conv-lock",
+        "conv_test",
         "test-user",
         "syncly",
         agent_id=None,
@@ -554,7 +660,7 @@ async def test_chat_query_rewrite_does_not_read_history_before_conversation_acce
         return {"results": [], "total_results": 0}
 
     monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
-    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _deny_conversation_access)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _deny_conversation_access)
     monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
     monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
     monkeypatch.setattr(

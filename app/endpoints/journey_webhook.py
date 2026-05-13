@@ -9,7 +9,6 @@ import hashlib
 import os
 import re
 from typing import Any
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -396,7 +395,6 @@ async def execute_journey_agentflow_chat(
                 updatedContext={"related_objects": {store_key: [result_payload]}},
             )
 
-        conversation_id = str(config.get("conversation_id") or f"conv_{uuid.uuid4().hex[:12]}")
         title_template = str(config.get("title_template") or "").strip()
         raw_title = _render_template(title_template, payload.context)[0] if title_template else ""
         title = re.sub(r"[\s—\-:]+$", "", raw_title).strip() or "New Conversation"
@@ -461,26 +459,21 @@ async def execute_journey_agentflow_chat(
         if source_ref:
             metadata["source_ref"] = source_ref
 
-        conversation, _ = await ConversationService.ensure_conversation(
+        conversation, _ = await ConversationService.get_or_create_conversation_by_source(
             user_id=user_id,
-            conversation_id=conversation_id,
+            source="journey",
+            source_id=payload.instanceUuid,
             title=title or "New Conversation",
             agent_id=agent_id,
             metadata=metadata,
-            source="journey",
-            source_id=payload.instanceUuid,
             source_metadata=source_metadata,
         )
-        if not conversation:
-            return NodeExecutionResponse(
-                success=False,
-                error=f"Failed to create or retrieve conversation {conversation_id}",
-            )
         if conversation.user_id and conversation.user_id != user_id:
             return NodeExecutionResponse(
                 success=False,
                 error="Conversation belongs to a different user",
             )
+        conversation_id = conversation.id
 
         from framework.agents.agent import Agent
 

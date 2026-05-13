@@ -59,9 +59,9 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
         return {}, fake_agent
 
-    async def _fake_ensure_conversation(
+    async def _fake_resolve_or_create_conversation(
         *,
-        conversation_id,
+        requested_conversation_id,
         current_user,
         agent_id,
         title="New Conversation",
@@ -71,8 +71,10 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         source_id=None,
         source_metadata=None,
     ):
+        from types import SimpleNamespace
+
         _ = (
-            conversation_id,
+            requested_conversation_id,
             current_user,
             agent_id,
             title,
@@ -82,7 +84,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             source_id,
             source_metadata,
         )
-        return True, None
+        return True, SimpleNamespace(id=requested_conversation_id or "conv_test", source=source, metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
@@ -97,7 +99,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         return kwargs.get("requested_kb_ids")
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
-    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)

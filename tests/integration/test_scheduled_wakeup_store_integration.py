@@ -30,11 +30,10 @@ from framework.services.conversation_service import ConversationService
 )
 @pytest.mark.asyncio
 async def test_scheduled_wakeup_store_lifecycle_contract():
-    conversation_id = f"conv_sched_{uuid.uuid4().hex[:10]}"
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="Scheduled wakeup lifecycle test",
     )
+    conversation_id = conv.id
 
     async def _claim_wakeup_or_fail(wakeup_id: str) -> dict:
         claimed_rows = await claim_due_scheduled_wakeups(limit=1000, lease_seconds=900)

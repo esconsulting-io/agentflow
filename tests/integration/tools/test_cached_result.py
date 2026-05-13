@@ -44,13 +44,11 @@ async def _fresh_db_instance():
 
 @pytest.mark.asyncio
 async def test_cr_prefix_round_trips_cached_result():
-    conversation_id = f"test-cached-cr-{uuid.uuid4().hex[:10]}"
     payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="cr round trip",
     )
+    conversation_id = conv.id
 
     try:
         cache = get_result_cache()
@@ -66,14 +64,12 @@ async def test_cr_prefix_round_trips_cached_result():
 
 @pytest.mark.asyncio
 async def test_art_prefix_round_trips_artifact():
-    conversation_id = f"test-cached-art-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     artifact_content = {"to": "alice@example.com", "subject": "hi", "body": "hello"}
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="art round trip",
     )
+    conversation_id = conv.id
 
     try:
         db = await get_database()
@@ -104,15 +100,13 @@ async def test_art_prefix_round_trips_artifact():
 
 @pytest.mark.asyncio
 async def test_call_id_resolves_to_tool_response_output_data():
-    conversation_id = f"test-cached-callid-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     output_data = {"hits": [{"text": "first chunk"}, {"text": "second chunk"}]}
     call_id = f"call_retrieval_{uuid.uuid4().hex[:8]}"
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="call_id round trip",
     )
+    conversation_id = conv.id
 
     try:
         db = await get_database()
@@ -166,13 +160,11 @@ async def test_call_id_resolves_to_tool_response_output_data():
 
 @pytest.mark.asyncio
 async def test_call_id_from_other_conversation_raises():
-    conv_a = f"test-cached-a-{uuid.uuid4().hex[:10]}"
-    conv_b = f"test-cached-b-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
     call_id = f"call_xtenant_{uuid.uuid4().hex[:8]}"
 
-    await ConversationService.create_conversation(conversation_id=conv_a, title="conv a")
-    await ConversationService.create_conversation(conversation_id=conv_b, title="conv b")
+    conv_a = (await ConversationService.create_conversation(title="conv a")).id
+    conv_b = (await ConversationService.create_conversation(title="conv b")).id
 
     try:
         db = await get_database()
@@ -201,11 +193,10 @@ async def test_call_id_from_other_conversation_raises():
 
 @pytest.mark.asyncio
 async def test_unknown_call_id_raises():
-    conversation_id = f"test-cached-miss-{uuid.uuid4().hex[:10]}"
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="miss",
     )
+    conversation_id = conv.id
 
     try:
         with pytest.raises(ToolError, match="call_does_not_exist"):

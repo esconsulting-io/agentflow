@@ -331,6 +331,48 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get conversation {conversation_id}: {e}")
             raise
 
+    async def find_conversation_by_source(
+        self,
+        *,
+        user_id: str,
+        source: str,
+        source_id: str,
+    ) -> ConversationData | None:
+        """Return the conversation that matches ``(user_id, source, source_id)``.
+
+        Backed by the partial unique index ``ix_conversations_user_source_source_id``
+        (``source_id IS NOT NULL``). Used by source-based dedup callers
+        (day-at-a-glance, journey, etc.) so the conversation id stays an
+        opaque server-generated value instead of leaking the source key.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(Conversation)
+                    .where(
+                        Conversation.user_id == user_id,
+                        Conversation.source == source,
+                        Conversation.source_id == source_id,
+                    )
+                    .limit(1)
+                )
+                db_conversation = (await session.execute(stmt)).scalar_one_or_none()
+                if not db_conversation:
+                    return None
+                has_busy = await self._conversation_has_active_agent_run(
+                    session,
+                    db_conversation.id,
+                )
+                return self._conversation_to_data(
+                    db_conversation,
+                    has_active_generation=has_busy,
+                )
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to find conversation by source user_id={user_id} source={source} source_id={source_id}: {e}"
+            )
+            raise
+
     async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
         """Update a conversation."""
         try:
@@ -1258,19 +1300,22 @@ class PostgreSQLDatabase(DatabaseInterface):
                     ConversationPart.part_type.in_(tuple(EXECUTION_REQUEST_PART_TYPES)),
                     ConversationPart.status.in_(tuple(PENDING_EXECUTION_STATUSES)),
                 )
+                ordered_streaming_text_signature = func.array_to_string(
+                    func.array_agg(
+                        aggregate_order_by(
+                            streaming_text_signature_value,
+                            ConversationPart.seq.asc(),
+                            ConversationPart.id.asc(),
+                        )
+                    ).filter(streaming_text_filter),
+                    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+                )
                 aggregate_stmt = select(
                     func.max(ConversationPart.seq).label("max_seq"),
                     func.count().filter(streaming_text_filter).label("streaming_text_count"),
                     func.md5(
                         func.coalesce(
-                            func.string_agg(
-                                aggregate_order_by(
-                                    streaming_text_signature_value,
-                                    ConversationPart.seq.asc(),
-                                    ConversationPart.id.asc(),
-                                ),
-                                CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
-                            ).filter(streaming_text_filter),
+                            ordered_streaming_text_signature,
                             "",
                         )
                     ).label("streaming_text_signature"),

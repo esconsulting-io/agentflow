@@ -92,7 +92,20 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 
 Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
+
+### Sub-Agent Output Eviction
+Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so
+their full response stays inlined in the parent's `conversation_history` until bulk compaction. `@sub_agent` now
+defaults `evictable=True`; the per-class flag is recorded by `tool_registry.register_sub_agent_evictability(name,
+evictable)` in a dedicated `_sub_agent_evictability` map (kept outside `_tools_by_name` so the decorator-target DB
+sync does not insert sub-agents into the `tools` table). `framework/agents/hydration_retention.py::evict_stale_tool_results`
+calls a single `tool_registry.is_evictable(name, tenant_id)` that resolves global decorator tools, sub-agent flags,
+and the active tenant's user-created tools; payloads ≥ `EVICTION_SIZE_THRESHOLD` bytes that are separated from the
+tail by ≥ `HYDRATION_TTL_USER_TURNS` user turns are replaced with `"[Evicted <tool_name> result. To re-fetch, call
+get_cached_result with cache_id='<call_id>']"`. The audit trail (`conversation_parts` and timeline UI) is never
+mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context/PROMPT.md` reminds sub-agents to
+keep their final response focused.
 
 ### Response Personalization
 Per-user response personalization is delivered through `framework/personalization.py` (canonical `voice`,
@@ -116,7 +129,22 @@ re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClien
 backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent.
 Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views,
 scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in
-`skills/snowflake-tenant-data-model/SKILL.md`.
+`skills/snowflake-tenant-data-model/SKILL.md`. Shared building blocks (`ValidationResult`, `ValidationIssue`,
+statement-type tuples, AST helpers) live in `framework/services/sql_validator_base.py` so per-warehouse
+validators (Snowflake plus the AtScale demo) layer scope rules on top of one base.
+
+### Demos (env-gated agents)
+Partner demo agents live under `demos/<demo_name>/` and are imported only when their env var is set. The discovery
+loop in `agents/__init__.py` ends with an explicit `if os.getenv("ATSCALE_DEMO_ENABLED") == "1": import
+demos.atscale_bmw`, and the demo package's `__init__.py` fails loud (`RuntimeError`) when
+`settings.ENVIRONMENT` is `production` / `prod` / `prod-next` so production cannot accidentally load it (staging
+is intentionally allowed for demo deploys). The side-effect import registers the demo's `@tool` functions plus
+`AtScaleAgent` via `AgentFactory.register_implementation("AtScaleAgent", AtScaleAgent)`; without the env flag the
+tool registry and agent factory never see those entries. `demos/atscale_bmw/` ships a DuckDB-backed mock AtScale
+client, a SQL validator that reuses `framework/services/sql_validator_base.py`, and an `execute_atscale_query`
+streaming tool whose results are summarised into the `warehouse_query_result` artifact (the artifact's
+`register_cached_tool` wiring lives in `artifacts/warehouse_query_result/ARTIFACT.py` and silently no-ops when
+`AtScaleAgent` is not registered).
 
 ## @tool Decorator
 
@@ -377,7 +405,7 @@ Tools live in `tools/` organized by domain:
 tools/attachments/   # Save generated artifacts/cached results as attachment file_ids
 tools/basic/         # Common utilities
 tools/calls/         # Call management
-tools/conversations/ # Conversation tools
+tools/conversations/ # Conversation recall: search_past_conversations + read_conversation (cross-agent registration, per-(agent, user) scoped at runtime)
 tools/data/          # Data analysis
 tools/emails/        # Email tools
 tools/graphql/       # GraphQL tools

@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -72,8 +73,8 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
         return {}, fake_agent
 
-    async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
-        return True, None
+    async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
+        return True, SimpleNamespace(id="conv_test", source="playground", metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
@@ -105,7 +106,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
         return 0
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
-    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
@@ -176,9 +177,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return {}, fake_agent
 
     class _FakeConversation:
+        id = "conv_test"
         metadata = {}
 
-    async def _fake_ensure_conversation_exists(**kwargs):  # noqa: ARG001
+    async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return False, _FakeConversation()
 
     # Existing-conversation path triggers an Agent._rebuild_llm_history_from_parts
@@ -232,7 +234,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return event_generator
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
-    monkeypatch.setattr(exec_mod, "_ensure_conversation_exists", _fake_ensure_conversation_exists)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)

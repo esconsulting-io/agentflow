@@ -120,8 +120,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_prime_artifact_cache(_tenant_id: str) -> None:
         return None
 
-    async def _stub_ensure_conversation_exists(*, conversation_id: str, **_: Any):
-        # Default — return existing conversation; tests that need ``is_new=True``
+    async def _stub_resolve_or_create_conversation(*, requested_conversation_id: str | None, **_: Any):
+        # Default — return existing conversation; tests that need ``was_created=True``
         # override this fixture-level stub via monkeypatch.
         return False, _make_conversation(metadata=captured["conversation_metadata"])
 
@@ -188,7 +188,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
     monkeypatch.setattr(execution_module, "_init_authenticated_request", _stub_init_authenticated_request)
     monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
-    monkeypatch.setattr(execution_module, "_ensure_conversation_exists", _stub_ensure_conversation_exists)
+    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     monkeypatch.setattr(execution_module, "resolve_entities", _stub_resolve_entities)
     monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
     monkeypatch.setattr(execution_module, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
@@ -280,12 +280,18 @@ def test_regenerate_returns_409_when_target_is_already_replaced(regenerate_clien
 def test_regenerate_returns_404_in_new_conversation(regenerate_client, monkeypatch) -> None:
     client, captured = regenerate_client
 
-    async def _ensure_returns_new(*, conversation_id: str, **_: Any):
-        return True, None
+    async def _resolve_returns_new(*, requested_conversation_id: str | None, **_: Any):
+        # Simulate the "no continuation token → fresh conversation" path,
+        # which the chat handler treats as a new conversation. Regenerate
+        # cannot run there because the target user part does not exist.
+        return True, _make_conversation(metadata=captured["conversation_metadata"])
 
-    monkeypatch.setattr(execution_module, "_ensure_conversation_exists", _ensure_returns_new)
+    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _resolve_returns_new)
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    # Drop the continuation token so the resolver enters the "create" branch.
+    payload = _chat_payload()
+    payload.pop("conversation_id")
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
 
     assert response.status_code == 404
     assert "Cannot regenerate in a new conversation" in response.text

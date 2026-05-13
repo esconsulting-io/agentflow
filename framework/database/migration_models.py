@@ -148,6 +148,14 @@ class Conversation(Base):
             postgresql_where=sa.text("source_id IS NOT NULL"),
         ),
         Index(
+            "ix_conversations_user_source_source_id",
+            "user_id",
+            "source",
+            "source_id",
+            unique=True,
+            postgresql_where=sa.text("source_id IS NOT NULL"),
+        ),
+        Index(
             "idx_conversations_user_unread",
             "user_id",
             "last_read_at",

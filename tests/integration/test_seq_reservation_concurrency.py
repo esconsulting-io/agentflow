@@ -4,7 +4,6 @@ Real DB concurrency tests for conversation sequence reservation.
 
 import asyncio
 import os
-import uuid
 
 import pytest
 
@@ -31,13 +30,12 @@ async def _fresh_db_instance():
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_reserve_seq_block_atomic_for_single_slot_parallel_calls():
-    conversation_id = f"test-seq-atomic-{uuid.uuid4().hex[:10]}"
     workers = 32
 
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="Seq reservation atomic test",
     )
+    conversation_id = conv.id
 
     try:
         starts = await asyncio.gather(
@@ -60,15 +58,14 @@ async def test_reserve_seq_block_atomic_for_single_slot_parallel_calls():
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_reserve_seq_block_non_overlapping_ranges_under_parallel_load():
-    conversation_id = f"test-seq-range-{uuid.uuid4().hex[:10]}"
     workers = 16
     block_size = 8
     total_reserved = workers * block_size
 
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="Seq reservation range test",
     )
+    conversation_id = conv.id
 
     try:
         starts = await asyncio.gather(

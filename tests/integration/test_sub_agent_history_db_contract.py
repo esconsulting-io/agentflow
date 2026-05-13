@@ -6,7 +6,6 @@ These tests exercise PostgreSQL-backed query behavior without mocks.
 
 from datetime import timedelta
 import os
-import uuid
 
 import pytest
 
@@ -64,13 +63,12 @@ def _make_part(
 )
 async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
     db = await get_database()
-    conversation_id = f"test-sub-agent-history-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
 
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="Sub-agent history contract test",
     )
+    conversation_id = conv.id
 
     try:
         parts = [

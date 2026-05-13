@@ -25,27 +25,23 @@ def _normalize_required_id(value: Any, field_name: str) -> str:
     return normalized
 
 
-def extract_client_ids(request: BaseModel) -> tuple[str, str]:
-    """
-    Extract conversation and message IDs from a client request.
+def extract_client_continuation_ids(request: BaseModel) -> tuple[str | None, str]:
+    """Extract the client's continuation token plus the required message_id.
 
-    These IDs MUST be provided by the client to maintain proper conversation tracking.
-    Missing IDs indicate a client-side issue that should be addressed, not masked.
-
-    Args:
-        request: Pydantic model with conversation_id and message_id fields
-
-    Returns:
-        Tuple of (conversation_id, message_id)
-
-    Raises:
-        ValueError: If required IDs are missing
+    ``conversation_id`` is an optional continuation handle from a prior turn.
+    Clients omit it when starting a new thread — the server picks the id and
+    returns it in the response. ``message_id`` is always required: it's the
+    client's per-turn dedup key and only the client knows when it's making the
+    same request twice (e.g. an SSE reconnect retry).
     """
     conversation_id = getattr(request, "conversation_id", None)
     message_id = getattr(request, "message_id", None)
 
-    conversation_id = _normalize_required_id(conversation_id, "conversation_id")
     message_id = _normalize_required_id(message_id, "message_id")
+    if conversation_id is not None:
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            raise ValueError("conversation_id must be a non-empty string when provided")
+        conversation_id = conversation_id.strip()
 
     return conversation_id, message_id
 
@@ -99,17 +95,17 @@ def build_llm_overrides(request: BaseModel) -> dict[str, Any]:
 
 def build_execution_kwargs(
     request: BaseModel,
-    include_ids: bool = True,
     include_llm_overrides: bool = True,
     include_capabilities: bool = True,
 ) -> dict[str, Any]:
-    """Build execution kwargs from a request model."""
-    kwargs: dict[str, Any] = {}
+    """Build execution kwargs from a request model.
 
-    if include_ids:
-        conversation_id, message_id = extract_client_ids(request)
-        kwargs["conversation_id"] = conversation_id
-        kwargs["message_id"] = message_id
+    Conversation and message IDs are not included — endpoints resolve them
+    explicitly before calling this helper because the resolved conversation_id
+    may differ from the request's continuation token (e.g. when the server
+    creates a new thread).
+    """
+    kwargs: dict[str, Any] = {}
 
     if include_llm_overrides:
         kwargs.update(build_llm_overrides(request))

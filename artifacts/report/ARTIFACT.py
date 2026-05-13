@@ -14,7 +14,7 @@ from framework.artifacts import StateAction, artifact
         "downloaded": StateAction(timestamp_key="downloaded_at"),
     },
     description="A standalone Markdown document the user can read, edit, and download.",
-    agent=["MainAgent"],
+    agent=["MainAgent", "AtScaleAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Report:**

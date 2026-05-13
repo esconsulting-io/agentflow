@@ -430,6 +430,17 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def find_conversation_by_source(
+        self,
+        *,
+        user_id: str,
+        source: str,
+        source_id: str,
+    ) -> ConversationData | None:
+        """Return the conversation matching ``(user_id, source, source_id)`` if any."""
+        pass
+
+    @abstractmethod
     async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
         """Update a conversation."""
         pass

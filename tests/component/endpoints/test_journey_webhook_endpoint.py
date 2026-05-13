@@ -353,8 +353,13 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
         patch.object(journey_webhook, "get_agent_registry", return_value=fake_registry),
         patch.object(
             journey_webhook.ConversationService,
-            "ensure_conversation",
-            new=AsyncMock(return_value=(SimpleNamespace(user_id="auth0|user_123"), True)),
+            "get_or_create_conversation_by_source",
+            new=AsyncMock(
+                return_value=(
+                    SimpleNamespace(id="conv_journey_test", user_id="auth0|user_123"),
+                    True,
+                )
+            ),
         ) as ensure_conversation_mock,
         patch.object(
             journey_webhook.ConversationService,

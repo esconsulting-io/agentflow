@@ -126,7 +126,7 @@ from framework.utils.kwargs_utils import (
     build_call_id,
     build_capability_overrides,
     build_execution_kwargs,
-    extract_client_ids,
+    extract_client_continuation_ids,
 )
 from framework.utils.request_dedup import release_request_lock, try_acquire_request_lock
 from framework.utils.sse import (
@@ -365,7 +365,6 @@ def _build_runtime_kwargs(
     """Build execution kwargs with normalized per-endpoint overrides."""
     kwargs = build_execution_kwargs(
         request,
-        include_ids=False,
         include_capabilities=False,
         include_llm_overrides=include_llm_overrides,
     )
@@ -595,31 +594,62 @@ def _is_day_at_a_glance_source(source: str | None) -> bool:
     return source == DAY_AT_A_GLANCE_SOURCE
 
 
-async def _ensure_conversation_exists(
+async def _resolve_or_create_conversation(
     *,
-    conversation_id: str,
+    requested_conversation_id: str | None,
     current_user: Auth0User,
     agent_id: str,
     title: str = "New Conversation",
     agent_config: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
-    source: str | None = None,
+    source: str,
     source_id: str | None = None,
     source_metadata: dict[str, Any] | None = None,
 ) -> tuple[bool, Any]:
-    """Ensure a conversation exists and is accessible.
+    """Resolve a conversation handle for a request, creating it when absent.
 
-    Returns:
-        (is_new, conversation) — conversation is the existing record (or None if new).
+    Two modes:
+
+    * **Continuation** — ``requested_conversation_id`` is provided. The row must
+      exist and pass the per-user access check. Missing rows raise 404. The
+      server never creates with a client-passed id.
+    * **Creation** — ``requested_conversation_id`` is ``None``. When
+      ``source_id`` is present the call uses
+      ``get_or_create_conversation_by_source`` so the same ``(user_id, source,
+      source_id)`` triple maps to a single conversation (e.g. day-at-a-glance
+      reusing the same thread across refreshes within a day). Otherwise a fresh
+      conversation is created with a server-generated opaque id.
+
+    Returns ``(was_created, conversation)``. Callers that need an id should
+    read it off the returned conversation.
     """
-    existing = await ConversationService.get_conversation(conversation_id)
-    if existing:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+    if requested_conversation_id is not None:
+        existing = await ConversationService.get_conversation(requested_conversation_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Conversation {requested_conversation_id} not found.",
+            )
+        await require_conversation_access(requested_conversation_id, current_user.auth0_user_id)
         return False, existing
 
-    conv, was_created = await ConversationService.ensure_conversation(
+    if source_id is not None:
+        conv, was_created = await ConversationService.get_or_create_conversation_by_source(
+            user_id=current_user.auth0_user_id,
+            source=source,
+            source_id=source_id,
+            title=title,
+            agent_id=agent_id,
+            agent_config=agent_config,
+            metadata=metadata,
+            source_metadata=source_metadata,
+        )
+        if not was_created:
+            await require_conversation_access(conv.id, current_user.auth0_user_id)
+        return was_created, conv
+
+    conv = await ConversationService.create_conversation(
         user_id=current_user.auth0_user_id,
-        conversation_id=conversation_id,
         title=title,
         agent_id=agent_id,
         agent_config=agent_config,
@@ -628,9 +658,7 @@ async def _ensure_conversation_exists(
         source_id=source_id,
         source_metadata=source_metadata,
     )
-    if not was_created:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
-    return was_created, conv
+    return True, conv
 
 
 def _resolve_checkpoint_window(
@@ -1356,25 +1384,29 @@ async def chat_with_agent(
             detail="Machine token is missing required scope for agent chat execution.",
         )
         # Dedup lock first — reject duplicates before any expensive DB work.
-        conversation_id, message_id = extract_client_ids(request)
+        # New-thread requests (no continuation token) skip the lock: there is
+        # nothing to key off, and source-based dedup catches the same-source
+        # retry case once the conversation row is resolved below.
+        requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
-        _request_lock_acquired = await try_acquire_request_lock(
-            tenant_id=current_user.tenant_name,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            ttl_sec=request_lock_ttl_sec,
-        )
-        if not _request_lock_acquired:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Duplicate request: a previous chat submission with this "
-                    "conversation_id and message_id is still processing. Wait "
-                    "for it to complete or fetch the conversation state via "
-                    "GET /api/v1/conversations/{conversation_id}/stream."
-                ),
+        if requested_conversation_id is not None:
+            _request_lock_acquired = await try_acquire_request_lock(
+                tenant_id=current_user.tenant_name,
+                conversation_id=requested_conversation_id,
+                message_id=message_id,
+                ttl_sec=request_lock_ttl_sec,
             )
-        _request_lock_key = (conversation_id, message_id)
+            if not _request_lock_acquired:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Duplicate request: a previous chat submission with this "
+                        "conversation_id and message_id is still processing. Wait "
+                        "for it to complete or fetch the conversation state via "
+                        "GET /api/v1/conversations/{conversation_id}/stream."
+                    ),
+                )
+            _request_lock_key = (requested_conversation_id, message_id)
 
         if request.stream:
             if not await try_acquire_sse_slot(
@@ -1436,13 +1468,30 @@ async def chat_with_agent(
         # buffers tenant-created XML tags. Defaults stay available on failure.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
-        # Parallel pre-LLM setup — conversation, history, attachments,
-        # entities, KB search, and context blocks are all independent.
+        # Parallel pre-LLM setup — history, attachments, entities, KB search,
+        # and context blocks are all independent. The conversation row is
+        # resolved up-front because everything downstream needs its id.
 
         agent_config = getattr(agent, "config_as_json", None)
 
-        async def _ensure_and_rebuild_history():
-            """Ensure the conversation exists; rebuild history when not new.
+        conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+            request,
+            default_source="playground",
+        )
+        is_new_conversation, conversation = await _resolve_or_create_conversation(
+            requested_conversation_id=requested_conversation_id,
+            current_user=current_user,
+            agent_id=id,
+            agent_config=agent_config,
+            metadata=conv_metadata,
+            source=source,
+            source_id=source_id,
+            source_metadata=source_metadata,
+        )
+        conversation_id = conversation.id
+
+        async def _rebuild_history():
+            """Rebuild history; handle regenerate-replaced-at cascades.
 
             Uses the memory checkpoint to window the parts query: only
             parts newer than ``covered_until_seq`` load, with the
@@ -1459,22 +1508,7 @@ async def chat_with_agent(
             NULL`` so the rebuilt history reflects only the surviving
             turns.
             """
-            conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
-                request,
-                default_source="playground",
-            )
-
-            is_new, conversation = await _ensure_conversation_exists(
-                conversation_id=conversation_id,
-                current_user=current_user,
-                agent_id=id,
-                agent_config=agent_config,
-                metadata=conv_metadata,
-                source=source,
-                source_id=source_id,
-                source_metadata=source_metadata,
-            )
-
+            is_new = is_new_conversation
             checkpoint_invalidated = False
             if request.regenerate_after_user_part_id:
                 if is_new:
@@ -1611,13 +1645,13 @@ async def chat_with_agent(
                         history.insert(0, summary_msg)
                         if seq_map is not None:
                             seq_map.insert(0, None)
-                    return is_new, history, seq_map, preloaded_last_response, conversation_source
+                    return history, seq_map, preloaded_last_response, conversation_source
                 except ValueError as e:
                     logger.warning(
                         f"Skipping canonical history for conversation {conversation_id!r} "
                         f"due to integrity validation: {e}"
                     )
-            return is_new, [], None, preloaded_last_response, conversation_source
+            return [], None, preloaded_last_response, conversation_source
 
         async def _resolve_context_refs():
             try:
@@ -1658,11 +1692,11 @@ async def chat_with_agent(
             return None
 
         defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-        history_task = asyncio.create_task(_ensure_and_rebuild_history())
+        history_task = asyncio.create_task(_rebuild_history())
 
         async def _search_kb_with_authorized_history():
             """Start KB search as soon as access-checked history is available."""
-            _, conversation_history, _, _, _ = await asyncio.shield(history_task)
+            conversation_history, _, _, _ = await asyncio.shield(history_task)
             return await _with_timeout(
                 _search_kb(_conversation_history_for_query_rewrite(conversation_history)),
                 _GATHER_TIMEOUT_KB_SEARCH,
@@ -1723,7 +1757,6 @@ async def chat_with_agent(
         )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
 
         (
-            is_new_conversation,
             conversation_history,
             conversation_history_seq_map,
             preloaded_last_response,
@@ -2243,26 +2276,22 @@ async def run_tool_directly(
         idempotency_key = request.idempotency_key or (
             idempotency_key_header.strip() if idempotency_key_header else None
         )
-        if request.conversation_id:
-            conversation_id = request.conversation_id
-            await require_conversation_access(conversation_id, current_user.auth0_user_id)
-        elif idempotency_key:
-            conversation_id = f"direct_tool:{id}:{tool_id}"
-        else:
-            conversation_id = f"direct_tool:{uuid.uuid4().hex}"
-        _direct_tool_conversation_id = conversation_id
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
 
-        # Idempotency lock is conditional: only client-supplied
-        # ``idempotency_key`` requests get dedup. One-shot direct tool
-        # calls (random ``message_id``) skip the lock — there's nothing
-        # meaningful to dedup against.
+        # Idempotency lock first — only client-supplied ``idempotency_key``
+        # requests get dedup, and they short-circuit before any DB work to
+        # avoid creating a conversation row for a duplicate retry. The lock
+        # keys on (agent, tool, idempotency_key) since the actual conversation
+        # id is server-generated and not known yet. One-shot direct tool calls
+        # (random ``message_id``) skip the lock — there's nothing meaningful
+        # to dedup against.
         lock_id = idempotency_key
         lock_acquired = False
+        lock_conversation_key = f"direct_tool:{id}:{tool_id}"
         if lock_id:
             lock_acquired = await try_acquire_request_lock(
                 tenant_id=current_user.tenant_name,
-                conversation_id=conversation_id,
+                conversation_id=lock_conversation_key,
                 message_id=lock_id,
                 ttl_sec=DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30,
             )
@@ -2281,6 +2310,11 @@ async def run_tool_directly(
         # client disconnect) doesn't double-release.
         release_handled_by_stream = False
         try:
+            # Resolve the conversation now that the duplicate dedup gate has
+            # passed. With ``idempotency_key`` set we stamp ``source_id`` so
+            # the same idempotent retry maps onto the same conversation row
+            # even across processes/restarts (the in-memory lock above only
+            # guards live concurrent requests).
             conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
                 request,
                 default_source="direct_tool",
@@ -2290,8 +2324,10 @@ async def run_tool_directly(
                     "tool_name": tool.name,
                 },
             )
-            await _ensure_conversation_exists(
-                conversation_id=conversation_id,
+            if request.conversation_id is None and idempotency_key:
+                source_id = f"{id}:{tool_id}:{idempotency_key}"
+            _, conversation = await _resolve_or_create_conversation(
+                requested_conversation_id=request.conversation_id,
                 current_user=current_user,
                 agent_id=id,
                 metadata=conv_metadata,
@@ -2299,7 +2335,8 @@ async def run_tool_directly(
                 source_id=source_id,
                 source_metadata=source_metadata,
             )
-
+            conversation_id = conversation.id
+            _direct_tool_conversation_id = conversation_id
             runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(runtime_call_id)
 
@@ -2369,7 +2406,7 @@ async def run_tool_directly(
                         agent_id=getattr(tool_owner, "_db_agent_id", None),
                         root_call_id=runtime_call_id,
                         request_lock_acquired=lock_acquired,
-                        request_lock_key=(conversation_id, lock_id) if lock_acquired and lock_id else None,
+                        request_lock_key=(lock_conversation_key, lock_id) if lock_acquired and lock_id else None,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
                         schedule_memory=False,
@@ -2408,7 +2445,7 @@ async def run_tool_directly(
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
         finally:
             if not release_handled_by_stream and lock_acquired and lock_id:
-                await release_request_lock(current_user.tenant_name, conversation_id, lock_id)
+                await release_request_lock(current_user.tenant_name, lock_conversation_key, lock_id)
 
     except asyncio.CancelledError:
         if _sse_slot_acquired and not _sse_slot_handed_off:
@@ -2482,32 +2519,37 @@ async def run_sub_agent_directly(
             set_agent_name(sub_agent.name)
         sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
 
-        conversation_id, message_id = extract_client_ids(request)
+        requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
-        _request_lock_acquired = await try_acquire_request_lock(
-            tenant_id=current_user.tenant_name,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            ttl_sec=request_lock_ttl_sec,
-        )
-        if not _request_lock_acquired:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Duplicate request: a previous direct sub-agent submission with this "
-                    "conversation_id and message_id is still processing. Wait for it to complete "
-                    "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
-                ),
+        if requested_conversation_id is not None:
+            _request_lock_acquired = await try_acquire_request_lock(
+                tenant_id=current_user.tenant_name,
+                conversation_id=requested_conversation_id,
+                message_id=message_id,
+                ttl_sec=request_lock_ttl_sec,
             )
-        _request_lock_key = (conversation_id, message_id)
+            if not _request_lock_acquired:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Duplicate request: a previous direct sub-agent submission with this "
+                        "conversation_id and message_id is still processing. Wait for it to complete "
+                        "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
+                    ),
+                )
+            _request_lock_key = (requested_conversation_id, message_id)
 
-        # Ensure conversation exists (race-safe under concurrent first writes).
+        # New-thread requests skip the request lock because there is no stable
+        # client conversation id to key on before the server-generated row
+        # exists. Source-based dedup catches same-source retries during
+        # resolution below, matching the chat endpoint.
+        #
         # The conversation is persisted under the sub-agent's id so the
-        # sub-agent's per-agent-scoped recall (auto-recall +
-        # ``search_past_conversations`` + ``read_conversation``) can see it on
-        # later turns. Sub-agent invocations from inside a parent's turn keep
-        # the parent's conversation id — that path goes through
-        # ``part_type='sub_agent'`` parts, not this endpoint.
+        # sub-agent's per-agent-scoped recall
+        # (auto-recall + ``search_past_conversations`` + ``read_conversation``)
+        # can see it on later turns. Sub-agent invocations from inside a
+        # parent's turn keep the parent's conversation id — that path goes
+        # through ``part_type='sub_agent'`` parts, not this endpoint.
         conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
             request,
             default_source="playground",
@@ -2516,8 +2558,8 @@ async def run_sub_agent_directly(
                 "sub_agent_id": subagent_id,
             },
         )
-        await _ensure_conversation_exists(
-            conversation_id=conversation_id,
+        _, conversation = await _resolve_or_create_conversation(
+            requested_conversation_id=requested_conversation_id,
             current_user=current_user,
             agent_id=sub_agent_db_id,
             metadata=conv_metadata,
@@ -2525,6 +2567,7 @@ async def run_sub_agent_directly(
             source_id=source_id,
             source_metadata=source_metadata,
         )
+        conversation_id = conversation.id
 
         _apply_user_setting_defaults(request, user_settings, include_model=False)
 

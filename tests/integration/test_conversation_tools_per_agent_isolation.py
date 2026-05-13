@@ -1,8 +1,8 @@
 """
 Integration coverage for per-agent isolation in the conversation tools.
 
-Seeds two conversations for the same user — one with ``agent_id=MainAgent``,
-one with ``agent_id=SubAgentX`` — and verifies that:
+Seeds two conversations for the same user under two distinct agent ids and
+verifies that:
 
   * ``search_past_conversations`` only returns conversations owned by the
     currently-active agent (as determined by ``set_full_context``).
@@ -16,13 +16,16 @@ other integration tests in this folder.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import uuid
 
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
 
 pytestmark = [
@@ -35,43 +38,81 @@ pytestmark = [
 ]
 
 
-_USER_ID = f"auth0|isolation_test_{uuid.uuid4().hex[:6]}"
-_MAIN_AGENT = "MainAgent"
-_SUB_AGENT = "SubAgentX"
+_TEST_RUN_ID = uuid.uuid4().hex[:6]
+_USER_ID = f"auth0|isolation_test_{_TEST_RUN_ID}"
+_MAIN_AGENT = f"IsolationMainAgent_{_TEST_RUN_ID}"
+_SUB_AGENT = f"IsolationSubAgent_{_TEST_RUN_ID}"
+
+
+def _now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _agent_config(agent_id: str, name: str) -> AgentConfig:
+    now = _now_naive()
+    return AgentConfig(
+        id=agent_id,
+        name=name,
+        description=f"{name} integration test agent",
+        icon="test",
+        tool_count=0,
+        sub_agent_count=0,
+        llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0},
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
 
 
 @pytest.fixture
 async def seeded_two_agent_conversations():
     """Seed two conversations for the same user under different agents."""
-    main_conv_id = f"conv_iso_main_{uuid.uuid4().hex[:6]}"
-    sub_conv_id = f"conv_iso_sub_{uuid.uuid4().hex[:6]}"
+    db = await get_database()
+    existing_main_agent = await db.get_agent(_MAIN_AGENT)
+    existing_sub_agent = await db.get_agent(_SUB_AGENT)
+    main_conv_id: str | None = None
+    sub_conv_id: str | None = None
 
-    await ConversationService.create_conversation(
-        conversation_id=main_conv_id,
-        user_id=_USER_ID,
-        agent_id=_MAIN_AGENT,
-        title="Acme renewal planning",
-    )
-    await ConversationService.add_user_message_part(
-        conversation_id=main_conv_id,
-        content="When does Acme renewal close?",
-    )
+    try:
+        if existing_main_agent is None:
+            await db.create_agent(_agent_config(_MAIN_AGENT, _MAIN_AGENT))
+        if existing_sub_agent is None:
+            await db.create_agent(_agent_config(_SUB_AGENT, _SUB_AGENT))
 
-    await ConversationService.create_conversation(
-        conversation_id=sub_conv_id,
-        user_id=_USER_ID,
-        agent_id=_SUB_AGENT,
-        title="Acme renewal planning",
-    )
-    await ConversationService.add_user_message_part(
-        conversation_id=sub_conv_id,
-        content="When does Acme renewal close?",
-    )
+        main_conv = await ConversationService.create_conversation(
+            user_id=_USER_ID,
+            agent_id=_MAIN_AGENT,
+            title="Acme renewal planning",
+        )
+        main_conv_id = main_conv.id
+        await ConversationService.add_user_message_part(
+            conversation_id=main_conv.id,
+            content="When does Acme renewal close?",
+            seq=0,
+        )
 
-    yield {"main": main_conv_id, "sub": sub_conv_id}
+        sub_conv = await ConversationService.create_conversation(
+            user_id=_USER_ID,
+            agent_id=_SUB_AGENT,
+            title="Acme renewal planning",
+        )
+        sub_conv_id = sub_conv.id
+        await ConversationService.add_user_message_part(
+            conversation_id=sub_conv.id,
+            content="When does Acme renewal close?",
+            seq=0,
+        )
 
-    await ConversationService.delete_conversation(main_conv_id)
-    await ConversationService.delete_conversation(sub_conv_id)
+        yield {"main": main_conv.id, "sub": sub_conv.id}
+    finally:
+        if main_conv_id:
+            await ConversationService.delete_conversation(main_conv_id)
+        if sub_conv_id:
+            await ConversationService.delete_conversation(sub_conv_id)
+        if existing_sub_agent is None:
+            await db.delete_agent(_SUB_AGENT)
+        if existing_main_agent is None:
+            await db.delete_agent(_MAIN_AGENT)
 
 
 async def test_search_past_conversations_only_returns_own_agents_history(seeded_two_agent_conversations):
@@ -80,7 +121,7 @@ async def test_search_past_conversations_only_returns_own_agents_history(seeded_
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]
 
-    # As MainAgent: should only see the MainAgent conversation.
+    # As the main test agent: should only see its own conversation.
     set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
     try:
         result = await search_past_conversations("Acme renewal")
@@ -89,7 +130,7 @@ async def test_search_past_conversations_only_returns_own_agents_history(seeded_
     finally:
         clear_context()
 
-    # As SubAgentX: mirror image — only the SubAgentX conversation.
+    # As the second test agent: mirror image — only its own conversation.
     set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
     try:
         result = await search_past_conversations("Acme renewal")
@@ -105,13 +146,13 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]
 
-    # MainAgent reading its own conversation: succeeds.
+    # The main test agent reading its own conversation: succeeds.
     set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
     try:
         own_result = await read_conversation(main_id)
         assert "[seq:" in own_result or own_result == "[end_of_conversation]"
 
-        # MainAgent attempting to read SubAgentX's conversation: rejected with
+        # The main test agent attempting to read the second agent's conversation: rejected with
         # the same opaque error a missing conversation would produce.
         with pytest.raises(ToolError) as exc_info:
             await read_conversation(sub_id)

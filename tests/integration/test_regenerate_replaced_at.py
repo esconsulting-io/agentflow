@@ -102,13 +102,11 @@ def _make_metric(
 async def test_single_regenerate_replaces_user_and_assistant_pair():
     """Regenerate at U1 in [U1, A1] marks both as replaced and excludes them from the active view."""
     db = await get_database()
-    conversation_id = f"test-regen-single-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="single regenerate",
     )
+    conversation_id = conv.id
 
     try:
         u1 = _make_part(
@@ -183,13 +181,11 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
 async def test_mid_conversation_regenerate_cascades_forward():
     """Regenerate at U2 in [U1, A1, U2, A2, U3, A3] replaces U2..A3 and leaves U1, A1 active."""
     db = await get_database()
-    conversation_id = f"test-regen-mid-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="mid regenerate",
     )
+    conversation_id = conv.id
 
     try:
         rows = [
@@ -254,13 +250,11 @@ async def test_mid_conversation_regenerate_cascades_forward():
 async def test_mark_replaced_skips_already_replaced_rows():
     """A second mark_parts_replaced_from_seq leaves earlier replaced_at timestamps intact."""
     db = await get_database()
-    conversation_id = f"test-regen-double-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="double regenerate",
     )
+    conversation_id = conv.id
 
     try:
         for part_id, part_type, seq in [
@@ -310,13 +304,11 @@ async def test_mark_replaced_skips_already_replaced_rows():
 async def test_execution_metrics_survive_regenerate():
     """Cost data persists for both old and new turns after a regenerate."""
     db = await get_database()
-    conversation_id = f"test-regen-metrics-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="metrics survive",
     )
+    conversation_id = conv.id
 
     try:
         await db.create_conversation_part(
@@ -391,13 +383,11 @@ async def test_execution_metrics_survive_regenerate():
 async def test_sub_agent_history_excludes_replaced_invocations():
     """A regenerate that supersedes a sub-agent invocation hides its history from the next run."""
     db = await get_database()
-    conversation_id = f"test-regen-subagent-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="subagent history",
     )
+    conversation_id = conv.id
 
     try:
         # Prior Tasks invocation #1 (will stay)
@@ -492,13 +482,11 @@ async def test_sub_agent_history_excludes_replaced_invocations():
 async def test_pending_injections_excludes_replaced_parts():
     """Active-view injection lookup ignores replaced rows."""
     db = await get_database()
-    conversation_id = f"test-regen-inject-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="injections",
     )
+    conversation_id = conv.id
 
     try:
         await db.create_conversation_part(
@@ -562,13 +550,11 @@ async def test_pending_injections_excludes_replaced_parts():
 async def test_seq_reservation_monotonic_after_regenerate():
     """reserve_seq_block returns seqs greater than the max replaced seq."""
     db = await get_database()
-    conversation_id = f"test-regen-seq-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="seq monotonicity",
     )
+    conversation_id = conv.id
 
     try:
         # Reserve seqs 1..6 by burning the counter; persist at those seqs
@@ -613,12 +599,10 @@ async def test_seq_reservation_monotonic_after_regenerate():
 )
 async def test_invalidate_memory_checkpoint_clears_active_summary():
     """Invalidating the checkpoint produces a None checkpoint on subsequent reads."""
-    conversation_id = f"test-regen-checkpoint-{uuid.uuid4().hex[:10]}"
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="checkpoint invalidation",
     )
+    conversation_id = conv.id
 
     try:
         checkpoint = {
@@ -649,13 +633,11 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
 async def test_active_view_message_count_excludes_replaced():
     """``list_conversation_message_parts`` reflects only the active view."""
     db = await get_database()
-    conversation_id = f"test-regen-msgcount-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="message count filtering",
     )
+    conversation_id = conv.id
 
     try:
         for part_id, part_type, seq in [
@@ -701,13 +683,11 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
     turn was just cascade-replaced.
     """
     db = await get_database()
-    conversation_id = f"test-incl-replaced-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="include_replaced flag",
     )
+    conversation_id = conv.id
 
     try:
         for part_id, part_type, seq in [
@@ -751,11 +731,8 @@ async def test_mark_parts_replaced_clears_last_response_metadata():
     from.
     """
     db = await get_database()
-    conversation_id = f"test-clear-resp-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="metadata clearing",
         metadata={
             ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
@@ -765,6 +742,7 @@ async def test_mark_parts_replaced_clears_last_response_metadata():
             "unrelated_key": "should_survive",
         },
     )
+    conversation_id = conv.id
 
     try:
         await db.create_conversation_part(
@@ -812,13 +790,11 @@ async def test_concurrent_split_target_regenerates_serialize_at_conversation_row
     import asyncio
 
     db = await get_database()
-    conversation_id = f"test-split-target-{uuid.uuid4().hex[:10]}"
     base_ts = utc_now_naive()
-
-    await ConversationService.create_conversation(
-        conversation_id=conversation_id,
+    conv = await ConversationService.create_conversation(
         title="split-target race",
     )
+    conversation_id = conv.id
 
     try:
         for part_id, part_type, seq in [

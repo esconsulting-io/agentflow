@@ -83,7 +83,6 @@ class ConversationService:
     @staticmethod
     async def create_conversation(
         user_id: str | None = None,
-        conversation_id: str | None = None,
         title: str | None = None,
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
@@ -91,11 +90,16 @@ class ConversationService:
         source: str | None = None,
         source_id: str | None = None,
         source_metadata: dict[str, Any] | None = None,
-    ) -> ConversationData | None:
-        """Create a new conversation."""
+    ) -> ConversationData:
+        """Create a new conversation with a server-generated opaque id.
+
+        The id format is ``conv_<uuid12>``; callers never supply it. Dedup
+        for source-bound conversations (e.g. day-at-a-glance) lives in
+        ``get_or_create_conversation_by_source``.
+        """
         now = utc_now_naive()
         conversation = ConversationData(
-            id=conversation_id or f"conv_{uuid.uuid4().hex[:12]}",
+            id=f"conv_{uuid.uuid4().hex[:12]}",
             user_id=user_id,  # Auth0 user ID string
             title=title or "New Conversation",
             agent_id=agent_id,
@@ -112,28 +116,41 @@ class ConversationService:
         return await db.create_conversation(conversation)
 
     @staticmethod
-    async def ensure_conversation(
-        user_id: str | None = None,
-        conversation_id: str | None = None,
+    async def get_or_create_conversation_by_source(
+        *,
+        user_id: str,
+        source: str,
+        source_id: str | None,
         title: str | None = None,
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
-        source: str | None = None,
-        source_id: str | None = None,
         source_metadata: dict[str, Any] | None = None,
-    ) -> tuple[ConversationData | None, bool]:
-        """Create a conversation if it doesn't exist, or return the existing one.
+    ) -> tuple[ConversationData, bool]:
+        """Look up an existing conversation by ``(user_id, source, source_id)`` or create one.
 
-        Returns ``(conversation, was_created)``.  Handles the race where a
-        concurrent/retried request already inserted the same ``conversation_id``.
+        Returns ``(conversation, was_created)``. When ``source_id`` is ``None`` the
+        method always creates a fresh conversation — there is nothing to dedup
+        against. A ``user_id`` is required so the partial unique index on
+        ``(user_id, source, source_id)`` cannot match across users.
+
+        Handles the race where two concurrent requests both miss the lookup and
+        both attempt to insert: the loser catches ``IntegrityError`` from the
+        partial unique index and falls back to the now-existing row.
         """
-        from sqlalchemy.exc import IntegrityError as _IntegrityError
+        if source_id is not None:
+            db = await get_database()
+            existing = await db.find_conversation_by_source(
+                user_id=user_id,
+                source=source,
+                source_id=source_id,
+            )
+            if existing is not None:
+                return existing, False
 
         try:
             conv = await ConversationService.create_conversation(
                 user_id=user_id,
-                conversation_id=conversation_id,
                 title=title,
                 agent_id=agent_id,
                 agent_config=agent_config,
@@ -143,10 +160,16 @@ class ConversationService:
                 source_metadata=source_metadata,
             )
             return conv, True
-        except _IntegrityError:
-            resolved_id = conversation_id or ""
-            existing = await ConversationService.get_conversation(resolved_id)
-            if not existing:
+        except IntegrityError:
+            if source_id is None:
+                raise
+            db = await get_database()
+            existing = await db.find_conversation_by_source(
+                user_id=user_id,
+                source=source,
+                source_id=source_id,
+            )
+            if existing is None:
                 raise
             return existing, False
 

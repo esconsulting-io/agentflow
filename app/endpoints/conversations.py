@@ -161,9 +161,15 @@ class ConversationMarkReadResponse(BaseModel):
 
 
 class ConversationCreateRequest(BaseModel):
-    """Request body for creating a persisted conversation shell."""
+    """Request body for creating a persisted conversation shell.
 
-    id: str | None = None
+    The server assigns the conversation id (``conv_<uuid12>``) — callers
+    cannot supply it. To dedup against the same source key (e.g. day-at-a-
+    glance reusing one thread per day), pass ``source`` + ``source_id``: a
+    matching ``(user_id, source, source_id)`` row is returned with
+    ``created=False`` instead of a new insert.
+    """
+
     agent_id: str
     title: str | None = None
     metadata: dict[str, Any] | None = None
@@ -997,25 +1003,34 @@ async def create_conversation(
         metadata.setdefault("source_metadata", payload.source_metadata)
 
     try:
-        conversation, created = await ConversationService.ensure_conversation(
-            user_id=current_user.auth0_user_id,
-            conversation_id=payload.id,
-            title=payload.title,
-            agent_id=payload.agent_id,
-            metadata=metadata,
-            source=payload.source,
-            source_id=payload.source_id,
-            source_metadata=payload.source_metadata,
-        )
-        if conversation is None:
-            raise HTTPException(status_code=500, detail="Failed to create conversation")
-        if not created:
-            await require_conversation_access(conversation.id, current_user.auth0_user_id)
-            if conversation.agent_id is not None and conversation.agent_id != payload.agent_id:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Conversation {conversation.id} belongs to agent {conversation.agent_id}",
-                )
+        if payload.source is not None and payload.source_id is not None:
+            conversation, created = await ConversationService.get_or_create_conversation_by_source(
+                user_id=current_user.auth0_user_id,
+                source=payload.source,
+                source_id=payload.source_id,
+                title=payload.title,
+                agent_id=payload.agent_id,
+                metadata=metadata,
+                source_metadata=payload.source_metadata,
+            )
+            if not created:
+                await require_conversation_access(conversation.id, current_user.auth0_user_id)
+                if conversation.agent_id is not None and conversation.agent_id != payload.agent_id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Conversation {conversation.id} belongs to agent {conversation.agent_id}",
+                    )
+        else:
+            conversation = await ConversationService.create_conversation(
+                user_id=current_user.auth0_user_id,
+                title=payload.title,
+                agent_id=payload.agent_id,
+                metadata=metadata,
+                source=payload.source,
+                source_id=payload.source_id,
+                source_metadata=payload.source_metadata,
+            )
+            created = True
         return ConversationCreateResponse(
             conversation=_conversation_metadata_payload(conversation),
             created=created,

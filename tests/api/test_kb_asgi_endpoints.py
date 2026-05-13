@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 import zipfile
@@ -468,13 +469,19 @@ def _set_dependency_override(dep, value) -> None:
     app.dependency_overrides[dep] = _override
 
 
+def _assert_error_detail(response, expected_detail: str) -> None:
+    assert response.json()["detail"] == expected_detail
+
+
 def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]) -> dict[str, Any]:
     fake_agent = FakeChatAgent()
     release_lock = AsyncMock(return_value=None)
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
 
     init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
-    ensure_conversation_exists = AsyncMock(return_value=(True, None))
+    resolve_or_create_conversation = AsyncMock(
+        return_value=(True, SimpleNamespace(id="conv_test", source="playground", metadata={}))
+    )
 
     async def _fake_fetch_user_profile():
         return {}
@@ -498,7 +505,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         return None
 
     monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
-    monkeypatch.setattr(execution_endpoints, "_ensure_conversation_exists", ensure_conversation_exists)
+    monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_or_create_conversation)
     monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
@@ -525,7 +532,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
     return {
         "agent": fake_agent,
-        "ensure_conversation_exists": ensure_conversation_exists,
+        "resolve_or_create_conversation": resolve_or_create_conversation,
         "init_authenticated_request": init_authenticated_request,
         "release_lock": release_lock,
         "search_knowledge_bases": search_knowledge_bases,
@@ -596,7 +603,7 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
         response = await ac.get("/api/v1/knowledge-bases")
 
     assert response.status_code == 401, response.text
-    assert response.json() == {"detail": "Authentication required"}
+    _assert_error_detail(response, "Authentication required")
 
 
 async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypatch):
@@ -668,10 +675,11 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
             )
 
         assert response.status_code == 403, response.text
-        assert response.json() == {
-            "detail": ("No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb")
-        }
-        patched["ensure_conversation_exists"].assert_not_awaited()
+        _assert_error_detail(
+            response,
+            "No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb",
+        )
+        patched["resolve_or_create_conversation"].assert_not_awaited()
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-denied-kb", "msg-denied-kb")
@@ -702,13 +710,12 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
             )
 
         assert response.status_code == 403, response.text
-        assert response.json() == {
-            "detail": (
-                "One or more requested knowledge bases are not assigned to this agent. "
-                "Denied knowledge base IDs: denied-kb"
-            )
-        }
-        patched["ensure_conversation_exists"].assert_not_awaited()
+        _assert_error_detail(
+            response,
+            "One or more requested knowledge bases are not assigned to this agent. "
+            "Denied knowledge base IDs: denied-kb",
+        )
+        patched["resolve_or_create_conversation"].assert_not_awaited()
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-mixed-kb", "msg-mixed-kb")
@@ -817,7 +824,7 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
         response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
 
     assert response.status_code == 401, response.text
-    assert response.json() == {"detail": "Authentication required"}
+    _assert_error_detail(response, "Authentication required")
     assert kb.initialize_calls == 0
 
 
@@ -907,7 +914,7 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
             )
 
         assert response.status_code == 400, response.text
-        assert response.json() == {"detail": "No files provided. Upload at least one file or archive."}
+        _assert_error_detail(response, "No files provided. Upload at least one file or archive.")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

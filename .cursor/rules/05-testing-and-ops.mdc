@@ -222,6 +222,17 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   `HISTORY_RECENT_TAIL_PCT` knobs (`config/settings.py`) that gate proactive compaction at
   90% context usage plus reactive `ContextWindowExceededError` recovery. `HistoryBudgetExceeded`
   surfaces from `app/endpoints/execution.py` as HTTP `413` instead of `500`.
+- `0063_rename_streaming_status_column.py` renames `artifacts.streaming_status` →
+  `artifacts.in_progress_status` (the outbound LLM-facing `<artifact-marker stream_status="..." />`
+  wire attribute is unchanged; this only retires the legacy DB column name).
+- `0064_memory_fts_columns.py` adds generated `content_tsvector` columns plus
+  `idx_memory_blocks_fts` / `idx_conversation_parts_fts` GIN indexes on `memory_blocks` and
+  `conversation_parts`. `memory_blocks.content` is non-null so the expression is
+  `to_tsvector('english', content)`; `conversation_parts.content` is nullable so it wraps with
+  `coalesce(content, '')`. Powers the unified PG FTS path used by both archival recall
+  (`framework/memory/recall.py::ARCHIVAL_RECALL_SQL`) and conversation recall in
+  `framework/database/postgresql.py`, replacing the previous BM25-lite Python scorer and ILIKE
+  matching.
 
 ### Retrieval Surfaces
 Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.

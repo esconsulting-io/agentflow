@@ -225,6 +225,23 @@ class TestRemovedFieldsRejected:
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_recall_archival_for_memory_policy_empty_query_returns_none(self, monkeypatch):
+        """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
+        recall_archival_mock = AsyncMock(return_value=["unrelated stored memory"])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+
+        result = await recall_archival_for_memory_policy(
+            memory_policy=MemoryPolicy(archival_auto_recall=True),
+            user_id="auth0|user",
+            message="   \t  \n",
+            agent_id="agent-123",
+            timeout_sec=1.0,
+        )
+
+        assert result is None
+        recall_archival_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_recall_archival_for_memory_policy_normalizes_empty_list_to_none(self, monkeypatch):
         """Empty-result short-circuit: stored blocks but none clear ``min_score`` → None.
 
@@ -587,15 +604,17 @@ class TestRequiredFieldValidation:
     """Test that required fields are enforced."""
 
     def test_missing_required_fields_raises(self):
-        """Missing message, conversation_id, or message_id raises ValueError."""
+        """Missing message or message_id raises ValueError. conversation_id is
+        an optional continuation token — omitting it starts a new thread."""
         with pytest.raises(ValueError):
             BaseAgentRequest(conversation_id="conv-123", message_id="msg-456")
 
         with pytest.raises(ValueError):
-            BaseAgentRequest(message="Test", message_id="msg-456")
+            BaseAgentRequest(message="Test")
 
-        with pytest.raises(ValueError):
-            BaseAgentRequest(message="Test", conversation_id="conv-123")
+        # conversation_id may be omitted; the server assigns a fresh id.
+        request = BaseAgentRequest(message="Test", message_id="msg-456")
+        assert request.conversation_id is None
 
 
 class TestContextInputBounds:

@@ -15,6 +15,7 @@ import json
 import re
 from typing import Any
 
+import asyncpg
 import sqlalchemy as sa
 import xmltodict
 
@@ -107,7 +108,7 @@ async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
     """
     try:
         await refresh_tenant_artifact_types(tenant_id)
-    except (RuntimeError, OSError, sa.exc.SQLAlchemyError) as exc:
+    except (RuntimeError, OSError, asyncpg.PostgresError, sa.exc.SQLAlchemyError) as exc:
         logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
 
 

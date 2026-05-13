@@ -383,13 +383,17 @@ async def recall_archival_for_memory_policy(
 ) -> list[str] | None:
     """Recall archival memory when the request policy opts into automatic recall.
 
-    Returns ``None`` when disabled, on empty / below-threshold matches, on
-    timeout, or on any failure. ``recall_archival`` already distinguishes
-    "no blocks stored" (None) from "stored but no matches" ([]); we collapse
-    both into ``None`` here so the reminder-injection guard at the call site
-    is a simple truthiness check.
+    Returns ``None`` when disabled, on empty/whitespace queries, on empty /
+    below-threshold matches, on timeout, or on any failure. ``recall_archival``
+    already distinguishes "no blocks stored" (None) from "stored but no
+    matches" ([]); we collapse both into ``None`` here so the
+    reminder-injection guard at the call site is a simple truthiness check.
     """
     if not memory_policy or not memory_policy.archival_auto_recall:
+        return None
+
+    normalized_query = (message or "").strip()
+    if not normalized_query:
         return None
 
     async def _recall() -> list[str] | None:
@@ -397,7 +401,7 @@ async def recall_archival_for_memory_policy(
 
         results = await recall_archival(
             user_id,
-            message or "",
+            normalized_query,
             agent_id=agent_id,
             limit=memory_policy.archival_limit,
             min_score=memory_policy.min_score,
@@ -420,7 +424,7 @@ async def recall_archival_for_memory_policy(
                 "user_id": user_id,
                 "agent_id": agent_id,
                 "scope": "archival",
-                "query_len": len(message or ""),
+                "query_len": len(normalized_query),
                 "error_type": type(e).__name__,
                 "error": str(e),
                 "label": label,
@@ -591,7 +595,10 @@ class BaseAgentRequest(BaseModel):
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
-    conversation_id: str
+    # Continuation token: when present the server looks up the existing row
+    # (404 if missing) and never treats this as a create. Omit for new threads;
+    # the server returns the generated id in the response.
+    conversation_id: str | None = None
     message_id: str
     call_id: str | None = None
 
@@ -674,7 +681,7 @@ class BaseAgentRequest(BaseModel):
     # only the newest attempt; cost / metric data is unaffected.
     regenerate_after_user_part_id: str | None = None
 
-    @field_validator("message", "conversation_id", "message_id")
+    @field_validator("message", "message_id")
     @classmethod
     def validate_required_non_empty_strings(cls, v: str, info):
         """Reject empty/whitespace-only required string fields."""
@@ -683,6 +690,19 @@ class BaseAgentRequest(BaseModel):
         normalized = v.strip()
         if not normalized:
             raise ValueError(f"'{info.field_name}' cannot be empty")
+        return normalized
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_optional_conversation_id(cls, v: str | None):
+        """Reject empty/whitespace-only conversation_id while allowing None for new threads."""
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'conversation_id' must be a string")
+        normalized = v.strip()
+        if not normalized:
+            raise ValueError("'conversation_id' cannot be empty")
         return normalized
 
     @field_validator("call_id")
