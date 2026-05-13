@@ -87,6 +87,18 @@ class _MemoryAttachmentDB:
     async def get_attachment(self, file_id: str) -> Any | None:
         return self.rows.get(file_id)
 
+    async def search_attachments(
+        self,
+        query: str = "",  # noqa: ARG002 - matches real signature
+        file_type: str | None = None,  # noqa: ARG002 - matches real signature
+        conversation_id: str | None = None,
+        limit: int = 100,
+    ) -> list[Any]:
+        matches = [
+            row for row in self.rows.values() if conversation_id is None or row.conversation_id == conversation_id
+        ]
+        return matches[:limit]
+
 
 def _noop_async_ctx(_tenant: str):
     """Replacement for ``tenant_context`` that does nothing (no DB pool needed)."""
@@ -650,3 +662,206 @@ async def test_build_report_pdf_rejects_empty_content() -> None:
             {"title": "Empty", "content": "   "},
             tenant="tenant-a",
         )
+
+
+# ----- materialize_artifact_attachment helper ---------------------------------
+
+
+async def test_materialize_artifact_attachment_magazine_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """The shared helper (called by save_as_file AND the draft_email middleware)
+    must round-trip an HTML artifact end-to-end without going through the @tool
+    wrapper."""
+    _patch_tool_context(monkeypatch)
+    html = "<!DOCTYPE html><html><body>Auto Magazine</body></html>"
+    artifact = _make_artifact("magazine", {"html": html, "title": "Auto Magazine"})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.materialize_artifact_attachment(
+            artifact_id="art_magazine_test",
+            fmt="html",
+            conversation_id="conv-test",
+            tenant="tenant-a",
+        )
+
+    assert result["name"] == "Auto-Magazine.html"
+    assert result["content_type"] == "text/html"
+    assert result["size"] == len(html.encode("utf-8"))
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "magazine_html"
+
+
+async def test_materialize_artifact_attachment_report_docx(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("report", {"title": "Auto Report", "content": "# Hi"})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.materialize_artifact_attachment(
+            artifact_id="art_report_test",
+            fmt="docx",
+            conversation_id="conv-test",
+            tenant="tenant-a",
+        )
+
+    assert result["name"] == "Auto-Report.docx"
+    assert result["content_type"] == _DOCX_CONTENT_TYPE_FROM_TEST
+    assert result["size"] > 0
+
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "report_docx"
+
+
+async def test_materialize_artifact_attachment_rejects_non_art_ref(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with pytest.raises(ToolError, match="requires an art_xxx ref"):
+        await save_as_file_module.materialize_artifact_attachment(
+            artifact_id="cr_something",
+            fmt="csv",
+            conversation_id="conv-test",
+            tenant="tenant-a",
+        )
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "expected"),
+    [
+        ("report", "docx"),
+        ("magazine", "html"),
+        ("html_canvas", "html"),
+        ("motion_html_canvas", "html"),
+        ("podcast_episode", "mp3"),
+        ("warehouse_query_result", "xlsx"),
+        ("nonexistent_type", None),
+    ],
+)
+async def test_infer_default_format(artifact_type: str, expected: str | None) -> None:
+    assert save_as_file_module.infer_default_format(artifact_type) == expected
+
+
+async def test_infer_default_format_agrees_with_artifact_formats() -> None:
+    """Every default format must be a legal pair for save_as_file."""
+    from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
+
+    for artifact_type, default_fmt in save_as_file_module._DEFAULT_FORMAT_BY_ARTIFACT.items():
+        allowed = ARTIFACT_FORMATS.get(artifact_type)
+        assert allowed is not None, f"artifact_type {artifact_type!r} missing from ARTIFACT_FORMATS"
+        assert default_fmt in allowed, (
+            f"default format {default_fmt!r} for {artifact_type!r} is not in legal formats {sorted(allowed)}"
+        )
+
+
+# ----- content-hash dedup -----------------------------------------------------
+
+
+async def test_materialize_artifact_attachment_is_idempotent_via_content_hash(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Materializing the same artifact twice must reuse the existing attachment.
+
+    Draft revisions re-call ``materialize_artifact_attachment`` every turn. Without
+    content-hash dedup each call uploads a fresh copy to S3 and inserts a new
+    attachments row — orphaned objects accumulate.
+    """
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact("magazine", {"html": "<html><body>Same bytes</body></html>", "title": "Spring"})
+
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        first = await save_as_file_module.materialize_artifact_attachment(
+            artifact_id="art_magazine_test",
+            fmt="html",
+            conversation_id="conv-test",
+            tenant="tenant-a",
+        )
+        second = await save_as_file_module.materialize_artifact_attachment(
+            artifact_id="art_magazine_test",
+            fmt="html",
+            conversation_id="conv-test",
+            tenant="tenant-a",
+        )
+
+    assert first["file_id"] == second["file_id"]
+    s3, db = memory_attachments
+    assert len(s3.objects) == 1, "second materialization must not re-upload to S3"
+    assert len(db.rows) == 1, "second materialization must not insert a second attachment row"
+
+
+async def test_dedup_scoped_by_source_tag(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Same bytes under a different source must NOT dedup — they came from
+    different surfaces and downstream cleanup tooling sweeps by source tag."""
+    _patch_tool_context(monkeypatch)
+    payload_bytes = b"name,arr\nAcme,1000\n"
+
+    first = await ingestion_module.ingest_bytes(
+        content_bytes=payload_bytes,
+        filename="acme.csv",
+        content_type="text/csv",
+        agent_id="agent-a",
+        conversation_id="conv-test",
+        tenant="tenant-a",
+        source="cache_csv",
+    )
+    second = await ingestion_module.ingest_bytes(
+        content_bytes=payload_bytes,
+        filename="acme.csv",
+        content_type="text/csv",
+        agent_id="agent-a",
+        conversation_id="conv-test",
+        tenant="tenant-a",
+        source="warehouse_query_result_csv",
+    )
+
+    assert first["file_id"] != second["file_id"]
+    s3, db = memory_attachments
+    assert len(s3.objects) == 2
+    assert len(db.rows) == 2
+
+
+async def test_dedup_scoped_by_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Same bytes ingested under different conversations must NOT dedup — the
+    attachment table is conversation-scoped and a hit in another conversation
+    would violate that scope."""
+    _patch_tool_context(monkeypatch)
+    payload_bytes = b"name,arr\nAcme,1000\n"
+
+    first = await ingestion_module.ingest_bytes(
+        content_bytes=payload_bytes,
+        filename="acme.csv",
+        content_type="text/csv",
+        agent_id="agent-a",
+        conversation_id="conv-a",
+        tenant="tenant-a",
+        source="cache_csv",
+    )
+    second = await ingestion_module.ingest_bytes(
+        content_bytes=payload_bytes,
+        filename="acme.csv",
+        content_type="text/csv",
+        agent_id="agent-a",
+        conversation_id="conv-b",
+        tenant="tenant-a",
+        source="cache_csv",
+    )
+
+    assert first["file_id"] != second["file_id"]
+    s3, db = memory_attachments
+    assert len(s3.objects) == 2
+    assert len(db.rows) == 2
+
+
+_DOCX_CONTENT_TYPE_FROM_TEST = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

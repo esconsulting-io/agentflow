@@ -46,6 +46,25 @@ _HTML_ARTIFACT_TITLES = {
     "motion_html_canvas": "Motion Canvas",
 }
 
+# Canonical default format per artifact type, used when a caller references an
+# artifact without specifying the output format (e.g. the draft_email auto-
+# materializer that splices in ``file_id`` from a bare ``{art_id: ...}``).
+# Every entry MUST be a member of ``ARTIFACT_FORMATS[type]`` so the inferred
+# default is also a legal pair for ``save_as_file``.
+_DEFAULT_FORMAT_BY_ARTIFACT: dict[str, str] = {
+    "report": "docx",
+    "magazine": "html",
+    "html_canvas": "html",
+    "motion_html_canvas": "html",
+    "podcast_episode": "mp3",
+    "warehouse_query_result": "xlsx",
+}
+
+
+def infer_default_format(artifact_type: str) -> str | None:
+    """Return the canonical default format for an artifact type, or None if unknown."""
+    return _DEFAULT_FORMAT_BY_ARTIFACT.get(artifact_type)
+
 
 # Source tags differentiate provenance for downstream cleanup / auditing.
 # An ``art_warehouse_query_result + csv`` is structurally identical to a
@@ -123,19 +142,13 @@ async def save_as_file(
     conversation_id = raw_conversation_id.strip()
 
     if cleaned_ref.startswith("art_"):
-        existing_file = await _build_existing_artifact_file(cleaned_ref, format, conversation_id=conversation_id)
-        if existing_file is not None:
-            logger.info(
-                "Resolved artifact to existing attachment file",
-                event="attachment.save_as_file.existing_file",
-                data={"ref": cleaned_ref, "format": format, "file_id": existing_file["file_id"]},
-            )
-            return SavedFileResult(**existing_file).model_dump()
-        content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
-            cleaned_ref, format, conversation_id=conversation_id, tenant=tenant
+        return await materialize_artifact_attachment(
+            artifact_id=cleaned_ref,
+            fmt=format,
+            conversation_id=conversation_id,
+            tenant=tenant,
         )
-        source = _source_tag("art_", artifact_type, format)
-    elif cleaned_ref.startswith("cr_"):
+    if cleaned_ref.startswith("cr_"):
         content_bytes, filename, content_type = await _build_from_cache(cleaned_ref, conversation_id, format)
         source = _source_tag("cr_", None, format)
     else:
@@ -162,6 +175,67 @@ async def save_as_file(
         data={
             "ref": cleaned_ref,
             "format": format,
+            "source": source,
+            "file_id": result["file_id"],
+            "size": result["size"],
+        },
+    )
+    return SavedFileResult(**result).model_dump()
+
+
+async def materialize_artifact_attachment(
+    *,
+    artifact_id: str,
+    fmt: str,
+    conversation_id: str,
+    tenant: str,
+) -> dict[str, Any]:
+    """Materialize an ``art_xxx`` reference into a downloadable attachment.
+
+    Shared core for ``save_as_file`` (when the agent calls the tool) and the
+    draft_email artifact middleware (which auto-attaches bare ``{art_id: ...}``
+    entries on the agent's behalf). Returns ``{file_id, name, size, content_type}``.
+
+    Raises ``ToolError`` for unknown / cross-conversation artifacts and for
+    illegal ``(artifact_type, fmt)`` pairs.
+    """
+    if not artifact_id.startswith("art_"):
+        raise ToolError(
+            f"materialize_artifact_attachment requires an art_xxx ref, got '{artifact_id}'.",
+            tool_name=_TOOL_NAME,
+        )
+
+    existing_file = await _build_existing_artifact_file(artifact_id, fmt, conversation_id=conversation_id)
+    if existing_file is not None:
+        logger.info(
+            "Resolved artifact to existing attachment file",
+            event="attachment.save_as_file.existing_file",
+            data={"ref": artifact_id, "format": fmt, "file_id": existing_file["file_id"]},
+        )
+        return SavedFileResult(**existing_file).model_dump()
+
+    content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
+        artifact_id, fmt, conversation_id=conversation_id, tenant=tenant
+    )
+    source = _source_tag("art_", artifact_type, fmt)
+    agent_id = get_agent_id() or "universal"
+
+    result = await ingest_bytes(
+        content_bytes=content_bytes,
+        filename=filename,
+        content_type=content_type,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        tenant=tenant,
+        source=source,
+    )
+
+    logger.info(
+        "Saved attachment as file",
+        event="attachment.save_as_file.complete",
+        data={
+            "ref": artifact_id,
+            "format": fmt,
             "source": source,
             "file_id": result["file_id"],
             "size": result["size"],

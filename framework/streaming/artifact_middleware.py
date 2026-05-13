@@ -966,7 +966,13 @@ class ArtifactMiddleware:
     async def _enrich_email_attachments(self, content: dict[str, Any]) -> dict[str, Any]:
         """Enrich draft_email attachments with file metadata from conversation.
 
-        Converts attachment strings to objects with name, size, and type.
+        Three responsibilities:
+          1. Coerce a comma-separated string into a list.
+          2. Auto-materialize ``{art_id: "art_..."}`` entries into ``{file_id, ...}``
+             so the LLM can attach self-generated artifacts without first calling
+             ``save_as_file``.
+          3. Splice in ``size``/``type`` from prior conversation uploads so the
+             frontend can render attachment chips with size + extension.
         """
         attachments = content.get("attachments")
         if not attachments:
@@ -978,6 +984,8 @@ class ArtifactMiddleware:
 
         if not isinstance(attachments, list):
             return content
+
+        attachments = await self._auto_materialize_art_id_attachments(attachments)
 
         # Look up conversation attachments to get file metadata.
         # Cache the result for the lifetime of this stream so repeated
@@ -1028,6 +1036,118 @@ class ArtifactMiddleware:
 
         content["attachments"] = enriched
         return content
+
+    async def _auto_materialize_art_id_attachments(self, attachments: list[Any]) -> list[Any]:
+        """Resolve ``{art_id: "art_..."}`` attachment entries into real attachments.
+
+        The agent is allowed to emit ``<draft_email attachments=[{art_id: "art_xxx"}]>``
+        without first calling ``save_as_file``. We splice in the ``file_id``,
+        ``name``, ``size``, and ``content_type`` produced by the same core
+        materializer the tool uses. Entries that already carry ``file_id`` pass
+        through unchanged.
+
+        Failures are logged loudly but do not abort the draft. ``art_id`` and
+        ``format`` are stripped from every entry that carried them — downstream
+        send paths don't consume those keys, so we never persist them as draft
+        debris regardless of the materialization outcome.
+        """
+        from tools.attachments.save_as_file import materialize_artifact_attachment
+
+        def _strip_art_id_keys(entry: dict[str, Any]) -> dict[str, Any]:
+            stripped = dict(entry)
+            stripped.pop("art_id", None)
+            stripped.pop("format", None)
+            return stripped
+
+        tenant_id, _ = get_tenant_context()
+        resolved: list[Any] = []
+        for att in attachments:
+            if not isinstance(att, dict):
+                resolved.append(att)
+                continue
+            art_id = att.get("art_id")
+            if not isinstance(art_id, str) or not art_id.strip() or att.get("file_id"):
+                resolved.append(att)
+                continue
+
+            cleaned_art_id = art_id.strip()
+            fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id)
+            if not fmt:
+                logger.warning(
+                    "draft_email attachment art_id has no resolvable format; stripping art_id",
+                    event="draft_email.auto_attach.format_unresolved",
+                    data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
+                )
+                resolved.append(_strip_art_id_keys(att))
+                continue
+
+            if not tenant_id:
+                logger.warning(
+                    "draft_email attachment auto-materialize requires tenant context; stripping art_id",
+                    event="draft_email.auto_attach.missing_tenant",
+                    data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
+                )
+                resolved.append(_strip_art_id_keys(att))
+                continue
+
+            try:
+                materialized = await materialize_artifact_attachment(
+                    artifact_id=cleaned_art_id,
+                    fmt=fmt,
+                    conversation_id=self.conversation_id,
+                    tenant=tenant_id,
+                )
+            except Exception as exc:  # noqa: BLE001 — keep the draft alive; send-time surfaces the missing file_id
+                logger.warning(
+                    "Failed to auto-materialize art_id attachment",
+                    event="draft_email.auto_attach.failed",
+                    data={
+                        "art_id": cleaned_art_id,
+                        "fmt": fmt,
+                        "conversation_id": self.conversation_id,
+                        "error": str(exc),
+                    },
+                )
+                resolved.append(_strip_art_id_keys(att))
+                continue
+
+            merged: dict[str, Any] = {**att, **materialized}
+            resolved.append(_strip_art_id_keys(merged))
+
+        return resolved
+
+    async def _infer_format_from_art_id(self, art_id: str) -> str | None:
+        """Look up an artifact's type and return its canonical default format.
+
+        Memoised across the stream so multiple ``draft_email`` artifacts that
+        reference the same ``art_id`` only hit the DB once.
+        """
+        from tools.attachments.save_as_file import infer_default_format
+
+        if not hasattr(self, "_art_id_format_cache"):
+            self._art_id_format_cache: dict[str, str | None] = {}
+        cache = self._art_id_format_cache
+        if art_id in cache:
+            return cache[art_id]
+
+        try:
+            artifact = await ArtifactService.get_artifact(art_id)
+        except Exception as exc:  # noqa: BLE001 — never blow up the draft on inference
+            logger.warning(
+                "Artifact lookup failed during draft_email format inference",
+                event="draft_email.auto_attach.lookup_failed",
+                data={"art_id": art_id, "conversation_id": self.conversation_id, "error": str(exc)},
+            )
+            cache[art_id] = None
+            return None
+
+        if not artifact or artifact.conversation_id != self.conversation_id:
+            cache[art_id] = None
+            return None
+
+        fmt = infer_default_format(artifact.artifact_type)
+        cache[art_id] = fmt
+        return fmt
 
     def _normalize_stream_status(self, stream_status: str) -> str:
         normalized = stream_status.strip().lower()

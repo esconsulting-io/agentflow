@@ -7,6 +7,7 @@ Metadata is stored in PostgreSQL database (attachments table).
 
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -267,12 +268,71 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
                 "summary": metadata.get("summary"),
                 "s3_key": metadata.get("s3_key"),
                 "source": metadata.get("source"),
+                "content_hash": metadata.get("content_hash"),
             },
             uploaded_at=uploaded_at,
         )
 
         await db.create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
+
+
+async def find_existing_attachment_by_hash(
+    conversation_id: str,
+    source: str,
+    content_hash: str,
+    tenant: str,
+) -> dict[str, Any] | None:
+    """Return an existing attachment row with matching ``(source, content_hash)``.
+
+    Used by :func:`ingest_bytes` to short-circuit re-uploads of identical bytes
+    within the same conversation. Returns the compact ``{file_id, name, size,
+    content_type}`` shape so callers can drop straight into a draft attachment.
+
+    A small per-conversation scan is sufficient — drafts typically carry under
+    ten attachments and the conversation-id column is indexed. Returns ``None``
+    when no row matches.
+    """
+    from framework.database.connection import get_database
+
+    normalized_tenant = tenant.strip()
+    if not normalized_tenant:
+        raise ValueError("tenant is required to look up existing attachments")
+
+    normalized_hash = content_hash.strip()
+    if not normalized_hash:
+        raise ValueError("content_hash is required to look up existing attachments")
+
+    normalized_source = source.strip()
+    if not normalized_source:
+        raise ValueError("source is required to look up existing attachments")
+
+    if not conversation_id:
+        return None
+
+    async with _optional_tenant_context(normalized_tenant):
+        db = await get_database()
+        rows = await db.search_attachments(conversation_id=conversation_id, limit=1000)
+
+        for row in rows:
+            row_meta = row.metadata or {}
+            if row_meta.get("source") != normalized_source:
+                continue
+            if row_meta.get("content_hash") != normalized_hash:
+                continue
+            if not row.content_type:
+                # Dedup matches rely on ingest_bytes-written rows, which always
+                # persist content_type — a missing value means the row was
+                # written through a path that shouldn't be reachable here.
+                raise RuntimeError(f"Dedup hit for attachment {row.id} but content_type is missing; refusing to return")
+            return {
+                "file_id": row.id,
+                "name": row.filename,
+                "size": row.file_size,
+                "content_type": row.content_type,
+            }
+
+    return None
 
 
 async def ingest_bytes(
@@ -310,6 +370,11 @@ async def ingest_bytes(
     Returns:
         Dict with file_id, name, size, content_type — small enough for an agent
         to drop directly into ``<draft_email attachments=[...]>``.
+
+    Idempotency: identical bytes ingested twice under the same
+    ``(conversation_id, source)`` resolve to the same ``file_id`` via a sha256
+    dedup lookup. This keeps draft revisions (re-materialize the same artifact
+    each turn) from accumulating orphaned S3 objects.
     """
     normalized_tenant = tenant.strip()
     if not normalized_tenant:
@@ -331,6 +396,28 @@ async def ingest_bytes(
         raise ValueError("max_size_bytes must be positive when provided")
     if file_size > size_limit:
         raise ValueError(f"Bytes too large: {file_size / 1024 / 1024:.1f}MB (max: {size_limit / 1024 / 1024}MB)")
+
+    content_hash = hashlib.sha256(content_bytes).hexdigest()
+
+    if conversation_id:
+        existing = await find_existing_attachment_by_hash(
+            conversation_id=conversation_id,
+            source=cleaned_source,
+            content_hash=content_hash,
+            tenant=normalized_tenant,
+        )
+        if existing is not None:
+            logger.info(
+                "Reused existing attachment for identical bytes",
+                event="attachment.ingest_bytes.dedup_hit",
+                data={
+                    "file_id": existing["file_id"],
+                    "source": cleaned_source,
+                    "size": file_size,
+                    "content_hash": content_hash,
+                },
+            )
+            return existing
 
     file_id = str(uuid.uuid4())
     ext = Path(cleaned_filename).suffix.lower()
@@ -376,6 +463,7 @@ async def ingest_bytes(
             "file_path": "",
             "s3_key": s3_key,
             "source": cleaned_source,
+            "content_hash": content_hash,
         }
 
         await _save_metadata_or_rollback_s3(

@@ -140,6 +140,8 @@ class FileType(str, Enum):
     JPEG = ".jpeg"
     PNG = ".png"
     WEBP = ".webp"
+    HTML = ".html"
+    MD = ".md"
 
     @classmethod
     def image_types(cls) -> frozenset[str]:

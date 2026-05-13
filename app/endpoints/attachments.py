@@ -122,11 +122,27 @@ async def _get_agent_metadata_id(agent_id: str) -> str:
     return _agent_metadata_id(agent, agent_id)
 
 
-def _inline_content_disposition(filename: str) -> str:
+def _content_disposition(filename: str, *, disposition: str) -> str:
     safe_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
     safe_name = safe_name.replace("/", "_").replace("\\", "_").strip() or "attachment"
     ascii_name = safe_name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "attachment"
-    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name, safe='')}"
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name, safe='')}"
+
+
+def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
+    """Pick safe Content-Disposition + sniff-block for attachment downloads.
+
+    HTML payloads force ``attachment`` to prevent the browser from rendering
+    user-uploaded markup inline (XSS surface). ``X-Content-Type-Options:
+    nosniff`` is set on every response so a wrong MIME never gets upgraded to
+    HTML by the browser's content sniffer.
+    """
+    disposition = "attachment" if media_type and media_type.startswith("text/html") else "inline"
+    return {
+        "Content-Disposition": _content_disposition(filename, disposition=disposition),
+        "Cache-Control": "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+    }
 
 
 @router.post("/{id}/attachments", response_model=AttachmentResponse)
@@ -140,7 +156,7 @@ async def upload_attachment(
     Upload and process file attachment for agent conversation.
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
 
     conversation_id = _require_conversation_id(conversation_id)
@@ -416,14 +432,10 @@ async def download_attachment(
 
         logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
 
-        # Create response with file content and proper headers
         response = Response(
             content=file_content,
             media_type=media_type,
-            headers={
-                "Content-Disposition": _inline_content_disposition(metadata["original_name"]),
-                "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
-            },
+            headers=_download_headers(metadata["original_name"], media_type),
         )
         return response
 
@@ -471,7 +483,7 @@ async def upload_universal_attachment(
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
     conversation_id = _normalize_optional_conversation_id(conversation_id)
 
@@ -749,14 +761,10 @@ async def download_universal_attachment(
 
         logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
 
-        # Create response with file content and proper headers
         response = Response(
             content=file_content,
             media_type=media_type,
-            headers={
-                "Content-Disposition": _inline_content_disposition(metadata["original_name"]),
-                "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
-            },
+            headers=_download_headers(metadata["original_name"], media_type),
         )
         return response
 

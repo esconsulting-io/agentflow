@@ -424,12 +424,13 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
 
 
 async def test_inline_content_disposition_sanitizes_uploaded_filename():
-    header = attachments_endpoints._inline_content_disposition('bad"\r\nX-Evil: 1/../résumé.txt')
+    header = attachments_endpoints._content_disposition('bad"\r\nX-Evil: 1/../résumé.txt', disposition="inline")
 
     assert "\r" not in header
     assert "\n" not in header
     assert "filename*=UTF-8''" in header
     assert "/" not in header
+    assert header.startswith("inline;")
 
 
 async def test_download_attachment_uses_resolved_agent_id(api_client: AsyncClient, attachments_harness):

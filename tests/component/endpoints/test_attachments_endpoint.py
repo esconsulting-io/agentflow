@@ -79,3 +79,55 @@ async def test_universal_upload_hides_inaccessible_conversation_as_bad_request()
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "conversation_id not found: conv-1"
     ingest_file.assert_not_awaited()
+
+
+def _s3_service_for_download(payload: bytes):
+    s3 = AsyncMock()
+    s3.download_file = AsyncMock(return_value=payload)
+    return s3
+
+
+@pytest.mark.asyncio
+async def test_html_download_forces_attachment_disposition_and_nosniff():
+    """User-uploaded HTML must never render inline — the browser would execute
+    any scripts in the document, opening an XSS surface. Force
+    ``Content-Disposition: attachment`` and set ``X-Content-Type-Options:
+    nosniff`` so a misdeclared MIME type cannot be sniffed back into HTML.
+    """
+    metadata = {
+        "original_name": "evil.html",
+        "s3_key": "attachments/agent/conv/evil.html",
+    }
+    s3_service = _s3_service_for_download(b"<script>alert(1)</script>")
+
+    with (
+        patch.object(attachments, "get_authorized_attachment_metadata", new=AsyncMock(return_value=metadata)),
+        patch("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service),
+    ):
+        response = await attachments.download_universal_attachment(file_id="file-html", current_user=_user())
+
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;"), disposition
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_non_html_download_keeps_inline_disposition_and_nosniff():
+    """Non-HTML downloads keep inline rendering (PDFs/images preview in the
+    browser), but ``X-Content-Type-Options: nosniff`` is set on every
+    response so the browser never upgrades a misdeclared content type."""
+    metadata = {
+        "original_name": "report.pdf",
+        "s3_key": "attachments/agent/conv/report.pdf",
+    }
+    s3_service = _s3_service_for_download(b"%PDF-1.4 ...")
+
+    with (
+        patch.object(attachments, "get_authorized_attachment_metadata", new=AsyncMock(return_value=metadata)),
+        patch("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service),
+    ):
+        response = await attachments.download_universal_attachment(file_id="file-pdf", current_user=_user())
+
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("inline;"), disposition
+    assert response.headers["x-content-type-options"] == "nosniff"

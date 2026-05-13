@@ -231,6 +231,67 @@ class ExcelParser:
             }
 
 
+class HTMLParser:
+    """Parser for HTML files.
+
+    Strips tags via BeautifulSoup so the agent sees plain text; script/style/meta
+    nodes are dropped entirely so they never leak into LLM context. The original
+    HTML bytes still land in S3 for download; this parser only feeds context.
+    """
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        try:
+            from bs4 import BeautifulSoup
+
+            with open(file_path, encoding="utf-8") as f:
+                raw_html = f.read()
+
+            soup = BeautifulSoup(raw_html, "html.parser")
+            for tag in soup(["script", "style", "meta", "link", "noscript"]):
+                tag.decompose()
+
+            text = soup.get_text(separator=" ", strip=True)
+            if len(text) > MAX_TEXT_LENGTH:
+                text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+
+            # Python 3.11.15+ treats ``<title>`` as RCDATA per CPython #137836, so
+            # the stdlib html.parser hands BeautifulSoup the inner markup as one
+            # literal NavigableString. ``decode_contents()`` would HTML-escape
+            # that text node back to ``&lt;b&gt;``, making the re-parse a no-op.
+            # ``str(c)`` on a NavigableString returns the raw text without
+            # escaping, and ``str(c)`` on a child Tag returns its serialized
+            # markup — so concatenating children yields the original inner HTML
+            # on both old (children=[NavigableString, Tag, ...]) and new
+            # (children=[NavigableString]) interpreters. Re-parsing outside the
+            # title context then resolves nested tags as real elements; the
+            # whitespace collapse flattens "Hello <b>World</b>" to "Hello World"
+            # identically everywhere.
+            title_tag = soup.find("title")
+            if title_tag:
+                raw_inner = "".join(str(c) for c in title_tag.children)
+                inner_soup = BeautifulSoup(raw_inner, "html.parser")
+                title = " ".join(inner_soup.get_text(separator=" ").split()) or None
+            else:
+                title = None
+
+            summary = f"HTML file ({len(raw_html):,} bytes)"
+            if title:
+                summary = f"{summary}: {title}"
+
+            return {
+                "text": text,
+                "structured": {"title": title} if title else None,
+                "summary": summary,
+            }
+        except (OSError, ValueError) as e:
+            logger.error(f"Error parsing HTML file {file_path}: {e}")
+            return {
+                "text": f"Error reading HTML file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading HTML file",
+            }
+
+
 class ImageParser:
     """Parser for image files with vision analysis."""
 
@@ -290,13 +351,17 @@ class ImageParser:
 # one VisionAnalyzer (which holds the LLM service handle).
 _image_parser = ImageParser()
 
+_text_parser = TextParser()
+
 PARSER_REGISTRY: dict[FileType, FileParser] = {
-    FileType.TXT: TextParser(),
+    FileType.TXT: _text_parser,
+    FileType.MD: _text_parser,
     FileType.PDF: PDFParser(),
     FileType.CSV: CSVParser(),
     FileType.DOCX: DocxParser(),
     FileType.XLSX: ExcelParser(),
     FileType.JSON: JSONParser(),
+    FileType.HTML: HTMLParser(),
     FileType.JPG: _image_parser,
     FileType.JPEG: _image_parser,
     FileType.PNG: _image_parser,
