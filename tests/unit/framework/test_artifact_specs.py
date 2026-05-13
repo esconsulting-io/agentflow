@@ -490,7 +490,7 @@ EXPECTED_ARTIFACTS = {
     },
     "draft_agent_automation": {
         "label": "Automation",
-        "icon": "automation",
+        "icon": "agentic-playbook",
         "default_status": "Draft",
         "in_progress_status": "Composing",
         "actions": {"automation_created": None, "deleted": None},
@@ -561,7 +561,7 @@ EXPECTED_ARTIFACTS = {
     },
     "html_canvas": {
         "label": "HTML Canvas",
-        "icon": "html",
+        "icon": "code_bracket",
         "default_status": "Ready",
         "in_progress_status": "Designing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
@@ -574,7 +574,7 @@ EXPECTED_ARTIFACTS = {
     },
     "motion_html_canvas": {
         "label": "Motion Canvas",
-        "icon": "movie",
+        "icon": "film",
         "default_status": "Ready",
         "in_progress_status": "Designing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},

@@ -22,7 +22,7 @@ class HtmlCanvasContent(BaseModel):
 @artifact(
     artifact_type="html_canvas",
     label="HTML Canvas",
-    icon="html",
+    icon="code_bracket",
     default_status="Ready",
     in_progress_status="Designing",
     actions={

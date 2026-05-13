@@ -25,7 +25,7 @@ class MotionHtmlCanvasContent(BaseModel):
 @artifact(
     artifact_type="motion_html_canvas",
     label="Motion Canvas",
-    icon="movie",
+    icon="film",
     default_status="Ready",
     in_progress_status="Designing",
     actions={

@@ -7,7 +7,7 @@ from framework.artifacts.state_models import DraftAgentAutomationState
 @artifact(
     artifact_type="draft_agent_automation",
     label="Automation",
-    icon="automation",
+    icon="agentic-playbook",
     actions={"automation_created": StateAction(), "deleted": StateAction()},
     state_schema=DraftAgentAutomationState,
     backend_actions=("create", "pause", "resume", "delete"),
