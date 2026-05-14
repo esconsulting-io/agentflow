@@ -453,7 +453,7 @@ async def _create_canvas_artifact(
     ),
     tags=["artifact", "html", "canvas", "design"],
     group="Agent Capabilities",
-    icon="html",
+    icon="code_bracket",
     timeout=600,
 )
 async def create_html_canvas(
@@ -498,7 +498,7 @@ async def create_html_canvas(
     ),
     tags=["artifact", "html", "motion", "canvas", "design"],
     group="Agent Capabilities",
-    icon="movie",
+    icon="film",
     timeout=600,
 )
 async def create_motion_html_canvas(

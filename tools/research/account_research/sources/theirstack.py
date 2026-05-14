@@ -29,7 +29,7 @@ MAX_JOB_RESULTS = 100
     label="Search Company Job Postings",
     tags=["research", "theirstack", "jobs", "hiring", "growth", "company", "intent"],
     group="Account Research",
-    icon="briefcase",
+    icon="business_center",
 )
 async def search_company_job_postings(
     company_name: str | None = None,

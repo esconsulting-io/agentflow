@@ -45,7 +45,7 @@ _NOT_FOUND = "Conversation not found"
     ),
     tags=["memory", "conversations"],
     group="Agent Capabilities",
-    icon="book_open",
+    icon="chat_bubble_left_right",
 )
 async def read_conversation(
     conversation_id: str,
