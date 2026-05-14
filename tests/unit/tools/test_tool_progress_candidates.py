@@ -57,7 +57,7 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
     async for chunk in search_web_module.search_web("agentflow live progress", num_results=2):
         chunks.append(_as_dict(chunk))
 
-    assert search_web_module.search_web.get().show_in_panel is True
+    assert search_web_module.search_web.get().show_in_panel is False
     assert [chunk["type"] for chunk in chunks] == [
         "tool_progress",
         "tool_progress",

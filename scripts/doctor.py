@@ -54,15 +54,15 @@ def is_placeholder(value: str | None) -> bool:
     return (value or "").strip().lower() in PLACEHOLDER_VALUES
 
 
-def check_command(name: str, command: list[str]) -> Check:
+def check_command(name: str, command: list[str], *, required: bool = True) -> Check:
     executable = shutil.which(command[0])
     if not executable:
-        return Check(name, False, f"{command[0]} is not on PATH")
+        return Check(name, False, f"{command[0]} is not on PATH", required=required)
     try:
         subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
     except (subprocess.SubprocessError, OSError) as exc:
-        return Check(name, False, f"{' '.join(command)} failed: {exc}")
-    return Check(name, True, f"{' '.join(command)} is available", required=False)
+        return Check(name, False, f"{' '.join(command)} failed: {exc}", required=required)
+    return Check(name, True, f"{' '.join(command)} is available", required=required)
 
 
 def check_docker_compose() -> Check:
@@ -198,6 +198,8 @@ def main() -> int:
         check_command("uv", ["uv", "--version"]),
         check_command("Docker", ["docker", "--version"]),
         check_docker_compose(),
+        check_command("ffmpeg", ["ffmpeg", "-version"], required=False),
+        check_command("ffprobe", ["ffprobe", "-version"], required=False),
     ]
     checks.extend(check_env(env, env_file))
 

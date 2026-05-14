@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 import io
 import os
 import re
+import shutil
 from typing import Any, Literal
 
 import httpx
@@ -39,6 +40,7 @@ _MAX_TTS_SEGMENT_CHARS = 15000
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
 _XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
+_AUDIO_BACKEND_COMMANDS = ("ffmpeg", "ffprobe")
 
 _SCRIPT_SCHEMA = strict_json_schema(
     "podcast_episode_script",
@@ -143,6 +145,24 @@ def _voice_id(value: str | None, fallback: str) -> str:
 def _slugify(value: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", value).strip("-_.")
     return cleaned or "podcast-episode"
+
+
+def _missing_audio_backend_commands() -> list[str]:
+    return [command for command in _AUDIO_BACKEND_COMMANDS if shutil.which(command) is None]
+
+
+def _audio_backend_error_message(missing: list[str]) -> str:
+    missing_list = ", ".join(missing) if missing else "ffmpeg/ffprobe"
+    return (
+        "Podcast audio generation requires the FFmpeg command-line tools on PATH "
+        f"(missing: {missing_list}). Install ffmpeg in the runtime environment and retry."
+    )
+
+
+def _ensure_audio_backend_available() -> None:
+    missing = _missing_audio_backend_commands()
+    if missing:
+        raise ToolError(_audio_backend_error_message(missing), tool_name=_TOOL_NAME)
 
 
 def _script_prompt(
@@ -379,22 +399,27 @@ async def _synthesize_segments(content: dict[str, Any], *, api_key: str, languag
 def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     if not chunks:
         raise ToolError("No audio segments were generated.", tool_name=_TOOL_NAME)
+    _ensure_audio_backend_available()
     try:
         from pydub import AudioSegment
     except ImportError as exc:  # pragma: no cover - dependency is installed in the app environment
         raise ToolError("pydub is required to stitch podcast audio.", tool_name=_TOOL_NAME) from exc
 
-    combined = AudioSegment.empty()
-    silence = AudioSegment.silent(duration=350)
-    for index, chunk in enumerate(chunks):
-        combined += AudioSegment.from_file(io.BytesIO(chunk), format="mp3")
-        if index < len(chunks) - 1:
-            combined += silence
-    if len(combined) > 600:
-        combined = combined.fade_in(120).fade_out(220)
+    try:
+        combined = AudioSegment.empty()
+        silence = AudioSegment.silent(duration=350)
+        for index, chunk in enumerate(chunks):
+            combined += AudioSegment.from_file(io.BytesIO(chunk), format="mp3")
+            if index < len(chunks) - 1:
+                combined += silence
+        if len(combined) > 600:
+            combined = combined.fade_in(120).fade_out(220)
 
-    output = io.BytesIO()
-    combined.export(output, format="mp3", bitrate="128k")
+        output = io.BytesIO()
+        combined.export(output, format="mp3", bitrate="128k")
+    except FileNotFoundError as exc:
+        missing = [str(exc.filename)] if exc.filename else _missing_audio_backend_commands()
+        raise ToolError(_audio_backend_error_message(missing), tool_name=_TOOL_NAME) from exc
     return output.getvalue(), len(combined) / 1000
 
 
@@ -464,6 +489,8 @@ async def create_podcast_episode(
         raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
     if selected_script_model is None:
         selected_script_model = _DEFAULT_SCRIPT_MODEL
+
+    _ensure_audio_backend_available()
 
     target_duration = _duration_minutes(duration_minutes)
     host_a_voice = _voice_id(voice_a_id, _DEFAULT_VOICE_A)

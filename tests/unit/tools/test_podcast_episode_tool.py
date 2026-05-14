@@ -43,6 +43,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(podcast_module, "get_user_id", lambda: "auth0|user")
     monkeypatch.setattr(podcast_module, "get_agent_id", lambda: "agent-a")
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: [])
 
     with (
         patch.object(
@@ -131,6 +132,7 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
         return _script_content(script_model="openai/gpt-5.4-mini")
 
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: [])
 
     with (
         patch.object(
@@ -172,6 +174,7 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
 
 async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypatch):
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: [])
 
     with pytest.raises(ToolError, match="Unsupported script_model"):
         await _collect(
@@ -186,6 +189,7 @@ async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypat
 
 async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(monkeypatch):
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: [])
 
     with (
         patch.object(
@@ -212,6 +216,25 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
         )
 
     assert update_state.await_args_list[-1].args[1]["stream_status"] == "error"
+
+
+async def test_create_podcast_episode_rejects_missing_audio_backend_before_artifact(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: ["ffprobe"])
+
+    with (
+        patch.object(podcast_module.ArtifactService, "create_artifact", new=AsyncMock()) as create_artifact,
+        pytest.raises(ToolError, match="missing: ffprobe"),
+    ):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+    create_artifact.assert_not_awaited()
 
 
 def test_normalize_script_response_rejects_overlong_tts_turn():
@@ -271,6 +294,7 @@ def test_stitch_mp3_segments_adds_pause_between_segments_only(monkeypatch):
             return output
 
     monkeypatch.setitem(sys.modules, "pydub", SimpleNamespace(AudioSegment=FakeAudioSegment))
+    monkeypatch.setattr(podcast_module, "_missing_audio_backend_commands", lambda: [])
 
     audio, duration_seconds = podcast_module._stitch_mp3_segments([b"first", b"second"])
 

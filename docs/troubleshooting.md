@@ -46,6 +46,17 @@ DEV_USER_ID=local-dev
 For production, send a valid Auth0 bearer token configured for
 `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, and `AUTH0_ISSUER`.
 
+## Podcast Tool Fails With `ffprobe`
+
+`create_podcast_episode` stitches xAI TTS segments with `pydub`, which needs
+the FFmpeg command-line tools on `PATH`. The Docker image installs them, but
+host-run local development needs them installed separately:
+
+```bash
+brew install ffmpeg
+make doctor
+```
+
 ## First Request Is Slow
 
 Prewarm known tenants at startup:

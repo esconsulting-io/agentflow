@@ -19,7 +19,7 @@ logger = get_logger()
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
     source_type="web",
-    show_in_panel=True,
+    show_in_panel=False,
     evictable=True,
 )
 async def search_web(
