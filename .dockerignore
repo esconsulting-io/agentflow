@@ -119,7 +119,7 @@ Dockerfile*
 docker-compose*.yml
 .dockerignore
 
-# CI/CD files
+# CI/CD workflow files
 .github/
 .gitlab-ci.yml
 .travis.yml
