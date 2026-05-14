@@ -371,6 +371,76 @@ async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_chat_schedules_title_for_existing_placeholder_conversation(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=(
+            False,
+            SimpleNamespace(id="conv_untitled", source="playground", metadata={}, title="New Conversation"),
+        ),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, conversation_id="conv_untitled", message_id="msg_untitled"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    assert scheduled == ["generate conversation title"]
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_regenerate_existing_custom_title(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=(
+            False,
+            SimpleNamespace(id="conv_titled", source="playground", metadata={}, title="QBR Prep"),
+        ),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, conversation_id="conv_titled", message_id="msg_titled"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"events": []}
+    assert scheduled == []
+
+
+@pytest.mark.asyncio
 async def test_existing_conversation_source_controls_day_at_a_glance_side_effects(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.agents.agent import Agent

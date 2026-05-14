@@ -168,6 +168,7 @@ _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
 _USER_INTERACTION_EVENT_TYPE_VALUES = {event_type.value for event_type in USER_INTERACTION_EVENT_TYPES}
 _CALL_ID_MAX_LENGTH = 200
 _CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
+_DEFAULT_CONVERSATION_TITLE = "New Conversation"
 MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS = 5.0
 MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
 
@@ -592,6 +593,16 @@ def _conversation_creation_payload_from_request(
 
 def _is_day_at_a_glance_source(source: str | None) -> bool:
     return source == DAY_AT_A_GLANCE_SOURCE
+
+
+def _conversation_needs_auto_title(conversation: Any) -> bool:
+    title = getattr(conversation, "title", None)
+    if title is None:
+        return True
+    if not isinstance(title, str):
+        return False
+    normalized = title.strip()
+    return not normalized or normalized == _DEFAULT_CONVERSATION_TITLE
 
 
 async def _resolve_or_create_conversation(
@@ -1912,7 +1923,7 @@ async def chat_with_agent(
         # Return response
         if request.stream:
             try:
-                if is_new_conversation and not is_day_at_a_glance_run:
+                if not is_day_at_a_glance_run and _conversation_needs_auto_title(conversation):
                     fire_and_forget(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
@@ -1978,7 +1989,7 @@ async def chat_with_agent(
             )
             _conversation_run_finalized = True
             _execution_handed_off = True
-            if is_new_conversation and not is_day_at_a_glance_run:
+            if not is_day_at_a_glance_run and _conversation_needs_auto_title(conversation):
                 fire_and_forget(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
