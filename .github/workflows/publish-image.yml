@@ -139,6 +139,19 @@ jobs:
           docker push "${{ steps.image.outputs.image }}"
           docker push "${{ steps.image.outputs.latest_image }}"
 
+      - name: Trigger dev deploy
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DEPLOY_ENV == 'dev'
+        uses: esconsulting-io/actions/workflow-dispatch@main
+        with:
+          github-token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
+          repository: esconsulting-io/agentflow-infra
+          workflow: terraform-deploy.yml
+          ref: main
+          inputs-json: >-
+            {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}"}
+          wait: "true"
+          timeout-seconds: "2400"
+
       - name: Summarize image
         run: |
           {

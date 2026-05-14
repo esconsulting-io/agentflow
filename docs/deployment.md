@@ -85,16 +85,22 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run pyth
 
 ## Production Deployments
 
-The deployment contract is:
+Application deploys are split across two repositories:
 
-1. Build the new image.
-2. Register the migration task definition with the new image and env.
-3. Run tenant-aware migrations for the new image.
-4. Deploy ECS services.
-5. Smoke-test `/health`, `/ready`, and a versioned API route.
+1. This repo builds and publishes the AgentFlow Docker image with
+   `.github/workflows/publish-image.yml`.
+2. `esconsulting-io/agentflow-infra` owns the Terraform/ECS rollout with
+   `.github/workflows/terraform-deploy.yml`.
+3. The infra workflow updates the ECS task definitions, waits for service
+   steady state, and runs the tenant-aware ECS migration task.
+4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
 
-The GitHub workflow at `.github/workflows/deploy.yaml` follows that order.
-This keeps new code from rolling out against an old schema.
+On push to `main`, `publish-image.yml` publishes the dev image and triggers the
+dev `agentflow-infra` deploy with the exact image tag it just pushed. Production
+still requires an explicit manual image publish and infra deploy.
+
+The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
+there is one deployment authority for ECS.
 
 ### Protected Deployment Files
 
