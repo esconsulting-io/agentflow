@@ -3,6 +3,12 @@
 ## Project
 Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
 
+## Companion Repo Context
+- **AgentFlow**: this repo, canonical upstream `https://github.com/esconsulting-io/agentflow/`, primary base branch `main`.
+- **Syncly SPA**: `/Users/justinswansburg/Syncly/snc-spa`, primary base branch `dev-next`.
+- **Syncly API**: `/Users/justinswansburg/Syncly/api`, primary base branch `dev-next`.
+- Cross-repo agent-chat work usually spans SPA mention UI, API GraphQL/data providers, and AgentFlow runtime hydration/enrichment.
+
 ## Quick Start
 ```bash
 uv sync --locked

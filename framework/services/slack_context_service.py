@@ -6,6 +6,7 @@ per-entity payloads suitable for the context_aggregation pipeline.
 """
 
 import asyncio
+from html import escape
 import logging
 from typing import Any
 
@@ -41,6 +42,14 @@ query SlackUsers($query: String, $limit: Int) {
 
 CONTEXT_HISTORY_LIMIT = 20
 DIRECTORY_LIMIT = 500
+
+
+def _xml_attr(value: Any) -> str:
+    return escape(str(value or "").replace("\n", " ").strip(), quote=True)
+
+
+def _xml_text(value: Any) -> str:
+    return escape(str(value or ""), quote=False)
 
 
 async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
@@ -97,17 +106,17 @@ async def _fetch_channel_context(
                 "type": "channel",
                 "id": channel_id,
                 "name": name,
-                "content": f"Slack channel #{name} ({channel_id}) — no recent messages.",
+                "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
             }
 
-        lines = [f'<slack_channel id="{channel_id}" name="{name}">']
+        lines = [f'<slack_channel id="{_xml_attr(channel_id)}" name="{_xml_attr(name)}">']
         for msg in messages:
             if not isinstance(msg, dict):
                 continue
             user_id = msg.get("user", "unknown")
             text = msg.get("text", "")
             if text:
-                lines.append(f"[{_resolve_display_name(directory, user_id)}]: {text}")
+                lines.append(f"[{_xml_text(_resolve_display_name(directory, user_id))}]: {_xml_text(text)}")
         lines.append("</slack_channel>")
 
         return {
@@ -124,13 +133,13 @@ async def _fetch_channel_context(
 
 def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dict[str, Any]:
     """Format a user profile dict into an entity payload."""
-    lines = [f'<slack_user id="{user_id}" name="{name}">']
+    lines = [f'<slack_user id="{_xml_attr(user_id)}" name="{_xml_attr(name)}">']
     if profile.get("real_name"):
-        lines.append(f"- Real name: {profile['real_name']}")
+        lines.append(f"- Real name: {_xml_text(profile['real_name'])}")
     if profile.get("display_name"):
-        lines.append(f"- Display name: {profile['display_name']}")
+        lines.append(f"- Display name: {_xml_text(profile['display_name'])}")
     if profile.get("email"):
-        lines.append(f"- Email: {profile['email']}")
+        lines.append(f"- Email: {_xml_text(profile['email'])}")
     lines.append("</slack_user>")
 
     return {
@@ -140,6 +149,14 @@ def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dic
         "name": name,
         "content": "\n".join(lines),
     }
+
+
+def _entry_conversation_id(entry: dict[str, Any]) -> str:
+    for key in ("conversation_id", "conversationId", "dm_channel_id", "channel_id", "channel"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
@@ -162,7 +179,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
                 "type": "user",
                 "id": user_id,
                 "name": name,
-                "content": f"Slack user {name} ({user_id}).",
+                "content": f"Slack user {_xml_text(name)} ({_xml_text(user_id)}).",
             }
 
         return _format_user_entity(user_id, name, matched)
@@ -187,11 +204,21 @@ async def get_slack_entity_contexts(
     if not context_ids:
         return []
 
-    has_channels = any(isinstance(e, dict) and e.get("type") != "user" for e in context_ids)
+    has_channels = any(
+        isinstance(e, dict) and (e.get("type") != "user" or bool(_entry_conversation_id(e))) for e in context_ids
+    )
     directory = await _fetch_user_directory() if has_channels else {}
 
     channel_tasks = []
+    seen_channel_ids: set[str] = set()
     user_entries = []
+
+    def enqueue_channel_context(channel_id: str, name: str) -> None:
+        if channel_id in seen_channel_ids:
+            return
+        seen_channel_ids.add(channel_id)
+        channel_tasks.append(_fetch_channel_context(channel_id, name, directory))
+
     for entry in context_ids:
         if not isinstance(entry, dict):
             continue
@@ -203,8 +230,11 @@ async def get_slack_entity_contexts(
 
         if entry_type == "user":
             user_entries.append(entry)
+            conversation_id = _entry_conversation_id(entry)
+            if conversation_id:
+                enqueue_channel_context(conversation_id, entry_name or entry_id)
         else:
-            channel_tasks.append(_fetch_channel_context(entry_id, entry_name, directory))
+            enqueue_channel_context(entry_id, entry_name)
 
     results = await asyncio.gather(*channel_tasks, return_exceptions=True)
 

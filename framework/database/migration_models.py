@@ -571,6 +571,40 @@ class ArtifactModel(Base):
     )
 
 
+class MentionTypeModel(Base):
+    """Tenant-configurable mention type catalog row. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "mention_types"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    key = Column(String(64), nullable=False)
+    label = Column(String(255), nullable=False)
+    description = Column(String(1024), nullable=False, server_default="")
+    trigger = Column(String(4), nullable=False, server_default="@")
+    icon = Column(String(100), nullable=False, server_default="alternate_email")
+    icon_color = Column(String(64), nullable=False, server_default="gray")
+    provider_key = Column(String(64), nullable=False)
+    source_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    display_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    drawer_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    enrichment_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    created_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_enabled = Column(Boolean, default=True, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("key ~ '^[a-z0-9_]+$'", name="check_mention_types_key"),
+        CheckConstraint("provider_key ~ '^[a-z0-9_]+$'", name="check_mention_types_provider_key"),
+        CheckConstraint("length(btrim(trigger)) > 0", name="check_mention_types_trigger_nonempty"),
+        Index("idx_mention_types_key", "key", unique=True, postgresql_where=sa.text("is_active = true")),
+        Index("idx_mention_types_is_active", "is_active"),
+        Index("idx_mention_types_trigger", "trigger"),
+        Index("idx_mention_types_provider", "provider_key"),
+    )
+
+
 class KnowledgeBaseModel(Base):
     """Knowledge base metadata table. FOR MIGRATIONS ONLY."""
 

@@ -25,6 +25,7 @@ from app.endpoints.llm import internal_router as llm_internal_router, router as 
 from app.endpoints.management import router as management_router
 from app.endpoints.manifests import router as manifests_router
 from app.endpoints.memory import router as memory_router
+from app.endpoints.mention_types import router as mention_types_router
 from app.endpoints.meta import router as meta_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
@@ -44,6 +45,7 @@ __all__ = [
     "manifests_router",
     "meta_router",
     "memory_router",
+    "mention_types_router",
     "execution_router",
     "internal_execution_router",
     "capabilities_router",

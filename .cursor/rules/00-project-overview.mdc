@@ -7,6 +7,12 @@ alwaysApply: true
 ## What This Is
 Production AI agent framework: FastAPI backend with modular agents, tool-sharing, knowledge base integration, and real-time streaming. No frontend in this repo.
 
+## Companion Repo Context
+- AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`; use `main` as the base branch unless the user says otherwise.
+- Syncly SPA lives at `/Users/justinswansburg/Syncly/snc-spa`; use `dev-next` as the base branch for SPA work.
+- Syncly API lives at `/Users/justinswansburg/Syncly/api`; use `dev-next` as the base branch for API work.
+- Agent chat mention changes usually span all three: SPA trigger/search/render/drawers, API GraphQL/data providers, and AgentFlow `context_refs` hydration/enrichment.
+
 ## Directory Structure
 
 ```

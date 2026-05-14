@@ -2169,6 +2169,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     keep_messages=agent.keep_messages,
                     extra_metadata={
                         **(agent.metadata or {}),
+                        **({"label": agent.label} if agent.label is not None else {}),
                         **({"icon_color": agent.icon_color} if agent.icon_color is not None else {}),
                     },
                     created_at=agent.created_at,
@@ -3294,6 +3295,221 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
             raise
 
+    # ==========================================================================
+    # Mention type catalog CRUD (mention_types table).
+    # ==========================================================================
+
+    async def upsert_db_mention_type(
+        self,
+        *,
+        id: str,
+        key: str,
+        label: str,
+        description: str = "",
+        trigger: str = "@",
+        icon: str = "alternate_email",
+        icon_color: str = "gray",
+        provider_key: str = "static",
+        source_config: dict[str, Any] | None = None,
+        display_config: dict[str, Any] | None = None,
+        drawer_config: dict[str, Any] | None = None,
+        enrichment_config: dict[str, Any] | None = None,
+        is_enabled: bool = True,
+        created_by_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO mention_types (id, key, label, description, trigger, icon, icon_color, "
+                        "provider_key, source_config, display_config, drawer_config, enrichment_config, "
+                        "is_enabled, created_by_user_id, is_active) "
+                        "VALUES (CAST(:id AS uuid), :key, :label, :description, :trigger, :icon, :icon_color, "
+                        ":provider_key, CAST(:source_config AS jsonb), CAST(:display_config AS jsonb), "
+                        "CAST(:drawer_config AS jsonb), CAST(:enrichment_config AS jsonb), "
+                        ":is_enabled, :created_by, true) "
+                        "ON CONFLICT (id) DO UPDATE SET "
+                        "key = EXCLUDED.key, label = EXCLUDED.label, description = EXCLUDED.description, "
+                        "trigger = EXCLUDED.trigger, icon = EXCLUDED.icon, icon_color = EXCLUDED.icon_color, "
+                        "provider_key = EXCLUDED.provider_key, source_config = EXCLUDED.source_config, "
+                        "display_config = EXCLUDED.display_config, drawer_config = EXCLUDED.drawer_config, "
+                        "enrichment_config = EXCLUDED.enrichment_config, is_enabled = EXCLUDED.is_enabled, "
+                        "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    ),
+                    {
+                        "id": id,
+                        "key": key,
+                        "label": label,
+                        "description": description,
+                        "trigger": trigger,
+                        "icon": icon,
+                        "icon_color": icon_color,
+                        "provider_key": provider_key,
+                        "source_config": json.dumps(source_config or {}),
+                        "display_config": json.dumps(display_config or {}),
+                        "drawer_config": json.dumps(drawer_config or {}),
+                        "enrichment_config": json.dumps(enrichment_config or {}),
+                        "is_enabled": is_enabled,
+                        "created_by": created_by_user_id,
+                    },
+                )
+                await session.commit()
+            return await self.get_db_mention_type(id=id) or {}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert mention type {id!r}: {e}")
+            raise
+
+    async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any] | None:
+        if not (id or key):
+            raise ValueError("get_db_mention_type requires id= or key=")
+        cols = (
+            "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
+            "source_config, display_config, drawer_config, enrichment_config, "
+            "is_enabled, created_by_user_id, created_at, updated_at"
+        )
+        try:
+            async with self.async_session_factory() as session:
+                if id:
+                    result = await session.execute(
+                        text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        {"id": id},
+                    )
+                else:
+                    result = await session.execute(
+                        text(f"SELECT {cols} FROM mention_types WHERE key = :key AND is_active = true"),
+                        {"key": key},
+                    )
+                row = result.fetchone()
+                return dict(row._mapping) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get mention type ({id=}, {key=}): {e}")
+            raise
+
+    async def list_db_mention_types(self) -> list[dict[str, Any]]:
+        cols = (
+            "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
+            "source_config, display_config, drawer_config, enrichment_config, "
+            "is_enabled, created_by_user_id, created_at, updated_at"
+        )
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")
+                )
+                return [dict(row._mapping) for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list mention types: {e}")
+            raise
+
+    async def create_db_mention_type(
+        self,
+        *,
+        key: str,
+        label: str,
+        description: str = "",
+        trigger: str = "@",
+        icon: str = "alternate_email",
+        icon_color: str = "gray",
+        provider_key: str = "static",
+        source_config: dict[str, Any] | None = None,
+        display_config: dict[str, Any] | None = None,
+        drawer_config: dict[str, Any] | None = None,
+        enrichment_config: dict[str, Any] | None = None,
+        is_enabled: bool = True,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        return await self.upsert_db_mention_type(
+            id=str(uuid.uuid4()),
+            key=key,
+            label=label,
+            description=description,
+            trigger=trigger,
+            icon=icon,
+            icon_color=icon_color,
+            provider_key=provider_key,
+            source_config=source_config,
+            display_config=display_config,
+            drawer_config=drawer_config,
+            enrichment_config=enrichment_config,
+            is_enabled=is_enabled,
+            created_by_user_id=created_by_user_id,
+        )
+
+    async def update_db_mention_type(
+        self,
+        mention_type_id: str,
+        *,
+        label: str | None = None,
+        description: str | None = None,
+        trigger: str | None = None,
+        icon: str | None = None,
+        icon_color: str | None = None,
+        provider_key: str | None = None,
+        source_config: dict[str, Any] | None = None,
+        display_config: dict[str, Any] | None = None,
+        drawer_config: dict[str, Any] | None = None,
+        enrichment_config: dict[str, Any] | None = None,
+        is_enabled: bool | None = None,
+    ) -> dict[str, Any] | None:
+        sets: list[str] = []
+        params: dict[str, Any] = {"id": mention_type_id}
+        for column, value in (
+            ("label", label),
+            ("description", description),
+            ("trigger", trigger),
+            ("icon", icon),
+            ("icon_color", icon_color),
+            ("provider_key", provider_key),
+        ):
+            if value is not None:
+                sets.append(f"{column} = :{column}")
+                params[column] = value
+        for column, value in (
+            ("source_config", source_config),
+            ("display_config", display_config),
+            ("drawer_config", drawer_config),
+            ("enrichment_config", enrichment_config),
+        ):
+            if value is not None:
+                sets.append(f"{column} = CAST(:{column} AS jsonb)")
+                params[column] = json.dumps(value)
+        if is_enabled is not None:
+            sets.append("is_enabled = :is_enabled")
+            params["is_enabled"] = is_enabled
+        if not sets:
+            return await self.get_db_mention_type(id=mention_type_id)
+        sets.append("updated_at = CURRENT_TIMESTAMP")
+
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        f"UPDATE mention_types SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"
+                    ),
+                    params,
+                )
+                await session.commit()
+            return await self.get_db_mention_type(id=mention_type_id)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update mention type {mention_type_id!r}: {e}")
+            raise
+
+    async def delete_db_mention_type(self, mention_type_id: str) -> bool:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "UPDATE mention_types SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                    ),
+                    {"id": mention_type_id},
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete mention type {mention_type_id!r}: {e}")
+            raise
+
     async def search_conversations(
         self,
         query: str,
@@ -4183,6 +4399,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         return AgentConfig(
             id=db_agent.id,
             name=db_agent.name,
+            label=metadata.get("label"),
             description=db_agent.description,
             icon=db_agent.icon,
             icon_type=getattr(db_agent, "icon_type", "heroicon"),
