@@ -48,6 +48,16 @@ def cancellation_harness(monkeypatch):
         "runs": {},
         "runs_by_conversation": {},
         "conversation_access_calls": [],
+        # Each entry maps call_id -> conversation_id so cancel paths can
+        # resolve which conversation should receive the system_event row.
+        "parts_by_call_id": {},
+        # When a call_id has no parts (cancel arrived before the first
+        # ``agent_text`` row landed), the endpoint falls back to
+        # ``ACTIVE_CALLS`` + ``get_run_by_root_call_id`` to resolve the
+        # owning conversation. Tests populate these to drive that path.
+        "active_call_ids": set(),
+        "runs_by_root_call_id": {},
+        "system_event_calls": [],
     }
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
@@ -129,6 +139,9 @@ def cancellation_harness(monkeypatch):
     async def _get_run(run_id: str):
         return state["runs"].get(run_id)
 
+    async def _get_run_by_root_call_id(root_call_id: str):
+        return state["runs_by_root_call_id"].get(root_call_id)
+
     async def _list_runs(conversation_id: str, **kwargs):
         # Mirror the SQL pushdown so tests can verify the endpoint actually
         # filters by ``message_id`` instead of paginating in Python.
@@ -142,6 +155,48 @@ def cancellation_harness(monkeypatch):
     async def _fast_sleep(_delay: float) -> None:
         return None
 
+    async def _get_parts_by_call_id(call_id: str):
+        entry = state["parts_by_call_id"].get(call_id)
+        if not entry:
+            return []
+        # Accept either a bare ``conversation_id`` string (call is its own root,
+        # the common case) or a ``(conversation_id, root_call_id)`` tuple so
+        # tests can model child tool/sub-agent calls returned by
+        # ``cancel_all_calls`` alongside their root.
+        if isinstance(entry, tuple):
+            conversation_id, root_call_id = entry
+        else:
+            conversation_id, root_call_id = entry, call_id
+        return [SimpleNamespace(id=f"part_{call_id}", conversation_id=conversation_id, root_call_id=root_call_id)]
+
+    class _FakeDb:
+        async def get_parts_by_call_id(self, call_id: str):
+            return await _get_parts_by_call_id(call_id)
+
+    async def _get_database() -> _FakeDb:
+        return _FakeDb()
+
+    async def _add_system_event_part(
+        *,
+        conversation_id: str,
+        content: str,
+        part_id: str,
+        extra_metadata=None,
+        parent_call_id=None,
+        root_call_id=None,
+    ):
+        state["system_event_calls"].append(
+            {
+                "conversation_id": conversation_id,
+                "content": content,
+                "part_id": part_id,
+                "extra_metadata": extra_metadata,
+                "parent_call_id": parent_call_id,
+                "root_call_id": root_call_id,
+            }
+        )
+        return SimpleNamespace(id=part_id)
+
     app.dependency_overrides[get_current_user] = _current_user
     app.dependency_overrides[get_current_principal] = _current_user
     monkeypatch.setattr(cancellation_endpoints, "cancel_all_calls", _cancel_all_calls)
@@ -151,6 +206,7 @@ def cancellation_harness(monkeypatch):
     monkeypatch.setattr(cancellation_endpoints, "get_status", _get_status)
     monkeypatch.setattr(cancellation_endpoints, "validate_async_job_access", _validate_async_job_access)
     monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
+    monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
     monkeypatch.setattr(
         cancellation_endpoints.ExecutionService,
         "update_execution_part_status",
@@ -163,7 +219,18 @@ def cancellation_harness(monkeypatch):
     )
     monkeypatch.setattr(cancellation_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "get_run", _get_run)
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "get_run_by_root_call_id",
+        staticmethod(_get_run_by_root_call_id),
+    )
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "list_runs", _list_runs)
+    monkeypatch.setattr(cancellation_endpoints, "ACTIVE_CALLS", state["active_call_ids"])
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "add_system_event_part",
+        staticmethod(_add_system_event_part),
+    )
     monkeypatch.setattr(cancellation_endpoints.asyncio, "sleep", _fast_sleep)
 
     try:
@@ -497,3 +564,459 @@ async def test_cancel_background_task_terminal_and_cancelled_states(api_client: 
     failed_response = await api_client.post("/api/v1/cancel/background-task/job-failed")
     assert failed_response.status_code == 409
     assert failed_response.json()["detail"] == "Background task 'job-failed' is already failed and cannot be cancelled"
+
+
+# --- user_cancellation system_event coverage ---------------------------------
+#
+# These tests assert the durable cancellation event contract that lets the
+# agent's next turn — and the SPA timeline on cold reload — see structured
+# proof that the user cancelled an in-flight execution.
+
+
+async def test_cancel_execution_writes_user_cancellation_system_event(api_client: AsyncClient, cancellation_harness):
+    call_id = "call-fully-cancelled"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-cancel-1"
+
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    assert response.status_code == 200
+    # The cancel response surfaces whether the durable event was written so
+    # the SPA can decide whether to keep its in-memory synthesized pill.
+    assert response.json()["system_event_written"] is True
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["conversation_id"] == "conv-cancel-1"
+    # The event is stored at the top level of the conversation so the SPA
+    # timeline can render it — nesting it under the cancelled call hides it
+    # because ``timeline_service._extract_system_events`` only walks root parts.
+    assert event["parent_call_id"] is None
+    assert event["root_call_id"] is None
+    assert event["part_id"].startswith(f"user_cancel_{call_id}_")
+    # Content is wrapped in the canonical ``<system_events><user_cancellation>``
+    # envelope so ``conversation_memory._is_system_event_message`` treats it as
+    # a system event (not a user turn) during pruning/summarization.
+    assert "<system_events>" in event["content"]
+    assert "<user_cancellation>" in event["content"]
+    # The LLM-visible body never includes the auth0 sub — that lives only on
+    # ``extra_metadata.triggered_by_user_id`` for auditing.
+    assert "auth0|" not in event["content"]
+    assert "User cancelled the in-flight execution" in event["content"]
+    assert call_id in event["content"]
+    assert event["extra_metadata"]["trigger_type"] == "user_cancellation"
+    assert event["extra_metadata"]["trigger_display"] == "User cancelled execution"
+    assert event["extra_metadata"]["scope"] == "call"
+    assert event["extra_metadata"]["cancelled_call_ids"] == [call_id]
+    assert event["extra_metadata"]["triggered_by_user_id"] == "auth0|cancel-test-user"
+    assert event["extra_metadata"]["root_call_id"] == call_id
+
+
+async def test_cancel_execution_skips_event_when_conversation_unresolvable(
+    api_client: AsyncClient, cancellation_harness
+):
+    """When neither parts nor the ACTIVE_CALLS registry produce a conversation
+    the cancel still succeeds but no system_event is written — there is no
+    conversation to attach it to."""
+    call_id = "call-orphan"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+    # Intentionally NOT registering call_id in parts_by_call_id OR ACTIVE_CALLS.
+
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    assert response.status_code == 200
+    # No conversation to write to → no event → SPA must keep its synthesized pill.
+    assert response.json()["system_event_written"] is False
+    assert cancellation_harness["system_event_calls"] == []
+
+
+async def test_cancel_execution_resolves_conversation_via_run_when_no_parts_yet(
+    api_client: AsyncClient, cancellation_harness
+):
+    """User cancels right after ``POST /conversations`` — the run is registered
+    via ``ACTIVE_CALLS`` and ``conversation_runs.root_call_id`` but no
+    ``agent_text`` part has been persisted yet. The endpoint must fall back to
+    the conversation_runs lookup so the system_event still surfaces on cold
+    reload."""
+    call_id = "call-cold-cancel"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+    # No parts row yet — but the call is registered in ACTIVE_CALLS and the
+    # conversation_run row carries the root_call_id mapping.
+    cancellation_harness["active_call_ids"].add(call_id)
+    cancellation_harness["runs_by_root_call_id"][call_id] = SimpleNamespace(
+        id="run-cold",
+        conversation_id="conv-cold",
+        message_id="msg-cold",
+        root_call_id=call_id,
+        user_id="auth0|cancel-test-user",
+        status="running",
+    )
+
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    assert response.status_code == 200
+    assert response.json()["system_event_written"] is True
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["conversation_id"] == "conv-cold"
+    assert event["extra_metadata"]["scope"] == "call"
+    assert event["extra_metadata"]["cancelled_call_ids"] == [call_id]
+
+
+async def test_cancel_execution_swallows_system_event_timeouts(
+    api_client: AsyncClient, cancellation_harness, monkeypatch
+):
+    """A slow database write must not block the cancel response — the helper
+    wraps the durable write in ``asyncio.wait_for`` and logs a warning on
+    timeout. The cancel response still succeeds with ``system_event_written``
+    set to false, and the dedicated timeout log record fires so SREs can alert
+    distinctly from generic write failures.
+
+    ``EnhancedLogger`` sets ``propagate=False`` on its internal
+    ``agent_framework`` logger so pytest's ``caplog`` fixture (which attaches
+    to the root logger) never sees these records. We attach a list handler
+    directly to the framework logger for the duration of the test.
+    """
+    import asyncio as _asyncio
+    import logging
+
+    call_id = "call-slow-db"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-slow"
+
+    # Pin the inner coroutine to an ``asyncio.Event`` we never set so the
+    # write awaits the event indefinitely — ``asyncio.wait_for``'s timeout is
+    # the only thing that can unwind it. Distinguishes the timeout path from a
+    # generic exception path (covered by ``test_cancel_execution_swallows_system_event_failures``).
+    hang_gate = _asyncio.Event()
+    awaited_calls: list[bool] = []
+
+    async def _hang(*_args, **_kwargs):
+        awaited_calls.append(True)
+        await hang_gate.wait()
+        return None
+
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "add_system_event_part",
+        staticmethod(_hang),
+    )
+    # Slam the timeout down so the test runs in milliseconds, not seconds.
+    monkeypatch.setattr(cancellation_endpoints, "_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS", 0.05)
+
+    captured_records: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured_records.append(record)
+
+    handler = _ListHandler(level=logging.WARNING)
+    target_logger = logging.getLogger("agent_framework")
+    prior_level = target_logger.level
+    target_logger.addHandler(handler)
+    target_logger.setLevel(logging.WARNING)
+    try:
+        response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    finally:
+        target_logger.removeHandler(handler)
+        target_logger.setLevel(prior_level)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    # The SPA reads this to skip its refresh-replace step when the durable
+    # write was never persisted — the in-memory synthesized pill is the only
+    # surviving signal.
+    assert payload["system_event_written"] is False
+    # The write was actually entered (otherwise the timeout path is vacuous).
+    assert awaited_calls == [True]
+    # The dedicated timeout log record fires — a generic write failure would
+    # produce ``user_cancellation_event_write_failed`` instead.
+    timeout_logs = [
+        record
+        for record in captured_records
+        if getattr(record, "event", None) == "user_cancellation_event_write_timeout"
+    ]
+    assert len(timeout_logs) == 1, (
+        f"Expected exactly one user_cancellation_event_write_timeout log record, got {len(timeout_logs)}: "
+        f"{[(r.getMessage(), getattr(r, 'event', None)) for r in captured_records]}"
+    )
+
+
+async def test_cancel_execution_swallows_system_event_failures(
+    api_client: AsyncClient, cancellation_harness, monkeypatch
+):
+    call_id = "call-helper-explodes"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False]
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-explode"
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "add_system_event_part",
+        staticmethod(_boom),
+    )
+
+    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    # Cancel response stays successful even when the durable event write blows up.
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    # The SPA reads this to skip its refresh-replace step when the durable
+    # write was never persisted.
+    assert payload["system_event_written"] is False
+
+
+async def test_cancel_conversation_run_writes_run_scoped_event(api_client: AsyncClient, cancellation_harness):
+    run = SimpleNamespace(
+        id="run-event-1",
+        conversation_id="conv-run",
+        message_id="msg-run",
+        root_call_id="call-run",
+        user_id="auth0|cancel-test-user",
+        status="running",
+    )
+    cancellation_harness["runs"]["run-event-1"] = run
+    cancellation_harness["cancel_call_map"]["call-run"] = True
+    cancellation_harness["is_call_active_map"]["call-run"] = [False]
+
+    response = await api_client.post("/api/v1/cancel/run/run-event-1")
+
+    assert response.status_code == 200
+    assert response.json()["system_event_written"] is True
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["conversation_id"] == "conv-run"
+    # Run-scope cancellations also write at the top level so the SPA timeline
+    # can surface them — ``extra_metadata.root_call_id`` retains the link for
+    # audit / structured downstream use.
+    assert event["parent_call_id"] is None
+    assert event["root_call_id"] is None
+    assert event["extra_metadata"]["root_call_id"] == "call-run"
+    assert event["extra_metadata"]["trigger_type"] == "user_cancellation"
+    assert event["extra_metadata"]["trigger_display"] == "User cancelled conversation run"
+    assert event["extra_metadata"]["scope"] == "run"
+    assert event["extra_metadata"]["cancelled_call_ids"] == ["call-run"]
+    assert event["extra_metadata"]["run_id"] == "run-event-1"
+    assert event["part_id"].startswith("user_cancel_call-run_")
+    assert "<user_cancellation>" in event["content"]
+    assert "auth0|" not in event["content"]
+    assert "User cancelled the in-flight conversation run" in event["content"]
+    assert "call-run" in event["content"]
+
+
+async def test_cancel_all_emits_one_event_per_affected_conversation(api_client: AsyncClient, cancellation_harness):
+    cancellation_harness["cancel_all_calls_return"] = ["call-x1", "call-x2", "call-y1"]
+    cancellation_harness["parts_by_call_id"] = {
+        "call-x1": "conv-x",
+        "call-x2": "conv-x",
+        "call-y1": "conv-y",
+    }
+
+    response = await api_client.post("/api/v1/cancel/all")
+
+    assert response.status_code == 200
+    # Both per-conversation events succeeded → the aggregate flag is true.
+    assert response.json()["system_event_written"] is True
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 2
+    by_conv = {e["conversation_id"]: e for e in events}
+    assert set(by_conv) == {"conv-x", "conv-y"}
+    assert by_conv["conv-x"]["extra_metadata"]["cancelled_call_ids"] == ["call-x1", "call-x2"]
+    assert by_conv["conv-x"]["extra_metadata"]["scope"] == "all"
+    assert by_conv["conv-x"]["root_call_id"] is None
+    assert by_conv["conv-y"]["extra_metadata"]["cancelled_call_ids"] == ["call-y1"]
+    assert by_conv["conv-y"]["extra_metadata"]["scope"] == "all"
+
+
+async def test_cancel_all_collapses_child_call_ids_under_their_root(api_client: AsyncClient, cancellation_harness):
+    """``cancel_all_calls`` returns every registered call_id — including child
+    tool/sub-agent calls that ``register_call`` themselves alongside the root
+    MainAgent call. The event's ``cancelled_call_ids`` must list only the
+    actual roots, with each root deduplicated even when several of its
+    children appear in the return."""
+    cancellation_harness["cancel_all_calls_return"] = [
+        "call-root-a",
+        "child-of-a-tool",
+        "child-of-a-subagent",
+        "call-root-b",
+    ]
+    cancellation_harness["parts_by_call_id"] = {
+        "call-root-a": ("conv-multi", "call-root-a"),
+        "child-of-a-tool": ("conv-multi", "call-root-a"),
+        "child-of-a-subagent": ("conv-multi", "call-root-a"),
+        "call-root-b": ("conv-multi", "call-root-b"),
+    }
+
+    response = await api_client.post("/api/v1/cancel/all")
+
+    assert response.status_code == 200
+    events = cancellation_harness["system_event_calls"]
+    # Both roots and all children resolve to the same conversation, so we
+    # write a single event containing only the deduplicated roots.
+    assert len(events) == 1
+    event = events[0]
+    assert event["conversation_id"] == "conv-multi"
+    assert event["extra_metadata"]["cancelled_call_ids"] == ["call-root-a", "call-root-b"]
+    assert "child-of-a-tool" not in event["extra_metadata"]["cancelled_call_ids"]
+    assert "child-of-a-subagent" not in event["extra_metadata"]["cancelled_call_ids"]
+
+
+async def test_cancel_conversation_message_emits_run_scoped_event(api_client: AsyncClient, cancellation_harness):
+    """Cancelling by conversation/message resolves to a run cancel and emits scope='run'."""
+    run = SimpleNamespace(
+        id="run-via-message",
+        conversation_id="conv-via-msg",
+        message_id="msg-via",
+        root_call_id="call-via-msg",
+        user_id="auth0|cancel-test-user",
+        status="running",
+        started_at=datetime(2026, 5, 14, 12, 0, 0),
+    )
+    cancellation_harness["runs"]["run-via-message"] = run
+    cancellation_harness["runs_by_conversation"]["conv-via-msg"] = [run]
+    cancellation_harness["cancel_call_map"]["call-via-msg"] = True
+
+    response = await api_client.post(
+        "/api/v1/cancel/conversation-message",
+        json={"conversation_id": "conv-via-msg", "message_id": "msg-via"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["system_event_written"] is True
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 1
+    event = events[0]
+    # The underlying mechanism is the run cancel, so the scope reflects that.
+    assert event["extra_metadata"]["scope"] == "run"
+    assert event["extra_metadata"]["run_id"] == "run-via-message"
+    assert event["conversation_id"] == "conv-via-msg"
+
+
+async def test_cancel_execution_event_part_id_is_deterministic_within_millisecond(
+    api_client: AsyncClient, cancellation_harness, monkeypatch
+):
+    """Two cancels of the same root within the same epoch millisecond produce
+    the same part_id, so ``add_system_event_part``'s UPSERT path collapses them
+    into a single row. Sub-second precision was needed because a single
+    epoch-second window let double-clicks coalesce onto one row and lose the
+    first event's ``cancelled_call_ids`` payload."""
+    call_id = "call-idempotent"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False, False]
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-idempotent"
+
+    fixed_now = datetime(2026, 5, 14, 12, 34, 56, 789000)
+    monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: fixed_now)
+
+    first = await api_client.post(f"/api/v1/cancel/{call_id}")
+    second = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 2
+    assert events[0]["part_id"] == events[1]["part_id"]
+    assert events[0]["part_id"] == f"user_cancel_{call_id}_{int(fixed_now.timestamp() * 1000)}"
+
+
+async def test_cancel_execution_event_part_id_distinguishes_across_milliseconds(
+    api_client: AsyncClient, cancellation_harness, monkeypatch
+):
+    """Two cancels of the same root one millisecond apart get distinct part_ids,
+    so the second event is a new row rather than overwriting the first via UPSERT.
+    Within-1ms still coalesces (covered above) — within-1s no longer does."""
+    call_id = "call-double-click"
+    cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["is_call_active_map"][call_id] = [False, False]
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-double-click"
+
+    fixed_times = iter(
+        [
+            datetime(2026, 5, 14, 12, 34, 56, 100000),
+            datetime(2026, 5, 14, 12, 34, 56, 101000),
+        ]
+    )
+
+    monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: next(fixed_times))
+
+    first = await api_client.post(f"/api/v1/cancel/{call_id}")
+    second = await api_client.post(f"/api/v1/cancel/{call_id}")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    events = cancellation_harness["system_event_calls"]
+    assert len(events) == 2
+    assert events[0]["part_id"] != events[1]["part_id"]
+
+
+async def test_cancel_all_system_event_written_false_when_any_write_fails(
+    api_client: AsyncClient, cancellation_harness, monkeypatch
+):
+    """``cancel_all`` writes one event per affected conversation. If ANY of
+    those writes fails (or times out), the aggregate ``system_event_written``
+    flag must be ``False`` — the SPA needs to keep its synthesized pill for
+    every affected conversation because at least one is missing the durable
+    signal."""
+    cancellation_harness["cancel_all_calls_return"] = ["call-ok", "call-explode"]
+    cancellation_harness["parts_by_call_id"] = {
+        "call-ok": "conv-ok",
+        "call-explode": "conv-explode",
+    }
+    attempted_conversations: list[str] = []
+
+    async def _add_with_partial_failure(*, conversation_id, **_kwargs):
+        attempted_conversations.append(conversation_id)
+        if conversation_id == "conv-explode":
+            raise RuntimeError("simulated write failure")
+        return SimpleNamespace(id="ok")
+
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "add_system_event_part",
+        staticmethod(_add_with_partial_failure),
+    )
+
+    response = await api_client.post("/api/v1/cancel/all")
+
+    assert response.status_code == 200
+    # One conversation succeeded, one failed → aggregate flag is ``False``.
+    assert response.json()["system_event_written"] is False
+    # Both writes were attempted (no short-circuit on the first failure).
+    assert set(attempted_conversations) == {"conv-ok", "conv-explode"}
+
+
+async def test_cancel_conversation_run_already_cancelled_reports_no_new_event(
+    api_client: AsyncClient, cancellation_harness
+):
+    """When the run was already cancelled before the request arrived, no new
+    durable event is written — the original cancel already attempted one. The
+    response surfaces ``system_event_written=False`` so the SPA doesn't
+    double-attribute a fresh pill."""
+    cancellation_harness["runs"]["run-already"] = SimpleNamespace(
+        id="run-already",
+        conversation_id="conv-already",
+        message_id="msg-already",
+        root_call_id="call-already",
+        user_id="auth0|cancel-test-user",
+        status="cancelled",
+    )
+
+    response = await api_client.post("/api/v1/cancel/run/run-already")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "cancelled"
+    assert payload["system_event_written"] is False
+    # No new event was written — the original cancel owns the durable trail.
+    assert cancellation_harness["system_event_calls"] == []

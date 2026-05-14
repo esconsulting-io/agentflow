@@ -308,6 +308,57 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
 
 
 @pytest.mark.core
+def test_timeline_projects_user_cancellation_system_event_as_event_row():
+    """Smoke test: a ``system_event`` row written by ``POST /cancel/...`` with
+    ``extra_metadata.trigger_type == 'user_cancellation'`` and
+    ``parent_call_id is None`` must surface as a ``type='event'`` row whose
+    metadata carries the trigger_type so the SPA can render the cancel pill on
+    cold reload.
+
+    Regression guard for the full chain: cancel endpoint → durable system_event
+    row → ``_build_timeline_from_parts`` → SPA timeline. Without this, the 2s
+    timeout silently dropping the pill plus the SPA's refresh-replace wiping
+    the in-memory synthesized notice would leave a cold reload with no visible
+    cancel marker — the bug the system_event was added to fix.
+    """
+    parts = [
+        _part("user", 0, content="Do the thing"),
+        _part("agent_text", 1, content="Working on it.", call_id="a_running"),
+        _part(
+            "system_event",
+            2,
+            content=(
+                "<system_events><user_cancellation>"
+                "User cancelled the in-flight execution at 2026-05-14T12:00:00. "
+                "Cancelled call IDs: a_running."
+                "</user_cancellation></system_events>"
+            ),
+            extra_metadata={
+                "trigger_type": "user_cancellation",
+                "trigger_display": "User cancelled execution",
+                "cancelled_call_ids": ["a_running"],
+                "scope": "call",
+                "triggered_by_user_id": "auth0|abc123",
+                "root_call_id": "a_running",
+                "run_id": None,
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_running")], attachments=None)
+
+    event_rows = [m for m in messages if m.get("type") == "event"]
+    assert len(event_rows) == 1, f"Expected exactly one event row, got: {messages}"
+    event = event_rows[0]
+    assert event.get("role") == "event"
+    assert event.get("content") == "User cancelled execution"
+    assert event.get("metadata", {}).get("trigger_type") == "user_cancellation"
+    # The event sorts into the timeline by its own seq so the SPA renders it
+    # alongside (not nested inside) the cancelled assistant turn.
+    assert event.get("seq") == 2
+
+
+@pytest.mark.core
 def test_timeline_preserves_legacy_system_context_trigger_type_default():
     parts = [
         _part(

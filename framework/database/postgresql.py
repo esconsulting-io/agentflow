@@ -711,6 +711,23 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to list conversation runs for {conversation_id}: {e}")
             raise
 
+    async def get_conversation_run_by_root_call_id(self, root_call_id: str) -> ConversationRunData | None:
+        """Lookup a conversation run by its ``root_call_id``."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationRun)
+                    .where(ConversationRun.root_call_id == root_call_id)
+                    .order_by(desc(ConversationRun.started_at))
+                    .limit(1)
+                )
+                result = await session.execute(stmt)
+                db_run = result.scalar_one_or_none()
+                return self._conversation_run_to_data(db_run) if db_run else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation run for root_call_id {root_call_id}: {e}")
+            raise
+
     async def count_conversation_runs(
         self,
         conversation_id: str,

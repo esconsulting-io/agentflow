@@ -406,6 +406,12 @@ class ConversationService:
         return await db.get_conversation_run(run_id)
 
     @staticmethod
+    async def get_run_by_root_call_id(root_call_id: str) -> ConversationRunData | None:
+        """Lookup the conversation run whose ``root_call_id`` matches."""
+        db = await get_database()
+        return await db.get_conversation_run_by_root_call_id(root_call_id)
+
+    @staticmethod
     async def update_run(
         run_id: str,
         *,

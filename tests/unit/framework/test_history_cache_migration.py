@@ -812,6 +812,59 @@ async def test_merge_handles_empty_initial_cache_with_only_new_parts(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monkeypatch):
+    """Smoke test: a ``user_cancellation`` system_event written by the cancel
+    endpoint must surface in rebuilt history so the agent's next turn sees it.
+
+    History rebuilder routes ``SYSTEM_EVENT_PART_TYPES`` through the user-role
+    replay path (see ``framework/agents/history_rebuilder.py:486``). The
+    cancellation event content is wrapped in the canonical
+    ``<system_events><user_cancellation>`` envelope so
+    ``conversation_memory._is_system_event_message`` distinguishes it from a
+    real user turn during pruning/summarization.
+    """
+    from framework.prompts.system_context import system_event_block
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    cancellation_content = system_event_block(
+        "user_cancellation",
+        "User cancelled the in-flight execution at 2026-05-14T12:00:00. Cancelled call IDs: call_root_1.",
+    )
+    parts = [
+        _part(1, "user", "do the thing"),
+        _part(2, "agent_text", "working on it", call_id="call_root_1"),
+        _part(
+            3,
+            "system_event",
+            cancellation_content,
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await history_rebuilder.rebuild("conv-cancel")
+
+    cancellation_msgs = [msg for msg in history if "<user_cancellation>" in (msg.get("content") or "")]
+    assert len(cancellation_msgs) == 1
+    # Use ``MessageRole.USER`` directly (not just the equivalent string
+    # ``"user"``) so this regression breaks immediately if the rebuilder ever
+    # routes ``SYSTEM_EVENT_PART_TYPES`` through a different role enum value.
+    assert cancellation_msgs[0]["role"] == MessageRole.USER
+    content = cancellation_msgs[0]["content"]
+    assert "<system_events>" in content
+    assert "</system_events>" in content
+    # The LLM-visible content must not include the auth0 sub — it lives only
+    # on ``extra_metadata.triggered_by_user_id`` for auditing.
+    assert "auth0|" not in content
+    assert "User cancelled the in-flight" in content
+    assert "call_root_1" in content
+
+
+@pytest.mark.asyncio
 async def test_message_role_enum_roundtrips_through_json_as_string():
     """``MessageRole`` subclasses ``str``, so json.dumps emits the value
     directly. This guards against a future refactor that might break the

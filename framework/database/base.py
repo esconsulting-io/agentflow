@@ -530,6 +530,16 @@ class DatabaseInterface(ABC):
         """List runs for a conversation, newest first."""
         pass
 
+    @abstractmethod
+    async def get_conversation_run_by_root_call_id(self, root_call_id: str) -> ConversationRunData | None:
+        """Lookup a conversation run by its ``root_call_id``.
+
+        Used by the cancellation endpoint to resolve which conversation owns a
+        cancelled call when no parts have been persisted yet (e.g. user
+        cancels before the first ``agent_text`` row lands).
+        """
+        pass
+
     # Conversation marker operations
     @abstractmethod
     async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
