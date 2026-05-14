@@ -52,6 +52,7 @@ Return only your contribution to the deliberation. No preamble, no name tag."""
     icon="user-circle",
     icon_type="heroicon",
     label="Jedi",
+    style="concise",
 )
 class JediAgent(SubAgent):
     """Hidden sub-agent; one invocation = one Jedi turn."""

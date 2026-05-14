@@ -26,6 +26,7 @@ Never fabricate facts, URLs, IDs, dates, or metrics."""
     icon="magnifying_glass",
     icon_type="heroicon",
     label="Research",
+    style="concise",
     progress_updates=(
         ProgressPhrase(phase="brief", status="Reading the assignment..."),
         ProgressPhrase(phase="plan", status="Picking the right sources..."),

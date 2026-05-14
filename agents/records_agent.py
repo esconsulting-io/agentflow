@@ -80,6 +80,7 @@ RECORDS_ROLE = (
     icon="table_cells",
     icon_type="heroicon",
     label="Records",
+    style="concise",
 )
 class RecordsAgent(SubAgent):
     """Handles warehouse-backed account, opportunity, and contact workflows."""
