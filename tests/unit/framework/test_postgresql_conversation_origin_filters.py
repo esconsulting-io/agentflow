@@ -312,6 +312,7 @@ def _conversation_row(conversation_id: str, *, updated_at: datetime, title: str 
         source_id=None,
         source_metadata=None,
         last_read_at=None,
+        last_message_at=None,
         created_at=updated_at,
         updated_at=updated_at,
         is_active=True,

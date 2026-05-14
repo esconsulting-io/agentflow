@@ -109,6 +109,11 @@ class ConversationData(BaseModel):
     source_id: str | None = None
     source_metadata: dict[str, Any] | None = None
     last_read_at: datetime | None = None
+    # Bumped only by user-visible parts (see ``is_user_visible_part``). The
+    # SPA's unread-dot compares ``last_read_at`` against this — not
+    # ``updated_at`` — so background tool/system/sub-agent activity does not
+    # re-flag a chat the user has already read.
+    last_message_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     is_active: bool = True
@@ -271,6 +276,47 @@ def response_part_type_for_request(part_type: str) -> str:
     if response_part_type is None:
         raise ValueError(f"Unsupported execution request part type: {part_type}")
     return response_part_type
+
+
+USER_VISIBLE_PART_TYPES = frozenset({"user", AGENT_TEXT_PART_TYPE})
+_VISIBILITY_SUPPRESSING_FLAGS = ("ui_hidden", "hidden", "injected")
+_TRUTHY_STRING_FLAG_VALUES = frozenset({"true", "yes", "1"})
+
+
+def is_user_visible_part(
+    part_type: str | None,
+    *,
+    parent_call_id: str | None,
+    extra_metadata: dict[str, Any] | None,
+) -> bool:
+    """Whether a conversation part should bump ``conversations.last_message_at``.
+
+    User-visible = surfaces directly to the human reader: the user's own
+    message, or the agent's top-level final-text reply. Sub-agent scopes,
+    tool requests/responses, reasoning, and system events are excluded — they
+    bump ``updated_at`` (for sidebar sort + change detection) but not the
+    unread-dot comparator. Parts explicitly flagged ``ui_hidden`` / ``hidden``
+    / ``injected`` in their extra_metadata are also excluded so a hidden
+    follow-up or a parent-injected sub-agent prompt does not re-flag a read
+    conversation. Suppression-flag values are decoded across the producer
+    matrix — Python ``True``, JSON ``true``, string-coerced ``"True"`` /
+    ``"TRUE"`` / ``"1"`` / ``"yes"``, and int ``1`` all suppress; a narrow
+    ``is True`` check would let the upper-case / int variants slip through.
+    """
+    if part_type not in USER_VISIBLE_PART_TYPES:
+        return False
+    if parent_call_id is not None:
+        return False
+    if extra_metadata:
+        for key in _VISIBILITY_SUPPRESSING_FLAGS:
+            value = extra_metadata.get(key)
+            if (
+                value is True
+                or value == 1
+                or (isinstance(value, str) and value.strip().lower() in _TRUTHY_STRING_FLAG_VALUES)
+            ):
+                return False
+    return True
 
 
 class ExecutionMetricData(BaseModel):

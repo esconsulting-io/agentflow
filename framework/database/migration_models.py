@@ -116,6 +116,10 @@ class Conversation(Base):
     source_id = Column(String(255), nullable=True)
     source_metadata = Column(JSONB, nullable=True)
     last_read_at = Column(DateTime, nullable=True)
+    # Bumped only when a user-visible part (user message, final assistant text)
+    # lands. Distinct from ``updated_at`` — which bumps on every part insert —
+    # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
+    last_message_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)

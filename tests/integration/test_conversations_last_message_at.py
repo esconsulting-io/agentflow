@@ -1,0 +1,114 @@
+"""Real-PG roundtrip for the visible-part ``last_message_at`` clamp.
+
+The unit suite asserts the ``GREATEST(COALESCE(col, 'epoch'::timestamp), :now)``
+shape via the captured ``text()`` statement, but a typo in the embedded
+SQL (``GREATTEST``, missing cast, etc.) would still pass the string match —
+SQLAlchemy's ``text(...)`` is opaque to the dialect. This test exercises
+the real INSERT path against PostgreSQL so the query plan executes and any
+malformed SQL raises ``ProgrammingError`` at the driver layer.
+
+It also locks the runtime semantics:
+
+* A visible-part insert (user message / top-level agent_text) bumps
+  ``last_message_at`` to a fresh value.
+* A non-visible-part insert (tool_request, system_event) bumps
+  ``updated_at`` but leaves ``last_message_at`` exactly where the prior
+  visible insert left it.
+* A second visible-part insert advances ``last_message_at`` further —
+  the GREATEST clamp does not freeze the column to the first write.
+"""
+
+from datetime import timedelta
+import os
+
+import pytest
+
+from framework.database.base import ConversationPartData
+from framework.database.connection import close_database, get_database
+from framework.services.conversation_service import ConversationService
+from framework.utils.datetime_utils import utc_now_naive
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+]
+
+
+@pytest.fixture(autouse=True)
+async def _fresh_db_instance():
+    await close_database()
+    yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
+async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic():
+    """End-to-end: visible inserts advance ``last_message_at``; non-visible
+    inserts leave it alone; the GREATEST clamp keeps the column monotonic
+    across multiple visible writes.
+    """
+    db = await get_database()
+    base_ts = utc_now_naive()
+    conv = await ConversationService.create_conversation(title="last_message_at clamp")
+    conversation_id = conv.id
+
+    try:
+        # 1. User message (visible) — first write to ``last_message_at``.
+        await db.create_conversation_part(
+            ConversationPartData(
+                id="p_user_1",
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=1,
+                content="hi",
+                started_at=base_ts,
+            )
+        )
+        after_user = await ConversationService.get_conversation(conversation_id)
+        assert after_user is not None
+        assert after_user.last_message_at is not None, "Visible insert must populate last_message_at"
+        last_after_user = after_user.last_message_at
+
+        # 2. Tool request (NOT visible) — must not change ``last_message_at``.
+        await db.create_conversation_part(
+            ConversationPartData(
+                id="p_tool_req",
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=2,
+                content="call X",
+                started_at=base_ts + timedelta(seconds=1),
+            )
+        )
+        after_tool = await ConversationService.get_conversation(conversation_id)
+        assert after_tool is not None
+        assert after_tool.last_message_at == last_after_user, (
+            "Non-visible insert must leave last_message_at frozen on the prior visible bump"
+        )
+        # ``updated_at`` still advances on the non-visible insert.
+        assert after_tool.updated_at >= after_user.updated_at
+
+        # 3. Agent-text reply (visible) — must advance ``last_message_at`` past the prior value.
+        await db.create_conversation_part(
+            ConversationPartData(
+                id="p_agent_1",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=3,
+                content="hello",
+                call_id="call_a1",
+                started_at=base_ts + timedelta(seconds=2),
+            )
+        )
+        after_agent = await ConversationService.get_conversation(conversation_id)
+        assert after_agent is not None
+        assert after_agent.last_message_at is not None
+        assert after_agent.last_message_at > last_after_user, (
+            "Second visible insert must advance last_message_at — GREATEST keeps "
+            "the latest of (current_column, :now), so a newer :now wins."
+        )
+    finally:
+        await ConversationService.delete_conversation(conversation_id)

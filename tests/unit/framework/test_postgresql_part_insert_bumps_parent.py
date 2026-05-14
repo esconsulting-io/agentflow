@@ -2,12 +2,16 @@
 
 Both ``create_conversation_part`` and ``complete_execution_part_atomic`` must
 issue an UPDATE on the parent ``conversations`` row in the same session as the
-part write, so the sidebar's most-recently-active sort and the unread-dot
-``last_read_at`` comparison see new-message activity (a pure INSERT on
-``conversation_parts`` would leave the parent's ``onupdate=now()`` untouched).
+part write, so the sidebar's most-recently-active sort sees new-message
+activity (a pure INSERT on ``conversation_parts`` would leave the parent's
+``onupdate=now()`` untouched).
+
+The same UPDATE also conditionally bumps ``last_message_at`` — only when the
+part is user-visible (user message or top-level final assistant text) — so
+the SPA's unread blue-dot ignores tool/system/sub-agent churn.
 
 These tests stub the session and capture every ``execute`` call to assert
-the bump fires with the correct conversation_id.
+the bump fires with the correct conversation_id and visibility flag.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from framework.database.base import ConversationPartData
 from tests.utils.postgresql_helpers import make_postgresql_db
@@ -166,7 +171,7 @@ async def test_create_conversation_part_bumps_parent_updated_at():
     part = ConversationPartData(
         id="part_1",
         conversation_id="conv_target",
-        part_type="agent",
+        part_type="tool_request",
         seq=1,
         content="hello",
         status="completed",
@@ -178,9 +183,151 @@ async def test_create_conversation_part_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_target"
     assert isinstance(bump["params"]["now"], datetime)
+    # Tool requests are not user-visible — ``last_message_at`` must stay put.
+    assert bump["params"]["is_visible"] is False
+    sql = str(bump["stmt"])
+    assert "CASE" in sql and ":is_visible" in sql and "last_message_at" in sql
+    # GREATEST + COALESCE clamps both timestamps monotonically so concurrent
+    # commits whose Python-captured ``now`` values arrive out of order
+    # cannot drag the columns backwards.
+    assert "GREATEST(COALESCE(last_message_at" in sql
+    assert "GREATEST(COALESCE(updated_at" in sql
     assert len(_replay_version_executes(captured)) == 1
     # Bump must commit alongside the part insert.
     assert any(e.get("op") == "commit" for e in captured)
+
+
+@pytest.mark.asyncio
+async def test_create_user_message_part_bumps_last_message_at():
+    """User-message parts must bump ``last_message_at`` so the unread blue-dot fires."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="up_user_1",
+        conversation_id="conv_user_msg",
+        part_type="user",
+        seq=1,
+        content="hi there",
+        started_at=datetime(2026, 5, 14, 9, 0),
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is True
+    assert bumps[0]["params"]["conversation_id"] == "conv_user_msg"
+
+
+@pytest.mark.asyncio
+async def test_create_agent_text_part_bumps_last_message_at():
+    """Top-level ``agent_text`` parts are the assistant's visible reply — bump."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="seg_agent_1",
+        conversation_id="conv_agent_text",
+        part_type="agent_text",
+        seq=2,
+        content="here is the answer",
+        call_id="call_x",
+        root_call_id="call_x",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_agent_reasoning_part_does_not_bump_last_message_at():
+    """Reasoning/thinking parts are not user-visible content."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="seg_reason_1",
+        conversation_id="conv_reason",
+        part_type="agent_reasoning",
+        seq=2,
+        content="thinking about it...",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is False
+
+
+@pytest.mark.asyncio
+async def test_create_system_event_part_does_not_bump_last_message_at():
+    """System events bump ``updated_at`` (background activity) but not the unread comparator."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="sys_evt_1",
+        conversation_id="conv_sys",
+        part_type="system_event",
+        seq=3,
+        content="<event>artifact refreshed</event>",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is False
+
+
+@pytest.mark.asyncio
+async def test_create_agent_text_in_sub_agent_scope_does_not_bump_last_message_at():
+    """Agent-text inside a sub-agent scope (parent_call_id != None) is not top-level."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="seg_sub_1",
+        conversation_id="conv_sub",
+        part_type="agent_text",
+        seq=5,
+        content="sub-agent's internal reply",
+        parent_call_id="parent_call_xyz",
+        root_call_id="root_call_xyz",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is False
+
+
+@pytest.mark.asyncio
+async def test_create_hidden_user_part_does_not_bump_last_message_at():
+    """Injected / ui_hidden parts (e.g. parent-agent message injection) are not user-facing."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="inject_1",
+        conversation_id="conv_inject",
+        part_type="user",
+        seq=6,
+        content="parent-agent injected query",
+        extra_metadata={"injected": True, "source": "parent_agent"},
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is False
 
 
 @pytest.mark.asyncio
@@ -215,6 +362,10 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_atomic"
     assert isinstance(bump["params"]["now"], datetime)
+    # Tool-completion path must not touch ``last_message_at`` — the column
+    # only moves on user-visible parts (the conditional CASE expression is
+    # specific to ``create_conversation_part`` + ``update_conversation_part``).
+    assert "last_message_at" not in str(bump["stmt"])
     assert len(_replay_version_executes(captured)) == 1
 
 
@@ -245,6 +396,8 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
 async def test_update_conversation_part_can_bump_parent_updated_at():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
+    # _FakePartRow defaults part_type to "agent" — neither user nor
+    # ``agent_text``, so visibility must resolve False.
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
@@ -259,7 +412,60 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_update"
     assert isinstance(bump["params"]["now"], datetime)
+    assert bump["params"]["is_visible"] is False
+    sql = str(bump["stmt"])
+    assert "CASE" in sql and ":is_visible" in sql and "last_message_at" in sql
+    # GREATEST + COALESCE clamps both timestamps monotonically so concurrent
+    # commits whose Python-captured ``now`` values arrive out of order
+    # cannot drag the columns backwards.
+    assert "GREATEST(COALESCE(last_message_at" in sql
+    assert "GREATEST(COALESCE(updated_at" in sql
     assert len(_replay_version_executes(captured)) == 1
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_part_visible_part_bumps_last_message_at():
+    """Updating a top-level ``agent_text`` part (e.g. streaming-finalize checkpoint)
+    must bump ``last_message_at`` — the assistant's final reply is the visible
+    surface for the unread comparator.
+    """
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="seg_visible", conversation_id="conv_update_visible")
+    part_row.part_type = "agent_text"
+    part_row.parent_call_id = None
+    part_row.extra_metadata = None
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "seg_visible",
+        {"content": "final reply", "status": "completed"},
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is True
+
+
+@pytest.mark.asyncio
+async def test_update_tool_request_part_does_not_bump_last_message_at():
+    """Updating a tool-request row (progress output) bumps ``updated_at`` but not the unread comparator."""
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="call_tool", conversation_id="conv_update_tool")
+    part_row.part_type = "tool_request"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "call_tool",
+        {"output_data": {"progress": 0.5}},
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["is_visible"] is False
 
 
 @pytest.mark.asyncio
@@ -293,3 +499,161 @@ async def test_get_sub_agent_history_filters_children_by_conversation_id():
     child_query = session.execute_calls[1]
     assert "conversation_parts.conversation_id" in child_query
     assert "conversation_parts.parent_call_id IN" in child_query
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_part_uses_greatest_monotonic_clamp():
+    """The bump UPDATE must wrap both timestamps in
+    ``GREATEST(COALESCE(..., epoch), :now)``. Two visible-part inserts
+    that capture ``now`` in opposite commit order would otherwise let the
+    later commit (with the earlier Python-captured ``now``) drag
+    ``last_message_at`` backwards — the SPA would then briefly miss the
+    later message and re-fire the unread dot once the column corrects.
+
+    Compiling the captured ``text()`` statement through the PostgreSQL
+    dialect proves the bind parameters render — ``:now`` / ``:is_visible``
+    / ``:conversation_id`` resolve to driver placeholders — and surfaces
+    the same SQL the server actually receives. A real-PG roundtrip would
+    catch in-string typos like ``GREATTEST``; that lives in the
+    ``tests/integration`` PG harness (skipped without ``DATABASE_URL``).
+    """
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="part_visible",
+        conversation_id="conv_concurrent",
+        part_type="user",
+        seq=1,
+        content="hi",
+    )
+    await db.create_conversation_part(part)
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    stmt = bumps[0]["stmt"]
+    sql = str(stmt)
+    assert "updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in sql
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)" in sql
+
+    compiled = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), %(now)s)" in compiled
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), %(now)s)" in compiled
+    assert "WHEN %(is_visible)s" in compiled
+    assert "WHERE id = %(conversation_id)s" in compiled
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_message_at():
+    """Moderation case: a part that WAS visible got its ``ui_hidden`` flag
+    set to True. ``update_conversation_part`` reads ``is_visible`` from
+    POST-setattr state — so this write sees ``is_visible=False`` and does
+    NOT touch ``last_message_at``. The earlier bump that landed when the
+    part was first visible therefore survives — ``last_message_at``
+    answers "was there ever visible activity?" and rolling it back would
+    also race with concurrent visible writes.
+    """
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="seg_moderated", conversation_id="conv_moderate")
+    part_row.part_type = "agent_text"
+    part_row.parent_call_id = None
+    # Pre-state: visible (extra_metadata is None / no suppression flags).
+    part_row.extra_metadata = None
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    # Moderation flips ui_hidden=True after the original visible bump
+    # already landed. ``setattr`` mutates the ORM row, and the
+    # post-setattr visibility check resolves False.
+    await db.update_conversation_part(
+        "seg_moderated",
+        {"extra_metadata": {"ui_hidden": True}},
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    bump = bumps[0]
+    # Post-setattr visibility = False → the CASE branch skips
+    # ``last_message_at`` entirely. The column keeps the earlier bump.
+    assert bump["params"]["is_visible"] is False
+    sql = str(bump["stmt"])
+    assert "ELSE last_message_at" in sql
+
+
+@pytest.mark.parametrize(
+    "unhide_update",
+    [
+        # Producer flips the flag to a falsy form — still recognized as un-hidden.
+        pytest.param({"extra_metadata": {"ui_hidden": "false"}}, id="ui_hidden_false_string"),
+        # Producer strips the flag entirely.
+        pytest.param({"extra_metadata": {}}, id="extra_metadata_emptied"),
+        pytest.param({"extra_metadata": None}, id="extra_metadata_nulled"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
+    unhide_update: dict[str, Any],
+) -> None:
+    """Inverse of the moderation case: a previously-hidden agent_text gets
+    un-hidden (``ui_hidden`` flipped to a falsy form or removed). The
+    post-setattr visibility check now resolves True, so the bump UPDATE's
+    CASE branch enters ``GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)``
+    and the column advances. This locks the symmetric behavior of the
+    hide path: ``last_message_at`` follows post-setattr visibility, not
+    pre-setattr.
+    """
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="seg_unhidden", conversation_id="conv_unhide")
+    part_row.part_type = "agent_text"
+    part_row.parent_call_id = None
+    # Pre-state: hidden via the canonical Python-bool form.
+    part_row.extra_metadata = {"ui_hidden": True}
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "seg_unhidden",
+        unhide_update,
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    bump = bumps[0]
+    # Post-setattr extra_metadata no longer marks the part hidden, so the
+    # visibility predicate clears and the GREATEST clamp branch fires.
+    assert bump["params"]["is_visible"] is True
+    sql = str(bump["stmt"])
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)" in sql
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_part_with_none_extra_metadata_does_not_npe():
+    """Regression: the previous revision relied on ``getattr(part, 'extra_metadata', None)``
+    as a defensive guard. After dropping the guard for direct attribute
+    access, a part whose ``extra_metadata`` is ``None`` must still flow
+    through the visibility predicate without raising. Visible if the rest
+    of the predicate clears.
+    """
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="seg_none_meta", conversation_id="conv_none_meta")
+    part_row.part_type = "agent_text"
+    part_row.parent_call_id = None
+    part_row.extra_metadata = None
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "seg_none_meta",
+        {"content": "finalized reply", "status": "completed"},
+        touch_conversation=True,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    # Visibility resolves True (top-level agent_text, no suppression
+    # flags); the bump runs without an AttributeError on the None
+    # extra_metadata.
+    assert bumps[0]["params"]["is_visible"] is True

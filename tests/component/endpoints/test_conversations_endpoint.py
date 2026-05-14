@@ -106,6 +106,7 @@ def _make_conversation(
     source_id: str | None = None,
     source_metadata: dict | None = None,
     last_read_at: datetime | None = None,
+    last_message_at: datetime | None = None,
     has_active_generation: bool = False,
     attention_status: str | None = None,
 ) -> SimpleNamespace:
@@ -123,6 +124,7 @@ def _make_conversation(
         source_id=source_id,
         source_metadata=source_metadata,
         last_read_at=last_read_at,
+        last_message_at=last_message_at,
         has_active_generation=has_active_generation,
         attention_status=attention_status,
     )
@@ -1522,13 +1524,15 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
     assert body["part_id"] == "p_agent"
     assert body["feedback"] == "thumbs_down"
     assert body["feedback_updated_at"] == updated_part.feedback_updated_at.isoformat()
+    # Feedback writes intentionally skip ``touch_conversation`` so a
+    # thumbs-up on an already-read assistant message doesn't bump
+    # ``last_message_at`` and re-flag the conversation as unread.
     mock_db.update_conversation_part.assert_awaited_once_with(
         "p_agent",
         {
             "feedback": "thumbs_down",
             "feedback_updated_at": ANY,
         },
-        touch_conversation=True,
     )
 
 
@@ -1675,8 +1679,47 @@ def test_update_conversation_part_feedback_clears_assistant_feedback():
             "feedback": None,
             "feedback_updated_at": None,
         },
-        touch_conversation=True,
     )
+
+
+def test_update_conversation_part_feedback_does_not_touch_conversation_timestamp():
+    """Regression: thumbs-up on an already-read assistant message must NOT
+    pass ``touch_conversation=True`` — that would bump ``last_message_at``
+    and re-flag the conversation as unread for the very user who just rated
+    it. The DB layer still ticks ``replay_version`` for the SSE refresh.
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, content="Hello")
+    updated_part = _make_part(
+        part_id="p_agent",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        feedback="thumbs_up",
+        feedback_updated_at=datetime(2026, 5, 14, 12, 0, tzinfo=timezone.utc),
+    )
+    mock_db = AsyncMock()
+    mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 200
+    call_kwargs = mock_db.update_conversation_part.await_args.kwargs
+    assert "touch_conversation" not in call_kwargs or call_kwargs["touch_conversation"] is False
 
 
 def test_update_conversation_part_feedback_requires_feedback_field():
@@ -2024,6 +2067,7 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
     client = TestClient(app)
 
     last_read_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    last_message_at = datetime(2026, 4, 26, 13, 30, tzinfo=timezone.utc)
     conv = SimpleNamespace(
         id="conv_origin",
         title="Origin",
@@ -2037,6 +2081,7 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
         source_id="play_123",
         source_metadata={"recording_url": "https://example.com/r"},
         last_read_at=last_read_at,
+        last_message_at=last_message_at,
     )
 
     with (
@@ -2059,6 +2104,44 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
     assert body["source_id"] == "play_123"
     assert body["source_metadata"] == {"recording_url": "https://example.com/r"}
     assert body["last_read_at"] == last_read_at.isoformat()
+    assert body["last_message_at"] == last_message_at.isoformat()
+
+
+def test_list_conversations_exposes_last_message_at():
+    """Regression: the list summary must surface ``last_message_at`` so the SPA
+    compares ``last_read_at`` against the user-visible bump column (not
+    ``updated_at``, which churns on background tool/system activity).
+    """
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    last_message_at = datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc)
+    convs = [
+        _make_conversation(
+            conversation_id="conv_unread",
+            title="Unread",
+            last_message_at=last_message_at,
+        ),
+        _make_conversation(conversation_id="conv_no_msg", title="No message yet"),
+    ]
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=convs),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=2),
+        ),
+    ):
+        response = client.get("/conversations", params={"limit": 10, "offset": 0})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["conversations"][0]["last_message_at"] == last_message_at.isoformat()
+    assert body["conversations"][1]["last_message_at"] is None
 
 
 def test_snapshot_fingerprint_ignores_heartbeat_churn() -> None:

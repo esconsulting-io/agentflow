@@ -36,6 +36,7 @@ from framework.database.base import (
     ConversationMarkerData,
     ConversationPartData,
     ConversationRunData,
+    is_user_visible_part,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -193,6 +194,10 @@ class ConversationMetadataResponse(BaseModel):
     source_id: str | None = None
     source_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
+    # Bumped only by user-visible parts so the SPA's unread blue-dot
+    # ignores tool/system/sub-agent activity. ``updated_at`` still bumps
+    # on every part insert (sidebar sort + change detection).
+    last_message_at: str | None = None
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
@@ -413,6 +418,10 @@ class ConversationSummary(BaseModel):
     source_id: str | None = None
     source_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
+    # Bumped only by user-visible parts so the SPA's unread blue-dot
+    # ignores tool/system/sub-agent activity. ``updated_at`` still bumps
+    # on every part insert (sidebar sort + change detection).
+    last_message_at: str | None = None
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
@@ -534,6 +543,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "source_id": getattr(conversation, "source_id", None),
         "source_metadata": getattr(conversation, "source_metadata", None),
         "last_read_at": _to_iso(getattr(conversation, "last_read_at", None)),
+        "last_message_at": _to_iso(getattr(conversation, "last_message_at", None)),
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
@@ -568,12 +578,11 @@ def _conversation_part_message_response(part: ConversationPartData) -> Conversat
 
 
 def _is_visible_flat_message_part(part: ConversationPartData) -> bool:
-    if part.parent_call_id is not None:
-        return False
-    if part.part_type not in ("user", AGENT_TEXT_PART_TYPE):
-        return False
-    extra = part.extra_metadata or {}
-    return not any(extra.get(key) is True or extra.get(key) == "true" for key in ("ui_hidden", "hidden", "injected"))
+    return is_user_visible_part(
+        part.part_type,
+        parent_call_id=part.parent_call_id,
+        extra_metadata=part.extra_metadata,
+    )
 
 
 def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
@@ -1431,13 +1440,17 @@ async def update_conversation_part_feedback(
 
         feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
         db = await get_database()
+        # ``touch_conversation=False`` so a thumbs-up on an already-read
+        # assistant message does not bump ``last_message_at`` and re-flag the
+        # conversation as unread. ``replay_version`` still ticks under the
+        # ``else`` branch in ``update_conversation_part`` so SSE clients pick
+        # up the new feedback value.
         updated = await db.update_conversation_part(
             part_id,
             {
                 "feedback": payload.feedback,
                 "feedback_updated_at": feedback_updated_at,
             },
-            touch_conversation=True,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
@@ -1467,9 +1480,12 @@ async def mark_conversation_read(
     """Stamp ``last_read_at = now()`` on a conversation owned by the caller.
 
     The blue-dot unread affordance compares ``last_read_at`` against the
-    conversation's ``updated_at`` (which now bumps on part inserts as well as
-    direct UPDATEs). Idempotent — calling twice just writes a newer timestamp.
-    Returns 404 when the conversation does not exist or is not accessible.
+    conversation's ``last_message_at`` — the column that bumps only on
+    user-visible parts (user messages and top-level assistant text). Tool /
+    sub-agent / system activity still bumps ``updated_at`` for sidebar sort,
+    but does not flip a read conversation back to unread. Idempotent —
+    calling twice just writes a newer timestamp. Returns 404 when the
+    conversation does not exist or is not accessible.
     """
     stamped = await ConversationService.mark_read(
         conversation_id,
@@ -1911,6 +1927,7 @@ def _to_conversation_summary(conv: Any) -> ConversationSummary:
         source_id=getattr(conv, "source_id", None),
         source_metadata=getattr(conv, "source_metadata", None),
         last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
+        last_message_at=_to_iso(getattr(conv, "last_message_at", None)),
         has_active_generation=bool(getattr(conv, "has_active_generation", False)),
         message_count=getattr(conv, "message_count", None),
         attention_status=getattr(conv, "attention_status", None),

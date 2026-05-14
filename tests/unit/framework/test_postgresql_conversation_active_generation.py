@@ -24,6 +24,7 @@ def _conversation_row(conversation_id: str) -> SimpleNamespace:
         source_id=None,
         source_metadata=None,
         last_read_at=None,
+        last_message_at=None,
         created_at=now,
         updated_at=now,
         is_active=True,

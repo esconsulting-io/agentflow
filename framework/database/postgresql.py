@@ -50,6 +50,7 @@ from framework.database.base import (
     PromptConfigData,
     UserSettingsData,
     is_execution_request_part_type,
+    is_user_visible_part,
     response_part_type_for_request,
     with_pgbouncer_dialect_args,
 )
@@ -923,10 +924,11 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Create a new conversation part record.
 
         Also bumps the parent conversation's ``updated_at`` so the sidebar's
-        most-recently-active sort and the unread-dot ``last_read_at`` comparison
-        both see new-message activity. Without this, a pure INSERT on
-        ``conversation_parts`` would leave the parent row's ``onupdate=now()``
-        untouched.
+        most-recently-active sort sees new-message activity (a pure INSERT on
+        ``conversation_parts`` would leave the parent's ``onupdate=now()``
+        untouched). ``last_message_at`` is bumped only when the part is
+        user-visible (see ``is_user_visible_part``) so the SPA's unread-dot
+        comparison ignores tool/system/sub-agent churn.
         """
         try:
             async with self.async_session_factory() as session:
@@ -954,13 +956,34 @@ class PostgreSQLDatabase(DatabaseInterface):
                     feedback_updated_at=part.feedback_updated_at,
                 )
                 session.add(db_part)
+                is_visible = is_user_visible_part(
+                    part.part_type,
+                    parent_call_id=part.parent_call_id,
+                    extra_metadata=part.extra_metadata,
+                )
+                # ``GREATEST`` clamps both timestamps monotonically — two
+                # concurrent inserts that capture ``now`` in Python may
+                # commit in the opposite order, and a naked SET would let
+                # the later commit drag ``last_message_at`` / ``updated_at``
+                # backwards. ``COALESCE`` covers the row-with-NULL case
+                # (no prior bump) so the first writer wins cleanly.
                 await session.execute(
                     text(
                         "UPDATE conversations "
-                        "SET updated_at = :now, replay_version = replay_version + 1 "
+                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                        "    last_message_at = CASE "
+                        "        WHEN :is_visible "
+                        "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                        "        ELSE last_message_at "
+                        "    END, "
+                        "    replay_version = replay_version + 1 "
                         "WHERE id = :conversation_id"
                     ),
-                    {"now": utc_now_naive(), "conversation_id": part.conversation_id},
+                    {
+                        "now": utc_now_naive(),
+                        "is_visible": is_visible,
+                        "conversation_id": part.conversation_id,
+                    },
                 )
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
@@ -1004,13 +1027,41 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
                     db_part.completed_at = utc_now_naive()
                 if touch_conversation:
+                    # Visibility is computed against the POST-setattr ORM
+                    # state, so this answers "does the part look visible
+                    # AFTER this write?" — the semantics are: a write that
+                    # makes a part newly visible bumps ``last_message_at``;
+                    # a write that retroactively hides an already-bumped
+                    # part (e.g. moderation flips ``ui_hidden=True``) does
+                    # NOT roll the column back. ``last_message_at`` answers
+                    # "was there ever visible activity?", not "is the
+                    # latest activity visible right now?" — a roll-back
+                    # would also race with concurrent visible writes.
+                    is_visible = is_user_visible_part(
+                        db_part.part_type,
+                        parent_call_id=db_part.parent_call_id,
+                        extra_metadata=db_part.extra_metadata,
+                    )
+                    # GREATEST + COALESCE-to-epoch keeps both timestamps
+                    # monotonic under concurrent commits — see the same
+                    # pattern in ``create_conversation_part``.
                     await session.execute(
                         text(
                             "UPDATE conversations "
-                            "SET updated_at = :now, replay_version = replay_version + 1 "
+                            "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                            "    last_message_at = CASE "
+                            "        WHEN :is_visible "
+                            "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                            "        ELSE last_message_at "
+                            "    END, "
+                            "    replay_version = replay_version + 1 "
                             "WHERE id = :conversation_id"
                         ),
-                        {"now": utc_now_naive(), "conversation_id": db_part.conversation_id},
+                        {
+                            "now": utc_now_naive(),
+                            "is_visible": is_visible,
+                            "conversation_id": db_part.conversation_id,
+                        },
                     )
                 else:
                     await session.execute(
@@ -1143,10 +1194,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         response_row.completed_at = completed_at
                     session.add(response_row)
 
-                # Bump parent conversation's ``updated_at`` so the request
-                # UPDATE + response UPSERT counts as new-message activity for
-                # the sidebar sort + unread-dot comparison. Same rationale as
-                # ``create_conversation_part``.
+                # Bump parent conversation's ``updated_at`` so the sidebar
+                # sort + change detection see the tool completion. Tool /
+                # sub-agent responses are never user-visible, so
+                # ``last_message_at`` is intentionally left alone — that
+                # column drives the SPA's unread blue-dot.
                 await session.execute(
                     text(
                         "UPDATE conversations "
@@ -4048,6 +4100,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             source_id=db_conversation.source_id,
             source_metadata=db_conversation.source_metadata,
             last_read_at=db_conversation.last_read_at,
+            last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
