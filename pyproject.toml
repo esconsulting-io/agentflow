@@ -18,7 +18,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "aiohttp",
+    "aiohttp>=3.13.4",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
     "beautifulsoup4>=4.0.0",
@@ -39,7 +39,7 @@ dependencies = [
     "langchain-community>=0.2.0",
     "langchain-experimental>=0.0.57",
     "langchain_text_splitters",
-    "litellm==1.83.7",
+    "litellm==1.84.0",
     "markdown>=3.5",
     "numpy<2.0",
     "openai>=2.24.0",
@@ -55,7 +55,7 @@ dependencies = [
     "pymupdf>=1.23.0",
     "pyyaml",
     "python-docx",
-    "python-dotenv>=1.0.0",
+    "python-dotenv>=1.2.2",
     "python-multipart",
     "python-pptx>=0.6.21",
     "redis[hiredis]>=5.0.0",
@@ -118,7 +118,7 @@ skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz",
 
 [dependency-groups]
 server = [
-    "aiohttp",
+    "aiohttp>=3.13.4",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
     "beautifulsoup4>=4.0.0",
@@ -139,7 +139,7 @@ server = [
     "langchain-community>=0.2.0",
     "langchain-experimental>=0.0.57",
     "langchain_text_splitters",
-    "litellm==1.83.7",
+    "litellm==1.84.0",
     "markdown>=3.5",
     "numpy<2.0",
     "openai>=2.24.0",
@@ -155,7 +155,7 @@ server = [
     "pymupdf>=1.23.0",
     "pyyaml",
     "python-docx",
-    "python-dotenv>=1.0.0",
+    "python-dotenv>=1.2.2",
     "python-multipart",
     "python-pptx>=0.6.21",
     "redis[hiredis]>=5.0.0",
