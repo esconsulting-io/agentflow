@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 from typing import TYPE_CHECKING, Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -14,6 +15,10 @@ if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
 
 logger = get_logger()
+
+_LLM_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+_LLM_TOOL_NAME_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
+_MAX_LLM_TOOL_NAME_LENGTH = 64
 
 
 class ToolManager:
@@ -39,6 +44,9 @@ class ToolManager:
         self.logger = logger
         # Cached OpenAI tool definitions — invalidated on register/remove.
         self._tools_cache: list[dict[str, Any]] | None = None
+        # Maps model-facing safe function names back to internal tool/sub-agent names.
+        self._llm_tool_name_map: dict[str, str] | None = None
+        self._llm_tool_name_aliases: dict[str, str] | None = None
         # Per-agent approval overrides from agent_tools.config.
         # Keyed by tool name. None value = explicitly disabled (override tool default to OFF).
         self._approval_overrides: dict[str, ApprovalConfig | None] = {}
@@ -136,6 +144,8 @@ class ToolManager:
 
         # Invalidate cached definitions only after validation succeeds.
         self._tools_cache = None
+        self._llm_tool_name_map = None
+        self._llm_tool_name_aliases = None
 
         # Store by ID (primary storage) and name (secondary index).
         self._tools_by_id[tool_id] = tool_instance
@@ -203,7 +213,7 @@ class ToolManager:
 
     def get_tool(self, tool_name: str) -> Executable | None:
         """Retrieves a registered tool or sub-agent by name."""
-        return self._tools_by_name.get(tool_name)
+        return self._tools_by_name.get(tool_name) or self._tools_by_name.get(self.resolve_tool_name(tool_name))
 
     def get_tool_by_id(self, tool_id: str) -> Executable | None:
         """Retrieves a registered tool or sub-agent by ID."""
@@ -227,12 +237,70 @@ class ToolManager:
         return sorted(tools, key=lambda tool: (tool.name, getattr(tool, "id", "")))
 
     @staticmethod
-    def _tool_definition_for_cache(tool: Executable) -> dict[str, Any]:
+    def _is_valid_llm_tool_name(name: str) -> bool:
+        return _LLM_TOOL_NAME_PATTERN.fullmatch(name) is not None and len(name) <= _MAX_LLM_TOOL_NAME_LENGTH
+
+    @classmethod
+    def _candidate_llm_tool_name(cls, tool: Executable) -> str:
+        """Return a provider-valid function name for LLM tool schemas."""
+        name = tool.name
+        if cls._is_valid_llm_tool_name(name):
+            return name
+
+        safe_base = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", name).strip("_") or "tool"
+        suffix_source = str(getattr(tool, "id", "") or name)
+        suffix = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", suffix_source).strip("_")[:8] or "alias"
+        max_base_length = _MAX_LLM_TOOL_NAME_LENGTH - len(suffix) - 1
+        return f"{safe_base[:max_base_length].strip('_') or 'tool'}_{suffix}"
+
+    def _tool_definition_for_cache(self, tool: Executable) -> dict[str, Any]:
         """Return the tool's canonical definition; callers deepcopy before exposing it."""
         definition = getattr(tool, "_tool_definition", None)
-        if isinstance(definition, dict):
-            return definition
-        return tool.get_tool_definition()
+        definition_copy = copy.deepcopy(definition) if isinstance(definition, dict) else tool.get_tool_definition()
+        function = definition_copy.get("function")
+        if isinstance(function, dict):
+            function["name"] = self._llm_tool_alias_for_tool(tool)
+        return definition_copy
+
+    def _build_llm_tool_name_map(self) -> dict[str, str]:
+        """Build model-facing alias -> runtime tool-name mapping."""
+        if self._llm_tool_name_map is not None:
+            return self._llm_tool_name_map
+        mapping: dict[str, str] = {}
+        aliases: dict[str, str] = {}
+        # Valid provider names claim their native names first. Invalid display
+        # names then get deterministic aliases that cannot collide with them.
+        tools = sorted(
+            self._tools_by_id.values(),
+            key=lambda tool: (not self._is_valid_llm_tool_name(tool.name), tool.name, getattr(tool, "id", "")),
+        )
+        for tool in tools:
+            alias = self._candidate_llm_tool_name(tool)
+            if alias in mapping and mapping[alias] != tool.name:
+                suffix_source = str(getattr(tool, "id", "") or tool.name)
+                suffix = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", suffix_source).strip("_")[:8] or "alias"
+                base = alias[: _MAX_LLM_TOOL_NAME_LENGTH - len(suffix) - 1].strip("_") or "tool"
+                alias = f"{base}_{suffix}"
+                counter = 2
+                while alias in mapping and mapping[alias] != tool.name:
+                    counter_suffix = f"_{counter}"
+                    alias = f"{base[: _MAX_LLM_TOOL_NAME_LENGTH - len(counter_suffix)]}{counter_suffix}"
+                    counter += 1
+            mapping[alias] = tool.name
+            aliases[tool.name] = alias
+        self._llm_tool_name_map = mapping
+        self._llm_tool_name_aliases = aliases
+        return mapping
+
+    def _llm_tool_alias_for_tool(self, tool: Executable) -> str:
+        self._build_llm_tool_name_map()
+        if self._llm_tool_name_aliases is None:
+            return tool.name
+        return self._llm_tool_name_aliases.get(tool.name, tool.name)
+
+    def resolve_tool_name(self, tool_name: str) -> str:
+        """Resolve a model-facing function name back to the registered tool name."""
+        return self._build_llm_tool_name_map().get(tool_name, tool_name)
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API (cached)."""
@@ -284,7 +352,7 @@ class ToolManager:
         every call; the unfiltered cached path lives in ``get_openai_tools``.
         """
         if format == "openai":
-            return [tool.get_tool_definition() for tool in self._sorted_tool_list(tools)]
+            return [self._tool_definition_for_cache(tool) for tool in self._sorted_tool_list(tools)]
         if format == "internal":
             return [
                 {
@@ -341,6 +409,8 @@ class ToolManager:
             self._tools_by_id.pop(removed_id, None)
         self._approval_overrides.pop(tool_name, None)
         self._tools_cache = None
+        self._llm_tool_name_map = None
+        self._llm_tool_name_aliases = None
         self.logger.debug(
             f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
             agent=self.agent_name,

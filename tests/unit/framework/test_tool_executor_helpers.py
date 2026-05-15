@@ -524,6 +524,9 @@ class _StubToolManager:
     def get_tool(self, _name: str):  # noqa: ANN202
         return None
 
+    def resolve_tool_name(self, name: str) -> str:
+        return name
+
 
 class _StubMemoryManager:
     """No-op memory manager — pruning leaves history untouched."""

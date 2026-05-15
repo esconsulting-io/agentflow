@@ -716,6 +716,7 @@ class ToolExecutor:
         try:
             if tool_name is None or tool_call_id is None:
                 raise ValueError("Malformed tool call (missing id or function.name)")
+            tool_name = self.tool_manager.resolve_tool_name(tool_name)
             if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
                 raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
 

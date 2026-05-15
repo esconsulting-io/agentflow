@@ -306,6 +306,45 @@ class TestGlobalToolRegistry:
         assert len(second) == 1
         assert "mutated" not in second[0]["function"]["parameters"]["properties"]
 
+    def test_openai_tool_definitions_use_safe_aliases_for_display_names(self):
+        manager = ToolManager(agent_name="AliasAgent")
+        instance = Tool(name="Customer Success Renewal Room", description="copy", func=lambda x: x)
+        manager.register_tool(instance)
+
+        [definition] = manager.get_openai_tools()
+        llm_name = definition["function"]["name"]
+
+        assert llm_name != instance.name
+        assert llm_name.startswith("Customer_Success_Renewal_Room_")
+        assert manager.resolve_tool_name(llm_name) == instance.name
+        assert manager.get_tool(llm_name) is instance
+        assert manager.list_tools(format="api")[0]["name"] == instance.name
+
+    def test_filtered_openai_tool_definitions_use_safe_aliases(self):
+        manager = ToolManager(agent_name="FilteredAliasAgent")
+        instance = Tool(name="123 CRM: Query!", description="copy", func=lambda x: x)
+        manager.register_tool(instance)
+
+        [definition] = manager.get_filtered_tool_definitions([instance.name])
+
+        assert definition["function"]["name"] != instance.name
+        assert manager.get_tool(definition["function"]["name"]) is instance
+
+    def test_llm_safe_aliases_do_not_collide_with_valid_tool_names(self):
+        manager = ToolManager(agent_name="AliasCollisionAgent")
+        valid = Tool(name="Customer_Success_Renewal_Room", description="valid", func=lambda x: x)
+        display = Tool(name="Customer Success Renewal Room", description="display", func=lambda x: x)
+        manager.register_tool(valid)
+        manager.register_tool(display)
+
+        definitions = manager.get_openai_tools()
+        llm_names = [definition["function"]["name"] for definition in definitions]
+
+        assert len(llm_names) == len(set(llm_names))
+        assert "Customer_Success_Renewal_Room" in llm_names
+        assert manager.get_tool("Customer_Success_Renewal_Room") is valid
+        assert any(manager.resolve_tool_name(name) == display.name for name in llm_names if name != valid.name)
+
     def test_api_dict_parameters_are_defensive_copies(self):
         """``list_tools(format='api')`` must not expose the cached schema by
         reference: a downstream mutation of ``parameters`` would otherwise
