@@ -26,7 +26,7 @@ class MentionDefinition(BaseModel):
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=1024)
     trigger: str = Field(default="@", min_length=1, max_length=MENTION_TRIGGER_MAX_CHARS)
-    icon: str = Field(default="alternate_email", max_length=100)
+    icon: str = Field(default="keyword-tag", max_length=100)
     icon_color: str = Field(default="gray", max_length=64)
     provider_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     source_config: dict[str, Any] = Field(default_factory=dict)

@@ -41,6 +41,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Datadog LLM Observability**: Keep `ddtrace>=3.17.0` for `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`), so format messages inline and use `event=` / `data=` fields instead of `%`-style positional args.
 - **Diagnostics redaction**: Use `framework/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
+- **Mention icons**: Mention type icons render in `snc-spa` through `SIcon`; use supported SPA icon keys only. Default to `keyword-tag` and avoid unsupported Material aliases such as `alternate_email`, `business`, `mail`, or `forum`.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.

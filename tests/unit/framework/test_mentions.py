@@ -6,8 +6,26 @@ import pytest
 from app.endpoints.mention_types import MentionTypeCreateRequest, _validate_definition_payload
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
 from framework.mentions.catalog import get_mention_type
+from framework.mentions.defaults import BUILTIN_MENTION_DEFINITIONS
 from framework.mentions.models import MentionDefinition
 from framework.mentions.providers import MentionProviderError, hydrate_mention_context, search_mentions
+
+SPA_SUPPORTED_MENTION_ICONS = {
+    "keyword-tag",
+    "database",
+    "description",
+    "building_office",
+    "paid",
+    "person",
+    "calendar_month",
+    "email",
+    "mark_email_unread",
+    "lock",
+    "chat",
+    "group",
+    "task",
+    "label-3",
+}
 
 
 class _MentionDb:
@@ -22,7 +40,7 @@ class _MentionDb:
             "label": "Support ticket",
             "description": "Escalated support cases.",
             "trigger": "@",
-            "icon": "confirmation_number",
+            "icon": "task",
             "icon_color": "gray",
             "provider_key": "static",
             "source_config": {},
@@ -47,7 +65,7 @@ class _DynamicMentionDb:
             "label": "Support ticket",
             "description": "Escalated support cases.",
             "trigger": "@",
-            "icon": "confirmation_number",
+            "icon": "task",
             "icon_color": "gray",
             "provider_key": "static",
             "source_config": {
@@ -181,6 +199,24 @@ def test_mention_type_validation_rejects_unknown_provider():
 
     assert exc_info.value.status_code == 400
     assert "not registered" in str(exc_info.value.detail)
+
+
+def test_mention_type_create_default_icon_is_spa_supported():
+    request = MentionTypeCreateRequest(
+        key="support_ticket",
+        label="Support ticket",
+    )
+
+    assert request.icon == "keyword-tag"
+    assert request.icon in SPA_SUPPORTED_MENTION_ICONS
+
+
+def test_builtin_mention_icons_are_spa_supported():
+    unsupported_icons = sorted(
+        {definition.icon for definition in BUILTIN_MENTION_DEFINITIONS} - SPA_SUPPORTED_MENTION_ICONS
+    )
+
+    assert unsupported_icons == []
 
 
 def test_mention_type_validation_rejects_placeholder_provider_for_custom_types():

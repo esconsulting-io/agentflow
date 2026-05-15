@@ -22,7 +22,7 @@ def upgrade() -> None:
         sa.Column("label", sa.String(length=255), nullable=False),
         sa.Column("description", sa.String(length=1024), nullable=False, server_default=""),
         sa.Column("trigger", sa.String(length=4), nullable=False, server_default="@"),
-        sa.Column("icon", sa.String(length=100), nullable=False, server_default="alternate_email"),
+        sa.Column("icon", sa.String(length=100), nullable=False, server_default="keyword-tag"),
         sa.Column("icon_color", sa.String(length=64), nullable=False, server_default="gray"),
         sa.Column("provider_key", sa.String(length=64), nullable=False),
         sa.Column(

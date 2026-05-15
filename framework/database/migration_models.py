@@ -581,7 +581,7 @@ class MentionTypeModel(Base):
     label = Column(String(255), nullable=False)
     description = Column(String(1024), nullable=False, server_default="")
     trigger = Column(String(4), nullable=False, server_default="@")
-    icon = Column(String(100), nullable=False, server_default="alternate_email")
+    icon = Column(String(100), nullable=False, server_default="keyword-tag")
     icon_color = Column(String(64), nullable=False, server_default="gray")
     provider_key = Column(String(64), nullable=False)
     source_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))

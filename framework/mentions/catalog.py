@@ -20,7 +20,7 @@ def _row_to_definition(row: dict[str, Any]) -> MentionDefinition:
         label=row["label"],
         description=row.get("description") or "",
         trigger=row.get("trigger") or "@",
-        icon=row.get("icon") or "alternate_email",
+        icon=row.get("icon") or "keyword-tag",
         icon_color=row.get("icon_color") or "gray",
         provider_key=row.get("provider_key") or "static",
         source_config=row.get("source_config") or {},

@@ -233,6 +233,9 @@ cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails
 XML-like attributes. The mention prompt blocks (`prompts/static/85-mentions/PROMPT.md`,
 `prompts/static/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
 `account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
+Mention type `icon` values are consumed by `snc-spa`'s `SIcon`; choose supported SPA icon keys only.
+Use `keyword-tag` as the generic/default mention icon instead of unsupported Material aliases like
+`alternate_email`, `business`, `mail`, or `forum`.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
 
