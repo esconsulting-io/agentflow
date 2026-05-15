@@ -220,13 +220,16 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
     write_context_mock.assert_not_awaited()
 
 
-def test_write_action_context_propagates_persistence_errors():
-    """W3.1b: ``_write_action_context_if_transitioned`` must not swallow DB errors.
+def test_write_action_context_propagates_unexpected_errors():
+    """Programming / payload-building errors above the ``add_system_event_part``
+    write must still propagate.
 
-    Previously a ``RuntimeError`` / ``OSError`` from the context-writer was
-    logged as a warning and discarded, leaving the UI and agent state out of
-    sync without any signal. The contract is now: raise and let the request
-    handler surface a 500.
+    ``write_artifact_action_part`` swallows DB-write failures internally
+    (best-effort LLM-context bookkeeping — see
+    ``test_write_artifact_action_part_swallows_db_errors`` in
+    ``tests/unit/framework/test_context_writer.py``), but if the caller-side
+    payload construction itself blows up, the request handler still surfaces
+    a 500 rather than silently dropping the action.
     """
     import asyncio
 
@@ -2153,6 +2156,95 @@ def test_record_artifact_action_writes_per_event_system_event_part():
         "task_name": "Follow up",
         "fields_changed": ["priority"],
     }
+
+
+def test_record_artifact_action_returns_200_when_system_event_write_fails():
+    """``write_artifact_action_part`` swallows ``add_system_event_part``
+    failures internally so a DB hiccup on the best-effort LLM-context
+    event doesn't turn a successful user-action into a 500.
+
+    Patches the underlying ``ConversationService.add_system_event_part``
+    to raise — the real ``write_artifact_action_part`` runs and absorbs
+    the error, the endpoint still returns 200 with the deterministic
+    ``part_id``.
+    """
+    from framework.artifacts import Artifact as ArtifactEntry
+    from framework.services.conversation_service import ConversationService
+
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_email_resilient",
+        artifact_type="draft_email",
+        content={"subject": "Hi"},
+    )
+
+    async def _raise(**_kwargs):
+        raise RuntimeError("db down")
+
+    draft_email_spec = ArtifactEntry(
+        id="draft_email",
+        name="draft_email",
+        description="Email draft",
+        label="Email",
+        icon="mail",
+        body="",
+        default_status="draft",
+        in_progress_status="",
+        actions={"sent": "sent_at"},
+        supports_streaming=True,
+        display_mode="panel",
+        summarizer_name="email_summarizer",
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts,
+            "get_database",
+            new=AsyncMock(return_value=object()),
+        ),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=draft_email_spec),
+        ),
+        patch.object(
+            artifacts,
+            "get_event_actions",
+            return_value=frozenset(),
+        ),
+        patch.object(
+            ConversationService,
+            "add_system_event_part",
+            new=_raise,
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_email_resilient/action",
+            json={
+                "actionName": "sent",
+                "eventId": "evt_1",
+                "summary": {"to": "alice@example.com"},
+                "at": "2026-04-24T12:00:00Z",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    # part_id is content-addressed so it's returned even when the underlying
+    # write fails — callers (e.g. follow-up queueing) keep a stable handle.
+    assert body["part_id"] == "ctx_action_art_email_resilient_sent_evt_1"
 
 
 def test_record_artifact_action_rejects_invalid_declared_event_summary():

@@ -1334,6 +1334,31 @@ async def recover_stale_async_jobs(
                                     "duration_ms": duration_ms,
                                 },
                             )
+                            # Match the parent-conversation bump that
+                            # ``create_conversation_part`` issues so the
+                            # sidebar's most-recently-active sort and SSE
+                            # ``replay_version`` tick fire when a stale
+                            # batch tool's response row is materialized here.
+                            # ``GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)``
+                            # keeps the column monotonic if a concurrent
+                            # visible-part write commits with a later
+                            # ``now`` while recovery is running — naked
+                            # ``:now`` would drag the column backwards.
+                            # The response row materialized here is a
+                            # tool/sub_agent response (not user-visible),
+                            # so ``last_message_at`` is intentionally not
+                            # touched.
+                            await session.execute(
+                                sa.text(
+                                    """
+                                    UPDATE conversations
+                                    SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
+                                        replay_version = replay_version + 1
+                                    WHERE id = :conversation_id
+                                    """
+                                ),
+                                {"now": now, "conversation_id": request_row.conversation_id},
+                            )
                 recovered += 1
 
             await session.commit()

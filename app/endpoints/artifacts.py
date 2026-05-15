@@ -62,10 +62,12 @@ async def _write_action_context_if_transitioned(
     which transition it was. One slot per (artifact, action): repeated
     flips overwrite, so the context always reflects the current state.
 
-    Raises on write failure: the action history is part of the artifact
-    contract, so a DB/runtime error persisting it is surfaced to the request
-    handler (which will turn it into a 500). Silently dropping action history
-    leaves the UI and agent state out of sync without any signal.
+    The artifact state itself is already persisted before this fires;
+    ``write_artifact_action_part`` swallows ``add_system_event_part``
+    failures internally with structured logging so a DB hiccup writing
+    the LLM-context event doesn't turn a successful action into a 500.
+    Programming errors (e.g. spec lookup / summarizer failure) still
+    propagate.
     """
     db = await get_database()
     spec = await _lookup_artifact(db, artifact.artifact_type)

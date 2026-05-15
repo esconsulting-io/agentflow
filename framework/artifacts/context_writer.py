@@ -12,8 +12,11 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
+from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
+
+logger = get_logger()
 
 
 def _escape_system_event_body(body: str) -> str:
@@ -103,22 +106,43 @@ async def write_artifact_summary_part(
     status: str,
     summary: str,
 ) -> None:
-    """Persist a system event with an artifact summary."""
+    """Persist a system event with an artifact summary.
+
+    The artifact itself is already persisted before this fires; the system
+    event is best-effort LLM-context bookkeeping. A DB hiccup or oversized
+    content shouldn't turn a successful user-action endpoint into a 500.
+    Failures are logged structurally so monitoring can alert without
+    propagating to the request handler — matches the compaction-write
+    pattern in ``framework/agents/conversation_memory.py``.
+    """
     part_content = system_event_block(
         "artifact_summary",
         _escape_system_event_body(summary),
         {"id": artifact_id, "type": artifact_type, "status": status},
     )
-    await ConversationService.add_system_event_part(
-        conversation_id=conversation_id,
-        content=part_content,
-        part_id=f"ctx_summary_{artifact_id}",
-        extra_metadata={
-            "trigger_type": "artifact_summary",
-            "trigger_display": f"{label} rendered",
-            "show_in_timeline": False,
-        },
-    )
+    try:
+        await ConversationService.add_system_event_part(
+            conversation_id=conversation_id,
+            content=part_content,
+            part_id=f"ctx_summary_{artifact_id}",
+            extra_metadata={
+                "trigger_type": "artifact_summary",
+                "trigger_display": f"{label} rendered",
+                "show_in_timeline": False,
+            },
+        )
+    except (RuntimeError, ValueError, OSError) as e:
+        logger.warning(
+            f"Failed to write artifact summary system event for {artifact_type}:{artifact_id}: {e}",
+            event="artifact_event_write_failed",
+            data={
+                "kind": "summary",
+                "conversation_id": conversation_id,
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "error": str(e),
+            },
+        )
 
 
 async def write_artifact_action_part(
@@ -144,7 +168,13 @@ async def write_artifact_action_part(
     sees every event in history instead of only the most recent one.
 
     Returns the resolved ``part_id`` so callers can ack the write without
-    re-deriving the content-addressed id.
+    re-deriving the content-addressed id. The artifact-action state itself
+    is already persisted before this fires; the system event is best-effort
+    LLM-context bookkeeping. A DB hiccup or oversized content shouldn't
+    turn a successful user-action endpoint into a 500. Failures are logged
+    structurally so monitoring can alert without propagating to the
+    request handler — matches the compaction-write pattern in
+    ``framework/agents/conversation_memory.py``.
     """
     if unique_suffix is not None and not unique_suffix:
         # Fail loud per the "no silent defaults for required data" rule:
@@ -161,13 +191,28 @@ async def write_artifact_action_part(
     part_id = f"ctx_action_{artifact_id}_{action_name}"
     if unique_suffix:
         part_id = f"{part_id}_{unique_suffix}"
-    await ConversationService.add_system_event_part(
-        conversation_id=conversation_id,
-        content=part_content,
-        part_id=part_id,
-        extra_metadata={
-            "trigger_type": "artifact_action",
-            "trigger_display": f"{label} {action_name}",
-        },
-    )
+    try:
+        await ConversationService.add_system_event_part(
+            conversation_id=conversation_id,
+            content=part_content,
+            part_id=part_id,
+            extra_metadata={
+                "trigger_type": "artifact_action",
+                "trigger_display": f"{label} {action_name}",
+            },
+        )
+    except (RuntimeError, ValueError, OSError) as e:
+        logger.warning(
+            f"Failed to write artifact action system event for {artifact_type}:{artifact_id} ({action_name}): {e}",
+            event="artifact_event_write_failed",
+            data={
+                "kind": "action",
+                "conversation_id": conversation_id,
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "action_name": action_name,
+                "part_id": part_id,
+                "error": str(e),
+            },
+        )
     return part_id
