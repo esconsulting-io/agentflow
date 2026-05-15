@@ -34,6 +34,7 @@ from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tasks import router as tasks_router
+from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.usage import router as usage_router
 from app.endpoints.vapi_webhook import router as vapi_webhook_router
@@ -64,6 +65,7 @@ __all__ = [
     "settings_router",
     "subagents_router",
     "tasks_router",
+    "tenant_provisioning_router",
     "usage_router",
     "llm_router",
     "llm_internal_router",
