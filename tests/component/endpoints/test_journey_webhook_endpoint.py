@@ -207,13 +207,139 @@ def test_execute_scheduled_task_rejects_payload_tenant_mismatch():
     assert response.json() == {"detail": "Payload tenantName must match authenticated tenant context."}
 
 
-def test_build_journey_request_context_omits_unsupported_primary_object_kind():
+def test_build_journey_request_context_includes_unknown_primary_object_kind_safely():
     payload = _journey_chat_payload()
     payload["context"]["primary_object"]["kind"] = "legacy"
+    payload["context"]["primary_object"]["type"] = "custom_event"
+    secret_value = "sk-" + "testsecretsecretsecret"
+    payload["context"]["primary_object"]["properties"]["api_key"] = secret_value
 
     request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
 
-    assert request_context == {"user_company": "tenant-a"}
+    block = request_context["runtime_prompt_blocks"]["automation_context"]
+    assert "<automation_context>" in block
+    assert '<primary_object kind="legacy" type="custom_event" id="003123" name="Ada &lt;Lovelace&gt;"' in block
+    assert "[REDACTED]" in block
+    assert secret_value not in block
+
+
+def test_build_journey_request_context_includes_meeting_transcript_ref():
+    payload = _journey_chat_payload()
+    payload["context"]["primary_object"] = {
+        "kind": "meeting",
+        "type": "events",
+        "id": "mtg_123",
+        "name": "Sprint Review",
+        "account_id": "001123",
+        "account_name": "Acme & Co",
+        "properties": {
+            "owner_user_id": "005123",
+            "owner_name": "Jane Owner",
+            "owner_email": "jane@example.com",
+            "statusCode": "done",
+            "transcriptId": "tr_123",
+            "botId": "bot_123",
+            "webhookEvent": "transcript.done",
+        },
+    }
+
+    request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
+
+    block = request_context["runtime_prompt_blocks"]["automation_context"]
+    assert '<primary_object kind="meeting" type="events" id="mtg_123" name="Sprint Review">' in block
+    assert '<account id="001123" name="Acme &amp; Co"/>' in block
+    assert '<owner id="005123" name="Jane Owner" email="jane@example.com"/>' in block
+    assert (
+        '<transcript_ref status="done" transcript_id="tr_123" bot_id="bot_123" webhook_event="transcript.done">'
+    ) in block
+    assert "use the meeting id with transcript tools" in block
+
+
+def test_build_journey_request_context_includes_inline_meeting_transcript_when_supplied():
+    payload = _journey_chat_payload()
+    payload["context"]["primary_object"] = {
+        "kind": "meeting",
+        "type": "meetings",
+        "id": "mtg_456",
+        "name": "Renewal Call",
+        "account_id": "",
+        "account_name": "",
+        "properties": {
+            "statusCode": "done",
+            "transcript": "Sam: Send <proposal> by Friday.",
+        },
+    }
+
+    request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
+
+    block = request_context["runtime_prompt_blocks"]["automation_context"]
+    assert '<primary_object kind="meeting" type="meetings" id="mtg_456" name="Renewal Call">' in block
+    assert '<transcript status="done">Sam: Send &lt;proposal&gt; by Friday.</transcript>' in block
+
+
+def test_build_journey_request_context_includes_trigger_related_and_additional_context():
+    payload = _journey_chat_payload()
+    payload["context"]["triggerContext"] = {
+        "eventType": "meeting_transcript_ready",
+        "authorization": "Bearer abcdefghijklmnop",
+    }
+    payload["context"]["related_objects"] = {
+        "agentflow_chat": [
+            {
+                "assistant_message": "Earlier <answer>",
+                "conversation_id": "conv_123",
+            }
+        ]
+    }
+    payload["context"]["automation_variables"] = {"priority": "high"}
+
+    request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
+
+    block = request_context["runtime_prompt_blocks"]["automation_context"]
+    assert "<trigger_context>" in block
+    assert "meeting_transcript_ready" in block
+    assert "Bearer abcdefghijklmnop" not in block
+    assert "[REDACTED]" in block
+    assert "<related_objects>" in block
+    assert "Earlier &lt;answer&gt;" in block
+    assert "<additional_context>" in block
+    assert "priority" in block
+
+
+def test_build_journey_request_context_respects_context_input_toggles():
+    payload = _journey_chat_payload()
+    payload["context"]["triggerContext"] = {"eventType": "meeting_transcript_ready"}
+    payload["context"]["related_objects"] = {"agentflow_chat": [{"assistant_message": "Earlier answer"}]}
+    payload["context"]["automation_variables"] = {"priority": "high"}
+    payload["context"]["primary_object"] = {
+        "kind": "meeting",
+        "type": "meetings",
+        "id": "mtg_456",
+        "name": "Renewal Call",
+        "properties": {
+            "statusCode": "done",
+            "transcript": "Sam: Send proposal by Friday.",
+            "customField": "Keep me",
+        },
+    }
+    payload["config"]["context_inputs"] = {
+        "primary_object_properties": False,
+        "transcript": False,
+        "trigger_context": False,
+        "related_objects": False,
+        "additional_context": False,
+    }
+
+    request_context = journey_webhook._build_journey_request_context(journey_webhook.NodeExecutionPayload(**payload))
+
+    block = request_context["runtime_prompt_blocks"]["automation_context"]
+    assert '<primary_object kind="meeting" type="meetings" id="mtg_456" name="Renewal Call"/>' in block
+    assert "<properties>" not in block
+    assert "<transcript" not in block
+    assert "proposal by Friday" not in block
+    assert "<trigger_context>" not in block
+    assert "<related_objects>" not in block
+    assert "<additional_context>" not in block
 
 
 def test_build_agent_run_kwargs_omits_empty_selected_tools():
@@ -438,8 +564,11 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     assert run_kwargs["selected_tools"] == ["calendar.search", "records.search"]
     assert run_kwargs["request_context"]["user_company"] == "tenant-a"
     assert "context" not in run_kwargs["request_context"].get("runtime_prompt_blocks", {})
-    assert "<primary_object" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
-    assert "Ada &lt;Lovelace&gt;" in run_kwargs["request_context"]["runtime_prompt_blocks"]["primary_object"]
+    automation_block = run_kwargs["request_context"]["runtime_prompt_blocks"]["automation_context"]
+    assert "<automation_context>" in automation_block
+    assert "<workflow" in automation_block
+    assert "<primary_object" in automation_block
+    assert "Ada &lt;Lovelace&gt;" in automation_block
     set_knowledge_bases_mock.assert_called_once_with(["kb_sales"])
     set_skills_mock.assert_called_once_with(["brand"])
     set_artifacts_mock.assert_called_once_with(["report"])

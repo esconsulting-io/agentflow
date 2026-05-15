@@ -6,6 +6,7 @@ Internal Journey webhook endpoint for third-party journey nodes.
 import asyncio
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 import re
 from typing import Any
@@ -29,6 +30,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
+from framework.security.redaction import redact_value
 from framework.services.agent_follow_up_service import remove_seed_part_from_history
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
@@ -39,6 +41,66 @@ router = APIRouter(prefix="/internal/journey", tags=["journey-webhook"])
 
 TEMPLATE_PATTERN = re.compile(r"\{\{([^}]+)\}\}")
 _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+AUTOMATION_TRANSCRIPT_MAX_CHARS = 120_000
+AUTOMATION_JSON_MAX_CHARS = 16_000
+AUTOMATION_JSON_VALUE_MAX_CHARS = 4_096
+AUTOMATION_JSON_MAX_ITEMS = 40
+AUTOMATION_RELATED_OBJECT_MAX_KEYS = 12
+AUTOMATION_RELATED_OBJECT_MAX_ITEMS = 5
+_TRANSCRIPT_TEXT_KEYS = (
+    "transcript",
+    "transcriptText",
+    "transcript_text",
+    "rawTranscript",
+    "raw_transcript",
+)
+_GENERIC_TRANSCRIPT_TEXT_KEYS = ("text", "raw")
+_PRIMARY_OBJECT_RESERVED_KEYS = {
+    "kind",
+    "type",
+    "id",
+    "name",
+    "account_id",
+    "account_name",
+    "properties",
+    "related_objects",
+    "triggerContext",
+    "trigger_context",
+    "headless",
+}
+_AUTOMATION_CONTEXT_RESERVED_KEYS = {
+    "primary_object",
+    "related_objects",
+    "triggerContext",
+    "trigger_context",
+    "headless",
+}
+_AUTOMATION_CONTEXT_INPUT_DEFAULTS = {
+    "primary_object": True,
+    "primary_object_properties": True,
+    "transcript": True,
+    "trigger_context": True,
+    "related_objects": True,
+    "headless_context": True,
+    "additional_context": True,
+}
+_TRANSCRIPT_CONTEXT_PROPERTY_KEYS = (
+    set(_TRANSCRIPT_TEXT_KEYS)
+    | set(_GENERIC_TRANSCRIPT_TEXT_KEYS)
+    | {
+        "transcriptStatus",
+        "transcript_status",
+        "statusCode",
+        "transcriptId",
+        "transcript_id",
+        "recordingId",
+        "recording_id",
+        "botId",
+        "bot_id",
+        "webhookEvent",
+        "webhook_event",
+    }
+)
 
 
 class NodeExecutionPayload(BaseModel):
@@ -168,65 +230,346 @@ def _format_attrs(attrs: dict[str, Any]) -> str:
     return "".join(out)
 
 
-def _render_primary_object_block(primary: dict[str, Any]) -> str | None:
-    """Render a structured <primary_object> block for the agent's system prompt.
+def _clean_primary_string(value: Any) -> str:
+    return str(value or "").strip()
 
-    Relies on API-side enrichment to populate kind/name/account_id/account_name
-    at the top level of primary_object. Returns None when kind is missing or
-    unsupported (e.g. legacy journey types) so the block is simply omitted.
-    """
-    kind = primary.get("kind")
-    if kind not in ("account", "contact", "opportunity"):
+
+def _first_primary_value(
+    primary: dict[str, Any],
+    properties: dict[str, Any],
+    *keys: str,
+) -> Any:
+    for key in keys:
+        value = primary.get(key)
+        if _clean_primary_string(value):
+            return value
+    for key in keys:
+        value = properties.get(key)
+        if _clean_primary_string(value):
+            return value
+    return None
+
+
+def _truncate_prompt_text(value: str, *, max_chars: int) -> str:
+    normalized = value.strip()
+    if len(normalized) <= max_chars:
+        return normalized
+    omitted = len(normalized) - max_chars
+    return normalized[:max_chars].rstrip() + f"\n[truncated {omitted} chars]"
+
+
+def _stringify_prompt_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (dict, list)):
+        try:
+            return json.dumps(value, ensure_ascii=False, indent=2, default=str).strip()
+        except (TypeError, ValueError):
+            return str(value).strip()
+    return str(value).strip()
+
+
+def _to_prompt_json(
+    value: Any,
+    *,
+    max_chars: int = AUTOMATION_JSON_MAX_CHARS,
+    max_items: int = AUTOMATION_JSON_MAX_ITEMS,
+    max_depth: int = 4,
+    max_string: int = AUTOMATION_JSON_VALUE_MAX_CHARS,
+) -> str:
+    safe_value = redact_value(value, max_depth=max_depth, max_items=max_items, max_string=max_string)
+    try:
+        rendered = json.dumps(safe_value, ensure_ascii=False, indent=2, default=str).strip()
+    except (TypeError, ValueError):
+        rendered = str(safe_value).strip()
+    return _truncate_prompt_text(rendered, max_chars=max_chars)
+
+
+def _render_json_tag(
+    name: str,
+    value: Any,
+    *,
+    max_chars: int = AUTOMATION_JSON_MAX_CHARS,
+    max_items: int = AUTOMATION_JSON_MAX_ITEMS,
+    max_depth: int = 4,
+    max_string: int = AUTOMATION_JSON_VALUE_MAX_CHARS,
+    indent: str = "  ",
+) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (dict, list, tuple, set, frozenset)) and not value:
+        return None
+    rendered = _to_prompt_json(
+        value,
+        max_chars=max_chars,
+        max_items=max_items,
+        max_depth=max_depth,
+        max_string=max_string,
+    )
+    if not rendered:
+        return None
+    return f"{indent}<{name}>{_xml_escape(rendered)}</{name}>"
+
+
+def _indent_block(block: str, *, indent: str = "  ") -> str:
+    return "\n".join(f"{indent}{line}" if line else line for line in block.splitlines())
+
+
+def _safe_primary_properties(
+    properties: dict[str, Any],
+    *,
+    exclude_generic_transcript_text: bool,
+) -> dict[str, Any]:
+    excluded = set(_TRANSCRIPT_TEXT_KEYS)
+    if exclude_generic_transcript_text:
+        excluded.update(_GENERIC_TRANSCRIPT_TEXT_KEYS)
+    return {key: value for key, value in properties.items() if key not in excluded}
+
+
+def _extra_primary_fields(primary: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in primary.items() if key not in _PRIMARY_OBJECT_RESERVED_KEYS}
+
+
+def _normalize_automation_context_inputs(config: dict[str, Any]) -> dict[str, bool]:
+    raw_inputs = config.get("context_inputs")
+    if not isinstance(raw_inputs, dict):
+        return dict(_AUTOMATION_CONTEXT_INPUT_DEFAULTS)
+    normalized: dict[str, bool] = {}
+    for key, default in _AUTOMATION_CONTEXT_INPUT_DEFAULTS.items():
+        raw_value = raw_inputs.get(key)
+        normalized[key] = raw_value if isinstance(raw_value, bool) else default
+    return normalized
+
+
+def _bound_related_objects(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+
+    bounded: dict[str, Any] = {}
+    items = list(value.items())
+    for key, related_value in items[:AUTOMATION_RELATED_OBJECT_MAX_KEYS]:
+        if isinstance(related_value, list):
+            bounded[key] = related_value[:AUTOMATION_RELATED_OBJECT_MAX_ITEMS]
+            if len(related_value) > AUTOMATION_RELATED_OBJECT_MAX_ITEMS:
+                bounded[key].append(f"<truncated {len(related_value) - AUTOMATION_RELATED_OBJECT_MAX_ITEMS} items>")
+        else:
+            bounded[key] = related_value
+    if len(items) > AUTOMATION_RELATED_OBJECT_MAX_KEYS:
+        bounded["<truncated>"] = f"{len(items) - AUTOMATION_RELATED_OBJECT_MAX_KEYS} additional keys omitted"
+    return bounded
+
+
+def _append_transcript_context(
+    lines: list[str],
+    primary: dict[str, Any],
+    properties: dict[str, Any],
+    *,
+    include_generic_text_fields: bool,
+) -> None:
+    transcript_value = _first_primary_value(primary, properties, *_TRANSCRIPT_TEXT_KEYS)
+    if transcript_value is None and include_generic_text_fields:
+        transcript_value = _first_primary_value(primary, properties, *_GENERIC_TRANSCRIPT_TEXT_KEYS)
+    transcript_text = _stringify_prompt_value(transcript_value)
+    transcript_attrs = _format_attrs(
+        {
+            "status": _first_primary_value(primary, properties, "transcriptStatus", "transcript_status", "statusCode"),
+            "transcript_id": _first_primary_value(primary, properties, "transcriptId", "transcript_id"),
+            "recording_id": _first_primary_value(primary, properties, "recordingId", "recording_id"),
+            "bot_id": _first_primary_value(primary, properties, "botId", "bot_id"),
+            "webhook_event": _first_primary_value(primary, properties, "webhookEvent", "webhook_event"),
+        }
+    )
+    if transcript_text:
+        visible = _truncate_prompt_text(transcript_text, max_chars=AUTOMATION_TRANSCRIPT_MAX_CHARS)
+        lines.append(f"  <transcript{transcript_attrs}>{_xml_escape(visible)}</transcript>")
+    elif transcript_attrs:
+        lines.append(
+            f"  <transcript_ref{transcript_attrs}>"
+            "Transcript metadata is present; use the meeting id with transcript tools for full text."
+            "</transcript_ref>"
+        )
+
+
+def _render_primary_object_block(primary: dict[str, Any]) -> str | None:
+    return _render_primary_object_block_with_inputs(primary, dict(_AUTOMATION_CONTEXT_INPUT_DEFAULTS))
+
+
+def _render_primary_object_block_with_inputs(primary: dict[str, Any], context_inputs: dict[str, bool]) -> str | None:
+    """Render the primary automation object without assuming a CRM-only shape."""
+    if not context_inputs.get("primary_object", True) or not isinstance(primary, dict) or not primary:
         return None
 
-    object_id = str(primary.get("id") or "").strip()
-    object_name = str(primary.get("name") or "").strip()
-    account_id = str(primary.get("account_id") or "").strip()
-    account_name = str(primary.get("account_name") or "").strip()
-    properties = primary.get("properties") or {}
+    raw_properties = primary.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    kind = _clean_primary_string(_first_primary_value(primary, properties, "kind", "object_kind", "objectKind"))
+    object_type = _clean_primary_string(_first_primary_value(primary, properties, "type", "object_type", "objectType"))
+    object_id = _clean_primary_string(
+        _first_primary_value(primary, properties, "id", "uuid", "object_id", "objectId", "record_id", "recordId")
+    )
+    object_name = _clean_primary_string(
+        _first_primary_value(primary, properties, "name", "display_name", "displayName", "label", "title", "subject")
+    )
+    account_id = _clean_primary_string(
+        _first_primary_value(primary, properties, "account_id", "accountId", "account_uuid", "accountUuid")
+    )
+    account_name = _clean_primary_string(
+        _first_primary_value(primary, properties, "account_name", "accountName", "company", "companyName")
+    )
 
-    header = f"<primary_object{_format_attrs({'kind': kind, 'id': object_id, 'name': object_name})}"
+    extra_fields = _extra_primary_fields(primary)
+    if not any((kind, object_type, object_id, object_name, account_id, account_name, properties, extra_fields)):
+        return None
 
-    owner_id = str(properties.get("owner_user_id") or "").strip()
-    owner_name = str(properties.get("owner_name") or "").strip()
-    owner_email = str(properties.get("owner_email") or "").strip()
-    owner_tag = ""
+    header_attrs: dict[str, Any] = {
+        "kind": kind,
+        "type": object_type,
+        "id": object_id,
+        "name": object_name,
+    }
+    header_attrs.update(
+        {
+            "email": _first_primary_value(primary, properties, "email"),
+            "title": _first_primary_value(primary, properties, "title"),
+            "stage": _first_primary_value(primary, properties, "stageName", "stage", "status"),
+            "amount": _first_primary_value(primary, properties, "amount"),
+            "close_date": _first_primary_value(primary, properties, "closeDate", "close_date"),
+            "start_time": _first_primary_value(primary, properties, "startDateTime", "start_time", "startTime"),
+            "end_time": _first_primary_value(primary, properties, "endDateTime", "end_time", "endTime"),
+            "timezone": _first_primary_value(primary, properties, "timezone"),
+            "source": _first_primary_value(primary, properties, "meetingSource", "source"),
+            "meeting_link": _first_primary_value(primary, properties, "meetingLink", "meeting_link"),
+            "subject": _first_primary_value(primary, properties, "subject"),
+            "from": _first_primary_value(primary, properties, "from", "fromEmail", "from_email"),
+            "sent_at": _first_primary_value(primary, properties, "sentAt", "sent_at", "date"),
+            "channel": _first_primary_value(primary, properties, "channel", "channelName", "channel_name"),
+        }
+    )
+    header = f"<primary_object{_format_attrs(header_attrs)}"
+
+    lines: list[str] = []
+    owner_id = _clean_primary_string(
+        _first_primary_value(primary, properties, "owner_user_id", "ownerUserId", "owner_id", "ownerId")
+    )
+    owner_name = _clean_primary_string(_first_primary_value(primary, properties, "owner_name", "ownerName"))
+    owner_email = _clean_primary_string(_first_primary_value(primary, properties, "owner_email", "ownerEmail"))
     if owner_id or owner_name or owner_email:
         owner_attrs = _format_attrs({"id": owner_id, "name": owner_name, "email": owner_email})
-        owner_tag = f"  <owner{owner_attrs}/>\n"
+        lines.append(f"  <owner{owner_attrs}/>")
 
-    account_tag = ""
     if kind != "account" and (account_id or account_name):
         account_attrs = _format_attrs({"id": account_id, "name": account_name})
-        account_tag = f"  <account{account_attrs}/>\n"
+        lines.append(f"  <account{account_attrs}/>")
 
-    extras = ""
-    if kind == "contact":
-        extras = _format_attrs(
-            {
-                "email": properties.get("email"),
-                "title": properties.get("title"),
-            }
-        )
-    elif kind == "opportunity":
-        extras = _format_attrs(
-            {
-                "stage": properties.get("stageName"),
-                "amount": properties.get("amount"),
-                "close_date": properties.get("closeDate"),
-            }
+    kind_normalized = kind.lower()
+    object_type_normalized = object_type.lower()
+    transcript_like_object = (
+        kind_normalized == "meeting"
+        or "meeting" in object_type_normalized
+        or "transcript" in object_type_normalized
+        or object_type_normalized in {"calendar_event", "calendarevent"}
+    )
+    include_transcript = context_inputs.get("transcript", True)
+    if include_transcript:
+        _append_transcript_context(
+            lines,
+            primary,
+            properties,
+            include_generic_text_fields=transcript_like_object,
         )
 
-    inner = account_tag + owner_tag
-    if not inner:
-        return f"{header}{extras}/>"
-    return f"{header}{extras}>\n{inner}</primary_object>"
+    if context_inputs.get("primary_object_properties", True):
+        safe_properties = _safe_primary_properties(
+            properties,
+            exclude_generic_transcript_text=transcript_like_object,
+        )
+        if not include_transcript and transcript_like_object:
+            safe_properties = {
+                key: value for key, value in safe_properties.items() if key not in _TRANSCRIPT_CONTEXT_PROPERTY_KEYS
+            }
+        if properties_tag := _render_json_tag("properties", safe_properties, indent="  "):
+            lines.append(properties_tag)
+        if extra_fields_tag := _render_json_tag("extra_fields", extra_fields, indent="  "):
+            lines.append(extra_fields_tag)
+
+    if not lines:
+        return f"{header}/>"
+    inner = "\n".join(lines)
+    return f"{header}>\n{inner}\n</primary_object>"
+
+
+def _render_workflow_block(payload: NodeExecutionPayload) -> str:
+    attrs = _format_attrs(
+        {
+            "journey_uuid": payload.journeyUuid,
+            "journey_name": payload.journeyName,
+            "journey_version": payload.journeyVersion,
+            "instance_uuid": payload.instanceUuid,
+            "node_id": payload.nodeId,
+            "node_key": payload.nodeKey,
+            "node_label": payload.nodeLabel,
+            "trigger_type": payload.triggerType,
+            "entry_trigger_id": payload.entryTriggerId,
+            "triggered_by_user_id": payload.triggeredByUserId,
+        }
+    )
+    return f"<workflow{attrs}/>"
+
+
+def _render_automation_context_block(payload: NodeExecutionPayload) -> str:
+    context = payload.context if isinstance(payload.context, dict) else {}
+    context_inputs = _normalize_automation_context_inputs(payload.config if isinstance(payload.config, dict) else {})
+    primary_object = context.get("primary_object")
+    primary = primary_object if isinstance(primary_object, dict) else {}
+
+    lines = ["<automation_context>", _indent_block(_render_workflow_block(payload))]
+    if primary_block := _render_primary_object_block_with_inputs(primary, context_inputs):
+        lines.append(_indent_block(primary_block))
+
+    if context_inputs.get("trigger_context", True):
+        trigger_context = context.get("triggerContext")
+        if trigger_context is None:
+            trigger_context = context.get("trigger_context")
+        if trigger_context is None:
+            trigger_context = primary.get("triggerContext") or primary.get("trigger_context")
+        if trigger_tag := _render_json_tag("trigger_context", trigger_context, max_chars=AUTOMATION_JSON_MAX_CHARS):
+            lines.append(trigger_tag)
+
+    if context_inputs.get("headless_context", True):
+        headless_context = context.get("headless") or primary.get("headless")
+        if headless_tag := _render_json_tag("headless_context", headless_context, max_chars=AUTOMATION_JSON_MAX_CHARS):
+            lines.append(headless_tag)
+
+    if context_inputs.get("related_objects", True):
+        related_objects = _bound_related_objects(context.get("related_objects"))
+        if related_tag := _render_json_tag(
+            "related_objects",
+            related_objects,
+            max_chars=AUTOMATION_JSON_MAX_CHARS,
+            max_items=AUTOMATION_RELATED_OBJECT_MAX_ITEMS + 2,
+        ):
+            lines.append(related_tag)
+
+    if context_inputs.get("additional_context", True):
+        additional_context = {
+            key: value for key, value in context.items() if key not in _AUTOMATION_CONTEXT_RESERVED_KEYS
+        }
+        if additional_tag := _render_json_tag(
+            "additional_context",
+            additional_context,
+            max_chars=AUTOMATION_JSON_MAX_CHARS,
+        ):
+            lines.append(additional_tag)
+
+    lines.append("</automation_context>")
+    return "\n".join(lines)
 
 
 def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, Any]:
     """Build request_context for the journey agent run.
 
-    Produces one structured <primary_object> block (registered under its own
+    Produces one structured automation block (registered under its own
     runtime_prompt_blocks key, not the overloaded "context") so the system
     prefix stays cache-stable via _build_session_context_block.
     """
@@ -234,10 +577,9 @@ def _build_journey_request_context(payload: NodeExecutionPayload) -> dict[str, A
         "user_company": payload.tenantName,
     }
 
-    primary_object = payload.context.get("primary_object") or {}
-    block = _render_primary_object_block(primary_object)
-    if block:
-        request_context["runtime_prompt_blocks"] = {"primary_object": block}
+    request_context["runtime_prompt_blocks"] = {
+        "automation_context": _render_automation_context_block(payload),
+    }
 
     return request_context
 
