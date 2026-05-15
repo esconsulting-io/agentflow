@@ -84,6 +84,33 @@ def check_docker_compose() -> Check:
     return Check("Docker Compose", False, "install Docker Compose v2 or legacy docker-compose", required=False)
 
 
+def check_podcast_audio_backend() -> Check:
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return Check("Podcast audio backend", True, f"system ffmpeg is available at {system_ffmpeg}", required=False)
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+    except ImportError:
+        return Check(
+            "Podcast audio backend",
+            False,
+            "ffmpeg is not on PATH and imageio-ffmpeg is not installed",
+            required=False,
+        )
+    try:
+        ffmpeg_exe = get_ffmpeg_exe()
+        subprocess.run(
+            [ffmpeg_exe, "-version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return Check("Podcast audio backend", False, f"bundled ffmpeg failed: {exc}", required=False)
+    return Check("Podcast audio backend", True, f"bundled ffmpeg is available at {ffmpeg_exe}", required=False)
+
+
 def check_env(env: dict[str, str], env_file: Path) -> list[Check]:
     checks: list[Check] = []
 
@@ -198,8 +225,7 @@ def main() -> int:
         check_command("uv", ["uv", "--version"]),
         check_command("Docker", ["docker", "--version"]),
         check_docker_compose(),
-        check_command("ffmpeg", ["ffmpeg", "-version"], required=False),
-        check_command("ffprobe", ["ffprobe", "-version"], required=False),
+        check_podcast_audio_backend(),
     ]
     checks.extend(check_env(env, env_file))
 

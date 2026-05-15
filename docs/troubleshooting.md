@@ -46,14 +46,14 @@ DEV_USER_ID=local-dev
 For production, send a valid Auth0 bearer token configured for
 `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, and `AUTH0_ISSUER`.
 
-## Podcast Tool Fails With `ffprobe`
+## Podcast Tool Fails With FFmpeg
 
-`create_podcast_episode` stitches xAI TTS segments with `pydub`, which needs
-the FFmpeg command-line tools on `PATH`. The Docker image installs them, but
-host-run local development needs them installed separately:
+`create_podcast_episode` stitches xAI TTS segments with FFmpeg. The app uses a
+packaged FFmpeg binary when system `ffmpeg` is not on `PATH`; `make doctor`
+shows which backend is available. If both are missing, install dependencies:
 
 ```bash
-brew install ffmpeg
+uv sync --locked
 make doctor
 ```
 
