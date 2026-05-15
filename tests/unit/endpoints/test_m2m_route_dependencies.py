@@ -5,6 +5,7 @@ from fastapi.routing import APIRoute
 from app.endpoints.execution import router as execution_router
 from app.endpoints.management import router as management_router
 from app.endpoints.meta import router as meta_router
+from app.endpoints.subagents import router as subagents_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 
 
@@ -30,6 +31,26 @@ def test_agents_route_uses_current_user_dependency() -> None:
     dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
 
     assert get_current_user in dependency_calls
+
+
+def test_subagent_management_routes_use_current_principal_dependency() -> None:
+    # These routes allow normal users, plus scoped M2M tenant-admin principals.
+    # The endpoint code still gates machine principals through
+    # require_tenant_admin_principal(agentflow:admin).
+    missing_principal = []
+    unexpected_user_dependency = []
+    for route in subagents_router.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+        route_label = f"{sorted(route.methods)} {route.path}"
+        if get_current_principal not in dependency_calls:
+            missing_principal.append(route_label)
+        if get_current_user in dependency_calls:
+            unexpected_user_dependency.append(route_label)
+
+    assert missing_principal == []
+    assert unexpected_user_dependency == []
 
 
 def test_management_routes_require_current_user_dependency() -> None:
