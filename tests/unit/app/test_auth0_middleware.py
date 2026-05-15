@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
@@ -62,6 +64,103 @@ def test_get_jwks_client_caches_by_issuer(monkeypatch):
     assert first is not second
     assert first.url == "https://issuer-a.example.com/.well-known/jwks.json"
     assert second.url == "https://issuer-b.example.com/.well-known/jwks.json"
+
+
+def test_parse_trusted_issuer_audiences_binds_audiences_to_issuers():
+    entries = auth0_middleware._parse_trusted_issuer_audiences(
+        "https://issuer-a.example.com/|api://a;api://a2, https://issuer-b.example.com/|api://b",
+        setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
+    )
+
+    assert entries == [
+        auth0_middleware.Auth0TrustEntry(
+            issuer="https://issuer-a.example.com/",
+            audiences=("api://a", "api://a2"),
+        ),
+        auth0_middleware.Auth0TrustEntry(issuer="https://issuer-b.example.com/", audiences=("api://b",)),
+    ]
+
+
+def test_parse_trusted_issuer_audiences_rejects_unpaired_config():
+    with pytest.raises(HTTPException) as exc_info:
+        auth0_middleware._parse_trusted_issuer_audiences(
+            "https://issuer-a.example.com/",
+            setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
+        )
+
+    assert exc_info.value.status_code == 503
+    assert "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monkeypatch):
+    seen: dict[str, object] = {}
+
+    class DummyClient:
+        def __init__(self, url: str) -> None:
+            seen["jwks_url"] = url
+
+        def get_signing_key_from_jwt(self, token: str) -> SimpleNamespace:
+            seen["signing_token"] = token
+            return SimpleNamespace(key="public-key")
+
+    async def fake_run_with_timeout(callback, **_kwargs):
+        return callback()
+
+    def fake_decode(token, key="", **kwargs):
+        if kwargs.get("options", {}).get("verify_signature") is False:
+            return {"iss": "https://agentflow.example.com/"}
+        seen["decode"] = {"token": token, "key": key, **kwargs}
+        return {
+            "iss": "https://agentflow.example.com/",
+            "aud": "https://api.useagentflow.co",
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+        }
+
+    monkeypatch.setattr(
+        auth0_middleware.settings,
+        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
+        "https://syncly.example.com/|https://agent.next.syncly-dev.net,"
+        "https://agentflow.example.com/|https://api.useagentflow.co",
+    )
+    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
+    monkeypatch.setattr(auth0_middleware, "run_with_timeout", fake_run_with_timeout)
+    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+
+    claims = await auth0_middleware._verify_machine_token("token-value")
+
+    assert claims["sub"] == "svc-client@clients"
+    assert seen["jwks_url"] == "https://agentflow.example.com/.well-known/jwks.json"
+    assert seen["decode"]["audience"] == ["https://api.useagentflow.co"]
+    assert seen["decode"]["issuer"] == "https://agentflow.example.com/"
+
+
+@pytest.mark.asyncio
+async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(monkeypatch):
+    def fail_jwks_client(_url: str):
+        raise AssertionError("untrusted issuers must not trigger JWKS fetch")
+
+    def fake_decode(_token, **kwargs):
+        if kwargs.get("options", {}).get("verify_signature") is False:
+            return {"iss": "https://unknown.example.com/"}
+        raise AssertionError("trusted decode should not be attempted")
+
+    monkeypatch.setattr(
+        auth0_middleware.settings,
+        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
+        "https://syncly.example.com/|https://dev.api.syncly.us/,"
+        "https://agentflow.example.com/|https://api.useagentflow.co",
+    )
+    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", fail_jwks_client)
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._verify_user_token("token-value")
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Invalid user token"
 
 
 @pytest.mark.asyncio

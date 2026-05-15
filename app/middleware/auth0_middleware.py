@@ -9,6 +9,7 @@ tenant/user headers.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 import threading
 from typing import Literal
@@ -66,6 +67,12 @@ SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 
 
+@dataclass(frozen=True)
+class Auth0TrustEntry:
+    issuer: str
+    audiences: tuple[str, ...]
+
+
 def _normalize_claim_namespace(namespace: str) -> str:
     """Normalize claim namespace prefixes for robust key parsing.
 
@@ -102,6 +109,58 @@ def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
             detail=f"Missing required header: {header_name}",
         )
     return value.strip()
+
+
+def _issuer_cache_key(issuer: str) -> str:
+    return issuer.strip().rstrip("/")
+
+
+def _parse_trusted_issuer_audiences(raw: str | None, *, setting_name: str) -> list[Auth0TrustEntry]:
+    """Parse issuer-bound audience entries from ``issuer|audience[;audience]`` CSV."""
+    if not raw:
+        return []
+
+    entries: list[Auth0TrustEntry] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        issuer, separator, audience_blob = item.partition("|")
+        issuer = issuer.strip()
+        audiences = tuple(audience for audience in audience_blob.replace(";", " ").split() if audience)
+        if not separator or not issuer or not audiences:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"{setting_name} must use issuer|audience[;audience] entries.",
+            )
+        entries.append(Auth0TrustEntry(issuer=issuer, audiences=audiences))
+    return entries
+
+
+def _legacy_trust_entry(issuer: str | None, audience: str | None) -> list[Auth0TrustEntry]:
+    if not issuer or not audience:
+        return []
+    return [Auth0TrustEntry(issuer=issuer, audiences=(audience,))]
+
+
+def _get_m2m_trust_entries() -> list[Auth0TrustEntry]:
+    entries = _parse_trusted_issuer_audiences(
+        settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
+        setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
+    )
+    if entries:
+        return entries
+    return _legacy_trust_entry(_get_required_m2m_issuer(), _get_required_m2m_audience())
+
+
+def _get_user_trust_entries() -> list[Auth0TrustEntry]:
+    entries = _parse_trusted_issuer_audiences(
+        settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
+        setting_name="AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
+    )
+    if entries:
+        return entries
+    return _legacy_trust_entry(_get_required_user_issuer(), _get_required_user_audience())
 
 
 def _get_required_m2m_issuer() -> str:
@@ -149,7 +208,7 @@ def _get_required_user_audience() -> str:
 
 
 def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
-    issuer = issuer.rstrip("/")
+    issuer = _issuer_cache_key(issuer)
     cached = _jwks_clients.get(issuer)
     if cached is not None:
         return cached
@@ -163,7 +222,12 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
 
 
 def _get_jwks_client() -> jwt.PyJWKClient:
-    return _get_jwks_client_for_issuer(_get_required_m2m_issuer())
+    entries = _parse_trusted_issuer_audiences(
+        settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
+        setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
+    )
+    issuer = entries[0].issuer if entries else _get_required_m2m_issuer()
+    return _get_jwks_client_for_issuer(issuer)
 
 
 def _is_machine_token_payload(payload: dict) -> bool:
@@ -172,23 +236,67 @@ def _is_machine_token_payload(payload: dict) -> bool:
     return grant_type == "client-credentials" or subject.endswith("@clients")
 
 
+async def _verify_token_against_trust_entries(
+    token: str,
+    *,
+    trust_entries: list[Auth0TrustEntry],
+    principal_label: Literal["machine", "user"],
+) -> dict:
+    if not trust_entries:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{principal_label.title()} token verification is not configured.",
+        )
+
+    unverified_claims = jwt.decode(
+        token,
+        options={
+            "verify_signature": False,
+            "verify_exp": False,
+            "verify_aud": False,
+            "verify_iss": False,
+        },
+    )
+    if not isinstance(unverified_claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token payload")
+
+    token_issuer = str(unverified_claims.get("iss") or "").strip()
+    if not token_issuer:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token")
+
+    token_issuer_key = _issuer_cache_key(token_issuer)
+    entry = next(
+        (candidate for candidate in trust_entries if _issuer_cache_key(candidate.issuer) == token_issuer_key),
+        None,
+    )
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token")
+
+    jwks_client = _get_jwks_client_for_issuer(entry.issuer)
+    signing_key = await run_with_timeout(
+        lambda: jwks_client.get_signing_key_from_jwt(token),
+        timeout=15,
+        timeout_type="general",
+        wrap_errors=False,
+    )
+    claims = jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=settings.AUTH0_ALGORITHMS,
+        audience=list(entry.audiences),
+        issuer=token_issuer,
+    )
+    if not isinstance(claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token payload")
+    return claims
+
+
 async def _verify_machine_token(token: str) -> dict:
     try:
-        issuer = _get_required_m2m_issuer()
-        audience = _get_required_m2m_audience()
-        jwks_client = _get_jwks_client_for_issuer(issuer)
-        signing_key = await run_with_timeout(
-            lambda: jwks_client.get_signing_key_from_jwt(token),
-            timeout=15,
-            timeout_type="general",
-            wrap_errors=False,
-        )
-        claims = jwt.decode(
+        claims = await _verify_token_against_trust_entries(
             token,
-            signing_key.key,
-            algorithms=settings.AUTH0_ALGORITHMS,
-            audience=audience,
-            issuer=issuer,
+            trust_entries=_get_m2m_trust_entries(),
+            principal_label="machine",
         )
     except HTTPException:
         raise
@@ -223,21 +331,10 @@ async def _verify_machine_token(token: str) -> dict:
 
 async def _verify_user_token(token: str) -> dict:
     try:
-        issuer = _get_required_user_issuer()
-        audience = _get_required_user_audience()
-        jwks_client = _get_jwks_client_for_issuer(issuer)
-        signing_key = await run_with_timeout(
-            lambda: jwks_client.get_signing_key_from_jwt(token),
-            timeout=15,
-            timeout_type="general",
-            wrap_errors=False,
-        )
-        claims = jwt.decode(
+        claims = await _verify_token_against_trust_entries(
             token,
-            signing_key.key,
-            algorithms=settings.AUTH0_ALGORITHMS,
-            audience=audience,
-            issuer=issuer,
+            trust_entries=_get_user_trust_entries(),
+            principal_label="user",
         )
     except HTTPException:
         raise
