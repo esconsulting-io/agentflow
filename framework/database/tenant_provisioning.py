@@ -20,13 +20,26 @@ import subprocess
 import sys
 
 import asyncpg
-from sqlalchemy.engine.url import URL
+from sqlalchemy.engine.url import URL, make_url
 
 from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _url_attr(url: URL | None, name: str):
+    if url is None:
+        return None
+    return getattr(url, name)
+
+
+def _first_env_value(*names: str) -> str | None:
+    for name in names:
+        if name in os.environ:
+            return os.environ[name]
+    return None
 
 
 class TenantProvisioner:
@@ -36,11 +49,26 @@ class TenantProvisioner:
 
     def __init__(self):
         """Initialize the provisioner with connection parameters."""
-        self.host = os.environ.get("POSTGRES_HOST", "localhost")
-        self.port = int(os.environ.get("POSTGRES_PORT", "5432"))
-        self.username = os.environ.get("POSTGRES_USER", "postgres")
-        self.password = os.environ.get("POSTGRES_PASSWORD", "")
+        database_url = os.environ.get("DATABASE_URL")
+        parsed_url = make_url(database_url) if database_url else None
+
+        self.host = (
+            os.environ.get("POSTGRES_HOST") or os.environ.get("AURORA_ENDPOINT") or _url_attr(parsed_url, "host")
+        )
+        self.port = int(
+            os.environ.get("POSTGRES_PORT") or os.environ.get("AURORA_PORT") or _url_attr(parsed_url, "port") or "5432"
+        )
+        self.username = (
+            os.environ.get("POSTGRES_USER") or os.environ.get("AURORA_USERNAME") or _url_attr(parsed_url, "username")
+        )
+        self.password = _first_env_value("POSTGRES_PASSWORD", "AURORA_PASSWORD") or _url_attr(parsed_url, "password")
         self.admin_database = os.environ.get("POSTGRES_ADMIN_DB", "postgres")
+
+        if not self.host or not self.username or self.password is None:
+            raise RuntimeError(
+                "Tenant provisioning database configuration is incomplete. Set POSTGRES_*, AURORA_*, "
+                "or DATABASE_URL so the provisioner can connect to PostgreSQL."
+            )
 
     def _build_connection_url(self, database: str, *, drivername: str = "postgresql+asyncpg") -> URL:
         """Build a tenant-scoped connection URL.

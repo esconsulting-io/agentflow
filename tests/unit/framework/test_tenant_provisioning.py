@@ -162,6 +162,49 @@ def test_connection_strings_percent_encode_special_characters_in_password(monkey
     assert parsed_admin.database == "postgres"
 
 
+def test_connection_parameters_fall_back_to_database_url(monkeypatch):
+    """API runtime only needs ``DATABASE_URL``; provisioner must not default to localhost."""
+    for key in (
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "AURORA_ENDPOINT",
+        "AURORA_PORT",
+        "AURORA_USERNAME",
+        "AURORA_PASSWORD",
+        "POSTGRES_ADMIN_DB",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://runtime:p%40ss@db.internal:6543/incumbent")
+
+    provisioner = TenantProvisioner()
+
+    assert provisioner.host == "db.internal"
+    assert provisioner.port == 6543
+    assert provisioner.username == "runtime"
+    assert provisioner.password == "p@ss"
+    assert provisioner.admin_database == "postgres"
+
+
+def test_connection_parameters_prefer_aurora_env_over_database_url(monkeypatch):
+    """AgentFlow infra may provide Core API-style AURORA_* values."""
+    for key in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_ADMIN_DB"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://runtime:secret@wrong.internal:5432/incumbent")
+    monkeypatch.setenv("AURORA_ENDPOINT", "aurora.internal")
+    monkeypatch.setenv("AURORA_PORT", "7654")
+    monkeypatch.setenv("AURORA_USERNAME", "aurora_user")
+    monkeypatch.setenv("AURORA_PASSWORD", "aurora_secret")
+
+    provisioner = TenantProvisioner()
+
+    assert provisioner.host == "aurora.internal"
+    assert provisioner.port == 7654
+    assert provisioner.username == "aurora_user"
+    assert provisioner.password == "aurora_secret"
+
+
 def test_run_migrations_uses_sync_driver_in_database_url(monkeypatch):
     """Alembic needs a sync driver — verify the DATABASE_URL handed to the
     subprocess uses ``postgresql://`` (no ``+asyncpg``) without a fragile
