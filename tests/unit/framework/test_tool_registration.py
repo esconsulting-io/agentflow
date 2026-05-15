@@ -345,6 +345,17 @@ class TestGlobalToolRegistry:
         assert manager.get_tool("Customer_Success_Renewal_Room") is valid
         assert any(manager.resolve_tool_name(name) == display.name for name in llm_names if name != valid.name)
 
+    def test_agent_allowed_tool_names_use_runtime_names_for_llm_aliases(self):
+        agent = Agent(name="AliasAllowedAgent")
+        instance = Tool(name="Support Automation Desk", description="copy", func=lambda x: x)
+        agent.tool_manager.register_tool(instance)
+
+        [definition] = agent.tool_manager.get_filtered_tool_definitions([instance.name])
+        llm_name = definition["function"]["name"]
+
+        assert llm_name != instance.name
+        assert agent._tool_names_from_definitions([definition]) == {instance.name}
+
     def test_api_dict_parameters_are_defensive_copies(self):
         """``list_tools(format='api')`` must not expose the cached schema by
         reference: a downstream mutation of ``parameters`` would otherwise

@@ -908,14 +908,13 @@ class Agent(PromptMixin, Executable):
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
         return self.tool_definitions
 
-    @staticmethod
-    def _tool_names_from_definitions(tools: list[dict[str, Any]] | None) -> set[str]:
+    def _tool_names_from_definitions(self, tools: list[dict[str, Any]] | None) -> set[str]:
         names: set[str] = set()
         for definition in tools or []:
             function = definition.get("function") if isinstance(definition, dict) else None
             name = function.get("name") if isinstance(function, dict) else None
             if isinstance(name, str) and name:
-                names.add(name)
+                names.add(self.tool_manager.resolve_tool_name(name))
         return names
 
     async def chat(
