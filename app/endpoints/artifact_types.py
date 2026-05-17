@@ -20,6 +20,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
+from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.manifest import artifact_manifests
 from framework.database.connection import get_database
@@ -92,6 +93,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
 
 def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = False) -> dict:
     runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+    action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
     result = {
         "id": spec.id,
         "name": spec.name,
@@ -101,6 +103,11 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "default_status": spec.default_status,
         "in_progress_status": spec.in_progress_status,
         "actions": dict(spec.actions),
+        "action_names": list(action_surface.action_names),
+        "action_metadata": action_surface.action_metadata,
+        "state_actions": action_surface.state_actions,
+        "event_actions": list(action_surface.event_actions),
+        "backend_actions": list(action_surface.backend_actions),
         "requires_review": spec.requires_review,
         "review_resolves_on": list(spec.review_resolves_on),
         "supports_streaming": spec.supports_streaming,

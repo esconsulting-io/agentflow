@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 from framework.artifacts.specs import (
     get_content_schema,
-    get_event_action_triggers_follow_up,
-    get_event_actions,
     get_state_schema,
 )
 from framework.artifacts.summarizers import _SUMMARIZERS
@@ -22,28 +21,10 @@ def artifact_manifest(type_name: str) -> dict[str, Any] | None:
     if default is None:
         return None
 
+    action_surface = resolve_artifact_action_surface(type_name, default.actions, backend_mode="replace")
     state_actions = tuple(default.actions or ())
-    event_actions = tuple(sorted(get_event_actions(type_name)))
-    backend_actions = tuple(default.backend_actions)
-    if backend_actions:
-        actions = list(backend_actions)
-        action_metadata = {
-            action_name: {"route": "backend", "triggers_follow_up": False} for action_name in backend_actions
-        }
-    else:
-        actions = [*state_actions, *event_actions]
-        action_metadata = {
-            action_name: {"route": "state", "triggers_follow_up": False} for action_name in state_actions
-        }
-        action_metadata.update(
-            {
-                action_name: {
-                    "route": "event",
-                    "triggers_follow_up": get_event_action_triggers_follow_up(type_name, action_name),
-                }
-                for action_name in event_actions
-            }
-        )
+    event_actions = action_surface.event_actions
+    backend_actions = action_surface.backend_actions
 
     state_schema = get_state_schema(type_name)
     content_schema = get_content_schema(type_name)
@@ -52,8 +33,8 @@ def artifact_manifest(type_name: str) -> dict[str, Any] | None:
         "display": default.label,
         "description": default.description,
         "icon": default.icon,
-        "actions": actions,
-        "action_metadata": action_metadata,
+        "actions": list(action_surface.action_names),
+        "action_metadata": action_surface.action_metadata,
         "state": state_schema.model_json_schema() if state_schema is not None else {},
         "content": content_schema.model_json_schema() if content_schema is not None else {},
         "preview": default.summarizer_name in _SUMMARIZERS,

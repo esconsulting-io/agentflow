@@ -15,6 +15,7 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import get_current_principal
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
+from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.models.enums import ExecutionType
@@ -94,13 +95,15 @@ async def artifacts(db, agent_id: str) -> list[dict]:
     result = []
     for spec in await list_artifacts(db=db, agent_id=agent_id):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+        action_surface = resolve_artifact_action_surface(spec.name, spec.actions, backend_mode="replace")
         result.append(
             {
                 "id": spec.id,
                 "name": spec.name,
                 "label": spec.label,
                 "icon": spec.icon,
-                "actions": list(spec.actions.keys()),
+                "actions": list(action_surface.action_names),
+                "action_metadata": action_surface.action_metadata,
                 "supports_streaming": spec.supports_streaming,
                 "display_mode": spec.display_mode,
                 "auto_open": runtime_config["auto_open"],

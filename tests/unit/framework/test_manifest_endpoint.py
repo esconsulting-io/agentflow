@@ -11,7 +11,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.endpoints.manifests import prompts, sub_agents, tools
+from app.endpoints import manifests as manifest_endpoint
+from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
+from framework.artifacts import Artifact
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
 
@@ -85,6 +87,62 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     assert result == [
         {"id": "real-uuid", "name": "send_email", "description": "Real tool"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = Artifact(
+        id="44444444-5555-6666-7777-888888888888",
+        name="tasks_table",
+        description="Tasks",
+        body="",
+        label="Tasks",
+        icon="checklist",
+        default_status="Loaded",
+        in_progress_status="Loading",
+    )
+
+    async def _list_artifacts(*, db, agent_id: str) -> list[Artifact]:
+        return [spec]
+
+    monkeypatch.setattr(manifest_endpoint, "list_artifacts", _list_artifacts)
+
+    result = await artifacts(db=object(), agent_id="agent-1")
+
+    assert result[0]["actions"] == ["task_created", "task_deleted", "task_updated"]
+    assert result[0]["action_metadata"]["task_created"] == {
+        "route": "event",
+        "triggers_follow_up": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = Artifact(
+        id="55555555-6666-7777-8888-999999999999",
+        name="draft_agent_automation",
+        description="Automation",
+        body="",
+        label="Automation",
+        icon="agentic-playbook",
+        default_status="Draft",
+        in_progress_status="Composing",
+    )
+
+    async def _list_artifacts(*, db, agent_id: str) -> list[Artifact]:
+        return [spec]
+
+    monkeypatch.setattr(manifest_endpoint, "list_artifacts", _list_artifacts)
+
+    result = await artifacts(db=object(), agent_id="agent-1")
+
+    assert result[0]["actions"] == ["create", "pause", "resume", "delete"]
+    assert result[0]["action_metadata"]["create"] == {
+        "route": "backend",
+        "triggers_follow_up": False,
+    }
 
 
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:

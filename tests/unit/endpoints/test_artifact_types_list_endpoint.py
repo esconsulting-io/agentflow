@@ -16,7 +16,7 @@ from framework.artifacts import Artifact
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _spec(*, id: str, name: str) -> Artifact:
+def _spec(*, id: str, name: str, actions: dict[str, str | None] | None = None) -> Artifact:
     return Artifact(
         id=id,
         name=name,
@@ -26,6 +26,7 @@ def _spec(*, id: str, name: str) -> Artifact:
         icon="sparkles",
         default_status="Draft",
         in_progress_status="",
+        actions=dict(actions or {}),
     )
 
 
@@ -72,6 +73,70 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
+async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="tasks_table")
+    backend_routed = _spec(
+        id="55555555-6666-7777-8888-999999999999",
+        name="draft_agent_automation",
+        actions={"automation_created": None, "deleted": None},
+    )
+
+    async def _list_artifacts(*, db) -> list[Artifact]:
+        return [event_only, backend_routed]
+
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_types()
+    by_name = {item["name"]: item for item in response}
+
+    assert by_name["tasks_table"]["actions"] == {}
+    assert by_name["tasks_table"]["action_names"] == ["task_created", "task_deleted", "task_updated"]
+    assert by_name["tasks_table"]["event_actions"] == ["task_created", "task_deleted", "task_updated"]
+    assert by_name["tasks_table"]["action_metadata"]["task_created"] == {
+        "route": "event",
+        "triggers_follow_up": False,
+    }
+
+    assert by_name["draft_agent_automation"]["actions"] == {"automation_created": None, "deleted": None}
+    assert set(by_name["draft_agent_automation"]["state_actions"]) == {"automation_created", "deleted"}
+    assert by_name["draft_agent_automation"]["backend_actions"] == ["create", "pause", "resume", "delete"]
+    assert set(by_name["draft_agent_automation"]["action_names"]) == {
+        "automation_created",
+        "deleted",
+        "create",
+        "pause",
+        "resume",
+        "delete",
+    }
+    assert by_name["draft_agent_automation"]["action_metadata"]["create"] == {
+        "route": "backend",
+        "triggers_follow_up": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend_routed = _spec(
+        id="55555555-6666-7777-8888-999999999999",
+        name="draft_agent_automation",
+        actions={"automation_created": None},
+    )
+
+    async def _list_artifacts(*, db) -> list[Artifact]:
+        return [backend_routed]
+
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_types()
+
+    assert response[0]["actions"] == {"automation_created": None}
+    assert response[0]["state_actions"] == {"automation_created": None}
+    assert "deleted" not in response[0]["action_names"]
+
+
+@pytest.mark.asyncio
 async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _list_artifacts(*, db) -> list[Artifact]:
         return []
@@ -99,6 +164,8 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
     assert response["body"] == ""
     assert response["name"] == "tasks_table"
+    assert response["actions"] == {}
+    assert response["action_names"] == ["task_created", "task_deleted", "task_updated"]
 
 
 @pytest.mark.asyncio
