@@ -10,6 +10,7 @@ import asyncio
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import threading
 import time
 from typing import Any
 
@@ -66,15 +67,85 @@ class HistoryBudgetExceeded(RuntimeError):
 
 
 def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
-    """Estimate token count for ``messages`` using LiteLLM's token counter."""
+    """Estimate token count for ``messages`` using LiteLLM's token counter.
+
+    Synchronous tiktoken encoding. Callers on the event loop must offload this
+    via ``asyncio.to_thread`` — see ``count_message_tokens`` and
+    ``fit_recent_tail_to_budget``.
+    """
     return _litellm_token_counter(model=model, messages=messages)
 
 
-def fit_recent_tail_to_budget(
+async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
+    """Async wrapper for :func:`_count_message_tokens`.
+
+    tiktoken encoding of a long message list takes 50-200ms of pure CPU; run
+    it off the event loop so concurrent chats are not stalled.
+    """
+    return await asyncio.to_thread(_count_message_tokens, messages, model)
+
+
+def _per_message_token_counts(
+    messages: list[dict[str, Any]],
+    model: str,
+    memo: "OrderedDict[int, tuple[dict[str, Any], int]]",
+    memo_max_entries: int,
+    memo_lock: "threading.Lock",
+) -> list[int]:
+    """Tokenize each message once, reusing prior counts via an ``id(msg)`` memo.
+
+    Authoritative concurrency/safety contract for the token-count memo (the
+    other touch points — ``fit_recent_tail_to_budget`` and the
+    ``_token_count_memo`` / ``_token_memo_lock`` fields — point here):
+
+    - Runs the whole loop synchronously in one shot; the single caller offloads
+      it via a single ``asyncio.to_thread`` hop so a long history is not
+      tokenized N times on the event loop.
+    - The memo is keyed by ``id(msg)``. Message dicts are identity-stable for
+      retained turns across the run (``remap_history_seq_map`` relies on the
+      same contract), so a long tail is not re-tokenized every turn — only
+      newly appended messages are counted. To stop ``id()`` reuse from
+      returning a stale count for a recycled object, each entry holds a strong
+      reference to its message; the memo is an LRU bounded to
+      ``memo_max_entries``. No TTL/reset is needed: cleanup is LRU eviction
+      plus manager teardown when the owning agent cache entry/process goes
+      away.
+    - The memo is shared across the manager instance and this runs on
+      ``asyncio.to_thread`` worker threads; the sub-agent history path does
+      not serialize on the per-conversation ``asyncio.Lock``, so concurrent
+      delegations can run this on two worker threads against the same
+      ``OrderedDict``. ``memo_lock`` is a ``threading.Lock`` (not
+      ``asyncio.Lock`` — the critical section runs on threadpool threads, not
+      the event loop) and guards only the memo read/reorder/evict/insert
+      bookkeeping; the tiktoken computation stays outside the lock so
+      concurrent tokenization is not serialized.
+    """
+    counts: list[int] = []
+    for msg in messages:
+        key = id(msg)
+        with memo_lock:
+            cached = memo.get(key)
+            if cached is not None and cached[0] is msg:
+                memo.move_to_end(key)
+                counts.append(cached[1])
+                continue
+        tokens = _count_message_tokens([msg], model)
+        counts.append(tokens)
+        with memo_lock:
+            while len(memo) >= memo_max_entries:
+                memo.popitem(last=False)
+            memo[key] = (msg, tokens)
+    return counts
+
+
+async def fit_recent_tail_to_budget(
     messages: list[dict[str, Any]],
     *,
     max_tokens: int | None,
     model: str,
+    token_memo: "OrderedDict[int, tuple[dict[str, Any], int]] | None" = None,
+    token_memo_max_entries: int = 0,
+    token_memo_lock: "threading.Lock | None" = None,
 ) -> list[dict[str, Any]]:
     """Shrink the recent tail until token count fits ``max_tokens``.
 
@@ -92,14 +163,24 @@ def fit_recent_tail_to_budget(
     can raise ``HistoryBudgetExceeded`` with a clear "tail collapsed" message
     rather than handing the LLM an invalid history that starts with ``tool``.
 
-    Token counts are pre-computed once per message so the algorithm is O(N) in
-    the number of tokenizations regardless of how many messages get dropped.
+    Per-message token counts are computed once per message and reused across
+    turns via ``token_memo``; concurrency contract: see
+    ``_per_message_token_counts``.
     """
     if max_tokens is None or not messages:
         return messages
-    # Pre-compute per-message token counts. Each call costs O(M) per message
-    # (M = chars), but each message is now tokenized exactly once.
-    per_msg_tokens = [_count_message_tokens([msg], model) for msg in messages]
+    memo: OrderedDict[int, tuple[dict[str, Any], int]] = token_memo if token_memo is not None else OrderedDict()
+    # ``token_memo_max_entries`` sizes the caller-owned cross-turn memo; a
+    # one-shot local memo only needs to hold this single call.
+    memo_max_entries = token_memo_max_entries if token_memo is not None else len(messages)
+    # Caller owns the cross-turn memo's lock; a one-shot local memo still runs
+    # on a worker thread, so give it a fresh lock for one uniform code path.
+    # Concurrency contract: see ``_per_message_token_counts``.
+    memo_lock = token_memo_lock if token_memo_lock is not None else threading.Lock()
+    # One thread hop for the entire per-message loop — not one per message.
+    per_msg_tokens = await asyncio.to_thread(
+        _per_message_token_counts, messages, model, memo, memo_max_entries, memo_lock
+    )
     total = sum(per_msg_tokens)
     while messages and total > max_tokens:
         if len(messages) == 1:
@@ -178,6 +259,7 @@ class ConversationMemoryManager:
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
     MAX_CONVERSATION_LOCKS = 5_000
+    MAX_TOKEN_MEMO_ENTRIES = 5_000
 
     def __init__(
         self,
@@ -189,6 +271,12 @@ class ConversationMemoryManager:
         # Per-conversation LRU of asyncio.Locks. Bounded so it cannot grow
         # unbounded under sustained high concurrency. See _get_conversation_lock.
         self._conversation_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
+        # LRU memo of per-message token counts keyed by ``id(msg)``.
+        # Concurrency contract: see ``_per_message_token_counts``.
+        self._token_count_memo: OrderedDict[int, tuple[dict[str, Any], int]] = OrderedDict()
+        # Guards ``_token_count_memo`` bookkeeping.
+        # Concurrency contract: see ``_per_message_token_counts``.
+        self._token_memo_lock = threading.Lock()
 
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
         """Get or create a per-conversation lock (LRU-bounded).
@@ -356,7 +444,14 @@ class ConversationMemoryManager:
 
         max_tokens = self.config.max_history_tokens_for(model)
         if max_tokens is not None and recent:
-            recent = fit_recent_tail_to_budget(recent, max_tokens=max_tokens, model=model)
+            recent = await fit_recent_tail_to_budget(
+                recent,
+                max_tokens=max_tokens,
+                model=model,
+                token_memo=self._token_count_memo,
+                token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
+                token_memo_lock=self._token_memo_lock,
+            )
             if not recent:
                 # Tail collapsed (every surviving message was an orphaned tool
                 # row). Surface as a terminal error so the operator knows to
@@ -364,7 +459,7 @@ class ConversationMemoryManager:
                 # rather than a real per-message overflow.
                 raise HistoryBudgetExceeded(message_tokens=0, budget_tokens=max_tokens, model=model)
             if len(recent) == 1:
-                tokens = _count_message_tokens(recent, model)
+                tokens = await count_message_tokens(recent, model)
                 if tokens > max_tokens:
                     raise HistoryBudgetExceeded(message_tokens=tokens, budget_tokens=max_tokens, model=model)
 
@@ -475,10 +570,13 @@ class ConversationMemoryManager:
         if active_model is not None:
             max_history_tokens = self.config.max_history_tokens_for(active_model)
             if max_history_tokens is not None and recent_msgs:
-                fitted = fit_recent_tail_to_budget(
+                fitted = await fit_recent_tail_to_budget(
                     recent_msgs,
                     max_tokens=max_history_tokens,
                     model=active_model,
+                    token_memo=self._token_count_memo,
+                    token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
+                    token_memo_lock=self._token_memo_lock,
                 )
                 if fitted is not recent_msgs:
                     dropped = len(recent_msgs) - len(fitted)
@@ -495,7 +593,7 @@ class ConversationMemoryManager:
                     )
                 # Single-message tail that still exceeds budget — terminal.
                 if len(recent_msgs) == 1:
-                    tokens = _count_message_tokens(recent_msgs, active_model)
+                    tokens = await count_message_tokens(recent_msgs, active_model)
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(
                             message_tokens=tokens,

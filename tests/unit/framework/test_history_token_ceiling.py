@@ -10,6 +10,10 @@ tests stub ``_count_message_tokens`` with a deterministic byte counter.
 The real counter is exercised by integration profiles.
 """
 
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 import types
 
 import pytest
@@ -19,6 +23,7 @@ from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
+    _per_message_token_counts,
     fit_recent_tail_to_budget,
 )
 from framework.services.conversation_service import ConversationService
@@ -115,21 +120,24 @@ def _stub_system_events(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_fit_recent_tail_no_max_tokens_passthrough():
+@pytest.mark.asyncio
+async def test_fit_recent_tail_no_max_tokens_passthrough():
     """``max_tokens=None`` (model has no registered context window) → passthrough."""
     msgs = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
-    result = fit_recent_tail_to_budget(msgs, max_tokens=None, model="unknown-model")
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=None, model="unknown-model")
     assert result == msgs
 
 
-def test_fit_recent_tail_under_budget_passthrough():
+@pytest.mark.asyncio
+async def test_fit_recent_tail_under_budget_passthrough():
     """Tail under budget → unchanged."""
     msgs = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
-    result = fit_recent_tail_to_budget(msgs, max_tokens=10_000, model="openai/gpt-5.4")
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=10_000, model="openai/gpt-5.4")
     assert len(result) == 2
 
 
-def test_fit_recent_tail_recursively_shrinks_until_under_budget():
+@pytest.mark.asyncio
+async def test_fit_recent_tail_recursively_shrinks_until_under_budget():
     """Tail over budget → drop oldest until it fits."""
     big = "x" * 100
     msgs = [
@@ -139,13 +147,14 @@ def test_fit_recent_tail_recursively_shrinks_until_under_budget():
         {"role": "assistant", "content": "small"},
     ]
     # Budget tighter than 4 big messages — recursive shrink.
-    result = fit_recent_tail_to_budget(msgs, max_tokens=200, model="openai/gpt-5.4")
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=200, model="openai/gpt-5.4")
     assert len(result) < len(msgs)
     # Most recent message preserved.
     assert result[-1]["content"] == "small"
 
 
-def test_fit_recent_tail_tool_boundary_protection_drops_orphaned_tool():
+@pytest.mark.asyncio
+async def test_fit_recent_tail_tool_boundary_protection_drops_orphaned_tool():
     """If shrinking exposes a tool-message head, also drop it."""
     big = "x" * 100
     msgs = [
@@ -160,13 +169,14 @@ def test_fit_recent_tail_tool_boundary_protection_drops_orphaned_tool():
         {"role": "tool", "tool_call_id": "t1", "content": big},
         {"role": "assistant", "content": "small"},
     ]
-    result = fit_recent_tail_to_budget(msgs, max_tokens=200, model="openai/gpt-5.4")
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=200, model="openai/gpt-5.4")
     # Resulting head is never a tool message — would be invalid for the LLM.
     if result:
         assert result[0]["role"] != "tool"
 
 
-def test_fit_recent_tail_single_message_over_budget_returns_single_msg():
+@pytest.mark.asyncio
+async def test_fit_recent_tail_single_message_over_budget_returns_single_msg():
     """Single message larger than budget → returns single-message list.
 
     Caller (``_manage_history_core`` / ``reactive_recovery``) detects this
@@ -174,13 +184,14 @@ def test_fit_recent_tail_single_message_over_budget_returns_single_msg():
     """
     huge = "x" * 1_000
     msgs = [{"role": "user", "content": huge}]
-    result = fit_recent_tail_to_budget(msgs, max_tokens=100, model="openai/gpt-5.4")
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=100, model="openai/gpt-5.4")
     assert len(result) == 1
     assert result[0]["content"] == huge
 
 
-def test_fit_recent_tail_empty_input():
-    assert fit_recent_tail_to_budget([], max_tokens=100, model="openai/gpt-5.4") == []
+@pytest.mark.asyncio
+async def test_fit_recent_tail_empty_input():
+    assert await fit_recent_tail_to_budget([], max_tokens=100, model="openai/gpt-5.4") == []
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +309,9 @@ async def test_manage_core_uses_fitted_when_same_length_but_different_list(monke
         {"role": "assistant", "content": "fitted-recent-2"},
     ]
 
-    def _fake_fit(messages, *, max_tokens, model):  # noqa: ARG001
+    async def _fake_fit(  # noqa: ARG001
+        messages, *, max_tokens, model, token_memo=None, token_memo_max_entries=0, token_memo_lock=None
+    ):
         # Return a different list of the same length (no messages dropped).
         assert len(messages) == len(sentinel)
         return sentinel
@@ -317,3 +330,101 @@ async def test_manage_core_uses_fitted_when_same_length_but_different_list(monke
     assert "fitted-recent-2" in contents
     assert "original-recent-1" not in contents
     assert "original-recent-2" not in contents
+
+
+# ---------------------------------------------------------------------------
+# _per_message_token_counts — concurrency safety of the shared memo
+# ---------------------------------------------------------------------------
+
+
+class _YieldingOrderedDict(OrderedDict):
+    """An ``OrderedDict`` that forces a GIL/thread switch at the exact seams
+    the memo lock must protect.
+
+    ``_per_message_token_counts`` does a non-atomic check-evict-insert:
+    ``while len(memo) >= max: memo.popitem(last=False)`` then ``memo[key] = …``.
+    CPython is free to switch threads at the bytecode boundaries between the
+    ``len`` check and ``popitem``, and between ``popitem`` calls. Calling
+    ``time.sleep(0)`` inside ``popitem``/``__setitem__`` makes that
+    already-legal preemption deterministic rather than changing semantics. If
+    the bookkeeping is held under the lock, no other thread can observe these
+    intermediate states; if it is not, two threads racing the eviction guard
+    drive the dict empty and the next ``popitem`` raises ``KeyError``.
+    """
+
+    def popitem(self, last=True):  # noqa: FBT002
+        time.sleep(0)
+        return super().popitem(last=last)
+
+    def __setitem__(self, key, value):
+        time.sleep(0)
+        super().__setitem__(key, value)
+
+
+@pytest.mark.asyncio
+async def test_per_message_token_counts_concurrent_threads_shared_memo_under_eviction():
+    """The token-count memo is shared on the manager instance and mutated from
+    ``asyncio.to_thread`` workers; the sub-agent history path does not take the
+    per-conversation asyncio.Lock, so two concurrent delegations can run
+    ``_per_message_token_counts`` on two threadpool threads against the same
+    ``OrderedDict``. Without the ``threading.Lock`` around the memo
+    bookkeeping, the non-atomic check-evict-insert races: two threads both
+    pass the eviction guard, both ``popitem``, and a ``popitem`` on the
+    now-empty memo raises ``KeyError`` (aborting a sub-agent turn) — or the
+    interleaved inserts return a stale count for the wrong message.
+
+    Drive it from many threads at once against one shared bounded memo under
+    constant eviction pressure (``memo_max_entries`` far smaller than the
+    distinct message set), with a memo that makes CPython's already-legal
+    bytecode-boundary preemption deterministic. Assert: no exception escapes
+    any worker, every returned count exactly matches the deterministic counter
+    for its message, and the memo stays within its bound.
+    """
+    # 40 distinct messages, identity-stable across the run (same dict objects
+    # passed every call) so both the hit and miss paths are exercised. Content
+    # length is the expected per-message token count.
+    base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1))} for i in range(40)]
+    expected_counts = [len(m["content"]) for m in base_messages]
+
+    shared_memo: _YieldingOrderedDict = _YieldingOrderedDict()
+    memo_lock = threading.Lock()
+    # Far smaller than 40 distinct messages → almost every miss evicts;
+    # constant popitem/insert churn maximizes the race window.
+    memo_max_entries = 4
+
+    errors: list[BaseException] = []
+    results: list[list[int]] = []
+    results_lock = threading.Lock()
+    n_threads = 12
+    start = threading.Barrier(n_threads)
+
+    def _worker() -> None:
+        try:
+            start.wait()
+            for _ in range(20):
+                counts = _per_message_token_counts(
+                    base_messages,
+                    "openai/gpt-5.4",
+                    shared_memo,
+                    memo_max_entries,
+                    memo_lock,
+                )
+                with results_lock:
+                    results.append(counts)
+        except BaseException as exc:  # noqa: BLE001 — surface ANY thread failure
+            with results_lock:
+                errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=n_threads) as pool:
+        futures = [pool.submit(_worker) for _ in range(n_threads)]
+        for f in futures:
+            f.result()
+
+    assert not errors, f"workers raised under concurrency: {errors!r}"
+    assert len(results) == n_threads * 20
+    # Counts must be correct regardless of interleaving — a corrupted memo
+    # would return a stale count for the wrong message id.
+    for counts in results:
+        assert counts == expected_counts
+    # Memo stayed within its bound through all the concurrent eviction churn.
+    assert len(shared_memo) <= memo_max_entries
