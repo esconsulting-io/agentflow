@@ -3,6 +3,7 @@
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import json
 import os
@@ -296,6 +297,15 @@ class ToolExecutor:
         self.agent_name = agent_name
         self.agent_id = agent_id
         self.allowed_tool_names = allowed_tool_names
+        # One ToolExecutor per Agent._do() run. The sub-agent scoped-history
+        # rebuild is an O(parts) parse of the whole growing transcript that
+        # runs on the critical path before a sub-agent's first token. Keep only
+        # the most recent parsed snapshot per sub-agent so repeated delegations
+        # at the same before_seq don't re-read/re-parse while monotonically
+        # increasing before_seq values cannot grow the memo without bound.
+        # The pre-eviction parse is cached; ``evict_stale_tool_results`` still
+        # runs per delegation on a private copy.
+        self._sub_agent_scoped_history_memo: dict[str, tuple[int, list[dict[str, Any]]]] = {}
 
     async def execute(
         self,
@@ -913,11 +923,19 @@ class ToolExecutor:
                 current_seq = context.seq_counter  # capture before next_seq() advances it
                 delegated_query_seq = context.next_seq()
 
-                # Run all three DB operations in parallel — they are independent:
+                # Run the independent DB operations in parallel:
                 # start_execution_part (write), record_delegated_query (write),
-                # get_sub_agent_history (read using pre-captured current_seq).
+                # and — only on a memo miss — get_sub_agent_history (read using
+                # the pre-captured current_seq). A prior delegation to the same
+                # sub-agent at the same before_seq within this run already
+                # parsed the transcript; reuse it instead of re-reading and
+                # re-parsing the whole growing history on the critical path.
                 scoped_history: list[dict[str, Any]] = []
                 if context.conversation_id:
+                    memo_entry = self._sub_agent_scoped_history_memo.get(tool_name)
+                    memoized_history = (
+                        memo_entry[1] if memo_entry is not None and memo_entry[0] == current_seq else None
+                    )
                     _gather_coros: list[Any] = []
 
                     # 1. start_execution_part (deferred from above)
@@ -935,14 +953,16 @@ class ToolExecutor:
                         )
                     )
 
-                    # 3. get_sub_agent_history
-                    _gather_coros.append(
-                        ConversationService.get_sub_agent_history(
-                            conversation_id=context.conversation_id,
-                            tool_name=tool_name,
-                            before_seq=current_seq,
+                    # 3. get_sub_agent_history (skipped entirely on a memo hit)
+                    history_coro_present = memoized_history is None
+                    if history_coro_present:
+                        _gather_coros.append(
+                            ConversationService.get_sub_agent_history(
+                                conversation_id=context.conversation_id,
+                                tool_name=tool_name,
+                                before_seq=current_seq,
+                            )
                         )
-                    )
 
                     try:
                         results = await asyncio.gather(*_gather_coros, return_exceptions=True)
@@ -958,18 +978,46 @@ class ToolExecutor:
                             else:
                                 execution_part_started = True
 
-                        # The history result is always the last coroutine.
-                        history_result = results[-1]
-                        if isinstance(history_result, BaseException):
-                            _record_context_error(context, "ConversationService.get_sub_agent_history", history_result)
-                        elif history_result:
-                            from framework.agents.agent import Agent
+                        # On a memo hit the parse is already cached; otherwise
+                        # the history result is the last gathered coroutine.
+                        if history_coro_present:
+                            history_result = results[-1]
+                            if isinstance(history_result, BaseException):
+                                _record_context_error(
+                                    context, "ConversationService.get_sub_agent_history", history_result
+                                )
+                            else:
+                                from framework.agents.agent import Agent
 
-                            scoped_history = Agent._build_sub_agent_scoped_history(history_result)
+                                if history_result:
+                                    # ``_build_sub_agent_scoped_history`` is a pure
+                                    # O(parts) CPU pass; keep it off the event loop
+                                    # so it never blocks the sub-agent's first token.
+                                    memoized_history = await asyncio.to_thread(
+                                        Agent._build_sub_agent_scoped_history, history_result
+                                    )
+                                else:
+                                    memoized_history = []
+                                existing_memo = self._sub_agent_scoped_history_memo.get(tool_name)
+                                if existing_memo is None or current_seq >= existing_memo[0]:
+                                    self._sub_agent_scoped_history_memo[tool_name] = (
+                                        current_seq,
+                                        memoized_history,
+                                    )
+
+                        if memoized_history is not None:
+                            # The sub-agent's _do() appends to the list it
+                            # receives and evict_stale_tool_results rewrites
+                            # entries in place — hand each delegation a private
+                            # copy so the cached parse stays pristine.
+                            scoped_history = copy.deepcopy(memoized_history)
                             evict_stale_tool_results(scoped_history, conversation_id=context.conversation_id)
 
                         # Log non-fatal errors from the remaining setup writes.
-                        for i, res in enumerate(results[:-1]):
+                        # The history coro (when present) is the last result and
+                        # is already handled above; start_execution_part too.
+                        write_results = results[:-1] if history_coro_present else results
+                        for i, res in enumerate(write_results):
                             if start_result_index is not None and i == start_result_index:
                                 continue
                             if isinstance(res, BaseException):

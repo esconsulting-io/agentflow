@@ -11,6 +11,7 @@ The fix: all sub_agent.run() call sites pass initial_seq=context.seq_counter
 so the sub-agent's context continues from the parent's counter.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -474,3 +475,373 @@ class TestInitialSeqPropagation:
             "voice": "professional",
             "style": "concise",
         }
+
+
+class _RecordingSub(SubAgent):
+    """No-op sub-agent that records the scoped history it was handed."""
+
+    received_histories: list[list[dict[str, object]]] = []
+    mutate_nested_history: bool = False
+
+    async def _do(self, _input, context, **_kwargs):
+        _RecordingSub.received_histories.append(context.conversation_history)
+        if _RecordingSub.mutate_nested_history and len(_RecordingSub.received_histories) == 1:
+            for message in context.conversation_history:
+                thinking_blocks = message.get("thinking_blocks")
+                if isinstance(thinking_blocks, list) and thinking_blocks:
+                    thinking_blocks[0]["thinking"] = "mutated by first delegation"
+                    break
+        yield Event.delta(
+            call_id=context.call_id,
+            content={"final_response": "ok", "tool_calls": []},
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+        )
+
+
+class TestScopedHistoryMemoization:
+    """Repeated delegations to the same sub-agent at the same before_seq within
+    a single ToolExecutor (one Agent._do() run) must reuse the parsed scoped
+    history: the DB read is skipped and the O(parts) rebuild runs at most once.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_services(self):
+        ServiceRegistry.clear()
+
+        class _DummyLLM:
+            pass
+
+        ServiceRegistry.register("llm_service", _DummyLLM())
+        _RecordingSub.received_histories = []
+        _RecordingSub.mutate_nested_history = False
+        yield
+        ServiceRegistry.clear()
+
+    @staticmethod
+    def _tool_calls(name: str, call_id: str) -> list[dict[str, object]]:
+        return [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": '{"message":"hello","blocking":true}'},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_second_delegation_reuses_parsed_scoped_history(self):
+        master = Agent(name="MemoMaster")
+        sub = _RecordingSub(name="MemoSub", description="test")
+        master.register_sub_agent(sub)
+
+        prior_parts = [
+            _make_part("user", "First question", seq=10, parent_call_id="inv1"),
+            _make_part(
+                "agent_text",
+                "First answer",
+                seq=12,
+                parent_call_id="inv1",
+                call_id="inv1",
+                extra_metadata={"thinking_blocks": [{"type": "thinking", "thinking": "original nested block"}]},
+            ),
+        ]
+        _RecordingSub.mutate_nested_history = True
+
+        # One ToolExecutor == one Agent._do() run; the memo lives here.
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+
+        real_rebuild = Agent._build_sub_agent_scoped_history
+        rebuild_calls: list[int] = []
+
+        def _counting_rebuild(parts):
+            rebuild_calls.append(1)
+            return real_rebuild(parts)
+
+        real_to_thread = asyncio.to_thread
+        to_thread_targets: list[str] = []
+
+        async def _recording_to_thread(func, /, *args, **kwargs):
+            to_thread_targets.append(getattr(func, "__name__", repr(func)))
+            return await real_to_thread(func, *args, **kwargs)
+
+        get_history = AsyncMock(return_value=prior_parts)
+
+        def _fresh_context(seq_start: int) -> ExecutionContext:
+            ctx = ExecutionContext(
+                call_id=build_call_id("memo_parent"),
+                stream=True,
+                verbose=False,
+                conversation_id="conv_memo",
+                message_id="m1",
+                conversation_history=[],
+            )
+            for _ in range(seq_start):
+                ctx.next_seq()
+            return ctx
+
+        with (
+            patch(
+                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                get_history,
+            ),
+            patch(
+                "framework.agents.agent.Agent._build_sub_agent_scoped_history",
+                staticmethod(_counting_rebuild),
+            ),
+            patch("framework.agents.tool_executor.asyncio.to_thread", _recording_to_thread),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            # Two turns of the same run. Both contexts start at the same seq so
+            # both sub-agent dispatches capture the same before_seq, producing
+            # a hit in the per-sub-agent latest-snapshot memo.
+            ctx1 = _fresh_context(100)
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub", "c1"), context=ctx1):
+                pass
+
+            ctx2 = _fresh_context(100)
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub", "c2"), context=ctx2):
+                pass
+
+        # DB history read happened exactly once (skipped on the memo hit).
+        assert get_history.await_count == 1
+        # The O(parts) rebuild ran at most once for the repeated delegation.
+        assert sum(rebuild_calls) == 1
+        # The single rebuild was offloaded off the event loop.
+        assert to_thread_targets.count("_counting_rebuild") == 1
+        # Both delegations received the scoped history (same content)...
+        assert len(_RecordingSub.received_histories) == 2
+        first, second = _RecordingSub.received_histories
+        assert second == [
+            {"role": "user", "content": "First question"},
+            {
+                "role": "assistant",
+                "content": "First answer",
+                "thinking_blocks": [{"type": "thinking", "thinking": "original nested block"}],
+            },
+        ]
+        # ...as independent copies — the cached parse must not be aliased so a
+        # sub-agent's in-place history mutation can't corrupt the memo.
+        assert first is not second
+        assert first[1]["thinking_blocks"] is not second[1]["thinking_blocks"]
+        assert first[1]["thinking_blocks"][0] is not second[1]["thinking_blocks"][0]
+        assert first[1]["thinking_blocks"][0]["thinking"] == "mutated by first delegation"
+        assert second[1]["thinking_blocks"][0]["thinking"] == "original nested block"
+
+    @pytest.mark.asyncio
+    async def test_distinct_before_seq_rebuilds_again(self):
+        """A different before_seq is a cache miss — correctness over reuse: the
+        growing transcript must be re-read and re-parsed for the new cutoff,
+        while the memo keeps only the latest snapshot for the sub-agent.
+        """
+        master = Agent(name="MemoMaster2")
+        sub = _RecordingSub(name="MemoSub2", description="test")
+        master.register_sub_agent(sub)
+
+        prior_parts = [
+            _make_part("user", "Q", seq=5, parent_call_id="inv1"),
+            _make_part("agent_text", "A", seq=7, parent_call_id="inv1", call_id="inv1"),
+        ]
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        get_history = AsyncMock(return_value=prior_parts)
+
+        def _ctx(seq_start: int) -> ExecutionContext:
+            ctx = ExecutionContext(
+                call_id=build_call_id("memo_parent2"),
+                stream=True,
+                verbose=False,
+                conversation_id="conv_memo2",
+                message_id="m1",
+                conversation_history=[],
+            )
+            for _ in range(seq_start):
+                ctx.next_seq()
+            return ctx
+
+        with (
+            patch(
+                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                get_history,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d1"), context=_ctx(50)):
+                pass
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d2"), context=_ctx(80)):
+                pass
+
+        # Distinct before_seq → cache miss and two reads, no stale reuse. The
+        # memo is still bounded to the latest snapshot for this sub-agent.
+        assert get_history.await_count == 2
+        last_before_seq = get_history.await_args_list[-1].kwargs["before_seq"]
+        assert len(executor._sub_agent_scoped_history_memo) == 1
+        assert executor._sub_agent_scoped_history_memo == {
+            "MemoSub2": (last_before_seq, _RecordingSub.received_histories[-1])
+        }
+
+    @pytest.mark.asyncio
+    async def test_out_of_order_concurrent_history_rebuilds_keep_latest_memo(self):
+        """Concurrent duplicate sub-agent calls can finish out of order; an
+        older cutoff must not overwrite a newer parsed snapshot."""
+        master = Agent(name="MemoMasterRace")
+        sub = _RecordingSub(name="MemoSubRace", description="test")
+        master.register_sub_agent(sub)
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        seen_before_seq: list[int] = []
+
+        async def _get_history(**kwargs):
+            before_seq = kwargs["before_seq"]
+            seen_before_seq.append(before_seq)
+            if len(seen_before_seq) == 1:
+                await asyncio.sleep(0.05)
+            return [
+                _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
+                _make_part("agent_text", f"A {before_seq}", seq=7, parent_call_id="inv1", call_id="inv1"),
+            ]
+
+        def _ctx(seq_start: int, call_id: str) -> ExecutionContext:
+            ctx = ExecutionContext(
+                call_id=build_call_id(call_id),
+                stream=True,
+                verbose=False,
+                conversation_id="conv_memo_race",
+                message_id="m1",
+                conversation_history=[],
+            )
+            for _ in range(seq_start):
+                ctx.next_seq()
+            return ctx
+
+        async def _run(seq_start: int, call_id: str) -> None:
+            async for _ in executor.execute(
+                tool_calls=self._tool_calls("MemoSubRace", call_id),
+                context=_ctx(seq_start, call_id),
+            ):
+                pass
+
+        with (
+            patch("framework.agents.tool_executor.ConversationService.get_sub_agent_history", _get_history),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
+
+        latest_seq = max(seen_before_seq)
+        assert len(executor._sub_agent_scoped_history_memo) == 1
+        memo_seq, memoized_history = executor._sub_agent_scoped_history_memo["MemoSubRace"]
+        assert memo_seq == latest_seq
+        assert memoized_history[0]["content"] == f"Q {latest_seq}"
+
+    @pytest.mark.asyncio
+    async def test_successful_empty_history_is_memoized(self):
+        """An empty scoped history is still a successful DB read and should be
+        cached so repeated same-cutoff delegations skip the DB.
+        """
+        master = Agent(name="MemoMasterEmpty")
+        sub = _RecordingSub(name="MemoSubEmpty", description="test")
+        master.register_sub_agent(sub)
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        get_history = AsyncMock(return_value=[])
+
+        def _ctx() -> ExecutionContext:
+            ctx = ExecutionContext(
+                call_id=build_call_id("memo_parent_empty"),
+                stream=True,
+                verbose=False,
+                conversation_id="conv_memo_empty",
+                message_id="m1",
+                conversation_history=[],
+            )
+            for _ in range(42):
+                ctx.next_seq()
+            return ctx
+
+        with (
+            patch(
+                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                get_history,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSubEmpty", "e1"), context=_ctx()):
+                pass
+            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSubEmpty", "e2"), context=_ctx()):
+                pass
+
+        assert get_history.await_count == 1
+        assert _RecordingSub.received_histories == [[], []]
+        before_seq = get_history.await_args.kwargs["before_seq"]
+        assert executor._sub_agent_scoped_history_memo == {"MemoSubEmpty": (before_seq, [])}
