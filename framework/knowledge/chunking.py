@@ -1,5 +1,6 @@
 # pyright: reportOptionalMemberAccess=false
 from abc import ABC
+import asyncio
 from enum import Enum
 import json
 import logging
@@ -294,7 +295,7 @@ class BaseChunker(ABC):  # noqa: B024
                 file_path, text, use_llm=enable_llm_enrichment
             )
 
-        chunks = self.chunk_text(text, metadata)
+        chunks = await asyncio.to_thread(self.chunk_text, text, metadata)
 
         for chunk in chunks:
             chunk.document_metadata = document_metadata

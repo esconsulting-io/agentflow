@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -800,6 +801,30 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     recall_kwargs = prompt_api_harness["recall_archival"].await_args.kwargs
     assert recall_kwargs["memory_policy"] is None
     assert "<archival_memory>" not in data["messages"][-1]["content"]
+
+
+async def test_full_prompt_preview_token_count_runs_off_event_loop(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+    event_loop_thread = threading.get_ident()
+    counter_thread: int | None = None
+
+    def token_counter(**_kwargs):
+        nonlocal counter_thread
+        counter_thread = threading.get_ident()
+        return 654
+
+    monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", token_counter)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"message": "Hello there"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["tokens_estimated"] == 654
+    assert counter_thread is not None
+    assert counter_thread != event_loop_thread
 
 
 async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(prompt_api_harness, monkeypatch):

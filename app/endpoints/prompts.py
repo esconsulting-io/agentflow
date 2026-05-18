@@ -459,7 +459,9 @@ async def preview_system_prompt(
             if isinstance(message, dict)
             and (message.get("role") == "system" or getattr(message.get("role"), "value", None) == "system")
         ).strip()
-        estimated_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, messages=messages)
+        estimated_tokens = await asyncio.to_thread(
+            litellm.token_counter, model=DEFAULT_AGENT_LLM_MODEL, messages=messages
+        )
 
         return SystemPromptPreviewResponse(
             system_prompt=system_prompt,

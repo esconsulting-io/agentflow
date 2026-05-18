@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import threading
+
 from pydantic import ValidationError
 import pytest
 
 from framework.knowledge.chunking import (
+    BaseChunker,
     ChunkingConfig,
     ChunkingStrategy,
     DocumentSplitter,
+    EnhancedDocument,
     RecursiveChunker,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
@@ -97,3 +101,23 @@ def test_supported_strategy_metadata_matches_parser() -> None:
 
     with pytest.raises(ValueError):
         parse_chunking_strategy("made-up")
+
+
+@pytest.mark.asyncio
+async def test_chunk_text_with_metadata_runs_sync_chunker_off_event_loop() -> None:
+    event_loop_thread = threading.get_ident()
+
+    class RecordingChunker(BaseChunker):
+        worker_thread: int | None = None
+
+        def chunk_text(self, text: str, metadata: dict | None = None) -> list[EnhancedDocument]:
+            self.worker_thread = threading.get_ident()
+            return [EnhancedDocument(id="chunk-1", content=text, metadata=metadata or {})]
+
+    chunker = RecordingChunker()
+
+    chunks = await chunker.chunk_text_with_metadata("hello", metadata={"source_file": "note.txt"})
+
+    assert chunks[0].content == "hello"
+    assert chunker.worker_thread is not None
+    assert chunker.worker_thread != event_loop_thread
