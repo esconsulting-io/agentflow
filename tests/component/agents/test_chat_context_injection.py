@@ -1,4 +1,6 @@
 import contextlib
+import hashlib
+import os
 
 import pytest
 
@@ -9,6 +11,44 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+
+
+def _pg_available() -> bool:
+    return bool(os.getenv("DATABASE_URL"))
+
+
+class _DeterministicTestEmbedder:
+    """Tiny local embedder for KB context tests.
+
+    The tests below exercise real KB registration/search through pgvector when
+    Postgres is available. They should not also require a live embedding
+    provider key, so this embedder supplies stable vectors in-process.
+    """
+
+    dimension = 8
+
+    async def initialize(self) -> None:
+        return None
+
+    def get_embedding_dimension(self) -> int:
+        return self.dimension
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
+
+    async def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+    def _embed(self, text: str) -> list[float]:
+        slots = [0.0] * self.dimension
+        for token in str(text).lower().split():
+            digest = hashlib.sha256(token.encode()).digest()
+            slots[digest[0] % self.dimension] += 1.0
+
+        norm = sum(value * value for value in slots) ** 0.5
+        if norm == 0:
+            return [0.0] * self.dimension
+        return [value / norm for value in slots]
 
 
 @contextlib.asynccontextmanager
@@ -23,7 +63,9 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     teardown — leaking those partial rows was the symptom this helper
     exists to prevent.
     """
+    embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
     kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
+    kb._embedder = embedder
     try:
         await kb_registry.register(kb, auto_initialize=True)
         yield kb
@@ -98,12 +140,47 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     async def _fake_resolve_agent_knowledge_base_scope(**kwargs):
         return kwargs.get("requested_kb_ids")
 
+    async def _fake_load_prompt_configs(_user_id):
+        return {}
+
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
     monkeypatch.setattr(exec_mod, "resolve_agent_knowledge_base_scope", _fake_resolve_agent_knowledge_base_scope)
+    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+
+
+def _stub_attachment_authz_seam(monkeypatch):
+    """Stub the DB-backed attachment-authorization seam.
+
+    ``gather_authorized_attachment_contents`` now runs every attachment id
+    through ``get_authorized_attachment_metadata`` → ``get_attachment_metadata``
+    → ``get_database()`` *before* the content read. The content read itself is
+    stubbed per-test (``framework.execution.attachments.get_attachment_content``),
+    but the metadata/authorization fetch is a separate seam that otherwise hits
+    a live Postgres.
+
+    Patching only ``get_attachment_metadata`` keeps the real authorization chain
+    (``gather_attachment_contents`` → ``_authorize_attachment`` →
+    ``require_attachment_access``) and the real context-injection logic
+    (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
+    the returned row carries ``uploaded_by_user_id`` matching the test user and
+    no ``conversation_id``, so authorization resolves through the uploader-match
+    branch without a DB round-trip or a Core-API admin lookup.
+    """
+    from app.endpoints import attachment_access as authz_mod
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
+        return {
+            "file_id": file_id,
+            "uploaded_by_user_id": TEST_USER.auth0_user_id,
+            "conversation_id": None,
+            "metadata": {"uploaded_by_user_id": TEST_USER.auth0_user_id},
+        }
+
+    monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)
 
 
 # Utilities
@@ -167,6 +244,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     # Minimal stubs
     async def _fake_collect(gen):
@@ -232,6 +310,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     async def _fake_collect(gen):
         async for _ in gen:
@@ -293,6 +372,7 @@ async def test_processing_placeholder_injection(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     async def _fake_collect(gen):
         async for _ in gen:
@@ -342,6 +422,10 @@ async def test_processing_placeholder_injection(monkeypatch):
     assert "Processing..." in fake_agent.last_input
 
 
+@pytest.mark.skipif(
+    not _pg_available(),
+    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
+)
 @pytest.mark.asyncio
 async def test_kb_only_context_injected(monkeypatch):
     import os
@@ -415,6 +499,10 @@ and more widgets.
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+@pytest.mark.skipif(
+    not _pg_available(),
+    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
+)
 @pytest.mark.asyncio
 async def test_combined_files_and_kb_injected(monkeypatch):
     import os
@@ -425,6 +513,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     async def _fake_collect(gen):
         async for _ in gen:
@@ -514,6 +603,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     async def _fake_collect(gen):
         async for _ in gen:
@@ -593,6 +683,10 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     assert any(p.get("type") == "image_url" for p in parts[1:])
 
 
+@pytest.mark.skipif(
+    not _pg_available(),
+    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
+)
 @pytest.mark.asyncio
 async def test_llm_receives_combined_context(monkeypatch):
     # Use the unified test factory to set up a mock llm in the registry
@@ -610,6 +704,7 @@ async def test_llm_receives_combined_context(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
+    _stub_attachment_authz_seam(monkeypatch)
 
     # Stub attachment content (small text file)
     async def fake_get_attachment_content(file_id: str, **_kwargs):
