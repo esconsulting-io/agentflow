@@ -1,8 +1,21 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from app import asgi
 from app.middleware import auth0_middleware
+from app.middleware.public_routes import public_docs_enabled
 from main import app
+
+
+@pytest.fixture(autouse=True)
+def _reset_env_toggle_caches():
+    # _structured_errors_enabled() and public_docs_enabled() each resolve the
+    # env once via functools.cache; these tests flip the env and need fresh reads.
+    asgi._structured_errors_enabled.cache_clear()
+    public_docs_enabled.cache_clear()
+    yield
+    asgi._structured_errors_enabled.cache_clear()
+    public_docs_enabled.cache_clear()
 
 
 def test_structured_errors_include_legacy_detail_and_request_id(monkeypatch):

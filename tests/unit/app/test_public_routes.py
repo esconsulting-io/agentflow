@@ -1,4 +1,15 @@
+import pytest
+
 from app.middleware.public_routes import is_protected_route, is_public_route, public_docs_enabled
+
+
+@pytest.fixture(autouse=True)
+def _reset_public_docs_cache():
+    # public_docs_enabled() resolves the env once via functools.cache; each
+    # test flips ENVIRONMENT/AGENTFLOW_ENABLE_PUBLIC_DOCS and needs a fresh read.
+    public_docs_enabled.cache_clear()
+    yield
+    public_docs_enabled.cache_clear()
 
 
 def test_public_docs_default_to_public_in_non_production(monkeypatch):

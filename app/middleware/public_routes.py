@@ -9,6 +9,7 @@ These routes are explicitly designated as public for:
 - System status endpoints
 """
 
+from functools import cache
 import os
 
 PUBLIC_DOCS_ENV = "AGENTFLOW_ENABLE_PUBLIC_DOCS"
@@ -36,7 +37,12 @@ PUBLIC_ROUTE_PREFIXES = (
 )
 
 
+@cache
 def public_docs_enabled() -> bool:
+    """Resolve the public-docs toggle once. The env is fixed post-boot, so
+    this runs per request otherwise (``is_public_route`` calls it up to 3×).
+    Tests that flip the env can call ``public_docs_enabled.cache_clear()``.
+    """
     explicit = os.getenv(PUBLIC_DOCS_ENV)
     if explicit is not None:
         return explicit.strip().lower() in _TRUE_VALUES

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from functools import cache
 import logging
 import math
 import os
@@ -9,7 +10,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-import psutil
 
 from app.endpoints import (
     activity_router,
@@ -178,7 +178,12 @@ def _default_error_code(status_code: int) -> str:
     return f"http_{status_code}"
 
 
+@cache
 def _structured_errors_enabled() -> bool:
+    """Resolve the structured-error toggle once. The env is fixed post-boot,
+    so this runs per error response otherwise. Tests that flip the env can
+    call ``_structured_errors_enabled.cache_clear()``.
+    """
     raw = os.getenv("AGENTFLOW_STRUCTURED_ERRORS")
     if raw is not None:
         return raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -524,23 +529,11 @@ async def root():
 
 @app.get("/health", response_model=HealthResponse, tags=["system"], summary="Health Check Endpoint")
 async def health_check():
-    health_status = {
-        "status": "healthy",
-        "timestamp": datetime.now().isoformat(),
-        "checks": {
-            "api": "healthy",
-            "memory": "healthy",
-        },
-    }
-
-    process = psutil.Process()
-    memory_percent = process.memory_percent()
-    if memory_percent > 90:
-        health_status["checks"]["memory"] = "warning"
-        health_status["status"] = "degraded"
-
-    status_code = 200 if health_status["status"] != "unhealthy" else 503
-    return JSONResponse(content=health_status, status_code=status_code)
+    """Liveness probe. The process answering at all is the signal the LB
+    needs, so this stays a constant 200 with no per-call work — readiness
+    (DB reachability, app init) belongs on ``/ready``.
+    """
+    return JSONResponse(content={"status": "healthy"}, status_code=200)
 
 
 @app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")

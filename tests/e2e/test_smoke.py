@@ -37,10 +37,9 @@ async def _load_openapi_schema(client: AsyncClient) -> dict:
 async def test_health_endpoint_returns_200(client):
     resp = await client.get("/health")
     assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] in ("healthy", "degraded")
-    assert "timestamp" in data
-    assert "checks" in data
+    # Liveness is a constant, zero-cost response — no per-call sampling
+    # (memory/timestamp). Readiness checks belong on /ready.
+    assert resp.json() == {"status": "healthy"}
 
 
 async def test_openapi_schema_loads(client):

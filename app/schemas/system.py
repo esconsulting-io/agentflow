@@ -10,9 +10,7 @@ class RootResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: str = Field(..., description="Liveness status: healthy, degraded, or unhealthy.")
-    timestamp: str = Field(..., description="Server timestamp for the health sample.")
-    checks: dict[str, str] = Field(default_factory=dict, description="Individual liveness checks.")
+    status: str = Field(..., description="Liveness status. Constant 'healthy' while the process serves requests.")
 
 
 class ReadinessResponse(BaseModel):
