@@ -230,8 +230,16 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
 
 
 @pytest.mark.asyncio
-async def test_always_cache_skips_threshold_serialization(monkeypatch):
-    async def _store(conversation_id, data, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
+async def test_always_cache_serializes_once_off_loop(monkeypatch):
+    """ALWAYS_CACHE tools serialize the payload exactly once, that single
+    encode is offloaded via ``asyncio.to_thread`` (H2: keep multi-MB
+    json.dumps off the event loop), and ``ResultCache.store`` receives the
+    pre-encoded string plus its byte length without re-serializing."""
+    result = {"items": [1, 2, 3]}
+    store_calls: list[tuple[str, int]] = []
+
+    async def _store(conversation_id, encoded_data, encoded_byte_length, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
+        store_calls.append((encoded_data, encoded_byte_length))
         return "cr_test"
 
     class _Cache:
@@ -240,18 +248,40 @@ async def test_always_cache_skips_threshold_serialization(monkeypatch):
     tool_name = f"always_cache_{uuid.uuid4().hex}"
     register_cached_tool(
         tool_name=tool_name,
-        summarizer=lambda result: {"count": len(result["items"])},
+        summarizer=lambda r: {"count": len(r["items"])},
         cache_threshold=ALWAYS_CACHE,
     )
     monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
 
-    def _explode(*args, **kwargs):  # noqa: ARG001
-        raise AssertionError("json.dumps should not be called before ALWAYS_CACHE storage")
+    real_dumps = json.dumps
+    payload_dumps_calls = 0
 
-    monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _explode)
+    def _counting_dumps(obj, *args, **kwargs):
+        nonlocal payload_dumps_calls
+        if obj is result:
+            payload_dumps_calls += 1
+        return real_dumps(obj, *args, **kwargs)
 
-    cached = await cache_large_result({"items": [1, 2, 3]}, tool_name, "conv-1")
+    monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _counting_dumps)
+
+    to_thread_calls: list[object] = []
+    real_to_thread = asyncio.to_thread
+
+    async def _tracking_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
+
+    cached = await cache_large_result(result, tool_name, "conv-1")
+
     assert cached == {"cache_id": "cr_test", "tool_name": tool_name, "summary": {"count": 3}}
+    # Exactly one json.dumps of the payload, and it ran inside to_thread.
+    assert payload_dumps_calls == 1
+    assert to_thread_calls == [json.dumps]
+    # store got the same single serialization, with a consistent byte length.
+    canonical = real_dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+    assert store_calls == [(canonical, len(canonical.encode("utf-8")))]
 
 
 @pytest.mark.asyncio

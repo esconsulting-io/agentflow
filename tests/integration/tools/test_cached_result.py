@@ -12,6 +12,7 @@ must not resolve in another) and miss behavior (``ToolError`` rather
 than silent fallback) are verified.
 """
 
+import json
 import os
 import uuid
 
@@ -52,7 +53,8 @@ async def test_cr_prefix_round_trips_cached_result():
 
     try:
         cache = get_result_cache()
-        cache_id = await cache.store(conversation_id, payload, ttl_seconds=300)
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        cache_id = await cache.store(conversation_id, encoded, len(encoded.encode("utf-8")), ttl_seconds=300)
 
         result = await get_cached_result(cache_id, conversation_id=conversation_id)
 

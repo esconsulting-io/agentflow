@@ -6,6 +6,7 @@ CACHE_THRESHOLD characters, the full data is stored in ResultCache and
 a compact summary dict is returned for the LLM conversation history.
 """
 
+import asyncio
 from collections.abc import Callable
 import json
 import threading
@@ -368,14 +369,18 @@ async def cache_large_result(
 
     threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
     try:
-        if threshold > ALWAYS_CACHE:
-            # Serialize inline (not via asyncio.to_thread): handing the live result
-            # dict to a worker thread risks ``RuntimeError: dictionary changed size
-            # during iteration`` if any concurrent task mutates it during serialization.
-            # Bounded by CACHE_THRESHOLD-class sizes — the loop block is acceptable.
-            serialized = json.dumps(result, default=str)
-            if len(serialized) < threshold:
-                return None
+        # Serialize the result exactly once for the whole cache path: the
+        # threshold check below and ``ResultCache.store`` both consume this
+        # single string, so the size we gate on is the size we persist (no
+        # divergence, no second/third json.dumps). ``asyncio.to_thread`` moves
+        # the multi-MB JSON encoding off the event loop, so other chats are not
+        # stalled while the payload is converted. It does not copy ``result``;
+        # that is safe because the tool return is awaited in ``_run_single_tool``
+        # before any sibling can touch it.
+        encoded = await asyncio.to_thread(json.dumps, result, ensure_ascii=False, separators=(",", ":"), default=str)
+        encoded_byte_length = len(encoded.encode("utf-8"))
+        if threshold > ALWAYS_CACHE and len(encoded) < threshold:
+            return None
         summary = config.summarizer(result)
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
@@ -388,7 +393,8 @@ async def cache_large_result(
     try:
         cache_id = await cache.store(
             conversation_id,
-            result,
+            encoded,
+            encoded_byte_length,
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )

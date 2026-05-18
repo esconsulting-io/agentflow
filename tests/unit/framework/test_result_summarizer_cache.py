@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from framework.tools import result_summarizers
@@ -152,3 +154,68 @@ def test_slack_tool_summaries_use_artifact_titles():
     assert thread_summary["title"] == "Slack thread history"
     assert thread_summary["subtitle"] == "1 reply"
     assert plural_thread_summary["subtitle"] == "2 replies"
+
+
+@pytest.mark.asyncio
+async def test_large_result_serialized_exactly_once_and_size_matches_stored_bytes(monkeypatch):
+    """``cache_large_result`` must json.dumps the payload exactly once and hand
+    ``ResultCache.store`` an ``encoded``/``encoded_byte_length`` pair that is
+    self-consistent and equals a single canonical encode of that payload."""
+    # ~1.5 MB result so it clears the threshold and exercises the real cache path.
+    large_result = {"items": [{"id": i, "blob": "x" * 256} for i in range(6000)]}
+
+    captured: dict[str, object] = {}
+
+    class _RecordingCache:
+        async def store(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            captured["conversation_id"] = conversation_id
+            captured["encoded_data"] = encoded_data
+            captured["encoded_byte_length"] = encoded_byte_length
+            captured["items_key"] = items_key
+            captured["ttl_seconds"] = ttl_seconds
+            return "cr_recorded0001"
+
+    real_dumps = json.dumps
+    payload_dumps_calls = 0
+
+    def _counting_dumps(obj, *args, **kwargs):
+        nonlocal payload_dumps_calls
+        if obj is large_result:
+            payload_dumps_calls += 1
+        return real_dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+    monkeypatch.setattr(result_summarizers.json, "dumps", _counting_dumps)
+    result_summarizers._REGISTRY["serialize_once_fixture"] = result_summarizers._CacheConfig(
+        lambda r: {"total": len(r["items"])},
+        "items",
+        ttl_seconds=result_summarizers.TTL_CRM,
+        cache_threshold=result_summarizers.CACHE_THRESHOLD,
+    )
+
+    try:
+        summary = await result_summarizers.cache_large_result(
+            result=large_result,
+            tool_name="serialize_once_fixture",
+            conversation_id="conv_serialize_once",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("serialize_once_fixture", None)
+
+    # The full payload is json.dumps'd exactly once across the whole cache path.
+    assert payload_dumps_calls == 1
+
+    canonical = real_dumps(large_result, ensure_ascii=False, separators=(",", ":"), default=str)
+    assert captured["encoded_data"] == canonical
+    # The size gate and the persisted bytes come from the SAME serialization.
+    assert captured["encoded_byte_length"] == len(canonical.encode("utf-8"))
+    assert captured["encoded_byte_length"] == len(captured["encoded_data"].encode("utf-8"))
+    # Existing cache semantics (key/TTL/summary) are preserved.
+    assert captured["items_key"] == "items"
+    assert captured["ttl_seconds"] == result_summarizers.TTL_CRM
+    assert summary == {
+        "cache_id": "cr_recorded0001",
+        "tool_name": "serialize_once_fixture",
+        "summary": {"total": 6000},
+    }

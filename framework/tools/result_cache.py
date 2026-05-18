@@ -8,7 +8,6 @@ for inline artifact expansion.
 """
 
 from datetime import datetime, timedelta, timezone
-import json
 import os
 from typing import Any
 import uuid
@@ -45,12 +44,20 @@ class ResultCache:
     async def store(
         self,
         conversation_id: str,
-        data: dict,
+        encoded_data: str,
+        encoded_byte_length: int,
         *,
         items_key: str | None = None,
         ttl_seconds: int,
     ) -> str:
-        """Store result in Postgres, return cache_id (format: cr_<uuid12>).
+        """Store an already-serialized result in Postgres, return cache_id (``cr_<uuid12>``).
+
+        ``encoded_data`` is the JSON the caller already produced and
+        ``encoded_byte_length`` its UTF-8 size, so the payload is
+        serialized exactly once across the cache path. The text is cast
+        to JSONB in SQL (PostgreSQL parses it server-side) instead of
+        being handed back to SQLAlchemy as a dict, which would re-run
+        ``json.dumps`` at bind time.
 
         ``ttl_seconds`` is required: callers (``register_cached_tool`` /
         ``_REGISTRY``) all pick a deliberate TTL bucket (``TTL_CRM`` /
@@ -58,8 +65,7 @@ class ResultCache:
         ``<= 0`` skip expiry entirely.
         """
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
-        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
-        if len(encoded.encode("utf-8")) > MAX_RESULT_CACHE_BYTES:
+        if encoded_byte_length > MAX_RESULT_CACHE_BYTES:
             raise ValueError(f"Cached tool result exceeds {MAX_RESULT_CACHE_BYTES} bytes")
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
         db = await get_database()
@@ -68,7 +74,7 @@ class ResultCache:
                 sa.insert(CACHED_RESULTS_TABLE).values(
                     id=cache_id,
                     conversation_id=conversation_id,
-                    data=data,
+                    data=sa.cast(sa.bindparam("data_json", encoded_data, type_=sa.Text()), JSONB),
                     items_key=items_key,
                     expires_at=expires_at,
                 )
