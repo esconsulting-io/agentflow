@@ -337,6 +337,26 @@ class Settings(BaseSettings):
     VAPI_PHONE_NUMBER_ID: str | None = None
     VAPI_WEBHOOK_BASE_URL: str | None = None
 
+    # Detached chat runs keep executing after the browser's SSE connection
+    # closes so the answer persists for reconnect via the recovery stream.
+    # While detached (no SSE subscriber: neither the originating relay nor a
+    # recovery-stream reconnect), the run is cancelled only if it makes no
+    # progress — emits no new event — for this many continuous seconds. A
+    # detached run that keeps emitting survives indefinitely: this is an
+    # inactivity timeout for abandoned runs, NOT a duration cap, so long
+    # autonomous jobs are not killed merely for being long while the user is
+    # away. Any (re)attach disarms the inactivity timer.
+    DETACHED_RUN_IDLE_CANCEL_SECONDS: float = 120
+
+    # Conservative wall-clock safety net against an abandoned-but-still-
+    # emitting runaway detached run (e.g. an infinite tool loop that keeps
+    # producing events so the inactivity timer above never trips). This is
+    # NOT a normal-operation limit — the default is deliberately generous
+    # (6h). Independent of subscriber state and of the inactivity timer:
+    # even an actively-emitting detached run is cancelled once wall-clock
+    # since run start exceeds this ceiling.
+    DETACHED_RUN_HARD_CEILING_SECONDS: float = 21600
+
     # These use the constants as defaults but can be overridden by env vars
     # For LLM configs, individual components are defined above and used to build the dicts.
     MAIN_AGENT_NAME: str = MAIN_AGENT_NAME

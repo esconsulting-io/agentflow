@@ -932,58 +932,85 @@ async def _conversation_stream_events(
     snapshot = initial_snapshot
     resume_seq = _conversation_stream_cursor_seq(resume_cursor)
 
-    while True:
-        if snapshot is None:
-            probe = await _build_conversation_stream_probe(conversation_id, user_id)
-            probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
-            if probe_fingerprint == last_probe_fingerprint:
-                await asyncio.sleep(poll_interval)
-                continue
-            snapshot = await _build_conversation_stream_snapshot(conversation_id, user_id)
-        else:
-            probe = _conversation_stream_probe_from_snapshot(snapshot)
-            probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
+    # This stream is the reconnect path for a detached run whose originating
+    # SSE has closed. While it is connected it is a subscriber for that run,
+    # so report presence to the run's idle watchdog: reconnecting within the
+    # idle window keeps the run alive and resets the clock. Lazy import — the
+    # module-level edge is execution.py -> conversations.py. Attach to every
+    # in-flight run's root_call_id; the registry only holds detached runs, so
+    # a non-detached run id is a harmless no-op.
+    from app.endpoints.execution import (
+        detached_run_subscriber_attached,
+        detached_run_subscriber_detached,
+    )
 
-        fingerprint = _conversation_snapshot_fingerprint(snapshot)
-        if fingerprint != last_fingerprint:
-            event = _conversation_stream_event(
-                "conversation_snapshot" if last_fingerprint is None else "conversation_update",
-                conversation_id,
-                snapshot,
-            )
-            if last_fingerprint is None and resume_cursor:
-                event["recovery"] = {
-                    "mode": CONVERSATION_STREAM_RECOVERY_MODE,
-                    "requested_cursor": resume_cursor,
-                    "last_seen_seq": resume_seq,
-                }
-            yield event
-            last_fingerprint = fingerprint
-        last_probe_fingerprint = probe_fingerprint
+    watched_root_call_ids: list[str] = []
+    in_flight_runs = await ConversationService.list_runs(
+        conversation_id,
+        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+    )
+    for run in in_flight_runs:
+        root_call_id = (run.root_call_id or "").strip()
+        if root_call_id:
+            watched_root_call_ids.append(root_call_id)
+            await detached_run_subscriber_attached(root_call_id)
 
-        if not snapshot["is_active"]:
-            max_seq = snapshot["cursor"]["max_seq"]
-            # Suffix the complete-sentinel id so a reconnecting client's
-            # `Last-Event-ID` can disambiguate it from the
-            # snapshot/update event that fires immediately before it on
-            # the same `max_seq`. The cursor parser still recovers the
-            # numeric `max_seq` via `rfind(":seq:")`, so resume cursors
-            # built from this id continue to work.
-            yield {
-                "event_id": _conversation_stream_sse_id(conversation_id, max_seq) + ":complete",
-                "type": "conversation_stream_complete",
-                "conversation_id": conversation_id,
-                "content": {
+    try:
+        while True:
+            if snapshot is None:
+                probe = await _build_conversation_stream_probe(conversation_id, user_id)
+                probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
+                if probe_fingerprint == last_probe_fingerprint:
+                    await asyncio.sleep(poll_interval)
+                    continue
+                snapshot = await _build_conversation_stream_snapshot(conversation_id, user_id)
+            else:
+                probe = _conversation_stream_probe_from_snapshot(snapshot)
+                probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
+
+            fingerprint = _conversation_snapshot_fingerprint(snapshot)
+            if fingerprint != last_fingerprint:
+                event = _conversation_stream_event(
+                    "conversation_snapshot" if last_fingerprint is None else "conversation_update",
+                    conversation_id,
+                    snapshot,
+                )
+                if last_fingerprint is None and resume_cursor:
+                    event["recovery"] = {
+                        "mode": CONVERSATION_STREAM_RECOVERY_MODE,
+                        "requested_cursor": resume_cursor,
+                        "last_seen_seq": resume_seq,
+                    }
+                yield event
+                last_fingerprint = fingerprint
+            last_probe_fingerprint = probe_fingerprint
+
+            if not snapshot["is_active"]:
+                max_seq = snapshot["cursor"]["max_seq"]
+                # Suffix the complete-sentinel id so a reconnecting client's
+                # `Last-Event-ID` can disambiguate it from the
+                # snapshot/update event that fires immediately before it on
+                # the same `max_seq`. The cursor parser still recovers the
+                # numeric `max_seq` via `rfind(":seq:")`, so resume cursors
+                # built from this id continue to work.
+                yield {
+                    "event_id": _conversation_stream_sse_id(conversation_id, max_seq) + ":complete",
+                    "type": "conversation_stream_complete",
                     "conversation_id": conversation_id,
-                    "cursor": snapshot["cursor"],
-                },
-                "timestamp": utc_now_naive().isoformat(),
-                "seq": max_seq,
-            }
-            return
+                    "content": {
+                        "conversation_id": conversation_id,
+                        "cursor": snapshot["cursor"],
+                    },
+                    "timestamp": utc_now_naive().isoformat(),
+                    "seq": max_seq,
+                }
+                return
 
-        await asyncio.sleep(poll_interval)
-        snapshot = None
+            await asyncio.sleep(poll_interval)
+            snapshot = None
+    finally:
+        for root_call_id in watched_root_call_ids:
+            await detached_run_subscriber_detached(root_call_id)
 
 
 # Router with authentication required for all routes

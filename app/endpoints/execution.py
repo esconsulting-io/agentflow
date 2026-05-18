@@ -65,13 +65,14 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
     MAIN_AGENT_NAME,
+    settings,
 )
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
 )
-from framework.cancellation import is_call_active
+from framework.cancellation import cancel_call, is_call_active
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
@@ -1003,6 +1004,261 @@ async def _record_conversation_run_event_markers(
             await ConversationService.update_run(run_id, status="running")
 
 
+class _DetachedRunIdleWatchdog:
+    """Governs a detached run via inactivity and a wall-clock hard ceiling.
+
+    A chat run is consumed in a background task so its answer persists for
+    reconnect even after the originating browser SSE closes (the relay is
+    created with ``cancel_on_disconnect=False``). A detached run (no SSE
+    subscriber: neither the originating relay nor a recovery-stream
+    reconnect) must keep running for as long as it is doing useful work —
+    long autonomous jobs must not be killed merely for being long while the
+    user is away — but an *abandoned* run that is no longer making progress,
+    or one stuck in a runaway loop, must not bill tokens forever.
+
+    Progress signal:
+
+    * "Progress" is the run emitting a new event. The single per-
+      ``root_call_id`` chokepoint every detached-run event already flows
+      through is the ``async for event`` loop in
+      ``_consume_detached_chat_stream``; that loop stamps
+      ``note_progress()`` (one event-loop-clock store, no I/O, no DB, no
+      lock — not the per-delta persistence overhead a prior audit removed).
+      The watchdog only *reads* that timestamp on a coarse poll, so there is
+      no per-event watchdog work and nothing on the event-emission hot path
+      beyond the single timestamp store.
+
+    Inactivity (detached only):
+
+    * While there is no subscriber the watchdog polls on a coarse interval
+      and cancels the still-active run once it has emitted no event for
+      ``DETACHED_RUN_IDLE_CANCEL_SECONDS`` continuous seconds. A detached run
+      that keeps emitting survives indefinitely under this check — there is
+      no duration cap from it.
+    * Registration arms the inactivity poll with the registration time as
+      the initial progress mark, which covers the "never attached, never
+      emitted" case. A subscriber attaching disarms the poll; the last
+      detach re-arms it with a fresh progress mark so a just-detached run
+      gets a full inactivity window.
+
+    Hard ceiling (independent backstop, always armed):
+
+    * ``DETACHED_RUN_HARD_CEILING_SECONDS`` is a conservative wall-clock
+      safety net against an abandoned-but-still-emitting runaway (e.g. an
+      infinite tool loop), NOT a normal-operation limit — its default is
+      generous. Independent of subscriber state and of the inactivity timer:
+      even an actively-emitting detached run is cancelled once wall-clock
+      since run start exceeds the ceiling.
+
+    Both checks cancel only a still-active run (``is_call_active``) via the
+    same ``cancel_call`` path the explicit cancel endpoint uses — the run's
+    existing detached consumer turns the flipped token into the normal
+    terminal/cancellation event and durable finalization.
+
+    The watchdog is owned by ``_consume_detached_chat_stream``: registered
+    when consumption starts and force-removed in its ``finally``, so a run
+    that finishes (normally or cancelled) never leaves a dangling task —
+    neither the inactivity poll nor the ceiling task.
+    """
+
+    _POLL_DIVISOR = 4
+    _MIN_POLL_SECONDS = 0.01
+    _MAX_POLL_SECONDS = 15.0
+
+    def __init__(self, root_call_id: str, idle_seconds: float, hard_ceiling_seconds: float) -> None:
+        self._root_call_id = root_call_id
+        self._idle_seconds = idle_seconds
+        self._hard_ceiling_seconds = hard_ceiling_seconds
+        self._subscribers = 0
+        self._idle_task: asyncio.Task[None] | None = None
+        self._ceiling_task: asyncio.Task[None] | None = None
+        self._lock = asyncio.Lock()
+        self._finished = False
+        self._last_progress_at = self._now()
+
+    @staticmethod
+    def _now() -> float:
+        return asyncio.get_running_loop().time()
+
+    def note_progress(self) -> None:
+        """Mark that the run emitted an event (called per event, O(1), no I/O).
+
+        A single event-loop-clock store on the chokepoint events already
+        flow through; the inactivity poll reads it on a coarse interval.
+        """
+        self._last_progress_at = self._now()
+
+    async def arm(self) -> None:
+        """Arm the inactivity poll and the independent hard ceiling.
+
+        Called once at registration (no subscriber yet); the registration
+        time is the initial progress mark, covering the "never attached,
+        never emitted" case.
+        """
+        async with self._lock:
+            if self._finished:
+                return
+            self._last_progress_at = self._now()
+            if self._subscribers == 0 and self._idle_task is None:
+                self._idle_task = asyncio.create_task(self._inactivity_poll())
+            if self._ceiling_task is None:
+                self._ceiling_task = asyncio.create_task(self._hard_ceiling())
+
+    async def attach(self) -> None:
+        """Record a subscriber and disarm the inactivity poll.
+
+        The hard ceiling is independent of subscriber state and stays armed.
+        """
+        async with self._lock:
+            self._subscribers += 1
+            if self._subscribers == 1:
+                await self._disarm_idle_locked()
+
+    async def detach(self) -> None:
+        """Drop a subscriber and re-arm the inactivity poll once none remain.
+
+        The poll re-arms with a fresh progress mark so a just-detached run
+        gets a full inactivity window before it can be cancelled.
+        """
+        async with self._lock:
+            if self._subscribers == 0:
+                return
+            self._subscribers -= 1
+            if self._subscribers == 0 and not self._finished:
+                self._last_progress_at = self._now()
+                self._idle_task = asyncio.create_task(self._inactivity_poll())
+
+    async def finish(self) -> None:
+        """Stop governing: the run reached a terminal state on its own."""
+        async with self._lock:
+            self._finished = True
+            await self._disarm_idle_locked()
+            ceiling = self._ceiling_task
+            self._ceiling_task = None
+            await self._cancel_task(ceiling)
+
+    async def _disarm_idle_locked(self) -> None:
+        task = self._idle_task
+        self._idle_task = None
+        await self._cancel_task(task)
+
+    @staticmethod
+    async def _cancel_task(task: asyncio.Task[None] | None) -> None:
+        if task is None or task.done():
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    def _poll_interval(self) -> float:
+        return min(
+            self._MAX_POLL_SECONDS,
+            max(self._MIN_POLL_SECONDS, self._idle_seconds / self._POLL_DIVISOR),
+        )
+
+    async def _cancel_active(self, reason: str) -> None:
+        if not await is_call_active(self._root_call_id):
+            return
+        # ``cancel_call`` with no owner is the admin/internal wildcard — the
+        # same owner-bypass the SSE-disconnect path uses to cancel its own
+        # stream without re-resolving the run owner. The run's existing
+        # detached consumer turns the flipped token into the normal
+        # terminal/cancellation event and durable finalization.
+        cancelled = await cancel_call(self._root_call_id)
+        if cancelled:
+            logger.info(f"Cancelled detached run {self._root_call_id}: {reason}")
+        else:
+            logger.info(
+                f"Detached-run governance for {self._root_call_id} found no active call to cancel "
+                f"({reason}); run likely already completed"
+            )
+
+    async def _inactivity_poll(self) -> None:
+        try:
+            interval = self._poll_interval()
+            while True:
+                await asyncio.sleep(interval)
+                idle_for = self._now() - self._last_progress_at
+                if idle_for >= self._idle_seconds:
+                    await self._cancel_active(
+                        f"no progress for {idle_for:.0f}s while detached (idle window {self._idle_seconds:.0f}s)"
+                    )
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — last line of a detached task: log loudly, never leak
+            logger.exception(f"Inactivity poll for detached run {self._root_call_id} failed")
+
+    async def _hard_ceiling(self) -> None:
+        try:
+            await asyncio.sleep(self._hard_ceiling_seconds)
+            await self._cancel_active(
+                f"exceeded detached-run hard ceiling of {self._hard_ceiling_seconds:.0f}s wall-clock"
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — last line of a detached task: log loudly, never leak
+            logger.exception(f"Hard-ceiling watchdog for detached run {self._root_call_id} failed")
+
+
+# Active idle watchdogs keyed by ``root_call_id`` (why a single shared
+# registry: see ``_DetachedRunIdleWatchdog``).
+# These module globals are process-local (process-global only within one API
+# worker). Multi-worker deployments keep independent subscriber counts/watchdogs,
+# so idle-cancel coordination remains best-effort per worker.
+_DETACHED_RUN_IDLE_WATCHDOGS: dict[str, _DetachedRunIdleWatchdog] = {}
+_DETACHED_RUN_IDLE_WATCHDOGS_LOCK = asyncio.Lock()
+
+
+async def _register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdleWatchdog:
+    """Create the idle watchdog for a detached run before consumption starts."""
+    watchdog = _DetachedRunIdleWatchdog(
+        root_call_id,
+        settings.DETACHED_RUN_IDLE_CANCEL_SECONDS,
+        settings.DETACHED_RUN_HARD_CEILING_SECONDS,
+    )
+    async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
+        _DETACHED_RUN_IDLE_WATCHDOGS[root_call_id] = watchdog
+    await watchdog.arm()
+    return watchdog
+
+
+async def _finish_detached_run_watchdog(root_call_id: str) -> None:
+    """Remove and disarm the idle watchdog when a detached run terminates."""
+    async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
+        watchdog = _DETACHED_RUN_IDLE_WATCHDOGS.pop(root_call_id, None)
+    if watchdog is not None:
+        await watchdog.finish()
+
+
+async def detached_run_subscriber_attached(root_call_id: str) -> _DetachedRunIdleWatchdog | None:
+    """Mark a subscriber attached for a detached run (relay or recovery stream)."""
+    async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
+        watchdog = _DETACHED_RUN_IDLE_WATCHDOGS.get(root_call_id)
+    if watchdog is not None:
+        await watchdog.attach()
+    return watchdog
+
+
+async def detached_run_subscriber_detached(root_call_id: str) -> None:
+    """Mark a subscriber detached for a detached run (relay or recovery stream)."""
+    async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
+        watchdog = _DETACHED_RUN_IDLE_WATCHDOGS.get(root_call_id)
+    if watchdog is not None:
+        await watchdog.detach()
+
+
+async def _get_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdleWatchdog | None:
+    """Resolve the watchdog once so the event loop can stamp progress lock-free.
+
+    The consume loop calls this a single time before iterating; per-event it
+    then calls the lock-free ``note_progress()`` on the returned reference,
+    keeping the registry lock off the event-emission path.
+    """
+    async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
+        return _DETACHED_RUN_IDLE_WATCHDOGS.get(root_call_id)
+
+
 class _DetachedSseRelay:
     """Best-effort single-subscriber relay for events from a background run.
 
@@ -1043,7 +1299,16 @@ class _DetachedSseRelay:
         self._close()
 
     async def stream(self):
-        """Yield events to SSE without owning the background execution."""
+        """Yield events to SSE without owning the background execution.
+
+        Entering this generator is the originating request's SSE subscriber
+        attaching; its ``finally`` is that subscriber detaching. Reporting
+        presence here (not at construction) keeps the attach/detach signal in
+        an async context and race-free with watchdog registration, which the
+        spawn site performs before this generator is consumed.
+        """
+        if self._root_call_id is not None:
+            await detached_run_subscriber_attached(self._root_call_id)
         try:
             while True:
                 if self._closed and self._queue.empty():
@@ -1053,6 +1318,8 @@ class _DetachedSseRelay:
                     return
                 yield item
         finally:
+            if self._root_call_id is not None:
+                await detached_run_subscriber_detached(self._root_call_id)
             self._close()
 
     def _stream_detached_event(self, reason: str) -> dict[str, Any]:
@@ -1256,8 +1523,14 @@ async def _consume_detached_chat_stream(
     """Consume an agent run independently from the browser's SSE connection."""
     final_status = "completed"
     error_info: dict[str, Any] | None = None
+    watchdog = await _get_detached_run_watchdog(root_call_id)
     try:
         async for event in event_generator:
+            # The run emitted an event: stamp progress for the inactivity
+            # watchdog. One lock-free event-loop-clock store on the
+            # chokepoint every detached-run event already passes through.
+            if watchdog is not None:
+                watchdog.note_progress()
             await _record_conversation_run_event_markers(
                 event=event,
                 conversation_id=conversation_id,
@@ -1321,7 +1594,14 @@ async def _consume_detached_chat_stream(
                         agent_id=agent_id,
                     )
         finally:
-            await relay.finish()
+            try:
+                await relay.finish()
+            finally:
+                # The run reached a terminal state (normal completion, error,
+                # or cancellation — including an idle-cancel that the watchdog
+                # itself triggered). Remove and disarm it so no idle task is
+                # left dangling and a reused root_call_id can't inherit it.
+                await _finish_detached_run_watchdog(root_call_id)
 
 
 # --- Context preload ---
@@ -1933,6 +2213,10 @@ async def chat_with_agent(
                 # Consume the agent run in a detached task. The browser's SSE
                 # connection is now only a live subscriber; navigating away
                 # closes the stream without cancelling the underlying run.
+                # Register the idle watchdog before the relay so the relay's
+                # attach (on first stream() consumption) finds it and the
+                # never-attached fast path can never arm it.
+                await _register_detached_run_watchdog(runtime_call_id)
                 relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
 
                 async def _consume_detached_stream():
@@ -2405,6 +2689,10 @@ async def run_tool_directly(
                     raise HTTPException(status_code=503, detail="Server at streaming capacity")
                 _sse_slot_acquired = True
 
+                # Register the idle watchdog before the relay so the relay's
+                # attach finds it and the never-attached fast path can never
+                # arm it (see _DetachedRunIdleWatchdog).
+                await _register_detached_run_watchdog(runtime_call_id)
                 relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
 
                 async def _consume_detached_stream():
@@ -2747,6 +3035,10 @@ async def run_sub_agent_directly(
                 raise HTTPException(status_code=503, detail="Server at streaming capacity")
             _sse_slot_acquired = True
             try:
+                # Register the idle watchdog before the relay so the relay's
+                # attach finds it and the never-attached fast path can never
+                # arm it (see _DetachedRunIdleWatchdog).
+                await _register_detached_run_watchdog(runtime_call_id)
                 relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
 
                 async def _consume_detached_stream():

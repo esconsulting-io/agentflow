@@ -1102,16 +1102,23 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
         "cursor": {"max_seq": 9},
     }
 
-    events = [
-        event
-        async for event in conversations._conversation_stream_events(
-            "conv_resume",
-            "auth0|user_test",
-            poll_interval=0,
-            initial_snapshot=snapshot,
-            resume_cursor="conversation:conv_resume:seq:4",
-        )
-    ]
+    # No in-flight runs: the recovery stream resolves them to report
+    # idle-watchdog presence, consistent with this non-active snapshot.
+    with patch.object(
+        conversations.ConversationService,
+        "list_runs",
+        new=AsyncMock(return_value=[]),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4",
+            )
+        ]
 
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
     assert events[0]["event_id"] == "conversation:conv_resume:seq:9"
