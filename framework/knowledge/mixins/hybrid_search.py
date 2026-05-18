@@ -24,6 +24,8 @@ from framework.knowledge.mixins.scoring import (
 
 logger = logging.getLogger(__name__)
 
+_THRESHOLD_CANDIDATE_MULTIPLIER = 4
+
 
 class HybridSearchMixin(MetadataFilterMixin):
     """
@@ -48,7 +50,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         self,
         query_embedding: list[float],
         top_k: int,
-        threshold: float,
         metadata_filters: dict | None = None,
         filters_sql: str | None = None,
         title_alpha: float | None = None,
@@ -56,7 +57,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
     ) -> list[tuple[Document, float]]:
-        """Perform semantic search using vector similarity."""
+        """Return up to ``top_k`` candidates by blended similarity (no threshold applied)."""
         pass
 
     @abstractmethod
@@ -93,13 +94,26 @@ class HybridSearchMixin(MetadataFilterMixin):
         """
         Perform hybrid search combining semantic and keyword search.
 
+        Score contract: each result carries a single canonical relevance score,
+        built in one direction with no intermediate gating — blended cosine
+        (semantic, per-field weights folded into the single index-eligible SQL
+        pass) / normalized ts_rank (keyword) → optional freshness decay → RRF fusion
+        (hybrid only). ``threshold`` gates the *semantic relevance* score
+        (cosine scale, after the blended SQL similarity and any freshness
+        decay) — applied BEFORE RRF fusion so a high semantic threshold
+        never discards a strong keyword-only hit (the post-RRF score is on a
+        different scale).
+
         Args:
             query_embedding: Query vector embedding
             query: Query string
             top_k: Number of results to return
-            threshold: Minimum similarity threshold for semantic results
+            threshold: Minimum relevance for the semantic score (cosine scale)
             search_type: Type of search to perform
-            context_window: Number of surrounding chunks to include
+            context_window: Number of surrounding chunks to include. ``top_k``
+                bounds the *seed* chunks selected before expansion; when this is
+                > 0 the returned list can exceed ``top_k`` because each seed's
+                neighbors are appended (the final list is not re-truncated).
             metadata_filters: Optional metadata filters
             alpha: Hybrid balance (0=keyword, 1=semantic)
             rrf_k: RRF k parameter
@@ -107,17 +121,19 @@ class HybridSearchMixin(MetadataFilterMixin):
             freshness_half_life_days: Half-life for freshness decay
             title_alpha: Weight for title embeddings (handled by PGVector in SQL)
             query_title_embedding: Embedding for title search (handled by PGVector in SQL)
-            field_alphas: Weights for field embeddings
-            query_field_embeddings: Embeddings for field search
+            field_alphas: Weights for field embeddings (handled by PGVector in SQL)
+            query_field_embeddings: Embeddings for field search (handled by PGVector in SQL)
 
         Returns:
             List of (document, score) tuples
         """
+        half_life = freshness_half_life_days or 30.0
+        semantic_top_k = top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k
+
         if search_type == "semantic":
             results = await self._semantic_search(
                 query_embedding,
-                top_k,
-                threshold,
+                semantic_top_k,
                 metadata_filters,
                 filters_sql=filters_sql,
                 title_alpha=title_alpha,
@@ -125,8 +141,16 @@ class HybridSearchMixin(MetadataFilterMixin):
                 query_title_embedding=query_title_embedding,
                 query_field_embeddings=query_field_embeddings,
             )
+            if freshness_boost:
+                results = apply_freshness_boost(results, half_life)
+            # Threshold gates the semantic relevance score (blended cosine,
+            # after optional freshness decay).
+            if threshold > 0.0:
+                results = [(d, s) for d, s in results if float(s or 0.0) >= threshold]
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
+            if freshness_boost:
+                results = apply_freshness_boost(results, half_life)
         else:  # hybrid
             results = await self._execute_hybrid_search(
                 query_embedding=query_embedding,
@@ -137,16 +161,24 @@ class HybridSearchMixin(MetadataFilterMixin):
                 filters_sql=filters_sql,
                 alpha=alpha,
                 rrf_k=rrf_k,
+                freshness_boost=bool(freshness_boost),
+                freshness_half_life_days=half_life,
                 title_alpha=title_alpha,
                 query_title_embedding=query_title_embedding,
                 field_alphas=field_alphas,
                 query_field_embeddings=query_field_embeddings,
             )
 
-        # Apply freshness boosting if enabled
-        if freshness_boost:
-            half_life = freshness_half_life_days or 30.0
-            results = apply_freshness_boost(results, half_life)
+        # Deterministic sort + limit. The threshold was already applied on the
+        # cosine-scale semantic score (above for semantic-only, inside
+        # _execute_hybrid_search before RRF for hybrid); it is deliberately NOT
+        # reapplied here because the post-RRF fused score is on a different
+        # scale and keyword-only hits must survive a high semantic threshold.
+        results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+        # ``top_k`` selects the seed chunks for optional context expansion.
+        # When context_window > 0, neighbors can expand the final list beyond
+        # top_k so callers receive the requested surrounding context.
+        results = results[:top_k]
 
         # Apply context window expansion
         if context_window > 0:
@@ -156,13 +188,9 @@ class HybridSearchMixin(MetadataFilterMixin):
                 chunk_fetcher=self,  # self implements the ChunkFetcher protocol
             )
             results = enrich_context_source_metadata(results)
+            results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
 
-        # Sort deterministically and limit
-        results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-
-        if context_window > 0:
-            return results
-        return results[:top_k]
+        return results
 
     async def _execute_hybrid_search(
         self,
@@ -174,19 +202,29 @@ class HybridSearchMixin(MetadataFilterMixin):
         filters_sql: str | None,
         alpha: float | None,
         rrf_k: int | None,
+        freshness_boost: bool,
+        freshness_half_life_days: float,
         title_alpha: float | None,
         query_title_embedding: list[float] | None,
         field_alphas: dict[str, float] | None,
         query_field_embeddings: dict[str, list[float]] | None,
     ) -> list[tuple[Document, float]]:
-        """Execute hybrid search with both semantic and keyword."""
-        # Run both searches in parallel. Per-field embedding blending is folded
-        # into the single index-eligible semantic candidate pass (no extra
-        # full-scan field queries).
+        """
+        Execute hybrid search with both semantic and keyword.
+
+        Per-field embedding blending is folded into the single index-eligible
+        semantic candidate pass (no extra full-scan field queries). Per-branch
+        adjustments are finalized BEFORE RRF fusion so the threshold gates the
+        true semantic relevance score: blended cosine → optional freshness decay → threshold
+        (semantic branch only), keyword → freshness. RRF then fuses the
+        surviving candidates. Keyword-only hits are intentionally not
+        threshold-filtered — a high semantic threshold must not drop a strong
+        lexical match.
+        """
+        # Run both searches in parallel
         semantic_task = self._semantic_search(
             query_embedding,
-            top_k,
-            threshold,
+            top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k,
             metadata_filters,
             filters_sql=filters_sql,
             title_alpha=title_alpha,
@@ -196,6 +234,13 @@ class HybridSearchMixin(MetadataFilterMixin):
         )
         keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
+
+        if freshness_boost:
+            semantic_results = apply_freshness_boost(semantic_results, freshness_half_life_days)
+            keyword_results = apply_freshness_boost(keyword_results, freshness_half_life_days)
+
+        if threshold > 0.0:
+            semantic_results = [(d, s) for d, s in semantic_results if float(s or 0.0) >= threshold]
 
         # Fuse results with RRF
         results = self.fusion_strategy.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)

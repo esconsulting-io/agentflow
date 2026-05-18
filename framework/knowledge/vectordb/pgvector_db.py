@@ -39,12 +39,23 @@ _shared_pool_lock = asyncio.Lock()
 _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 # HNSW query-time candidate-list size. Higher = better recall, slower scan.
-# Applied via ``SET LOCAL hnsw.ef_search`` so the index ANN scan honours it.
+# Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
+# least ``top_k * overfetch`` so the graph traversal never silently caps the
+# inner LIMIT below the number of candidates the re-rank needs.
 _HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-# Candidates fetched by the index-eligible inner query are ``top_k * overfetch``.
-# The blended (title/field/body) re-rank + threshold runs over this superset, so
-# overfetch must stay generous enough that re-ranking doesn't lose good hits.
+# Candidates fetched by each index-eligible probe are ``top_k * overfetch``.
+# The blended (body/title/field) re-rank + threshold runs over this superset,
+# so overfetch must stay generous enough that re-ranking doesn't lose good hits.
 _SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "8"))
+_HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
+# A title/field term gets its OWN index-eligible ANN probe (merged into the
+# candidate set before the blended re-rank) once its renormalized blend weight
+# reaches this fraction. Below it, the body probe alone supplies candidates —
+# the term still contributes to the blended score, it just doesn't widen
+# recall. This protects high-title/low-body chunks that the body-only prefilter
+# would otherwise drop before the blended score could rank them top-k.
+_FIELD_PROBE_MIN_WEIGHT = float(os.getenv("PGVECTOR_FIELD_PROBE_MIN_WEIGHT", "0.15"))
+_VALID_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _vec_to_literal(vec: list[float] | Any) -> str:
@@ -119,14 +130,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # table_name + additional_vector_fields are interpolated directly
         # into SQL (asyncpg can't parameterise identifiers); restrict to
         # plain identifiers to remove the injection surface.
-        if not isinstance(table_name, str) or not table_name.isidentifier():
+        if not isinstance(table_name, str) or not _VALID_SQL_IDENTIFIER_RE.fullmatch(table_name):
             raise ValueError(
                 f"Invalid table_name {table_name!r}: must be a valid SQL identifier "
                 "(letters, digits, underscore; cannot start with a digit)"
             )
         resolved_fields = list(additional_vector_fields or [])
         for field in resolved_fields:
-            if not isinstance(field, str) or not field.isidentifier():
+            if not isinstance(field, str) or not _VALID_SQL_IDENTIFIER_RE.fullmatch(field):
                 raise ValueError(
                     f"Invalid additional_vector_field {field!r}: must be a valid SQL "
                     "identifier (letters, digits, underscore; cannot start with a digit)"
@@ -1020,7 +1031,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         self,
         query_embedding: list[float],
         top_k: int,
-        threshold: float,
         metadata_filters: dict | None = None,
         filters_sql: str | None = None,
         title_alpha: float | None = None,
@@ -1029,12 +1039,42 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         query_field_embeddings: dict[str, list[float]] | None = None,
         ef_search: int = _HNSW_EF_SEARCH,
     ) -> list[tuple[Document, float]]:
+        """
+        Return up to ``top_k`` candidates by blended cosine similarity.
+
+        Score contract — one canonical relevance score, no intermediate gating:
+
+        * ``similarity`` is a single LINEAR weighted sum of per-source cosine
+          similarities: ``Σ wᵢ·simᵢ`` over only the terms whose embedding column
+          exists on this KB (body always; title/section and each configured
+          field only when present). This is NOT the older sequential convex
+          ``(1-α)·body + α·field`` chain; with default weights the ranking math
+          differs even before any threshold.
+        * Weights are renormalized to sum to 1.0 over exactly those EMITTED
+          terms, so a body-only KB yields ``similarity == raw_cosine`` (no
+          ``(1 - title_alpha - Σ field_alphas)`` down-scaling that silently sank
+          scores below ``threshold``). The body weight is the clamped residual
+          and absorbs any title/field budget without a backing column; a fully
+          degenerate config falls back to a pure body cosine score.
+        * No threshold is applied here. The single threshold cut lives in
+          ``hybrid_search`` and runs on this score after optional freshness
+          decay and before RRF fusion.
+
+        Candidates come from index-eligible ANN probes (bare
+        ``col <=> $vec`` ORDER BY, satisfiable by the HNSW
+        ``vector_cosine_ops`` indexes): always the body probe, plus one probe
+        per title/field term whose renormalized weight is significant. Their PK
+        sets are unioned and the blended re-rank runs over only that superset,
+        so the planner never degrades to a full scan + in-memory sort and a
+        high-title / low-body chunk the body probe alone would miss is still
+        recalled (the field probe surfaces it before the blended re-rank).
+        """
         await self._ensure_pool()
 
-        # Push every filter into the DB so selectivity is applied BEFORE the
-        # ``LIMIT`` cut — otherwise a selective metadata filter against the top
-        # vector matches can silently return zero rows even when matching
-        # documents exist further down the ranking.
+        # Push every filter into the DB so selectivity is applied BEFORE each
+        # probe's ``LIMIT`` cut — otherwise a selective metadata filter against
+        # the top vector matches can silently return zero rows even when
+        # matching documents exist further down the ranking.
         params: list[Any] = []
         where_parts: list[str] = []
         if self.kb_id:
@@ -1049,26 +1089,44 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             where_parts.append(f"({fs})")
         where_clause = " AND ".join(where_parts)
 
-        # Blend weights: body + title_alpha + sum(field_alphas) == 1.
-        # Cosine distance is normalized to similarity as ``1 - distance``.
-        local_title_alpha = float(title_alpha) if title_alpha is not None else 0.0
+        local_title_alpha = max(0.0, float(title_alpha) if title_alpha is not None else 0.0)
         local_field_alphas = {
-            f: float(a) for f, a in (field_alphas or {}).items() if f in self.additional_vector_fields
+            f: max(0.0, float(a)) for f, a in (field_alphas or {}).items() if f in self.additional_vector_fields
         }
         has_title = local_title_alpha > 0.0 and (
             "title" in self.additional_vector_fields or "section_title" in self.additional_vector_fields
         )
-        total_extra = (local_title_alpha if has_title else 0.0) + sum(local_field_alphas.values())
-        body_weight = max(0.0, 1.0 - total_extra)
 
         def _field_col(field: str) -> str:
             if field in ("title", "section_title"):
                 return "title_embedding" if field == "title" else "section_title_embedding"
             return f"{field}_embedding"
 
+        # Renormalize the blend weights over exactly the EMITTED terms so they
+        # sum to 1.0. The body weight is the clamped residual after the
+        # title/field budget that actually has a backing column; for a plain KB
+        # this is 1.0, so ``similarity == raw_cosine``.
+        raw_weights: list[tuple[str, float]] = [
+            (
+                "body",
+                max(
+                    0.0,
+                    1.0 - (local_title_alpha if has_title else 0.0) - sum(local_field_alphas.values()),
+                ),
+            )
+        ]
+        if has_title:
+            raw_weights.append(("title", local_title_alpha))
+        raw_weights.extend((f"field:{f}", a) for f, a in local_field_alphas.items())
+
+        weight_sum = sum(w for _, w in raw_weights)
+        divisor = max(weight_sum, 1e-9)
+        norm_weights = {name: max(w / divisor, 1e-9) if w > 0.0 else 0.0 for name, w in raw_weights}
+
         # asyncpg can't bind a vector param directly; pass pgvector literals.
         # Weights are bound too (never f-string-interpolated) so the plan stays
-        # cache-friendly and float repr can't malform the SQL.
+        # cache-friendly and float repr can't malform the SQL. Existing filter
+        # params come first to keep their positions stable.
         bind_params: list[Any] = list(params)
 
         def _bind_vec(vec: list[float]) -> str:
@@ -1080,81 +1138,80 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             return f"${len(bind_params)}"
 
         body_vec_ph = _bind_vec(query_embedding)
+        blend_terms = [f"COALESCE((1 - (t.embedding <=> {body_vec_ph})), 0) * {_bind_weight(norm_weights['body'])}"]
 
-        # Candidate set comes from an INDEX-ELIGIBLE inner query: the ORDER BY is
-        # the bare ``embedding <=> $vec`` distance operator, which the HNSW
-        # ``vector_cosine_ops`` index (idx_<table>_emb_hnsw) can satisfy. The
-        # blended re-rank + threshold run in the outer query over only the
-        # k*overfetch candidates, so the planner never degrades to a full scan
-        # + in-memory sort. Per-field blending reuses the field embedding
-        # columns carried out of this single pass (no extra full scans).
-        inner_sql = (
-            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, embedding, "
-            f"embedding <=> {body_vec_ph} AS dist"
-        )
-        blend_terms = [f"(1 - cand.dist) * {_bind_weight(body_weight)}"]
-        carried_cols: set[str] = set()
+        # Each significant title/field term contributes its own index-eligible
+        # ANN probe (bare distance ORDER BY on its HNSW-indexed column) to widen
+        # recall; below the significance floor the term still scores but doesn't
+        # add a probe. ``probes`` holds (col, vec_placeholder) for the candidate
+        # UNION; ``cand`` is bound once per probe.
+        probes: list[tuple[str, str]] = []
 
         if has_title:
             title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
-            carried_cols.add(title_col)
             title_ph = _bind_vec(query_title_embedding or query_embedding)
-            title_w = _bind_weight(local_title_alpha)
-            blend_terms.append(f"COALESCE((1 - (cand.{title_col} <=> {title_ph})), 0) * {title_w}")
-
-        for field, alpha in local_field_alphas.items():
-            col = _field_col(field)
-            carried_cols.add(col)
-            field_ph = _bind_vec((query_field_embeddings or {}).get(field) or query_embedding)
-            field_w = _bind_weight(alpha)
-            blend_terms.append(f"COALESCE((1 - (cand.{col} <=> {field_ph})), 0) * {field_w}")
-
-        for col in sorted(carried_cols):
-            inner_sql += f", {col}"
-        inner_sql += f" FROM {self.table_name} "
-        if where_clause:
-            inner_sql += f"WHERE {where_clause} "
-        inner_sql += f"ORDER BY embedding <=> {body_vec_ph} "
-        candidate_limit = top_k * _SEMANTIC_OVERFETCH
-        effective_ef_search = int(ef_search)
-        if candidate_limit > effective_ef_search:
-            logger.debug(
-                "PGVector semantic ANN candidate limit exceeds hnsw.ef_search",
-                event="pgvector_semantic_overfetch_exceeds_ef_search",
-                data={
-                    "candidate_limit": candidate_limit,
-                    "ef_search": effective_ef_search,
-                    "overfetch": _SEMANTIC_OVERFETCH,
-                    "top_k": top_k,
-                },
+            blend_terms.append(
+                f"COALESCE((1 - (t.{title_col} <=> {title_ph})), 0) * {_bind_weight(norm_weights['title'])}"
             )
-        bind_params.append(candidate_limit)
-        inner_sql += f"LIMIT ${len(bind_params)}"
+            if norm_weights["title"] >= _FIELD_PROBE_MIN_WEIGHT:
+                probes.append((title_col, title_ph))
 
-        blended_expr = " + ".join(blend_terms)
+        for field in local_field_alphas:
+            col = _field_col(field)
+            field_ph = _bind_vec((query_field_embeddings or {}).get(field) or query_embedding)
+            w_name = f"field:{field}"
+            blend_terms.append(f"COALESCE((1 - (t.{col} <=> {field_ph})), 0) * {_bind_weight(norm_weights[w_name])}")
+            if norm_weights[w_name] >= _FIELD_PROBE_MIN_WEIGHT and col not in {c for c, _ in probes}:
+                probes.append((col, field_ph))
+
+        cand = top_k * _SEMANTIC_OVERFETCH
+        bind_params.append(cand)
+        cand_ph = f"${len(bind_params)}"
+
+        # Body probe is always present; field probes are unioned in. Each branch
+        # is independently HNSW-eligible (bare ``col <=> $vec`` ORDER BY) and
+        # restricted to the same filters; ``id`` is the PK so the union of PK
+        # sets is the exact candidate superset for the blended re-rank.
+        body_where_parts = [where_clause, "embedding IS NOT NULL"] if where_clause else ["embedding IS NOT NULL"]
+        body_probe_where = f"WHERE {' AND '.join(body_where_parts)} "
+        union_branches = [
+            f"(SELECT id FROM {self.table_name} {body_probe_where}ORDER BY embedding <=> {body_vec_ph} LIMIT {cand_ph})"
+        ]
+        for col, vec_ph in probes:
+            col_filter = f"WHERE {where_clause} AND {col} IS NOT NULL " if where_clause else f"WHERE {col} IS NOT NULL "
+            union_branches.append(
+                f"(SELECT id FROM {self.table_name} {col_filter}ORDER BY {col} <=> {vec_ph} LIMIT {cand_ph})"
+            )
+        cand_union = " UNION ".join(union_branches)
+
         bind_params.append(top_k)
         outer_limit_ph = f"${len(bind_params)}"
+        blended_expr = " + ".join(blend_terms)
         sql_final = (
-            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, embedding, "
-            f"({blended_expr}) AS similarity "
-            f"FROM ({inner_sql}) AS cand "
-            f"ORDER BY similarity DESC NULLS LAST, id ASC LIMIT {outer_limit_ph}"
+            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, "
+            f"t.embedding, ({blended_expr}) AS similarity "
+            f"FROM {self.table_name} AS t "
+            f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
+            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
         )
+
+        # The blended re-rank runs over the union of PK candidate sets, so the
+        # effective ef_search must be at least the per-probe candidate count or
+        # the HNSW graph traversal silently caps each probe below ``cand``.
+        effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
 
         results: list[tuple[Document, float]] = []
         async with self._pool.acquire() as conn:
             try:
                 # SET LOCAL only survives inside an explicit transaction;
                 # asyncpg autocommit would discard it before the fetch. With the
-                # index-eligible inner query above, hnsw.ef_search now actually
+                # index-eligible probes above, hnsw.ef_search now actually
                 # governs the ANN candidate-list size.
                 async with conn.transaction():
-                    await conn.execute(f"SET LOCAL hnsw.ef_search = {effective_ef_search}")
+                    await conn.execute(f"SET LOCAL hnsw.ef_search = {effective_ef}")
                     rows = await conn.fetch(sql_final, *bind_params)
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
-                    if similarity < threshold:
-                        continue
                     md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
                     # Include the embedding for downstream MMR (avoids re-embedding via API)
                     raw_emb = row.get("embedding")
@@ -1190,9 +1247,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             return []
 
         params: list[Any] = [query.strip()]
-        where_parts: list[str] = [
-            "content_tsvector @@ replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery"
-        ]
+        where_parts: list[str] = ["content_tsvector @@ websearch_to_tsquery('english', $1)"]
 
         if self.kb_id:
             params.append(self.kb_id)
@@ -1211,11 +1266,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
 
         # Use ts_rank_cd (cover density) for better scoring of chunked documents.
         # Flag 32 enables length normalization so scores are comparable across chunks.
+        # websearch_to_tsquery keeps AND semantics between terms (and supports
+        # quoted phrases / OR / negation) instead of forcing every term to OR,
+        # which floods RRF with single-term-only matches.
         sql = f"""
             SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
                    ts_rank_cd(
                        content_tsvector,
-                       replace(plainto_tsquery('english', $1)::text, '&', '|')::tsquery,
+                       websearch_to_tsquery('english', $1),
                        32
                    ) as rank
             FROM {self.table_name}
@@ -1256,23 +1314,23 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     @staticmethod
     def _normalize_ts_rank_scores(results: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
         """
-        Normalize ts_rank_cd scores to a floor..1.0 range using shifted min-max.
+        Min-max normalize ts_rank_cd scores into [0.0, 1.0].
 
-        Pure min-max forces the lowest result to 0.0 regardless of its actual
-        relevance, which causes downstream RRF fusion to drop or under-weight
-        results that are still relevant.  A floor of 0.1 ensures every result
-        that made it past the database query retains a non-zero score.
+        The weakest match in a result set normalizes toward a tiny epsilon so that fusion
+        and reranking discount marginal keyword hits instead of treating every
+        row that cleared the FTS predicate as comparably relevant. The raw
+        ts_rank score is preserved separately in ``ts_rank_score`` metadata for
+        cross-KB comparison, so collapsing the old 0.1 floor here does not lose
+        signal while still avoiding "0 means no match" downstream ambiguity.
 
         Args:
             results: List of (document, raw_score) tuples
 
         Returns:
-            List of (document, normalized_score) tuples with scores in floor..1.0
+            List of (document, normalized_score) tuples with scores in [0.0, 1.0]
         """
         if not results:
             return results
-
-        _FLOOR = 0.1
 
         scores = [s for _, s in results]
         min_score = min(scores)
@@ -1282,7 +1340,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if score_range <= 0.0:
             return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
 
-        return [(doc, _FLOOR + (1.0 - _FLOOR) * (s - min_score) / score_range) for doc, s in results]
+        return [(doc, max((s - min_score) / score_range, 1e-9) if s > 0 else 0.0) for doc, s in results]
 
     async def document_count(self) -> int:
         """Return number of documents for current kb_id."""

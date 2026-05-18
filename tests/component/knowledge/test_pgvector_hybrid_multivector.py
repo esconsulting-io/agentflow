@@ -22,7 +22,7 @@ def _pg_available() -> bool:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(_tmp_path):
+async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered():
     kb = KnowledgeBase(
         name=f"pg_hybrid_kb_{uuid.uuid4().hex[:8]}",
         description="PG hybrid test",
@@ -64,7 +64,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered(_tmp_path)
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_multivector_title_alpha_affects_ranking(_tmp_path):
+async def test_pgvector_multivector_title_alpha_affects_ranking():
     kb = KnowledgeBase(
         name=f"pg_multivector_kb_{uuid.uuid4().hex[:8]}",
         description="PG multi-vector test",
@@ -115,5 +115,73 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(_tmp_path):
     # Expect doc with "Alpha Topic" title to rank above "Beta Topic" due to title match
     assert len(results) >= 2
     assert results[0][0].metadata.get("title") == "Alpha Topic"
+
+    kb_registry.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not _pg_available(),
+    reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
+)
+async def test_pgvector_plain_kb_similarity_equals_raw_cosine():
+    """C2 regression: a plain KB must score on pure body cosine.
+
+    KBConfig sets ``default_title_alpha`` (>0) for every KB, but a plain KB has
+    no title/section vector column, so the title term is dropped from the SQL
+    blend. Weights are renormalized over the terms that survive, so the body
+    weight is 1.0 and ``semantic_score`` equals the raw cosine similarity —
+    not ``(1 - title_alpha) * cosine``, which silently sank scores below the
+    relevance threshold.
+    """
+    import numpy as np
+
+    kb = KnowledgeBase(
+        name=f"pg_plain_kb_{uuid.uuid4().hex[:8]}",
+        description="PG plain-KB cosine test",
+        source_paths=[],
+        vector_db_type="pgvector",
+    )
+    await kb_registry.register(kb, auto_initialize=True)
+
+    doc = Document(
+        id="plain1",
+        content="quarterly revenue grew on strong enterprise demand",
+        metadata={"document_uuid": "plaindoc", "chunk_index": 0},
+    )
+    body_embs = await kb.embedder.embed_documents([doc.content])
+    await kb.vector_db.add_document_chunks(
+        document_id="plain_test",
+        chunks=[doc],
+        embeddings=body_embs,
+        file_hash="testhash",
+        source_file="test.txt",
+    )
+
+    query = "how did revenue perform this quarter"
+    query_emb = await kb.embedder.embed_query(query)
+
+    # Pass a non-zero title_alpha (mirrors KBConfig.default_title_alpha) even
+    # though no title column exists — renormalization must cancel it out.
+    results = await kb.vector_db.search(
+        query_embedding=query_emb,
+        top_k=1,
+        threshold=0.0,
+        query=query,
+        search_type="semantic",
+        title_alpha=0.1,
+        field_alphas={"summary": 0.05},
+    )
+    assert len(results) == 1
+
+    q = np.asarray(query_emb, dtype=np.float64)
+    d = np.asarray(body_embs[0], dtype=np.float64)
+    expected_cosine = float(np.dot(q, d) / (np.linalg.norm(q) * np.linalg.norm(d)))
+
+    actual = float(results[0][0].metadata["semantic_score"])
+    assert actual == pytest.approx(expected_cosine, abs=1e-6), (
+        f"plain-KB similarity {actual} must equal raw cosine {expected_cosine} "
+        "(weights must renormalize to body-only when no title/field column exists)"
+    )
 
     kb_registry.clear()

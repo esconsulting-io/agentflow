@@ -26,7 +26,7 @@ def _pg_available() -> bool:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
 )
-async def test_pgvector_semantic_executes_without_placeholder_error(_tmp_path):
+async def test_pgvector_semantic_executes_without_placeholder_error():
     from framework.knowledge import kb_registry
     from framework.knowledge.base import Document
     from framework.knowledge.knowledge_base import KnowledgeBase
