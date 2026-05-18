@@ -39,9 +39,24 @@ class TurnState:
     turn: int = 0
     completed: bool = False
     reflection_attempts: int = 0
+    # Transient empty-LLM-response retries. Tracked separately from ``turn``
+    # so a model that returns nothing (no content, no tool calls) does not
+    # burn the user's ``max_turns`` budget for zero progress.
     empty_response_retries: int = 0
     force_final_turn: bool = False
     continue_after_parent_message_reply: bool = False
+    # Last non-empty assistant text the agent streamed to the user this run
+    # (pre-tool preamble before a tool call). Used as the forced-final
+    # fallback so a long, productive run that ends on an empty wrap-up turn
+    # still delivers the agent's last substantive answer instead of a bare
+    # ``MaxTurnsExhaustedError``.
+    last_assistant_content: str = ""
+    # Durable ``conversation_parts`` part id that ``last_assistant_content``
+    # was already persisted under (the streaming row id for a root agent).
+    # The forced-final fallback reuses it as the persistence idempotency
+    # key so surfacing the already-streamed answer checkpoints that row
+    # instead of writing a duplicate ``agent_text`` row.
+    last_assistant_part_id: str | None = None
 
 
 class TurnOutcome(enum.Enum):

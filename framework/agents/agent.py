@@ -2152,7 +2152,39 @@ class Agent(PromptMixin, Executable):
             logger.warning(
                 f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
             )
-            await asyncio.sleep(1.0 * ts.empty_response_retries)
+            # ``ts.turn`` was incremented at the top of this method before the
+            # LLM call. An empty response made zero progress, so roll the
+            # increment back: the next loop iteration re-increments to the
+            # same number and the retry reuses this budget slot instead of
+            # silently consuming one of the user's ``max_turns``.
+            ts.turn -= 1
+            backoff_seconds = 0.25 * ts.empty_response_retries
+            # Surface a status event before the backoff sleep so the client
+            # isn't staring at a frozen UI with nothing streamed. Mirrors the
+            # reflection REFINEMENT event shape (json, hidden from timeline).
+            status_content: dict[str, Any] = {
+                "status": "retrying_empty_response",
+                "empty_response_attempt": ts.empty_response_retries,
+            }
+            if context.conversation_id is not None:
+                status_content["conversation_id"] = context.conversation_id
+            yield (
+                Event(
+                    type=EventType.REFINEMENT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content=status_content,
+                    metadata=EventMetadata(
+                        content_type="json",
+                        show_in_timeline=False,
+                        additional_data=status_content,
+                    ),
+                    seq=context.next_seq(),
+                ),
+                None,
+            )
+            await asyncio.sleep(backoff_seconds)
             yield None, TurnOutcome.CONTINUE
             return
 
@@ -2220,14 +2252,24 @@ class Agent(PromptMixin, Executable):
                 )
             except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
                 _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
-        if turn_result.content and context.conversation_id:
-            await self._complete_or_record_turn_text(
-                context=context,
-                parent_call_id=text_parent,
-                turn_result=turn_result,
-                phase="pre-tool",
-                use_outbox=True,
-            )
+        if turn_result.content:
+            # Remember the last substantive text the agent streamed to the
+            # user (pre-tool preamble). If the run later exhausts max_turns
+            # and the forced no-tools wrap-up still comes back empty, this is
+            # the answer we surface instead of discarding everything. Capture
+            # the durable part id it is persisted under too: the forced-final
+            # fallback reuses it as the idempotency key so it checkpoints the
+            # existing streamed row rather than writing a duplicate one.
+            run_state.turn_state.last_assistant_content = turn_result.content
+            run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id
+            if context.conversation_id:
+                await self._complete_or_record_turn_text(
+                    context=context,
+                    parent_call_id=text_parent,
+                    turn_result=turn_result,
+                    phase="pre-tool",
+                    use_outbox=True,
+                )
 
         kw = run_state.chat_kwargs
         async for tool_event in run_state.executor.execute(
@@ -2482,6 +2524,22 @@ class Agent(PromptMixin, Executable):
                     context.metadata = EventMetadata()
                 context.metadata.additional_data.update(reflection_metadata)
 
+        # The forced-final fallback re-surfaces the pre-tool answer the
+        # agent already streamed; ToolExecutor already appended that exact
+        # assistant turn to history before running tools. Appending it again
+        # would end history with a duplicated assistant message, so the model
+        # replays a doubled answer on the next user turn. Skip the append
+        # when the most recent assistant turn already carries this content.
+        last_assistant_content: str | None = next(
+            (
+                msg.get("content")
+                for msg in reversed(context.conversation_history)
+                if msg.get("role") == MessageRole.ASSISTANT
+            ),
+            None,
+        )
+        if last_assistant_content == turn_result.content:
+            return
         context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
         if context.conversation_history_seq_map is not None:
             context.conversation_history_seq_map.append(None)
@@ -2492,43 +2550,123 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
     ) -> AsyncIterator[Event]:
-        """Run the forced no-tools turn after max_turns is reached."""
+        """Run the forced no-tools turn after max_turns is reached.
+
+        The model has spent its tool budget; this turn asks it to wrap up
+        with the work it already has. An empty wrap-up is a *predictable*
+        outcome (the model still wants a tool it can no longer call), so we
+        steer it explicitly, retry up to twice on empty, and — only if all
+        wrap-up attempts still produce nothing — fall back to the last
+        substantive answer the agent already streamed this run rather than
+        failing the whole run with a bare ``MaxTurnsExhaustedError`` that
+        discards every prior tool result and partial analysis.
+        """
+        # Steer the wrap-up turn. Appended to history (not the cached
+        # system block) so it lands as live, turn-local guidance — the
+        # same mechanism reflection uses to inject its refinement prompt.
+        context.conversation_history.append(
+            {
+                "role": MessageRole.SYSTEM,
+                "content": (
+                    "You have reached your tool budget. Summarize what you found and accomplished "
+                    "for the user using the information already gathered; do not request tools."
+                ),
+            }
+        )
+        if context.conversation_history_seq_map is not None:
+            context.conversation_history_seq_map.append(None)
+
+        # Mirror the in-loop empty-response retry budget (``< 2`` retries
+        # there): one initial wrap-up attempt + up to two retries on empty.
         forced_result: ChatTurnResult | None = None
-        async for event, result in self._process_chat_turn(
-            context,
-            **{**run_state.chat_kwargs, "tools": []},
-        ):
-            if event is not None:
-                yield event
-            if result is not None:
-                forced_result = result
-        if forced_result is None:
-            raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        forced_attempt = 0
+        while forced_result is None or (not forced_result.content and forced_attempt < 3):
+            if forced_attempt > 0:
+                logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
+                status_content: dict[str, Any] = {
+                    "status": "retrying_empty_response",
+                    "empty_response_attempt": forced_attempt,
+                }
+                if context.conversation_id is not None:
+                    status_content["conversation_id"] = context.conversation_id
+                yield Event(
+                    type=EventType.REFINEMENT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content=status_content,
+                    metadata=EventMetadata(
+                        content_type="json",
+                        show_in_timeline=False,
+                        additional_data=status_content,
+                    ),
+                    seq=context.next_seq(),
+                )
+                await asyncio.sleep(0.25 * forced_attempt)
+            forced_attempt += 1
+            forced_result = None
+            async for event, result in self._process_chat_turn(
+                context,
+                **{**run_state.chat_kwargs, "tools": []},
+            ):
+                if event is not None:
+                    yield event
+                if result is not None:
+                    forced_result = result
+            if forced_result is None:
+                raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+            if forced_result.tool_calls:
+                logger.error("Invariant violation: forced no-tools turn returned tool calls.")
 
-        if forced_result.tool_calls:
-            logger.error("Invariant violation: forced no-tools turn returned tool calls.")
-
-        if not forced_result.content:
-            yield Event.error(
-                call_id=context.call_id,
-                error_message=f"Maximum conversation turns ({run_state.max_turns}) reached without a final response.",
-                error_type="MaxTurnsExhaustedError",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-                metadata=context.metadata,
+        if forced_result.content:
+            await self._persist_final_assistant_turn(
+                context=context,
+                run_state=run_state,
+                turn_result=forced_result,
+                will_reflect=False,
+                phase_text="final_no_tools",
+                phase_reasoning="final_no_tools_reasoning",
             )
+            run_state.turn_state.completed = True
             return
 
-        await self._persist_final_assistant_turn(
-            context=context,
-            run_state=run_state,
-            turn_result=forced_result,
-            will_reflect=False,
-            phase_text="final_no_tools",
-            phase_reasoning="final_no_tools_reasoning",
+        # Wrap-up still empty. Fall back to the last substantive answer the
+        # agent already streamed this run so the user keeps a usable result
+        # instead of a failed run. This content was already streamed live AND
+        # persisted (under ``last_assistant_part_id``); reuse that part id so
+        # ``_complete_or_record_turn_text`` checkpoints the existing row
+        # instead of writing a duplicate ``agent_text`` row, and so we do not
+        # re-emit a duplicate delta.
+        fallback_content = run_state.turn_state.last_assistant_content
+        if fallback_content:
+            logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
+            await self._persist_final_assistant_turn(
+                context=context,
+                run_state=run_state,
+                turn_result=ChatTurnResult(
+                    content=fallback_content,
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                    durable_text_part_id=run_state.turn_state.last_assistant_part_id,
+                ),
+                will_reflect=False,
+                phase_text="final_no_tools",
+                phase_reasoning="final_no_tools_reasoning",
+            )
+            run_state.turn_state.completed = True
+            return
+
+        yield Event.error(
+            call_id=context.call_id,
+            error_message=f"Maximum conversation turns ({run_state.max_turns}) reached without a final response.",
+            error_type="MaxTurnsExhaustedError",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            seq=context.next_seq(),
+            metadata=context.metadata,
         )
-        run_state.turn_state.completed = True
 
     async def _log_final_metrics(
         self,

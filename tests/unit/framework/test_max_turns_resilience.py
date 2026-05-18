@@ -1,0 +1,460 @@
+"""Turn-loop resilience at the max-turns boundary (audit findings C4 + H13,
+plus the ADV-2 P0-1 double-persist fix).
+
+These exercise the real ``_run_turn`` / ``_run_turn_loop`` /
+``_run_forced_final_turn`` / ``_dispatch_tool_calls`` control flow. Only the
+LLM boundary (``_process_chat_turn``) and the persistence boundary
+(``_persist_final_assistant_turn``) are substituted — the same seams the
+sibling turn-loop tests use — so the assertions cover the actual fix logic,
+not a re-implementation of it.
+
+``test_forced_final_fallback_does_not_double_persist`` deliberately does NOT
+substitute ``_persist_final_assistant_turn``: it runs the real
+``_persist_final_assistant_turn`` / ``_complete_or_record_turn_text`` path
+and substitutes only the lowest persistence primitives
+(``ExecutionService.checkpoint_assistant_message_state`` /
+``record_agent_text_segment`` / ``enqueue_outbox``) — the same seam
+``test_agent_durable_streaming.py`` uses — so it pins the actual
+durable-row idempotency, not a re-implementation.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from framework.agents._models import ChatTurnResult, TurnState, _RunState
+from framework.agents.agent import Agent
+from framework.models.enums import MessageRole
+from framework.models.executable import EventType, ExecutionContext
+
+
+def _context() -> ExecutionContext:
+    # ``conversation_id=None`` keeps the real code paths but skips DB writes
+    # (segment persistence is gated on a conversation id); the ``_run_turn``
+    # control flow and the ``last_assistant_content`` tracking still execute.
+    return ExecutionContext(
+        call_id="root_call_1",
+        root_call_id="root_call_1",
+        conversation_history=[],
+    )
+
+
+def _run_state(*, max_turns: int) -> _RunState:
+    return _RunState(
+        request_context={},
+        response_chain=SimpleNamespace(),
+        executor=SimpleNamespace(),
+        chat_kwargs={},
+        max_turns=max_turns,
+        max_reflection_attempts=0,
+        effective_capabilities={"planning": False, "reflection": False},
+        normalized_user_input="do the work",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+
+
+@pytest.fixture
+def captured_persist(monkeypatch):
+    """Substitute the persistence boundary; record (phase_text, content)."""
+    records: list[tuple[str, str]] = []
+
+    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001, ARG001
+        records.append((phase_text, turn_result.content))
+        context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
+
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+    return records
+
+
+@pytest.mark.asyncio
+async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, captured_persist):
+    """C4: a productive run whose forced wrap-up turn stays empty must still
+    deliver the agent's last substantive answer, not a bare error."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    # Simulate prior productive work: the agent already streamed this answer
+    # to the user during an earlier tool-calling turn.
+    run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
+
+    async def _tool_then_empty(self, context, tools=None, **_kwargs):  # noqa: ANN001, ARG001
+        # Turn 1: request a tool (consumes the only turn). Forced-final
+        # turns (tools == []) come back empty no matter how often retried.
+        if tools == []:
+            yield (
+                None,
+                ChatTurnResult(
+                    content="",
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                ),
+            )
+            return
+        yield (
+            None,
+            ChatTurnResult(
+                content="",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_then_empty)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert error_events == [], "max-turns with prior work must not emit a bare error"
+    assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
+    assert run_state.turn_state.completed is True
+
+
+@pytest.mark.asyncio
+async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captured_persist):
+    """C4: the forced wrap-up turn is steered with a system instruction and
+    retried on empty; a non-empty retry produces the final answer."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+
+    seen_system_messages: list[str] = []
+    forced_calls = {"n": 0}
+
+    async def _process(self, context, tools=None, **_kwargs):  # noqa: ANN001, ARG001
+        if tools == []:
+            # Capture the steering instruction the wrap-up turn injected.
+            seen_system_messages.extend(
+                m["content"] for m in context.conversation_history if m["role"] == MessageRole.SYSTEM
+            )
+            forced_calls["n"] += 1
+            if forced_calls["n"] == 1:
+                yield (
+                    None,
+                    ChatTurnResult(
+                        content="",
+                        tool_calls=[],
+                        reasoning="",
+                        content_start_seq=context.next_seq(),
+                        reasoning_start_seq=None,
+                    ),
+                )
+            else:
+                yield (
+                    None,
+                    ChatTurnResult(
+                        content="Here is the summary of what I found.",
+                        tool_calls=[],
+                        reasoning="",
+                        content_start_seq=context.next_seq(),
+                        reasoning_start_seq=None,
+                    ),
+                )
+            return
+        yield (
+            None,
+            ChatTurnResult(
+                content="",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _process)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert forced_calls["n"] == 2, "forced-final must retry once after an empty response"
+    assert any("reached your tool budget" in m for m in seen_system_messages), (
+        "forced-final turn must inject a wrap-up steering instruction"
+    )
+    progress_events = [
+        e for e in events if e.type == EventType.REFINEMENT and e.content.get("status") == "retrying_empty_response"
+    ]
+    assert len(progress_events) == 1, "an empty-retry must surface a progress event before the backoff"
+    assert captured_persist == [("final_no_tools", "Here is the summary of what I found.")]
+    assert run_state.turn_state.completed is True
+
+
+@pytest.mark.asyncio
+async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_persist):
+    """C4: with genuinely nothing to fall back to, fail loud — the bare
+    MaxTurnsExhaustedError is still emitted (no silent empty completion)."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+
+    async def _always_empty(self, context, tools=None, **_kwargs):  # noqa: ANN001, ARG001
+        if tools == []:
+            yield (
+                None,
+                ChatTurnResult(
+                    content="",
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                ),
+            )
+            return
+        yield (
+            None,
+            ChatTurnResult(
+                content="",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _always_empty)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
+    assert captured_persist == []
+    assert run_state.turn_state.completed is False
+
+
+@pytest.mark.asyncio
+async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch, captured_persist):
+    """H13: a transient empty LLM response is retried without burning one of
+    the user's max_turns, and surfaces a progress event before the backoff."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=2)
+    context = _context()
+    run_state = _run_state(max_turns=2)
+
+    scripted: list[ChatTurnResult] = [
+        # Turn 1 attempt: empty (transient).
+        ChatTurnResult(content="", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None),
+        # Retry of turn 1: real content. Should NOT have cost a turn.
+        ChatTurnResult(
+            content="First substantive answer.",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=2,
+            reasoning_start_seq=None,
+        ),
+    ]
+
+    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, scripted.pop(0)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    progress_events = [
+        e for e in events if e.type == EventType.REFINEMENT and e.content.get("status") == "retrying_empty_response"
+    ]
+    assert len(progress_events) == 1, "the empty retry must emit a progress event before sleeping"
+    # The empty attempt was rolled back: only the productive turn counted, so
+    # the run completed in turn 1 with a full turn still to spare.
+    assert run_state.turn_state.turn == 1
+    assert run_state.turn_state.empty_response_retries == 1
+    assert captured_persist == [("final", "First substantive answer.")]
+    assert run_state.turn_state.completed is True
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
+    """C4 wiring: the real ``_dispatch_tool_calls`` must capture the pre-tool
+    preamble so the forced-final fallback has something to surface."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=3)
+    context = _context()
+    run_state = _run_state(max_turns=3)
+
+    async def _empty_executor(*_args, **_kwargs):
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    # Neutralize the post-tool compaction check so the real
+    # ``_dispatch_tool_calls`` body runs without standing up the LLM service
+    # the ``memory_manager`` cached_property would otherwise construct.
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
+
+    turn_result = ChatTurnResult(
+        content="Working on it — pulled the account list, checking ownership next.",
+        tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+        reasoning="",
+        content_start_seq=context.next_seq(),
+        reasoning_start_seq=None,
+    )
+
+    # Real ``_dispatch_tool_calls``; ``conversation_id`` is None so the
+    # tracking line runs but no DB write is attempted.
+    async for _event in agent._dispatch_tool_calls(
+        context=context,
+        run_state=run_state,
+        turn_result=turn_result,
+        buffered_events=[],
+        will_reflect=False,
+    ):
+        pass
+
+    assert (
+        run_state.turn_state.last_assistant_content
+        == "Working on it — pulled the account list, checking ownership next."
+    )
+    assert run_state.turn_state.last_assistant_part_id == turn_result.durable_text_part_id
+
+
+@pytest.mark.asyncio
+async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
+    """ADV-2 P0-1: a max_turns run whose forced wrap-up stays empty falls
+    back to the pre-tool answer the agent already streamed. That answer was
+    ALREADY persisted (durable streaming row) and ALREADY appended to
+    history by ToolExecutor — surfacing it again must NOT write a second
+    ``agent_text`` row, nor end ``conversation_history`` with a duplicated
+    assistant turn (which would make the model replay a doubled answer).
+
+    Runs the real ``_persist_final_assistant_turn`` /
+    ``_complete_or_record_turn_text`` path; only the lowest persistence
+    primitives are substituted.
+    """
+    answer = "I analyzed the Q3 pipeline and found three at-risk deals."
+    pretool_part_id = "seg_pretool0001"
+
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    context = ExecutionContext(
+        call_id="root_call_1",
+        root_call_id="root_call_1",
+        conversation_id="conv_dup_persist",
+        conversation_history=[],
+    )
+    run_state = _run_state(max_turns=1)
+
+    # Real ToolExecutor appends the pre-tool assistant turn to history before
+    # tools run; replicate that here since the executor is stubbed out below.
+    async def _empty_executor(*_args, **_kwargs):
+        context.conversation_history.append(
+            {
+                "role": MessageRole.ASSISTANT,
+                "content": answer,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+            }
+        )
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    # Neutralize post-tool compaction so the real ``_dispatch_tool_calls``
+    # body runs without standing up the LLM service.
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
+
+    # Turn 1: pre-tool preamble + tool call. ``durable_text_part_id`` is set
+    # exactly as production streaming sets it for a root agent.
+    async def _pretool_then_empty(self, context, tools=None, **_kwargs):  # noqa: ANN001, ARG001
+        if tools == []:
+            yield (
+                None,
+                ChatTurnResult(
+                    content="",
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                ),
+            )
+            return
+        yield (
+            None,
+            ChatTurnResult(
+                content=answer,
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+                durable_text_part_id=pretool_part_id,
+            ),
+        )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _pretool_then_empty)
+
+    # Lowest persistence seam. ``checkpoint_assistant_message_state`` is the
+    # idempotent path (updates the existing streamed row in place);
+    # ``record_agent_text_segment`` is the ONLY primitive that creates a
+    # fresh ``agent_text`` row — a second invocation here is the duplicate.
+    checkpoint_calls: list[str] = []
+    record_calls: list[str] = []
+
+    async def _fake_checkpoint(*, part_id, content, **_kwargs):  # noqa: ANN001
+        checkpoint_calls.append(part_id)
+        return SimpleNamespace(id=part_id, content=content)
+
+    async def _fake_record(*, content, part_id=None, **_kwargs):  # noqa: ANN001
+        record_calls.append(content)
+        return SimpleNamespace(id=part_id or "generated")
+
+    async def _fail_enqueue(*_args, **_kwargs):
+        raise AssertionError(
+            "fallback persist must reuse the durable part id and checkpoint it idempotently, "
+            "not enqueue a new text segment"
+        )
+
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _fake_checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", _fake_record)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _fail_enqueue)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert error_events == [], "max-turns with prior streamed work must not emit a bare error"
+    assert run_state.turn_state.completed is True
+
+    # Exactly ONE durable agent_text row for the answer: the pre-tool
+    # streaming row, checkpointed (idempotently) by both the pre-tool persist
+    # and the forced-final fallback under the SAME part id. Zero fresh rows.
+    assert record_calls == [], (
+        f"fallback wrote a duplicate agent_text row via record_agent_text_segment: {record_calls!r}"
+    )
+    assert checkpoint_calls == [pretool_part_id, pretool_part_id], (
+        f"expected the pre-tool and fallback persist to both checkpoint the same durable part "
+        f"{pretool_part_id!r}; got {checkpoint_calls!r}"
+    )
+
+    # History must NOT end with the answer twice — ToolExecutor appended it
+    # once (pre-tool turn); the fallback persist must not append it again.
+    assistant_turns = [
+        m for m in context.conversation_history if m.get("role") == MessageRole.ASSISTANT and m.get("content") == answer
+    ]
+    assert len(assistant_turns) == 1, (
+        f"the fallback answer appears {len(assistant_turns)} times in conversation_history; "
+        f"a duplicated trailing assistant turn makes the model replay a doubled answer. "
+        f"History: {context.conversation_history!r}"
+    )
