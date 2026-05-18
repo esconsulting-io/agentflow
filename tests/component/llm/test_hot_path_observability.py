@@ -11,6 +11,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -197,3 +198,250 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
 async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
     """Stand-in for record_tenant_spend in tests."""
     return None
+
+
+@pytest.mark.asyncio
+async def test_wrap_stream_serializes_streamed_tool_call_once():
+    """A tool call streamed over many argument deltas serializes exactly once.
+
+    Re-serializing ``collected_tool_calls`` per delta turned a single large
+    tool argument into O(n²) ``model_dump``/dict-copy work on the token hot
+    path. The accumulator must concatenate raw fragments by index and run
+    ``_serialize_tool_call`` a single time at stream end — and the final
+    serialized arguments must be the fully reassembled JSON.
+    """
+    from framework.llm.litellm_service import _serialize_tool_call
+    from framework.observability import llmobs as llmobs_mod
+    from framework.observability.llmobs import start_llm_span
+
+    arg_fragments = [f'"k{i}":{i},' for i in range(200)]
+    expected_arguments = '{"city":"Paris",' + "".join(arg_fragments) + '"done":true}'
+
+    async def tool_call_stream():
+        # First delta carries id + name + the opening of the arguments JSON.
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content=None,
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=0,
+                                id="call_abc",
+                                function=SimpleNamespace(name="get_weather", arguments='{"city":"Paris",'),
+                            )
+                        ],
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+        # Continuation deltas omit id/name and stream only argument fragments.
+        for fragment in [*arg_fragments, '"done":true}']:
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=None,
+                            reasoning_content=None,
+                            tool_calls=[
+                                SimpleNamespace(
+                                    index=0,
+                                    id=None,
+                                    function=SimpleNamespace(name=None, arguments=fragment),
+                                )
+                            ],
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="tool_calls")]
+        )
+
+    serialize_calls: list[Any] = []
+
+    def counting_serialize(tool_call: Any) -> dict[str, Any]:
+        serialize_calls.append(tool_call)
+        return _serialize_tool_call(tool_call)
+
+    captured_output: list[Any] = []
+
+    def recording_annotate(*, output_data: Any = None, **_kwargs: Any) -> None:
+        captured_output.append(output_data)
+
+    service = LiteLLMService()
+    llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
+
+    with (
+        patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
+        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=tool_call_stream(),
+            messages=[{"role": "user", "content": "weather?"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            llmobs_span=llmobs_handle,
+        )
+        chunk_count = 0
+        async for _ in wrapped:
+            chunk_count += 1
+
+    # Stream still yields every chunk incrementally (not buffered to one):
+    # opening delta + every argument fragment + closing fragment + the
+    # terminal finish_reason chunk.
+    assert chunk_count == len(arg_fragments) + 3
+
+    # The whole point: one serialization, not one-per-delta.
+    assert len(serialize_calls) == 1, f"expected exactly 1 _serialize_tool_call, got {len(serialize_calls)}"
+
+    # And the single serialization saw the fully reassembled tool call.
+    serialized = _serialize_tool_call(serialize_calls[0])
+    assert serialized["id"] == "call_abc"
+    assert serialized["function"]["name"] == "get_weather"
+    assert serialized["function"]["arguments"] == expected_arguments
+
+    # The LLMObs output annotation received the correct final tool call.
+    assert captured_output, "annotate_llm_span was never called with output_data"
+    final_output = captured_output[-1]
+    tool_calls = final_output[0]["tool_calls"]
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["name"] == "get_weather"
+    assert tool_calls[0]["arguments"] == expected_arguments
+
+
+@pytest.mark.asyncio
+async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot():
+    """Provider continuation deltas can omit both tool-call index and id."""
+    from framework.observability import llmobs as llmobs_mod
+    from framework.observability.llmobs import start_llm_span
+
+    async def tool_call_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content=None,
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=0,
+                                id="call_abc",
+                                function=SimpleNamespace(name="lookup", arguments='{"query":"'),
+                            )
+                        ],
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content=None,
+                        tool_calls=[SimpleNamespace(function=SimpleNamespace(name=None, arguments='syncly"}'))],
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="tool_calls")]
+        )
+
+    captured_output: list[Any] = []
+
+    def recording_annotate(*, output_data: Any = None, **_kwargs: Any) -> None:
+        captured_output.append(output_data)
+
+    service = LiteLLMService()
+    llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
+
+    with (
+        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=tool_call_stream(),
+            messages=[{"role": "user", "content": "look this up"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            llmobs_span=llmobs_handle,
+        )
+        async for _ in wrapped:
+            pass
+
+    tool_calls = captured_output[-1][0]["tool_calls"]
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["name"] == "lookup"
+    assert tool_calls[0]["arguments"] == '{"query":"syncly"}'
+
+
+@pytest.mark.asyncio
+async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
+    from framework.observability import llmobs as llmobs_mod
+    from framework.observability.llmobs import start_llm_span
+
+    async def tool_call_stream():
+        for index, name in [(2, "second"), (10, "tenth")]:
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=None,
+                            reasoning_content=None,
+                            tool_calls=[
+                                SimpleNamespace(
+                                    index=index,
+                                    id=f"call_{index}",
+                                    function=SimpleNamespace(name=name, arguments="{}"),
+                                )
+                            ],
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="tool_calls")]
+        )
+
+    captured_output: list[Any] = []
+
+    def recording_annotate(*, output_data: Any = None, **_kwargs: Any) -> None:
+        captured_output.append(output_data)
+
+    service = LiteLLMService()
+    llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
+
+    with (
+        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=tool_call_stream(),
+            messages=[{"role": "user", "content": "use tools"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            llmobs_span=llmobs_handle,
+        )
+        async for _ in wrapped:
+            pass
+
+    tool_calls = captured_output[-1][0]["tool_calls"]
+    assert [tool_call["name"] for tool_call in tool_calls] == ["second", "tenth"]

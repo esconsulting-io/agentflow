@@ -250,8 +250,13 @@ class TestStreamAdapter:
         assert meta["response_id"] == "resp_123"
 
     @pytest.mark.asyncio
-    async def test_text_part_boundary_inserts_paragraph_break(self):
-        """Distinct content parts are separated by paragraph breaks, not concatenated raw."""
+    async def test_multi_part_text_concatenated_verbatim(self):
+        """Distinct content parts concatenate verbatim with no fabricated separator.
+
+        Injecting ``\\n\\n`` between parts corrupts the persisted content buffer
+        and artifact/JSON parsing in Agent.chat() — the separator is read as
+        literal model output, not a structural boundary.
+        """
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -284,7 +289,8 @@ class TestStreamAdapter:
             chunks.append(chunk)
 
         assembled = "".join(c.choices[0].delta.content for c in chunks)
-        assert assembled == ("One shot.\n\nI’m checking the remaining two runs now.\n\nQuick update: Nvidia is done.")
+        assert assembled == "One shot.I’m checking the remaining two runs now.Quick update: Nvidia is done."
+        assert "\n\n" not in assembled
 
     @pytest.mark.asyncio
     async def test_single_content_part_has_no_extra_separator(self):
@@ -318,8 +324,8 @@ class TestStreamAdapter:
         assert assembled == "Hello world."
 
     @pytest.mark.asyncio
-    async def test_text_part_boundary_preserves_markdown_and_cjk(self):
-        """Paragraph break is safe for markdown formatting and CJK text."""
+    async def test_multi_part_text_preserves_markdown_and_cjk_verbatim(self):
+        """Verbatim concatenation does not mangle markdown formatting or CJK text."""
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -346,7 +352,8 @@ class TestStreamAdapter:
             chunks.append(chunk)
 
         assembled = "".join(c.choices[0].delta.content for c in chunks)
-        assert assembled == "**Bold text.**\n\n日本語のテスト"
+        assert assembled == "**Bold text.**日本語のテスト"
+        assert "\n\n" not in assembled
 
     @pytest.mark.asyncio
     async def test_tool_calls_emitted_as_final_chunk(self):

@@ -112,6 +112,70 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
 
 
 @pytest.mark.asyncio
+async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
+    async def _fake_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=0,
+                                id="call_1",
+                                function=SimpleNamespace(name="get_", arguments='{"city":'),
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=0,
+                                id=None,
+                                function=SimpleNamespace(name="weather", arguments='"Paris"}'),
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+
+    build_output_data = MagicMock(return_value=[])
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=_fake_stream(),
+        messages=[],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+        llmobs_span=SimpleNamespace(span=SimpleNamespace()),
+    )
+
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.llm.litellm_service.build_output_data", build_output_data),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+    ):
+        async for _ in wrapped:
+            pass
+
+    tool_calls = build_output_data.call_args.kwargs["tool_calls"]
+    assert tool_calls == [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'},
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service):
     """Closing the wrapper before exhaustion must close the provider iterator."""
 

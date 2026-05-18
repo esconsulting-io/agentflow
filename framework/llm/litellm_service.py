@@ -1796,7 +1796,12 @@ class LiteLLMService:
         last_chunk_usage = None
         collected_content: list[str] = []
         collected_reasoning: list[str] = []
-        collected_tool_calls: list[dict[str, Any]] = []
+        # Raw tool-call deltas accumulated by stream index (or id when the
+        # provider omits index). Serialised once at stream end (see finally)
+        # — never per delta: a large tool argument streamed over hundreds of
+        # deltas would otherwise re-run the full model_dump/dict-copy on
+        # every token (O(n²) on the hot path).
+        tool_call_slots: dict[int | str, dict[str, Any]] = {}
         completed = False
         stream_error_type: str | None = None
 
@@ -1860,7 +1865,43 @@ class LiteLLMService:
                             collected_reasoning.append(reasoning)
                         tool_calls = getattr(delta, "tool_calls", None)
                         if isinstance(tool_calls, list) and tool_calls:
-                            collected_tool_calls = [_serialize_tool_call(tool_call) for tool_call in tool_calls]
+                            for tc_delta in tool_calls:
+                                # Key by index first: chat-completion argument
+                                # continuations omit the id but keep a stable
+                                # index, so interleaved multi-tool streams must
+                                # not append fragments to the wrong call.
+                                tc_index = getattr(tc_delta, "index", None)
+                                tc_id = getattr(tc_delta, "id", None)
+                                if tc_index is not None:
+                                    key = tc_index
+                                elif tc_id:
+                                    key = tc_id
+                                elif len(tool_call_slots) == 1:
+                                    # Some providers omit both id and index on continuation deltas.
+                                    # With exactly one open call, attach the fragment there.
+                                    key = next(iter(tool_call_slots))
+                                else:
+                                    continue
+                                slot = tool_call_slots.get(key)
+                                if slot is None:
+                                    slot = {
+                                        "id": tc_id or "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": ""},
+                                        "_name_parts": [],
+                                        "_argument_parts": [],
+                                    }
+                                    tool_call_slots[key] = slot
+                                elif tc_id:
+                                    slot["id"] = tc_id
+                                tc_fn = getattr(tc_delta, "function", None)
+                                if tc_fn is not None:
+                                    fn_name = getattr(tc_fn, "name", None)
+                                    if fn_name:
+                                        slot["_name_parts"].append(fn_name)
+                                    fn_args = getattr(tc_fn, "arguments", None)
+                                    if fn_args:
+                                        slot["_argument_parts"].append(fn_args)
 
                 yield chunk
 
@@ -2081,6 +2122,10 @@ class LiteLLMService:
                         or "".join(collected_reasoning)
                         or None
                     )
+                    for slot in tool_call_slots.values():
+                        slot["function"]["name"] = "".join(slot.pop("_name_parts", []))
+                        slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
+                    collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
                     annotate_llm_span(
                         span=llmobs_span.span,
                         input_data=llmobs_input_data,
@@ -2943,7 +2988,6 @@ class LiteLLMService:
         as the stream is consumed.
         """
         tool_calls_by_index: dict[int, dict[str, Any]] = {}
-        last_text_part_key: tuple[int, int] | None = None
 
         async for event in stream:
             raw_type = getattr(event, "type", "")
@@ -2951,15 +2995,11 @@ class LiteLLMService:
 
             # --- Text deltas ---
             if "output_text.delta" in et:
-                text_part_key = (
-                    getattr(event, "output_index", 0),
-                    getattr(event, "content_index", 0),
-                )
-                if text_part_key != last_text_part_key:
-                    if last_text_part_key is not None:
-                        yield self._make_stream_chunk(content="\n\n")
-                    last_text_part_key = text_part_key
-
+                # Emit provider text verbatim. Multiple content parts within
+                # one message are contiguous prose — the Responses API does
+                # not delimit them, and any fabricated separator here is read
+                # downstream as literal model output, corrupting the persisted
+                # content buffer and artifact/JSON parsing in Agent.chat().
                 yield self._make_stream_chunk(content=event.delta)
 
             # --- Reasoning summary deltas ---
