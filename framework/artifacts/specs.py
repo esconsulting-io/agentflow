@@ -77,6 +77,15 @@ class ArtifactStateValidationError(ValueError):
         super().__init__(f"State for artifact type '{type_name}' does not match its declared schema.")
 
 
+class ArtifactContentValidationError(ValueError):
+    """Raised when artifact content does not match its declared schema."""
+
+    def __init__(self, type_name: str, errors: list[dict[str, object]]) -> None:
+        self.type_name = type_name
+        self.errors = errors
+        super().__init__(f"Content for artifact type '{type_name}' does not match its declared schema.")
+
+
 def get_event_actions(type_name: str) -> frozenset[str]:
     """Event-only action names for a given artifact type (empty if none)."""
     return _EVENT_ACTIONS.get(type_name, frozenset())
@@ -116,6 +125,22 @@ def normalize_artifact_state(type_name: str, state: dict) -> dict:
         return schema.model_validate(state).model_dump(mode="json")
     except ValidationError as exc:
         raise ArtifactStateValidationError(type_name, exc.errors()) from exc
+
+
+def normalize_artifact_content(type_name: str, content: dict) -> dict:
+    """Validate and normalize artifact content through its declared schema.
+
+    Unknown artifact types, or types without a content schema, pass through unchanged.
+    This mirrors ``normalize_artifact_state`` so persistence paths can enforce
+    the contracts that manifests already publish.
+    """
+    schema = get_content_schema(type_name)
+    if schema is None:
+        return content
+    try:
+        return schema.model_validate(content).model_dump(mode="json")
+    except ValidationError as exc:
+        raise ArtifactContentValidationError(type_name, exc.errors()) from exc
 
 
 def get_all_schemas() -> dict[str, dict]:
@@ -394,6 +419,7 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
 
 
 __all__ = [
+    "ArtifactContentValidationError",
     "ArtifactStateValidationError",
     "artifact",
     "get_all_schemas",
@@ -401,5 +427,6 @@ __all__ = [
     "get_event_actions",
     "get_event_schema",
     "get_state_schema",
+    "normalize_artifact_content",
     "normalize_artifact_state",
 ]

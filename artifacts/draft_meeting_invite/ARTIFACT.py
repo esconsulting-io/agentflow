@@ -1,6 +1,30 @@
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from framework.artifacts import StateAction, artifact
+
+
+class DraftMeetingAttachment(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    file_id: str | None = Field(default=None, description="Materialized attachment id.")
+    name: str | None = Field(default=None, description="Display filename.")
+    art_id: str | None = Field(default=None, description="Artifact id to materialize server-side.")
+    format: str | None = Field(default=None, description="Requested materialization format for art_id.")
+
+
+class DraftMeetingInviteContent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = Field(default=None, description="Meeting title.")
+    startDateTime: str | None = Field(default=None, description="ISO start datetime.")
+    endDateTime: str | None = Field(default=None, description="ISO end datetime.")
+    timezone: str | None = Field(default=None, description="IANA timezone for the invite.")
+    attendees: list[str] | str | None = Field(default=None, description="Attendee emails.")
+    attendeeEmails: list[str] | None = Field(default=None, description="Normalized attendee email list.")
+    description: str | None = None
+    attachments: list[DraftMeetingAttachment] | str | None = None
 
 
 @artifact(
@@ -8,6 +32,7 @@ from framework.artifacts import StateAction, artifact
     label="Meeting Invitation",
     icon="calendar",
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
+    content_schema=DraftMeetingInviteContent,
     requires_review=True,
     review_resolves_on=["scheduled"],
     in_progress_status="Composing",

@@ -6,11 +6,16 @@ from typing import Any
 
 import pytest
 
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import artifact_service as artifact_service_module
-from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
+from framework.services.artifact_service import (
+    ArtifactContentPermissionError,
+    ArtifactService,
+    ArtifactStatePermissionError,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -117,6 +122,127 @@ async def test_artifact_service_user_state_update_rejects_server_managed_linkage
     assert exc_info.value.forbidden_keys == forbidden_keys
     assert db.verify_calls == [("conv_1", "user_1")]
     assert db.update_states == []
+
+
+class _FakeContentDatabase:
+    """Fake DB that records the content actually handed to the persistence layer."""
+
+    def __init__(self, artifact: ArtifactData) -> None:
+        self.artifact = artifact
+        self.persisted_content: dict[str, Any] | None = None
+
+    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
+        return self.artifact if artifact_id == self.artifact.id else None
+
+    async def verify_conversation_access(self, conversation_id: str, user_id: str) -> bool:
+        return True
+
+    async def update_artifact_content(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+    ) -> ArtifactData:
+        self.persisted_content = content
+        self.artifact = _artifact_with(self.artifact, content=content)
+        return self.artifact
+
+
+def _artifact_with(base: ArtifactData, *, content: dict[str, Any]) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id=base.id,
+        conversation_id=base.conversation_id,
+        artifact_type=base.artifact_type,
+        content=content,
+        state=base.state,
+        created_by_part_id=base.created_by_part_id,
+        updated_by_part_id=base.updated_by_part_id,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _content_artifact(artifact_type: str, content: dict[str, Any]) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id="art_1",
+        conversation_id="conv_1",
+        artifact_type=artifact_type,
+        content=content,
+        state={},
+        created_by_part_id="part_1",
+        updated_by_part_id=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def test_user_content_update_rejects_server_managed_content_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: a user cannot overwrite backend-owned ``podcast_episode`` keys.
+
+    Pristine es/main had no ``_preserve_server_managed_content`` — a user
+    PATCH could clobber ``audio_file_id`` and orphan the rendered MP3.
+    """
+    db = _FakeContentDatabase(
+        _content_artifact("podcast_episode", {"title": "Ep 1", "audio_file_id": "att_real"}),
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(ArtifactContentPermissionError) as exc_info:
+        await ArtifactService.update_artifact_content_for_user(
+            artifact_id="art_1",
+            content={"title": "Ep 1", "audio_file_id": "att_hijacked"},
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert exc_info.value.forbidden_keys == ["audio_file_id"]
+    assert db.persisted_content is None
+
+
+async def test_user_content_update_preserves_unspecified_server_managed_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("podcast_episode", {"title": "Ep 1", "audio_file_id": "att_real"}),
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={"title": "Ep 1 (edited)"},
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.persisted_content is not None
+    assert db.persisted_content["title"] == "Ep 1 (edited)"
+    assert db.persisted_content["audio_file_id"] == "att_real"
+
+
+async def test_user_content_update_validates_against_content_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: schema-violating content is rejected, not silently persisted.
+
+    Pristine es/main had no ``normalize_artifact_content`` on the user path,
+    so a ``report`` with no ``content`` body persisted unchecked.
+    """
+    db = _FakeContentDatabase(_content_artifact("report", {"title": "R", "content": "# Body"}))
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(ArtifactContentValidationError):
+        await ArtifactService.update_artifact_content_for_user(
+            artifact_id="art_1",
+            content={"title": "No body"},
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert db.persisted_content is None
 
 
 class _ScalarResult:

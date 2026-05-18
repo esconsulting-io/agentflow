@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup, NavigableString, Tag  # pyright: ignore[reportPrivateImportUsage]
 from docx import Document
+from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -33,6 +34,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     CHART_SENTINEL_TAG,
+    IMAGE_PLACEHOLDER_TEXT,
     collect_referenced_file_ids,
     extract_attachment_file_id,
     extract_chart_file_id,
@@ -58,9 +60,16 @@ _NUMBER_STYLES = ["List Number", "List Number 2", "List Number 3"]
 _DEFAULT_IMAGE_WIDTH = Inches(6.0)
 
 _SAFE_HYPERLINK_SCHEMES = ("http://", "https://", "mailto:", "tel:")
+_PICTURE_ERRORS = (InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError)
 
 
-async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: str | None = None) -> bytes:
+async def markdown_to_docx(
+    md_text: str,
+    title: str | None = None,
+    *,
+    tenant: str | None = None,
+    conversation_id: str | None = None,
+) -> bytes:
     """Convert a Markdown string to DOCX bytes.
 
     Args:
@@ -78,6 +87,9 @@ async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: st
             ``framework.context.tool_context.current_tenant_id`` (an agent
             execution-time ContextVar) which the request middleware does not
             touch, so its implicit fallback would silently fail.
+        conversation_id: Optional conversation boundary for embedded
+            ``attachment://`` and chart PNG file_ids. When provided, referenced
+            attachments from another conversation render as placeholders.
 
     Returns:
         DOCX file contents as bytes.
@@ -89,7 +101,7 @@ async def markdown_to_docx(md_text: str, title: str | None = None, *, tenant: st
     # below does not need to await per node. Fetches run concurrently —
     # duplicates are deduplicated by file_id.
     file_ids = collect_referenced_file_ids(chart_specs, soup)
-    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant)
+    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant, conversation_id=conversation_id)
 
     doc = Document()
 
@@ -235,7 +247,8 @@ def _embed_chart(
         _add_placeholder(doc)
         return
 
-    _add_picture(doc, png_bytes)
+    if not _try_add_picture(doc, png_bytes):
+        _add_placeholder(doc)
 
 
 def _embed_img(
@@ -262,22 +275,43 @@ def _embed_img(
     png_bytes = image_bytes_by_id.get(file_id) or b""
     if not png_bytes:
         logger.warning(f"Attachment {file_id} unavailable for <img> embedding")
+        _add_image_placeholder(doc)
         return
 
-    _add_picture(doc, png_bytes)
+    if not _try_add_picture(doc, png_bytes):
+        _add_image_placeholder(doc)
 
 
-def _add_picture(doc: Document, image_bytes: bytes) -> None:
-    """Add a paragraph containing an embedded picture sized to a sensible default."""
+def _try_add_picture(doc: Document, image_bytes: bytes) -> bool:
+    """Add an embedded picture, returning False when python-docx rejects it."""
     paragraph = doc.add_paragraph()
     run = paragraph.add_run()
-    run.add_picture(io.BytesIO(image_bytes), width=_DEFAULT_IMAGE_WIDTH)
+    try:
+        run.add_picture(io.BytesIO(image_bytes), width=_DEFAULT_IMAGE_WIDTH)
+    except _PICTURE_ERRORS as exc:
+        parent = paragraph._element.getparent()
+        if parent is not None:
+            parent.remove(paragraph._element)
+        logger.warning(
+            "DOCX image embedding failed; rendering placeholder",
+            event="docx_export.image_embed_failed",
+            data={"error": str(exc)[:160]},
+        )
+        return False
+    return True
 
 
 def _add_placeholder(doc: Document) -> None:
     """Add a visible placeholder paragraph for a chart whose PNG is unavailable."""
     paragraph = doc.add_paragraph()
     run = paragraph.add_run(CHART_PLACEHOLDER_TEXT)
+    run.italic = True
+
+
+def _add_image_placeholder(doc: Document) -> None:
+    """Add a visible placeholder paragraph for an image whose bytes are unavailable."""
+    paragraph = doc.add_paragraph()
+    run = paragraph.add_run(IMAGE_PLACEHOLDER_TEXT)
     run.italic = True
 
 

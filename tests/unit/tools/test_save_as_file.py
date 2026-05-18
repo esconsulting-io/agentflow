@@ -864,4 +864,69 @@ async def test_dedup_scoped_by_conversation(
     assert len(db.rows) == 2
 
 
+async def test_csv_export_neutralizes_formula_injection(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Regression: formula-like cell values must be prefixed with ``'``.
+
+    On pristine es/main the CSV/XLSX writers emitted ``=cmd|...`` verbatim, so
+    opening the export in Excel/Sheets executed attacker-controlled formulas.
+    """
+    _patch_tool_context(monkeypatch)
+    cache_payload = {
+        "records": [
+            {"name": "=cmd|' /C calc'!A1", "note": "@SUM(A1:A9)"},
+            {"name": "+1+2", "note": "-2+3"},
+            {"name": "safe", "note": "ok"},
+        ],
+        "fields": ["name", "note"],
+        "total": 3,
+    }
+    cache = get_result_cache()
+    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+        result = await save_as_file_module.save_as_file(
+            ref="cr_inject",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    lines = fetched.decode("utf-8").strip().splitlines()
+    assert lines[1].startswith("'=cmd")
+    assert "'@SUM(A1:A9)" in lines[1]
+    assert lines[2].startswith("'+1+2")
+    assert "'-2+3" in lines[2]
+    assert lines[3] == "safe,ok"
+
+
+async def test_records_table_artifact_exports_as_tabular(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    """Regression: ``records_table`` is a real export source.
+
+    On pristine es/main it was absent from ``ARTIFACT_FORMATS`` and the
+    ``save_as_file`` builder, so ``records_table + xlsx`` was rejected.
+    """
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "records_table",
+        {"records": [{"name": "Acme", "arr": 1000}], "fields": ["name", "arr"], "total": 1},
+    )
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await save_as_file_module.save_as_file(
+            ref="art_records_table_test",
+            format="xlsx",
+            conversation_id="conv-test",
+        )
+
+    assert result["name"].endswith(".xlsx")
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    wb = load_workbook(io.BytesIO(fetched))
+    ws = wb.active
+    assert [c.value for c in ws[1]] == ["name", "arr"]
+    assert [c.value for c in ws[2]] == ["Acme", 1000]
+
+
 _DOCX_CONTENT_TYPE_FROM_TEST = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

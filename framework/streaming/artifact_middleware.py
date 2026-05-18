@@ -59,6 +59,22 @@ _EXPIRED_CACHE_MSG = (
     "Please re-run the original query to get fresh results.*\n\n"
 )
 
+
+def _json_for_xml(value: Any, *, attr: bool = False) -> str:
+    """Serialize JSON so cache-ref payload cannot close or inject the surrounding XML.
+
+    ``<``/``>``/``&`` are rewritten to ``\\uXXXX`` JSON escapes — still valid
+    JSON that decodes back to the original value, but the XML/HTML parser never
+    sees a literal tag delimiter. ``ensure_ascii`` stays at the json default so
+    non-ASCII is already ``\\uXXXX``-escaped. When the JSON sits in a
+    single-quoted attribute, ``'`` is escaped to ``&#39;`` as well.
+    """
+    serialized = json.dumps(value, default=str).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    if attr:
+        serialized = serialized.replace("'", "&#39;")
+    return serialized
+
+
 # Self-closing tags use a static set (badge, cite) — safe to compile at import.
 SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s+[^>]*)?\s*/>")
 
@@ -531,15 +547,15 @@ class ArtifactMiddleware:
                     )
                     parts.append(_EXPIRED_CACHE_MSG.format(cache_id=cache_id))
                 elif tag_name == "table":
-                    data_json = json.dumps(data, default=str)
-                    parts.append(f"<table{attr_str} data='{data_json.replace(chr(39), '&#39;')}' />")
+                    data_json = _json_for_xml(data, attr=True)
+                    parts.append(f"<table{attr_str} data='{data_json}' />")
                 else:
                     is_artifact_type = tag_name in get_artifact_types()
                     if tag_name == "tasks_table":
                         data = _tasks_table_payload_from_cache_ref(data)
                     if is_artifact_type and isinstance(data, dict):
                         data = {**data, "_cache_id": cache_id}
-                    data_json = json.dumps(data, default=str)
+                    data_json = _json_for_xml(data)
                     parts.append(f"<{tag_name}{attr_str}>{data_json}</{tag_name}>")
 
             last_end = match.end()
@@ -830,7 +846,7 @@ class ArtifactMiddleware:
         for match, data in zip(reversed(matches), reversed(results), strict=True):
             if data is None:
                 continue
-            data_json = json.dumps(data, default=str).replace("'", "&#39;")
+            data_json = _json_for_xml(data, attr=True)
             replacement = f"data-values='{data_json}'"
             output = output[: match.start()] + replacement + output[match.end() :]
 
@@ -897,10 +913,13 @@ class ArtifactMiddleware:
         partial_open_with_attrs_match = PARTIAL_OPEN_WITH_ATTRS_PATTERN.search(self.buffer)
         if partial_open_with_attrs_match:
             partial_tag_type = partial_open_with_attrs_match.group(1)
-            if partial_tag_type in _get_buffered_tags() or partial_tag_type == ARTIFACT_REF_TAG_NAME:
+            if (
+                partial_tag_type in _get_buffered_tags() or partial_tag_type == ARTIFACT_REF_TAG_NAME
+            ) and not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start()):
                 output = self.buffer[: partial_open_with_attrs_match.start()]
                 self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
-                return output
+                self._advance_markdown_code_context(output)
+                return prefix + output
 
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
@@ -1061,8 +1080,11 @@ class ArtifactMiddleware:
                         output = await self._create_or_update_artifact(tag_xml)
                 except (ValueError, TypeError, RuntimeError) as e:
                     logger.error(f"Failed to create artifact: {e}")
-                    # On error, emit the raw XML
-                    output = tag_xml
+                    error_marker = await self._mark_incomplete_streaming_artifact_as_error(
+                        "finalize_failed",
+                        extra_state={"failure_reason": "finalize_failed"},
+                    )
+                    output = error_marker + tag_xml
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
@@ -1317,9 +1339,15 @@ class ArtifactMiddleware:
         artifact_type: str,
         content: dict[str, Any],
     ) -> tuple[bool, int]:
+        if isinstance(content, dict) and content.get("parse_error"):
+            return (False, 0)
         if artifact_type == "draft_plan":
             return compute_plan_render_meta(content)
         return self._compute_generic_render_meta(content)
+
+    def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
+        if isinstance(content, dict) and content.get("parse_error"):
+            raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
 
     def _extract_artifact_inner_content(self, artifact_type: str, artifact_xml: str) -> str:
         opening_end = artifact_xml.find(">")
@@ -1544,6 +1572,7 @@ class ArtifactMiddleware:
                 artifact_id=self.active_artifact_id,
                 content=partial_content,
                 updated_by_part_id=self.message_id,
+                validate_content=False,
             )
             if not artifact:
                 return ""
@@ -1736,6 +1765,7 @@ class ArtifactMiddleware:
                 artifact_id=artifact_id,
                 content=partial_content,
                 updated_by_part_id=self.message_id,
+                validate_content=False,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
@@ -1768,7 +1798,9 @@ class ArtifactMiddleware:
         return output
 
     def _extract_artifact_id(self, xml_fragment: str) -> str | None:
-        id_match = ID_ATTR_PATTERN.search(xml_fragment)
+        opening_end = xml_fragment.find(">")
+        opening_tag = xml_fragment if opening_end == -1 else xml_fragment[:opening_end]
+        id_match = ID_ATTR_PATTERN.search(opening_tag)
         return id_match.group(1) if id_match else None
 
     async def _get_reusable_artifact(
@@ -1864,6 +1896,7 @@ class ArtifactMiddleware:
                         created_by_part_id=self.message_id,
                         artifact_id=existing_id if can_create_with_id else None,
                         state=initial_state,
+                        validate_content=False,
                     )
             else:
                 artifact = await ArtifactService.create_artifact(
@@ -1872,6 +1905,7 @@ class ArtifactMiddleware:
                     content={},
                     created_by_part_id=self.message_id,
                     state=initial_state,
+                    validate_content=False,
                 )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
@@ -1941,6 +1975,7 @@ class ArtifactMiddleware:
                 content = parse_artifact_xml(artifact_type, artifact_xml)
         else:
             content = parse_artifact_xml(artifact_type, artifact_xml)
+        self._raise_if_parse_error(artifact_type, content)
         if artifact_type in _ATTACHMENT_CARRIER_TYPES:
             content = await self._enrich_attachment_carrying_content(artifact_type, content)
 
@@ -2013,6 +2048,7 @@ class ArtifactMiddleware:
                 content = parse_artifact_xml(self.tag_type, artifact_xml)
         else:
             content = parse_artifact_xml(self.tag_type, artifact_xml)
+        self._raise_if_parse_error(self.tag_type, content)
 
         # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
         if self.tag_type in _ATTACHMENT_CARRIER_TYPES:

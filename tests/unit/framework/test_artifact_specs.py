@@ -2,8 +2,13 @@
 
 import pytest
 
-from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
+from framework.artifacts.specs import (
+    ArtifactContentValidationError,
+    get_content_schema,
+    normalize_artifact_content,
+)
 from framework.artifacts.summarizers import get_summarizer
 
 # Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
@@ -701,3 +706,66 @@ class TestArtifactDefaults:
         assert result["title"] == "Renewal Briefing"
         assert result["subtitle"] == "3 min · A quick account recap."
         assert "account setup" in result["content_preview"]
+
+
+class TestGroupBContentSchemas:
+    """Regression: the 4 real content schemas must enforce their contract.
+
+    Each assertion fails on pristine es/main, where these artifact types
+    declared no ``content_schema`` (``get_content_schema`` returned ``None``
+    and ``normalize_artifact_content`` was a pass-through).
+    """
+
+    def test_report_requires_content(self):
+        assert get_content_schema("report") is not None
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content("report", {"title": "No body"})
+        normalized = normalize_artifact_content("report", {"content": "# Body"})
+        assert normalized["content"] == "# Body"
+        assert normalized["title"] == "Report"
+
+    def test_draft_scheduled_task_schedule_kind_literal_and_normalizer(self):
+        assert get_content_schema("draft_scheduled_task") is not None
+        normalized = normalize_artifact_content(
+            "draft_scheduled_task",
+            {"name": "Nightly", "scheduleKind": "recurring"},
+        )
+        assert normalized["scheduleKind"] == "RECURRING"
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content("draft_scheduled_task", {"scheduleKind": "weekly"})
+
+    def test_draft_task_priority_literal(self):
+        assert get_content_schema("draft_task") is not None
+        normalized = normalize_artifact_content("draft_task", {"name": "T", "priority": "high"})
+        assert normalized["priority"] == "high"
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content("draft_task", {"name": "T", "priority": "urgent"})
+
+    def test_draft_meeting_invite_attendees_dual_type(self):
+        assert get_content_schema("draft_meeting_invite") is not None
+        as_list = normalize_artifact_content(
+            "draft_meeting_invite",
+            {"name": "Sync", "attendees": ["a@example.com", "b@example.com"]},
+        )
+        assert as_list["attendees"] == ["a@example.com", "b@example.com"]
+        as_str = normalize_artifact_content(
+            "draft_meeting_invite",
+            {"name": "Sync", "attendees": "a@example.com,b@example.com"},
+        )
+        assert as_str["attendees"] == "a@example.com,b@example.com"
+
+
+class TestGroupCSlackNonStreaming:
+    """Regression: slack history artifacts are non-streaming canvas results.
+
+    On pristine es/main both defaulted to ``supports_streaming=True`` /
+    ``display_mode="panel"``, so the streaming middleware buffered tool-result
+    payloads as if they were token-streamed artifacts.
+    """
+
+    @pytest.mark.parametrize("type_name", ["slack_channel_history", "slack_thread_history"])
+    def test_slack_history_is_canvas_and_not_streaming(self, type_name):
+        default = get_artifact_default(type_name)
+        assert default is not None
+        assert default.supports_streaming is False
+        assert default.display_mode == "canvas"

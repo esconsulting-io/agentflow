@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
+from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from framework.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -23,6 +25,18 @@ _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     "draft_agent_automation": frozenset({"automation_id", "trigger_id"}),
     "draft_scheduled_task": frozenset({"scheduled_task_uuid"}),
 }
+_SERVER_MANAGED_CONTENT_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "podcast_episode": frozenset(
+        {
+            "audio_content_type",
+            "audio_file_id",
+            "audio_filename",
+            "duration_seconds",
+            "script_model",
+            "size_bytes",
+        }
+    ),
+}
 
 
 class ArtifactStatePermissionError(ValueError):
@@ -35,10 +49,61 @@ class ArtifactStatePermissionError(ValueError):
         super().__init__(f"State keys are server-managed for artifact type '{artifact_type}': {keys}.")
 
 
+class ArtifactContentPermissionError(ValueError):
+    """Raised when a user tries to write content keys owned by backend actions."""
+
+    def __init__(self, artifact_type: str, forbidden_keys: list[str]) -> None:
+        self.artifact_type = artifact_type
+        self.forbidden_keys = forbidden_keys
+        keys = ", ".join(forbidden_keys)
+        super().__init__(f"Content keys are server-managed for artifact type '{artifact_type}': {keys}.")
+
+
 def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
     forbidden = sorted(_SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset()).intersection(state))
     if forbidden:
         raise ArtifactStatePermissionError(artifact_type, forbidden)
+
+
+def _preserve_server_managed_content(
+    artifact_type: str,
+    current_content: dict[str, Any],
+    next_content: dict[str, Any],
+) -> dict[str, Any]:
+    managed_keys = _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact_type, frozenset())
+    if not managed_keys:
+        return next_content
+
+    incoming_managed = sorted(managed_keys.intersection(next_content))
+    changed = [key for key in incoming_managed if next_content.get(key) != current_content.get(key)]
+    if changed:
+        raise ArtifactContentPermissionError(artifact_type, changed)
+
+    preserved = {key: current_content[key] for key in managed_keys if key in current_content}
+    return {**next_content, **preserved}
+
+
+def _normalize_content_for_persistence(artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+    normalized = normalize_artifact_content(artifact_type, content)
+    if artifact_type in {"html_canvas", "magazine"}:
+        try:
+            validate_html_canvas_document(normalized.get("html"))
+        except HtmlValidationError as exc:
+            raise ArtifactContentValidationError(
+                artifact_type,
+                [{"loc": ("html",), "msg": str(exc), "type": "value_error.html_safety"}],
+            ) from exc
+    elif artifact_type == "motion_html_canvas":
+        try:
+            result = validate_html_canvas_document(normalized.get("html"), require_motion=True)
+        except HtmlValidationError as exc:
+            raise ArtifactContentValidationError(
+                artifact_type,
+                [{"loc": ("html",), "msg": str(exc), "type": "value_error.html_safety"}],
+            ) from exc
+        normalized["duration_seconds"] = result.duration_seconds
+        normalized["frame_count"] = result.frame_count
+    return normalized
 
 
 def _serialize_datetime(value: datetime | None) -> str | None:
@@ -64,6 +129,7 @@ class ArtifactService:
         created_by_part_id: str,
         artifact_id: str | None = None,
         state: dict[str, Any] | None = None,
+        validate_content: bool = True,
     ) -> ArtifactData:
         """Create a new artifact.
 
@@ -74,16 +140,21 @@ class ArtifactService:
             created_by_part_id: The agent call_id / part that created this artifact
             artifact_id: Optional custom ID (generates "art_" prefixed UUID if not provided)
             state: Optional initial state (defaults to empty dict)
+            validate_content: When True, content is normalized/validated through
+                the artifact type's declared schema before persistence. Streaming
+                callers pass False because partial/placeholder content is not yet
+                schema-complete.
 
         Returns:
             The created ArtifactData
         """
         now = datetime.now(timezone.utc)
+        normalized_content = _normalize_content_for_persistence(artifact_type, content) if validate_content else content
         artifact = ArtifactData(
             id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
             artifact_type=artifact_type,
-            content=content,
+            content=normalized_content,
             state=state or {},
             created_by_part_id=created_by_part_id,
             updated_by_part_id=None,
@@ -212,6 +283,7 @@ class ArtifactService:
         content: dict[str, Any],
         updated_by_part_id: str,
         expected_version: int | None = None,
+        validate_content: bool = True,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -224,6 +296,10 @@ class ArtifactService:
             updated_by_part_id: The agent call_id / part that made this update
             expected_version: If set, reject the update when the current content's
                 ``version`` field doesn't match (optimistic locking).
+            validate_content: When True, content is normalized/validated through
+                the artifact type's declared schema before persistence. Streaming
+                callers pass False because partial content is not yet
+                schema-complete.
 
         Returns:
             Updated ArtifactData or None if artifact not found
@@ -232,6 +308,11 @@ class ArtifactService:
             ValueError: if expected_version doesn't match the stored version
         """
         db = await get_database()
+        if validate_content:
+            current = await db.get_artifact(artifact_id)
+            if current is None:
+                return None
+            content = _normalize_content_for_persistence(current.artifact_type, content)
         artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
         await ArtifactService._sync_review_marker(artifact)
         return artifact
@@ -345,7 +426,10 @@ class ArtifactService:
         if not has_access:
             return None
 
-        artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id)
+        current_content = artifact.content if isinstance(artifact.content, dict) else {}
+        safe_content = _preserve_server_managed_content(artifact.artifact_type, current_content, content)
+        normalized_content = _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+        artifact = await db.update_artifact_content(artifact_id, normalized_content, updated_by_part_id)
         await ArtifactService._sync_review_marker(artifact)
         return artifact
 

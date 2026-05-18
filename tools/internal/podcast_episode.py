@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 import io
 import os
@@ -37,7 +38,14 @@ _DEFAULT_VOICE_A = "ara"
 _DEFAULT_VOICE_B = "rex"
 _DEFAULT_LANGUAGE = "en"
 _SOURCE_CONTEXT_LIMIT = 12000
-_MAX_TTS_SEGMENT_CHARS = 15000
+_BRIEF_CHAR_LIMIT = 4000
+_STYLE_INSTRUCTION_CHAR_LIMIT = 1000
+_TITLE_CHAR_LIMIT = 140
+_MAX_SCRIPT_SEGMENTS = 64
+_MAX_SCRIPT_TOTAL_CHARS = 24000
+_MAX_TTS_SEGMENT_CHARS = 1200
+_MAX_TTS_CONCURRENCY = 4
+_tts_semaphore = asyncio.Semaphore(_MAX_TTS_CONCURRENCY)
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
 _XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
@@ -195,12 +203,11 @@ def _script_prompt(
     style_instruction: str | None,
 ) -> str:
     target_words = int(duration_minutes * 135)
-    title_line = f"\nRequested title: {title.strip()}" if isinstance(title, str) and title.strip() else ""
-    style_line = (
-        f"\nStyle instruction: {style_instruction.strip()}"
-        if isinstance(style_instruction, str) and style_instruction.strip()
-        else ""
-    )
+    safe_brief = _truncate(brief, _BRIEF_CHAR_LIMIT)
+    safe_title = _truncate(title, _TITLE_CHAR_LIMIT)
+    safe_style = _truncate(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
+    title_line = f"\nRequested title: {safe_title}" if safe_title else ""
+    style_line = f"\nStyle instruction: {safe_style}" if safe_style else ""
     return f"""Write a concise two-host podcast episode script for a generated Syncly audio artifact.
 
 Return strict JSON with:
@@ -213,14 +220,15 @@ Return strict JSON with:
 
 Script requirements:
 - Target about {target_words} spoken words for a {duration_minutes:g}-minute episode.
+- Return no more than {_MAX_SCRIPT_SEGMENTS} speaker turns and {_MAX_SCRIPT_TOTAL_CHARS:,} total script characters.
 - Make it conversational, specific, and useful. Avoid generic intro filler.
-- Keep each turn under 900 characters and well under xAI's 15,000-character TTS limit.
+- Keep each turn under {_MAX_TTS_SEGMENT_CHARS} characters.
 - Use only occasional xAI speech tags such as [pause], [laugh], <soft>...</soft>, or <slow>...</slow>.
 - Do not include stage directions, markdown, music cues, timestamps, citations, or sound effects.
 - End with a useful wrap-up rather than a promo.
 
 Brief:
-{brief.strip()}{title_line}{style_line}
+{safe_brief}{title_line}{style_line}
 
 Source context:
 {source_context or "(none)"}
@@ -249,9 +257,15 @@ def _normalize_script_response(
     raw_script = payload.get("script")
     if not isinstance(raw_script, list):
         raise ToolError("Podcast script generation did not return a script array.", tool_name=_TOOL_NAME)
+    if len(raw_script) > _MAX_SCRIPT_SEGMENTS:
+        raise ToolError(
+            f"Podcast script has too many speaker turns (max {_MAX_SCRIPT_SEGMENTS}).",
+            tool_name=_TOOL_NAME,
+        )
 
     voice_by_speaker = {"A": voice_a_id, "B": voice_b_id}
     segments: list[dict[str, str]] = []
+    total_chars = 0
     for item in raw_script:
         if not isinstance(item, dict):
             continue
@@ -262,6 +276,12 @@ def _normalize_script_response(
         if len(text) > _MAX_TTS_SEGMENT_CHARS:
             raise ToolError(
                 "Podcast script contains a turn longer than xAI TTS allows. Regenerate with shorter turns.",
+                tool_name=_TOOL_NAME,
+            )
+        total_chars += len(text)
+        if total_chars > _MAX_SCRIPT_TOTAL_CHARS:
+            raise ToolError(
+                f"Podcast script is too long (max {_MAX_SCRIPT_TOTAL_CHARS:,} characters).",
                 tool_name=_TOOL_NAME,
             )
         segments.append(
@@ -401,20 +421,28 @@ async def _synthesize_segment(
 
 
 async def _synthesize_segments(content: dict[str, Any], *, api_key: str, language: str) -> list[bytes]:
+    segments = content["script"]
+    if not isinstance(segments, list) or len(segments) > _MAX_SCRIPT_SEGMENTS:
+        raise ToolError(
+            f"Podcast script has too many speaker turns (max {_MAX_SCRIPT_SEGMENTS}).",
+            tool_name=_TOOL_NAME,
+        )
+
     timeout = httpx.Timeout(90.0, connect=10.0)
+
     async with httpx.AsyncClient(timeout=timeout) as client:
-        chunks: list[bytes] = []
-        for segment in content["script"]:
-            chunks.append(
-                await _synthesize_segment(
+
+        async def _run_segment(segment: dict[str, Any]) -> bytes:
+            async with _tts_semaphore:
+                return await _synthesize_segment(
                     client,
                     api_key=api_key,
                     text=segment["text"],
                     voice_id=segment["voice_id"],
                     language=language,
                 )
-            )
-    return chunks
+
+        return await asyncio.gather(*(_run_segment(segment) for segment in segments))
 
 
 def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
@@ -571,7 +599,7 @@ async def create_podcast_episode(
         chunks = await _synthesize_segments(content, api_key=api_key, language=normalized_language)
 
         yield await _advance_progress(artifact_id, 2, "stitching", "Stitching the audio...")
-        audio_bytes, duration_seconds = _stitch_mp3_segments(chunks)
+        audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
 
         yield await _advance_progress(artifact_id, 3, "saving", "Saving the MP3...")
         filename = f"{_slugify(content['title'])}.mp3"

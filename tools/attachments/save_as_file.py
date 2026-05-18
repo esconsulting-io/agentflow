@@ -45,6 +45,8 @@ _HTML_ARTIFACT_TITLES = {
     "html_canvas": "HTML Canvas",
     "motion_html_canvas": "Motion Canvas",
 }
+_SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_SPREADSHEET_FORMULA_LEADING_CHARS = ("\t", "\r", "\n")
 
 # Canonical default format per artifact type, used when a caller references an
 # artifact without specifying the output format (e.g. the draft_email auto-
@@ -57,6 +59,7 @@ _DEFAULT_FORMAT_BY_ARTIFACT: dict[str, str] = {
     "html_canvas": "html",
     "motion_html_canvas": "html",
     "podcast_episode": "mp3",
+    "records_table": "xlsx",
     "warehouse_query_result": "xlsx",
 }
 
@@ -312,14 +315,15 @@ async def _build_from_artifact(
 
     if artifact_type == "report":
         if fmt == "pdf":
-            bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant)
+            bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant, conversation_id=conversation_id)
         else:
-            bytes_, name, ctype = await _build_report_docx(content, tenant=tenant)
+            bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
     elif artifact_type in _HTML_ARTIFACT_TITLES:
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_HTML_ARTIFACT_TITLES[artifact_type])
-    elif artifact_type == "warehouse_query_result":
+    elif artifact_type in {"records_table", "warehouse_query_result"}:
+        fallback_title = "Records" if artifact_type == "records_table" else "Query Result"
         bytes_, name, ctype = _build_query_result(
-            content, fmt, fallback_title=str(content.get("title") or "Query Result")
+            content, fmt, fallback_title=str(content.get("title") or fallback_title)
         )
     else:
         # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
@@ -350,19 +354,29 @@ async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tu
     return _build_query_result(data, fmt, fallback_title=cache_id)
 
 
-async def _build_report_docx(content: dict[str, Any], *, tenant: str) -> tuple[bytes, str, str]:
+async def _build_report_docx(
+    content: dict[str, Any],
+    *,
+    tenant: str,
+    conversation_id: str | None = None,
+) -> tuple[bytes, str, str]:
     from framework.services.docx_export import markdown_to_docx
 
     title, markdown_text = _coerce_report_content(content)
-    docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant)
+    docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
 
 
-async def _build_report_pdf(content: dict[str, Any], *, tenant: str) -> tuple[bytes, str, str]:
+async def _build_report_pdf(
+    content: dict[str, Any],
+    *,
+    tenant: str,
+    conversation_id: str | None = None,
+) -> tuple[bytes, str, str]:
     from framework.services.pdf_export import markdown_to_pdf
 
     title, markdown_text = _coerce_report_content(content)
-    pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant)
+    pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
     return pdf_bytes, f"{_slugify(title)}.pdf", _PDF_CONTENT_TYPE
 
 
@@ -409,13 +423,15 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
         )
 
     rows = [_coerce_row(record, fields) for record in records]
+    escaped_fields = [_escape_spreadsheet_formula(field) for field in fields]
+    escaped_rows = [[_escape_spreadsheet_formula(value) for value in row] for row in rows]
     title_slug = _slugify(fallback_title) or "query-result"
 
     if fmt == "csv":
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(fields)
-        writer.writerows(rows)
+        writer.writerow(escaped_fields)
+        writer.writerows(escaped_rows)
         return buf.getvalue().encode("utf-8"), f"{title_slug}.csv", _CSV_CONTENT_TYPE
 
     if fmt == "xlsx":
@@ -426,8 +442,8 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
         if ws is None:
             raise ToolError("Failed to create XLSX workbook.", tool_name=_TOOL_NAME)
         ws.title = "Results"
-        ws.append(fields)
-        for row in rows:
+        ws.append(escaped_fields)
+        for row in escaped_rows:
             ws.append(row)
         out = io.BytesIO()
         wb.save(out)
@@ -461,6 +477,20 @@ def _coerce_row(record: Any, fields: list[str]) -> list[Any]:
         else:
             coerced.append(json.dumps(value, default=str))
     return coerced
+
+
+def _escape_spreadsheet_formula(value: Any) -> Any:
+    """Prefix formula-like strings so spreadsheet apps open exports as data."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value.startswith("'"):
+        return value
+    if value.startswith(_SPREADSHEET_FORMULA_LEADING_CHARS):
+        return f"'{value}"
+    stripped = value.lstrip()
+    if stripped and stripped[0] in _SPREADSHEET_FORMULA_PREFIXES:
+        return f"'{value}"
+    return value
 
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")

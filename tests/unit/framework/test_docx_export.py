@@ -406,3 +406,81 @@ class TestMarkdownToDocxTenantThreading:
         text = _all_text(doc)
         assert "Chart preview not available" not in text
         assert _embedded_image_count(doc) == 1
+
+
+class TestExportHardeningRegression:
+    """Regression coverage for the markdown/docx export hardening set.
+
+    Each test fails on pristine es/main, where the byte-level image guards,
+    the bounded ``_FILE_ID_RE``, and the truncated-PNG soft-fail did not exist.
+    """
+
+    async def test_truncated_png_soft_fails_to_image_placeholder(self, stub_attachment_fetch):
+        # Valid PNG signature + IHDR, then truncated — python-docx raises
+        # UnexpectedEndOfFileError. Pristine es/main had no _try_add_picture
+        # guard, so this propagated and 500'd the whole export.
+        truncated = _PNG_BYTES[:24]
+        stub_attachment_fetch["trunc-1"] = truncated
+        md = "Before.\n\n![alt](attachment://trunc-1)\n\nAfter."
+        doc = _load_docx(await markdown_to_docx(md))
+        text = _all_text(doc)
+        assert markdown_render.IMAGE_PLACEHOLDER_TEXT in text
+        assert "Before." in text
+        assert "After." in text
+        assert _embedded_image_count(doc) == 0
+
+    async def test_non_image_payload_is_not_embedded(self, stub_attachment_fetch):
+        stub_attachment_fetch["evil-1"] = b"%PDF-1.7 not an image at all"
+        md = "Before.\n\n![alt](attachment://evil-1)\n\nAfter."
+        doc = _load_docx(await markdown_to_docx(md, conversation_id=None))
+        assert _embedded_image_count(doc) == 0
+        assert markdown_render.IMAGE_PLACEHOLDER_TEXT in _all_text(doc)
+
+    async def test_oversize_image_is_not_embedded(self, stub_attachment_fetch, monkeypatch):
+        monkeypatch.setattr(markdown_render, "MAX_EMBEDDED_IMAGE_BYTES", 8)
+        stub_attachment_fetch["big-1"] = _PNG_BYTES  # > 8 bytes
+        md = "![alt](attachment://big-1)"
+        doc = _load_docx(await markdown_to_docx(md))
+        assert _embedded_image_count(doc) == 0
+
+    def test_is_supported_image_bytes_allowlist(self):
+        assert markdown_render._is_supported_image_bytes(_PNG_BYTES) is True
+        assert markdown_render._is_supported_image_bytes(b"\xff\xd8\xff\xe0jpeg") is True
+        assert markdown_render._is_supported_image_bytes(b"GIF89a....") is True
+        assert markdown_render._is_supported_image_bytes(b"RIFF\x00\x00\x00\x00WEBP") is True
+        assert markdown_render._is_supported_image_bytes(b"<svg>nope</svg>") is False
+        assert markdown_render._is_supported_image_bytes(b"") is False
+
+    def test_normalize_file_id_rejects_path_traversal_and_overlong(self):
+        assert markdown_render._normalize_file_id("att_abc-123") == "att_abc-123"
+        assert markdown_render._normalize_file_id("  att_abc-123  ") == "att_abc-123"
+        assert markdown_render._normalize_file_id("../../etc/passwd") is None
+        assert markdown_render._normalize_file_id("a" * 200) is None
+        assert markdown_render._normalize_file_id("") is None
+        assert markdown_render._normalize_file_id(None) is None
+
+    async def test_attachment_from_other_conversation_is_not_embedded(self, stub_attachment_fetch, monkeypatch):
+        # IDOR guard: a report in conv_A references an attachment owned by
+        # conv_B. Pristine es/main fetched it regardless (no conversation
+        # boundary), leaking cross-conversation attachment bytes into exports.
+        stub_attachment_fetch["foreign-1"] = _PNG_BYTES
+
+        async def _fake_metadata(file_id: str, tenant: str | None = None) -> dict:
+            return {"file_id": file_id, "conversation_id": "conv_B", "file_size": len(_PNG_BYTES)}
+
+        monkeypatch.setattr(markdown_render, "get_attachment_metadata", _fake_metadata)
+        md = "Before.\n\n![alt](attachment://foreign-1)\n\nAfter."
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="conv_A"))
+        assert _embedded_image_count(doc) == 0
+        assert markdown_render.IMAGE_PLACEHOLDER_TEXT in _all_text(doc)
+
+    async def test_attachment_from_same_conversation_embeds(self, stub_attachment_fetch, monkeypatch):
+        stub_attachment_fetch["own-1"] = _PNG_BYTES
+
+        async def _fake_metadata(file_id: str, tenant: str | None = None) -> dict:
+            return {"file_id": file_id, "conversation_id": "conv_A", "file_size": len(_PNG_BYTES)}
+
+        monkeypatch.setattr(markdown_render, "get_attachment_metadata", _fake_metadata)
+        md = "![alt](attachment://own-1)"
+        doc = _load_docx(await markdown_to_docx(md, conversation_id="conv_A"))
+        assert _embedded_image_count(doc) == 1

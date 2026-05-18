@@ -526,6 +526,11 @@ def test_create_task_from_artifact_rejects_blank_record_id():
             new=AsyncMock(return_value=draft),
         ) as update_state_mock,
         patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ) as update_state_if_matches_mock,
+        patch.object(
             artifacts,
             "execute_graphql",
             new=AsyncMock(),
@@ -542,7 +547,10 @@ def test_create_task_from_artifact_rejects_blank_record_id():
     assert response.status_code == 400
     assert response.json()["detail"] == "Task record id is required"
     execute_graphql_mock.assert_not_awaited()
-    assert update_state_mock.await_count >= 2  # creating=true then creating=false
+    # Atomic creating=true claim, then creating=false clear on the validation failure.
+    claim_delta = update_state_if_matches_mock.await_args.args[1]
+    assert claim_delta.get("creating") is True
+    assert any(call.args[1].get("creating") is False for call in update_state_mock.await_args_list)
 
 
 def test_create_task_from_artifact_sets_creating_and_created_states():
@@ -576,7 +584,12 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
             artifacts.ArtifactService,
             "update_artifact_state",
             new=AsyncMock(return_value=draft),
-        ) as update_state_mock,
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ) as update_state_if_matches_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -629,8 +642,9 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
         "recordUuid": "acc_1",
     }
 
-    state_updates = [call.args[1] for call in update_state_mock.await_args_list]
-    assert any(update.get("creating") is True for update in state_updates)
+    update_state_if_matches_mock.assert_awaited_once()
+    claim_delta = update_state_if_matches_mock.await_args.args[1]
+    assert claim_delta.get("creating") is True
     update_state_with_previous_mock.assert_awaited_once()
     created_call = update_state_with_previous_mock.await_args.args
     assert created_call[0] == "art_task_new"
@@ -2758,7 +2772,12 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
             artifacts.ArtifactService,
             "update_artifact_state",
             new=AsyncMock(return_value=draft),
-        ) as update_state_mock,
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ) as update_state_if_matches_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -2798,12 +2817,13 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
         attachments=None,
     )
 
-    # ``scheduling=True`` mid-flight flag is what serializes concurrent
-    # clicks alongside the per-artifact ``asyncio.Lock``; even if the
-    # lock dropped (different worker process) the flag still short-circuits
-    # the second click.
-    state_updates = [call.args[1] for call in update_state_mock.await_args_list]
-    assert any(update.get("scheduling") is True for update in state_updates)
+    # The ``scheduling=True`` claim is an atomic compare-and-set so two
+    # concurrent clicks cannot both observe ``scheduled=False`` and each fire
+    # a calendar invite even across worker processes (the per-artifact
+    # ``asyncio.Lock`` only guards a single process).
+    update_state_if_matches_mock.assert_awaited_once()
+    claim_delta = update_state_if_matches_mock.await_args.args[1]
+    assert claim_delta.get("scheduling") is True
 
     update_state_with_previous_mock.assert_awaited_once()
     state_args = update_state_with_previous_mock.await_args.args
@@ -2884,6 +2904,11 @@ def test_schedule_meeting_passes_artifact_attachments_to_create_meeting():
         ),
         patch.object(
             artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
             "update_artifact_state_with_previous",
             new=AsyncMock(return_value=(scheduled, {})),
         ),
@@ -2958,6 +2983,11 @@ def test_schedule_meeting_handles_missing_attachments_on_artifact():
         ),
         patch.object(
             artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
             "update_artifact_state_with_previous",
             new=AsyncMock(return_value=(scheduled, {})),
         ),
@@ -3024,6 +3054,11 @@ def test_schedule_meeting_ignores_non_list_attachments_on_artifact():
             artifacts.ArtifactService,
             "update_artifact_state",
             new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
         ),
         patch.object(
             artifacts.ArtifactService,
@@ -3095,6 +3130,11 @@ def test_schedule_meeting_request_accepts_attachments_in_body():
             artifacts.ArtifactService,
             "update_artifact_state",
             new=AsyncMock(return_value=draft),
+        ),
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
         ),
         patch.object(
             artifacts.ArtifactService,
@@ -3190,6 +3230,11 @@ def test_schedule_meeting_from_artifact_seeds_tool_context_for_create_meeting_un
             ),
             patch.object(
                 artifacts.ArtifactService,
+                "update_artifact_state_if_matches",
+                new=AsyncMock(return_value=(draft, {}, True)),
+            ),
+            patch.object(
+                artifacts.ArtifactService,
                 "update_artifact_state_with_previous",
                 new=AsyncMock(return_value=(scheduled, {})),
             ),
@@ -3254,6 +3299,11 @@ def test_schedule_meeting_from_artifact_returns_error_on_missing_meeting_uuid():
         ) as update_state_mock,
         patch.object(
             artifacts.ArtifactService,
+            "update_artifact_state_if_matches",
+            new=AsyncMock(return_value=(draft, {}, True)),
+        ) as update_state_if_matches_mock,
+        patch.object(
+            artifacts.ArtifactService,
             "update_artifact_state_with_previous",
             new=AsyncMock(),
         ) as update_state_with_previous_mock,
@@ -3276,8 +3326,9 @@ def test_schedule_meeting_from_artifact_returns_error_on_missing_meeting_uuid():
     update_state_with_previous_mock.assert_not_awaited()
     # The mid-flight ``scheduling`` flag must be cleared so a retry with a
     # fresh ``create_meeting`` response isn't blocked by a stale flag.
+    claim_delta = update_state_if_matches_mock.await_args.args[1]
+    assert claim_delta.get("scheduling") is True
     state_updates = [call.args[1] for call in update_state_mock.await_args_list]
-    assert any(update.get("scheduling") is True for update in state_updates)
     assert any(update.get("scheduling") is False for update in state_updates)
 
 

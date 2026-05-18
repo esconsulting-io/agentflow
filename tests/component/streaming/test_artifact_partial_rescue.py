@@ -57,6 +57,7 @@ def _install_artifact_fakes(
         created_by_part_id: str,
         artifact_id: str | None = None,
         state: dict | None = None,
+        validate_content: bool = True,
     ):
         captured["created"].append(
             {
@@ -77,6 +78,7 @@ def _install_artifact_fakes(
         artifact_id: str,
         content: dict,
         updated_by_part_id: str,
+        validate_content: bool = True,
     ):
         captured["content_updates"].append(
             {"artifact_id": artifact_id, "content": content, "updated_by_part_id": updated_by_part_id}

@@ -32,7 +32,7 @@ from typing import Any
 from bs4 import BeautifulSoup  # pyright: ignore[reportPrivateImportUsage]
 import markdown
 
-from framework.attachments import fetch_attachment_bytes
+from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -52,10 +52,14 @@ CHART_SENTINEL_TAG = "agentflow-chart"
 # (we do not fetch arbitrary URLs from a server-side rendering pipeline -
 # that is a security surface).
 ATTACHMENT_URI_PREFIX = "attachment://"
+MAX_EMBEDDED_IMAGE_FETCHES = 24
+MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024
+_FILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 CHART_PLACEHOLDER_TEXT = (
     "[Chart preview not available - open this report in the browser to populate before re-exporting.]"
 )
+IMAGE_PLACEHOLDER_TEXT = "[Image preview not available - embedded attachment was missing or unsupported.]"
 
 
 def replace_chart_blocks_with_sentinels(md_text: str) -> tuple[list[dict[str, Any] | None], str]:
@@ -121,20 +125,30 @@ def collect_referenced_file_ids(
 
 def extract_chart_file_id(spec: dict[str, Any]) -> str | None:
     """Read the ``_rendered_png_file_id`` field off a chart spec."""
-    raw = spec.get("_rendered_png_file_id")
-    if isinstance(raw, str):
-        normalized = raw.strip()
-        if normalized:
-            return normalized
-    return None
+    return _normalize_file_id(spec.get("_rendered_png_file_id"))
 
 
 def extract_attachment_file_id(src: str) -> str | None:
     """Parse an ``attachment://<file_id>`` URI; return the file_id or None."""
     if not src.startswith(ATTACHMENT_URI_PREFIX):
         return None
-    file_id = src[len(ATTACHMENT_URI_PREFIX) :].strip()
-    return file_id or None
+    return _normalize_file_id(src[len(ATTACHMENT_URI_PREFIX) :])
+
+
+def _normalize_file_id(value: Any) -> str | None:
+    """Return a bounded attachment id suitable for DB lookup."""
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    if not normalized or not _FILE_ID_RE.fullmatch(normalized):
+        if normalized:
+            logger.warning(
+                "Skipping malformed attachment id in markdown export",
+                event="markdown_export.attachment_id_invalid",
+                data={"id_prefix": normalized[:32]},
+            )
+        return None
+    return normalized
 
 
 def get_string_attr(tag: Any, name: str, default: str = "") -> str:
@@ -151,21 +165,50 @@ def get_string_attr(tag: Any, name: str, default: str = "") -> str:
     return default
 
 
-async def fetch_image_bytes_concurrent(file_ids: set[str], *, tenant: str | None) -> dict[str, bytes]:
+async def fetch_image_bytes_concurrent(
+    file_ids: set[str],
+    *,
+    tenant: str | None,
+    conversation_id: str | None = None,
+    max_images: int = MAX_EMBEDDED_IMAGE_FETCHES,
+    max_image_bytes: int | None = None,
+) -> dict[str, bytes]:
     """Fetch every referenced attachment in parallel; missing files map to ``b""``.
 
     A missing file (FileNotFoundError) is treated as a soft failure so the rest
-    of the document still renders. Hard errors (e.g. tenant context missing,
-    S3 misconfigured) propagate so the caller surfaces a 500.
+    of the document still renders. Attachments outside the requested
+    conversation, non-image payloads, oversize images, and references past the
+    fetch cap are also soft failures so DOCX/PDF exports render placeholders.
+    Hard errors (e.g. tenant context missing, S3 misconfigured) propagate so
+    the caller surfaces a 500.
     """
     if not file_ids:
         return {}
 
-    ordered_ids = sorted(file_ids)
+    ordered_ids = sorted(fid for fid in (_normalize_file_id(fid) for fid in file_ids) if fid)
+    if max_images <= 0:
+        return {}
+    if len(ordered_ids) > max_images:
+        logger.warning(
+            "Too many embedded image attachments in markdown export; applying fetch cap",
+            event="markdown_export.image_fetch_cap",
+            data={"requested": len(ordered_ids), "cap": max_images},
+        )
+        ordered_ids = ordered_ids[:max_images]
+
+    size_limit = max_image_bytes if max_image_bytes is not None else MAX_EMBEDDED_IMAGE_BYTES
 
     async def _safe_fetch(fid: str) -> tuple[str, bytes]:
+        if conversation_id and not await _attachment_allowed_for_conversation(
+            fid,
+            tenant=tenant,
+            conversation_id=conversation_id,
+            max_image_bytes=size_limit,
+        ):
+            return fid, b""
+
         try:
-            return fid, await fetch_attachment_bytes(fid, tenant=tenant)
+            content = await fetch_attachment_bytes(fid, tenant=tenant)
         except FileNotFoundError:
             logger.warning(
                 "Attachment not found while embedding into export; rendering placeholder",
@@ -174,5 +217,69 @@ async def fetch_image_bytes_concurrent(file_ids: set[str], *, tenant: str | None
             )
             return fid, b""
 
+        if len(content) > size_limit:
+            logger.warning(
+                "Attachment image too large while embedding into export; rendering placeholder",
+                event="markdown_export.attachment_too_large",
+                data={"file_id": fid, "size": len(content), "limit": size_limit},
+            )
+            return fid, b""
+        if not _is_supported_image_bytes(content):
+            logger.warning(
+                "Attachment is not a supported image while embedding into export; rendering placeholder",
+                event="markdown_export.attachment_unsupported_image",
+                data={"file_id": fid},
+            )
+            return fid, b""
+        return fid, content
+
     results = await asyncio.gather(*(_safe_fetch(fid) for fid in ordered_ids))
     return dict(results)
+
+
+async def _attachment_allowed_for_conversation(
+    file_id: str,
+    *,
+    tenant: str | None,
+    conversation_id: str,
+    max_image_bytes: int,
+) -> bool:
+    """Validate attachment metadata before downloading image bytes."""
+    metadata = await get_attachment_metadata(file_id, tenant=tenant)
+    if not metadata:
+        logger.warning(
+            "Attachment metadata not found while embedding into export; rendering placeholder",
+            event="markdown_export.attachment_metadata_missing",
+            data={"file_id": file_id},
+        )
+        return False
+
+    if metadata.get("conversation_id") != conversation_id:
+        logger.warning(
+            "Attachment outside report conversation while embedding into export; rendering placeholder",
+            event="markdown_export.attachment_conversation_mismatch",
+            data={"file_id": file_id},
+        )
+        return False
+
+    file_size = metadata.get("file_size")
+    if isinstance(file_size, int) and not isinstance(file_size, bool) and file_size > max_image_bytes:
+        logger.warning(
+            "Attachment image too large by metadata while embedding into export; rendering placeholder",
+            event="markdown_export.attachment_too_large_metadata",
+            data={"file_id": file_id, "size": file_size, "limit": max_image_bytes},
+        )
+        return False
+
+    return True
+
+
+def _is_supported_image_bytes(image_bytes: bytes) -> bool:
+    """Return True for common browser-rendered/user-uploaded image formats."""
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return True
+    if image_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    return len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP"

@@ -26,6 +26,7 @@ from framework.artifacts.progress import (
     artifact_uses_progress_stream as artifact_uses_progress_stream,
 )
 from framework.artifacts.specs import (
+    ArtifactContentValidationError as ArtifactContentValidationError,
     ArtifactStateValidationError as ArtifactStateValidationError,
     artifact as artifact,
     get_all_schemas as get_all_schemas,
@@ -34,5 +35,6 @@ from framework.artifacts.specs import (
     get_event_actions as get_event_actions,
     get_event_schema as get_event_schema,
     get_state_schema as get_state_schema,
+    normalize_artifact_content as normalize_artifact_content,
     normalize_artifact_state as normalize_artifact_state,
 )

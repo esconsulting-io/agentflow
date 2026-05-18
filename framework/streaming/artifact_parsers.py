@@ -14,6 +14,7 @@ from collections import OrderedDict
 import json
 import re
 from typing import Any
+from xml.parsers.expat import ExpatError
 
 import asyncpg
 import sqlalchemy as sa
@@ -374,7 +375,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
 
         return {"value": data}
 
-    except (OSError, ValueError) as e:
+    except (ExpatError, OSError, ValueError) as e:
         logger.error(f"Failed to parse {artifact_type} artifact: {e}")
         # Return raw content on parse error
         return {"raw_xml": xml_content, "parse_error": str(e)}

@@ -1,6 +1,29 @@
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from framework.artifacts import StateAction, artifact
+
+
+class DraftScheduledTaskContent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = Field(default=None, description="Scheduled task title.")
+    instructions: str | None = Field(default=None, description="Instructions to run when the task wakes.")
+    scheduleKind: Literal["ONCE", "RECURRING"] | None = Field(
+        default=None,
+        description="One-time or recurring schedule type.",
+    )
+    runAt: str | None = Field(default=None, description="ISO datetime for ONCE schedules.")
+    schedule: str | None = Field(default=None, description="Cron expression for RECURRING schedules.")
+    timezone: str | None = Field(default=None, description="IANA timezone for recurring schedules.")
+
+    @field_validator("scheduleKind", mode="before")
+    @classmethod
+    def _normalize_schedule_kind(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
 
 
 @artifact(
@@ -8,6 +31,7 @@ from framework.artifacts import StateAction, artifact
     label="Scheduled Task",
     icon="schedule",
     actions={"scheduled": StateAction(), "deleted": StateAction()},
+    content_schema=DraftScheduledTaskContent,
     backend_actions=("upsert", "pause", "resume", "delete"),
     requires_review=True,
     review_resolves_on=["scheduled", "deleted"],

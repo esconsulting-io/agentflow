@@ -1,6 +1,36 @@
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
+
+
+class DraftTaskAssignee(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    userId: str | None = Field(default=None, description="Syncly user id for the assignee.")
+    firstName: str | None = None
+    lastName: str | None = None
+    email: str | None = None
+
+
+class DraftTaskRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = Field(default=None, description="Linked CRM record id.")
+    name: str | None = None
+    type: str | None = None
+
+
+class DraftTaskContent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = Field(default=None, description="Task title.")
+    description: str | None = None
+    dueAt: str | None = Field(default=None, description="ISO datetime for the task due date.")
+    priority: Literal["high", "medium", "low"] | None = None
+    assignees: list[DraftTaskAssignee] | None = None
+    record: DraftTaskRecord | None = None
 
 
 @artifact(
@@ -8,6 +38,7 @@ from framework.artifacts import StateAction, artifact
     label="Task",
     icon="checklist",
     actions={"created": StateAction(timestamp_key="created_at")},
+    content_schema=DraftTaskContent,
     requires_review=True,
     review_resolves_on=["created"],
     in_progress_status="Composing",

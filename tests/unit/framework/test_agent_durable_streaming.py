@@ -671,10 +671,13 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         created_by_part_id: str,
         artifact_id: str | None = None,
         state: dict | None = None,
+        validate_content: bool = True,
     ):
         return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
 
-    async def fake_update_artifact_content(*, artifact_id: str, content: dict, updated_by_part_id: str):
+    async def fake_update_artifact_content(
+        *, artifact_id: str, content: dict, updated_by_part_id: str, validate_content: bool = True
+    ):
         captured["content"] = content
         return SimpleNamespace(id=artifact_id, content=content, state={})
 

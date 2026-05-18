@@ -5,7 +5,7 @@ Artifact Endpoints for managing interactive UI component artifacts.
 import asyncio
 from datetime import datetime, timezone
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
@@ -19,11 +19,13 @@ from app.endpoints.request_context import (
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
+from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.follow_up import artifact_action_follow_up_part_id, trigger_artifact_action_follow_up
 from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import (
+    ArtifactContentValidationError,
     ArtifactStateValidationError,
     get_event_action_triggers_follow_up,
     get_event_actions,
@@ -35,7 +37,11 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
-from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
+from framework.services.artifact_service import (
+    ArtifactContentPermissionError,
+    ArtifactService,
+    ArtifactStatePermissionError,
+)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.graphql_helper import execute_graphql
 
@@ -105,6 +111,18 @@ _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _SCHEDULE_MEETING_LOCKS: dict[str, asyncio.Lock] = {}
 _SCHEDULE_MEETING_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
+
+
+def _is_stale_in_progress(timestamp: Any) -> bool:
+    """True when an in-progress claim is missing/unparseable or older than the stale window."""
+    if not timestamp:
+        return True
+    try:
+        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(str(timestamp))).total_seconds()
+    except (ValueError, TypeError):
+        return True
+    return elapsed >= _CREATING_STALE_SECONDS
+
 
 # Upper bound on the serialized JSON body of an artifact-action summary.
 # Every action writes a durable system event the LLM replays verbatim, so
@@ -270,6 +288,7 @@ class CreateTaskFromArtifactRequest(BaseModel):
     name: str
     description: str | None = None
     due_at: str | None = None
+    priority: Literal["high", "medium", "low"] | None = None
     assignees: list[TaskAssigneeInput] | None = None
     record: TaskRecordInput | None = None
 
@@ -299,6 +318,7 @@ class ScheduleMeetingFromArtifactRequest(BaseModel):
     timezone: str | None = None
     description: str | None = None
     attendee_emails: list[str] | None = None
+    attendees: list[str] | str | None = None
     # Authoritative attachment file_ids live on ``artifact.content.attachments``
     # (materialized by the streaming middleware from ``art_id`` references).
     # This field is declared so the SPA payload — which echoes the artifact
@@ -434,6 +454,7 @@ async def list_artifact_types() -> list[dict]:
     result = []
     for spec in await _list_artifacts(db=db):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
+        action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
         result.append(
             {
                 "id": spec.id,
@@ -446,6 +467,10 @@ async def list_artifact_types() -> list[dict]:
                 "displayMode": spec.display_mode,
                 "requiresReview": spec.requires_review,
                 "reviewResolvesOn": list(spec.review_resolves_on),
+                "actions": action_surface.actions,
+                "actionNames": list(action_surface.action_names),
+                "actionMetadata": action_surface.action_metadata,
+                "backendActions": list(action_surface.backend_actions),
                 "supportsStreaming": spec.supports_streaming,
                 "autoOpen": runtime_config["auto_open"],
                 "streamProgress": runtime_config["stream_progress"],
@@ -627,12 +652,29 @@ async def update_artifact_content(
 
     This endpoint supports inline editing for artifact-backed UI components.
     """
-    updated = await ArtifactService.update_artifact_content_for_user(
-        artifact_id=artifact_id,
-        content=body.content,
-        updated_by_part_id=current_user.auth0_user_id,
-        user_id=current_user.auth0_user_id,
-    )
+    try:
+        updated = await ArtifactService.update_artifact_content_for_user(
+            artifact_id=artifact_id,
+            content=body.content,
+            updated_by_part_id=current_user.auth0_user_id,
+            user_id=current_user.auth0_user_id,
+        )
+    except ArtifactContentPermissionError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": str(exc),
+                "forbidden_keys": exc.forbidden_keys,
+            },
+        ) from exc
+    except ArtifactContentValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": str(exc),
+                "errors": exc.errors,
+            },
+        ) from exc
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
@@ -758,16 +800,13 @@ async def create_task_from_artifact(
                     error="Task has already been created from this draft",
                     task_uuid=artifact_state.get("task_uuid"),
                 )
+            expected_state: dict[str, Any] = {
+                "created": artifact_state.get("created"),
+                "creating": artifact_state.get("creating"),
+            }
             if artifact_state.get("creating"):
                 creating_at = artifact_state.get("creating_at")
-                is_stale = True
-                if creating_at:
-                    try:
-                        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(creating_at)).total_seconds()
-                        is_stale = elapsed >= _CREATING_STALE_SECONDS
-                    except (ValueError, TypeError):
-                        pass
-                if not is_stale:
+                if not _is_stale_in_progress(creating_at):
                     return CreateTaskFromArtifactResponse(
                         success=False,
                         error="Task creation is already in progress for this draft",
@@ -777,17 +816,31 @@ async def create_task_from_artifact(
                     f"Stale creating state for artifact_id={artifact_id} "
                     f"(creating_at={creating_at}), allowing re-creation"
                 )
+                expected_state["creating_at"] = creating_at
 
             now_iso = datetime.now(timezone.utc).isoformat()
-            creating_state = await ArtifactService.update_artifact_state(
+            creating_state, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
                 artifact_id,
                 {
                     "creating": True,
                     "creating_at": now_iso,
                 },
+                expected_state,
             )
             if creating_state is None:
                 raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+            if not claimed:
+                if latest_state.get("created"):
+                    return CreateTaskFromArtifactResponse(
+                        success=False,
+                        error="Task has already been created from this draft",
+                        task_uuid=latest_state.get("task_uuid"),
+                    )
+                return CreateTaskFromArtifactResponse(
+                    success=False,
+                    error="Task creation is already in progress for this draft",
+                    task_uuid=latest_state.get("task_uuid"),
+                )
 
             async def _clear_creating_flag() -> None:
                 try:
@@ -820,6 +873,8 @@ async def create_task_from_artifact(
                     input_payload["description"] = body.description.strip()
                 if body.due_at and body.due_at.strip():
                     input_payload["dueAt"] = body.due_at.strip()
+                if body.priority:
+                    input_payload["priority"] = body.priority
                 if body.assignees:
                     assignees_payload: list[str] = []
                     for assignee in body.assignees:
@@ -956,16 +1011,13 @@ async def schedule_meeting_from_artifact(
                     meeting_uuid=artifact_state.get("meeting_uuid"),
                     meeting_link=artifact_state.get("meeting_link"),
                 )
+            expected_state: dict[str, Any] = {
+                "scheduled": artifact_state.get("scheduled"),
+                "scheduling": artifact_state.get("scheduling"),
+            }
             if artifact_state.get("scheduling"):
                 scheduling_at = artifact_state.get("scheduling_at")
-                is_stale = True
-                if scheduling_at:
-                    try:
-                        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(scheduling_at)).total_seconds()
-                        is_stale = elapsed >= _CREATING_STALE_SECONDS
-                    except (ValueError, TypeError):
-                        pass
-                if not is_stale:
+                if not _is_stale_in_progress(scheduling_at):
                     return ScheduleMeetingFromArtifactResponse(
                         success=False,
                         error="Meeting scheduling is already in progress for this draft",
@@ -976,17 +1028,33 @@ async def schedule_meeting_from_artifact(
                     f"Stale scheduling state for artifact_id={artifact_id} "
                     f"(scheduling_at={scheduling_at}), allowing re-scheduling"
                 )
+                expected_state["scheduling_at"] = scheduling_at
 
             now_iso = datetime.now(timezone.utc).isoformat()
-            scheduling_state = await ArtifactService.update_artifact_state(
+            scheduling_state, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
                 artifact_id,
                 {
                     "scheduling": True,
                     "scheduling_at": now_iso,
                 },
+                expected_state,
             )
             if scheduling_state is None:
                 raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+            if not claimed:
+                if latest_state.get("scheduled"):
+                    return ScheduleMeetingFromArtifactResponse(
+                        success=False,
+                        error="Meeting has already been scheduled from this draft",
+                        meeting_uuid=latest_state.get("meeting_uuid"),
+                        meeting_link=latest_state.get("meeting_link"),
+                    )
+                return ScheduleMeetingFromArtifactResponse(
+                    success=False,
+                    error="Meeting scheduling is already in progress for this draft",
+                    meeting_uuid=latest_state.get("meeting_uuid"),
+                    meeting_link=latest_state.get("meeting_link"),
+                )
 
             async def _clear_scheduling_flag() -> None:
                 try:
@@ -1022,13 +1090,21 @@ async def schedule_meeting_from_artifact(
                 content_attachments = artifact_content.get("attachments")
                 attachments = content_attachments if isinstance(content_attachments, list) else None
 
+                if body.attendee_emails is not None:
+                    attendee_emails = body.attendee_emails
+                elif body.attendees is None:
+                    attendee_emails = None
+                else:
+                    raw_attendees = body.attendees.split(",") if isinstance(body.attendees, str) else body.attendees
+                    attendee_emails = [email for email in (str(item).strip() for item in raw_attendees) if email]
+
                 result = await create_meeting(
                     name=name,
                     startDateTime=body.start_date_time,
                     endDateTime=body.end_date_time,
                     timezone=body.timezone,
                     description=body.description,
-                    attendeeEmails=body.attendee_emails,
+                    attendeeEmails=attendee_emails,
                     attachments=attachments,
                 )
 

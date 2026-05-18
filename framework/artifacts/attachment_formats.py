@@ -14,6 +14,7 @@ ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
     "report": frozenset({"docx", "pdf"}),
     **{t: frozenset({"html"}) for t in _HTML_ARTIFACT_TYPES},
     "podcast_episode": frozenset({"mp3"}),
+    "records_table": frozenset({"csv", "xlsx"}),
     "warehouse_query_result": frozenset({"csv", "xlsx"}),
 }
 

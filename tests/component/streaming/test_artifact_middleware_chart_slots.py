@@ -68,7 +68,9 @@ def make_middleware(monkeypatch):
                 {"id": kwargs.get("artifact_id") or "art_magazine_123", "content": {}, "state": state},
             )()
 
-        async def fake_update_artifact_content(artifact_id: str, content: dict, updated_by_part_id: str):
+        async def fake_update_artifact_content(
+            artifact_id: str, content: dict, updated_by_part_id: str, validate_content: bool = True
+        ):
             artifact_store.updated_content.append(
                 {
                     "artifact_id": artifact_id,

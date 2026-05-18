@@ -1,6 +1,15 @@
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from framework.artifacts import StateAction, artifact
+
+
+class ReportContent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    title: str = Field(default="Report", description="Display title for the report.")
+    content: str = Field(description="Markdown body of the report.")
 
 
 @artifact(
@@ -13,6 +22,7 @@ from framework.artifacts import StateAction, artifact
         "viewed": StateAction(timestamp_key="viewed_at"),
         "downloaded": StateAction(timestamp_key="downloaded_at"),
     },
+    content_schema=ReportContent,
     description="A standalone Markdown document the user can read, edit, and download.",
     agent=["MainAgent", "AtScaleAgent"],
 )

@@ -730,6 +730,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             created.append(
                 {
@@ -795,6 +796,7 @@ class TestStreamingArtifacts:
             artifact_id: str,
             content: dict,
             updated_by_part_id: str,
+            validate_content: bool = True,
         ):
             updated_contents.append(
                 {
@@ -813,6 +815,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             created.append(
                 {
@@ -886,6 +889,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             created.append(
                 {
@@ -942,14 +946,6 @@ class TestStreamingArtifacts:
             ("draft_email", "<subject>Quarterly update</subject>"),
             ("draft_meeting_invite", "<name>Pipeline Review</name>"),
             ("draft_slack_message", "<text>Status update</text>"),
-            (
-                "slack_channel_history",
-                '{"conversation_id":"C123","thread_ts":null,"messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-            ),
-            (
-                "slack_thread_history",
-                '{"conversation_id":"C123","thread_ts":"1737678000.123456","messages":[{"ts":"1737678000.123456","thread_ts":"1737678000.123456","text":"hello","user":"U123","subtype":null,"bot_id":null,"parent_user_id":"U456","reply_count":2,"latest_reply":"1737678001.123456"}],"has_more":false,"next_cursor":null}',
-            ),
             ("draft_plan", "<title>Pipeline plan</title>"),
             ("draft_scheduled_task", "<name>Follow up</name>"),
         ],
@@ -973,6 +969,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             created.append(
                 {
@@ -994,6 +991,7 @@ class TestStreamingArtifacts:
             artifact_id: str,
             content: dict,
             updated_by_part_id: str,
+            validate_content: bool = True,
         ):
             updated_contents.append(
                 {
@@ -1071,13 +1069,6 @@ class TestStreamingArtifacts:
         assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
         assert written_contexts[-1]["state"].get("stream_status") == "complete"
-        if artifact_type in {"slack_channel_history", "slack_thread_history"}:
-            message = updated_contents[0]["content"]["messages"][0]
-            assert message["parent_user_id"] == "U456"
-            assert message["reply_count"] == 2
-            assert message["latest_reply"] == "1737678001.123456"
-            assert updated_contents[0]["content"]["has_more"] is False
-            assert updated_contents[0]["content"]["next_cursor"] is None
 
     @pytest.mark.asyncio
     async def test_draft_plan_persists_incremental_partials_emits_state_transitions(self, middleware, monkeypatch):
@@ -1097,6 +1088,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
 
@@ -1108,6 +1100,7 @@ class TestStreamingArtifacts:
             artifact_id: str,
             content: dict,
             updated_by_part_id: str,
+            validate_content: bool = True,
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1179,6 +1172,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id or "art_single_chunk_123", content=content, state=state or {})
 
@@ -1191,6 +1185,7 @@ class TestStreamingArtifacts:
             artifact_id: str,
             content: dict,
             updated_by_part_id: str,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1245,6 +1240,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id or "art_incomplete_flush_123", content=content, state=state or {})
 
@@ -1308,6 +1304,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id or "art_overflow_123", content=content, state=state or {})
 
@@ -1375,6 +1372,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             created_states.append(state or {})
             if len(created_states) == 1:
@@ -1416,6 +1414,7 @@ class TestStreamingArtifacts:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id=artifact_id or "art_account_123", content=content, state=state or {})
 
@@ -1427,6 +1426,7 @@ class TestStreamingArtifacts:
             artifact_id: str,
             content: dict,
             updated_by_part_id: str,
+            validate_content: bool = True,
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1543,6 +1543,7 @@ class TestUnbufferedStreamingTags:
             created_by_part_id: str,
             artifact_id: str | None = None,
             state: dict | None = None,
+            validate_content: bool = True,
         ):
             return SimpleNamespace(id="art_timeline_123", content=content, state=state or {})
 
@@ -1606,6 +1607,7 @@ class TestChunkBoundaryInvariants:
                 created_by_part_id: str,
                 artifact_id: str | None = None,
                 state: dict | None = None,
+                validate_content: bool = True,
             ):
                 create_count["value"] += 1
                 resolved_id = artifact_id or f"art_stream_{create_count['value']}"
@@ -1619,6 +1621,7 @@ class TestChunkBoundaryInvariants:
                 artifact_id: str,
                 content: dict,
                 updated_by_part_id: str,
+                validate_content: bool = True,
             ):
                 return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1737,10 +1740,13 @@ def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         created_by_part_id: str,
         artifact_id: str | None = None,
         state: dict | None = None,
+        validate_content: bool = True,
     ):
         return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
 
-    async def fake_update_artifact_content(*, artifact_id: str, content: dict, updated_by_part_id: str):
+    async def fake_update_artifact_content(
+        *, artifact_id: str, content: dict, updated_by_part_id: str, validate_content: bool = True
+    ):
         captured["content_updates"].append({"artifact_id": artifact_id, "content": content})
         captured["final_content"] = content
         return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -2080,3 +2086,76 @@ class TestArtifactHotPathFixes:
             in out
         )
         assert captured["final_content"].get("subject") == "Hi"
+
+
+class TestArtifactWorkflowHardeningRegression:
+    """Regression coverage for the re-derived artifact-hardening KEEP-set.
+
+    Each test fails on pristine es/main, isolating one genuine bug the
+    reduced PR fixes on top of the merged #80/#63/#38 stack.
+    """
+
+    @pytest.fixture
+    def middleware(self):
+        return ArtifactMiddleware(
+            conversation_id="conv_harden_123",
+            message_id="msg_harden_456",
+        )
+
+    def test_extract_artifact_id_reads_opening_tag_only(self, middleware):
+        # Pristine es/main searched the whole fragment, so an inner
+        # ``<div id="...">`` in the body was mis-extracted as the artifact id
+        # and a later update silently overwrote the wrong artifact.
+        xml = '<draft_email id="art_outer"><body><div id="inner_div">x</div></body></draft_email>'
+        assert middleware._extract_artifact_id(xml) == "art_outer"
+
+        # No id on the opening tag → None, even though the body has an id.
+        xml_no_id = '<report><content><span id="heading">Title</span></content></report>'
+        assert middleware._extract_artifact_id(xml_no_id) is None
+
+    def test_render_meta_treats_parse_error_payload_as_unrenderable(self, middleware):
+        # ``{"raw_xml": ..., "parse_error": ...}`` has two non-empty fields, so
+        # pristine es/main's generic render-meta falsely reported it renderable.
+        renderable, count = middleware._compute_artifact_render_meta(
+            "report",
+            {"raw_xml": "<report>", "parse_error": "boom"},
+        )
+        assert renderable is False
+        assert count == 0
+
+    def test_raise_if_parse_error_raises_on_parse_error_marker(self, middleware):
+        with pytest.raises(ValueError, match="Failed to parse"):
+            middleware._raise_if_parse_error("report", {"parse_error": "no element found"})
+        # Clean content must pass through untouched.
+        middleware._raise_if_parse_error("report", {"content": "# ok"})
+
+    async def test_unparseable_artifact_close_emits_terminal_error_not_raw_xml(self, middleware, monkeypatch):
+        # Drive a streaming artifact whose final payload fails to parse. Pristine
+        # es/main silently emitted the raw ``tag_xml`` (SPA hangs on the loading
+        # state forever); the fix marks it terminal-error so the SPA recovers.
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_bad_parse")
+
+        def _explode(artifact_type, xml):
+            return {"raw_xml": xml, "parse_error": "no element found"}
+
+        monkeypatch.setattr("framework.streaming.artifact_middleware.parse_artifact_xml", _explode)
+
+        full = "<report><content>broken</content></report>"
+        out = "".join([await middleware.process_chunk(c) for c in full]) + await middleware.flush()
+
+        assert middleware.in_tag is False
+        assert 'stream_status="error"' in out
+        assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
+
+    async def test_partial_open_with_attrs_inside_code_fence_is_not_buffered(self, middleware):
+        # A buffered-tag partial-open (``<cite type="web" id="...``) appearing
+        # inside an open markdown code fence must be emitted as prose, not
+        # buffered. Pristine es/main's ``partial_open_with_attrs`` branch had
+        # no in-code-context guard, so it withheld the fence body and the
+        # incomplete tag from the stream.
+        chunk = 'Look:\n\n```\n<cite type="web" id="src'
+        out = await middleware.process_chunk(chunk)
+
+        assert out == chunk
+        assert middleware.buffer == ""
+        assert middleware.in_tag is False

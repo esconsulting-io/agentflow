@@ -74,7 +74,13 @@ img { max-width: 100%; }
 """
 
 
-async def markdown_to_pdf(md_text: str, title: str | None = None, *, tenant: str | None = None) -> bytes:
+async def markdown_to_pdf(
+    md_text: str,
+    title: str | None = None,
+    *,
+    tenant: str | None = None,
+    conversation_id: str | None = None,
+) -> bytes:
     """Convert a Markdown string to PDF bytes.
 
     Args:
@@ -85,6 +91,9 @@ async def markdown_to_pdf(md_text: str, title: str | None = None, *, tenant: str
             rendered HTML and the PDF's title metadata.
         tenant: Tenant name used to scope attachment fetches. Required when
             the markdown references chart PNGs or ``attachment://`` images.
+        conversation_id: Optional conversation boundary for embedded
+            ``attachment://`` and chart PNG file_ids. When provided, referenced
+            attachments from another conversation render as placeholders.
 
     Returns:
         PDF file contents as bytes.
@@ -100,7 +109,11 @@ async def markdown_to_pdf(md_text: str, title: str | None = None, *, tenant: str
     _strip_external_css(soup)
 
     file_ids = collect_referenced_file_ids(chart_specs, soup)
-    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant)
+    image_bytes_by_id = await fetch_image_bytes_concurrent(
+        file_ids,
+        tenant=tenant,
+        conversation_id=conversation_id,
+    )
 
     _rewrite_chart_sentinels(soup, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
     _rewrite_attachment_images(soup, image_bytes_by_id=image_bytes_by_id)

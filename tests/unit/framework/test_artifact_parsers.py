@@ -119,3 +119,21 @@ def test_parse_magazine_preserves_inner_html_document() -> None:
     assert parsed["html"].startswith("<!DOCTYPE html>")
     assert "<h1>Do not split me into XML fields</h1>" in parsed["html"]
     assert "raw_xml" not in parsed
+
+
+def test_malformed_xml_raising_expat_error_is_caught_not_propagated() -> None:
+    """Regression: a payload xmltodict can't tokenize must not crash the stream.
+
+    ``xml.parsers.expat.ExpatError`` is not an ``OSError``/``ValueError``
+    subclass, so before the except tuple included it this raised straight out
+    of ``parse_artifact_xml`` and aborted the streaming response. The xmltodict
+    fast/mid paths are skipped here (no JSON, no balanced ``<key>...</key>``
+    pairs) so parsing reaches ``xmltodict.parse`` and the expat tokenizer.
+    """
+    xml_content = "<report><title>Broken & <unclosed></report>"
+
+    parsed = parse_artifact_xml("report", xml_content)
+
+    assert parsed["raw_xml"] == xml_content
+    assert "parse_error" in parsed
+    assert parsed["parse_error"]
