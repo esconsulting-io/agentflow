@@ -44,7 +44,9 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
 
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_create_chat_completion))
 
-    async def _acquire() -> bool:
+    async def _acquire(*, tenant_id: str, user_id: str) -> bool:
+        assert tenant_id == "tenant-a"
+        assert user_id == "auth0|u1"
         events.append("acquire")
         return True
 

@@ -1464,6 +1464,46 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
 
 
 @pytest.mark.asyncio
+async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
+    """Reconnect/refresh stream must pass tenant+user so the per-tenant and
+    per-user distributed caps are enforced — not silently degraded to
+    global-only acquisition."""
+    captured: dict[str, str] = {}
+
+    async def _acquire(*, tenant_id: str, user_id: str) -> bool:
+        captured["tenant_id"] = tenant_id
+        captured["user_id"] = user_id
+        return True
+
+    snapshot = {"is_active": False, "cursor": {"max_seq": 0}}
+
+    async def fake_stream_events():
+        if False:
+            yield {}
+
+    stream_events_mock = Mock(return_value=fake_stream_events())
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations,
+            "_build_conversation_stream_snapshot",
+            new=AsyncMock(return_value=snapshot),
+        ),
+        patch.object(conversations, "try_acquire_sse_slot", new=_acquire),
+        patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
+        patch.object(conversations, "create_sse_response", new=Mock(return_value=object())),
+    ):
+        await conversations.stream_conversation_updates(
+            conversation_id="conv_stream_route",
+            current_user=_test_user(),
+            poll_interval=0.5,
+        )
+
+    assert captured == {"tenant_id": "tenant-a", "user_id": "auth0|user_test"}
+
+
+@pytest.mark.asyncio
 async def test_stream_conversation_updates_rejects_before_building_snapshot_when_sse_full():
     build_snapshot_mock = AsyncMock()
 

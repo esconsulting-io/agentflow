@@ -1388,7 +1388,10 @@ async def stream_conversation_updates(
             conversation_id,
             current_user.auth0_user_id,
         )
-        if not await try_acquire_sse_slot():
+        if not await try_acquire_sse_slot(
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        ):
             raise HTTPException(status_code=503, detail="SSE connection limit reached")
 
         try:
