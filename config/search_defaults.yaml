@@ -82,7 +82,7 @@ global_search_defaults:
   top_k: 10                  # Increased from 5 for better recall
   context_window: 0
   search_type: "hybrid"      # Changed from "semantic" for better performance
-  enable_query_expansion: true  # Enabled based on evaluation success
+  enable_query_expansion: false  # Off by default for interactive chat: serial rewrite/HyDE/multi-query LLM calls run before retrieval and dominate hot-path latency. Opt in per request.
   enable_hyde: false
   enable_surrounding_chunks: false
   # New global retrieval settings

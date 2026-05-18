@@ -35,6 +35,28 @@ _name_to_id: dict[str, dict[str, str]] = {}
 _INITIALIZE_TIMEOUT_SEC = 30.0
 
 
+async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
+    """Initialize a KB before publishing it through the registry."""
+    if not hasattr(knowledge_base, "initialize"):
+        return
+    try:
+        async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
+            await knowledge_base.initialize()
+    except TimeoutError:
+        logger.error(
+            f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
+            f"(kb_id={knowledge_base.id}, name={knowledge_base.name}). "
+            "KB not added to registry."
+        )
+        raise
+
+
+def _store(knowledge_base: KnowledgeBase) -> None:
+    tenant = _tenant_key()
+    _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
+    _name_to_id.setdefault(tenant, {})[knowledge_base.name] = knowledge_base.id
+
+
 def _emit_cache_metric(event: str, lookup: str) -> None:
     """Emit a hit/miss metric for a KB registry lookup.
 
@@ -72,21 +94,32 @@ async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) 
     of half-initialized. Lookups must only ever return KBs that finished
     ``initialize()`` successfully.
     """
-    if auto_initialize and hasattr(knowledge_base, "initialize"):
-        try:
-            async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
-                await knowledge_base.initialize()
-        except TimeoutError:
-            logger.error(
-                f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
-                f"(kb_id={knowledge_base.id}, name={knowledge_base.name}). "
-                "KB not added to registry."
-            )
-            raise
+    if auto_initialize:
+        await _initialize_for_registry(knowledge_base)
+
+    _store(knowledge_base)
+
+
+async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: bool = True) -> None:
+    """Atomically publish ``fresh`` in place of ``stale`` after initialization.
+
+    The stale instance remains registered if ``fresh.initialize()`` fails, so a
+    transient refresh problem cannot evict a still-serving KB from the hot path.
+    """
+    if auto_initialize:
+        await _initialize_for_registry(fresh)
 
     tenant = _tenant_key()
-    _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
-    _name_to_id.setdefault(tenant, {})[knowledge_base.name] = knowledge_base.id
+    tenant_kbs = _knowledge_bases.setdefault(tenant, {})
+    tenant_names = _name_to_id.setdefault(tenant, {})
+
+    tenant_kbs[fresh.id] = fresh
+    tenant_names[fresh.name] = fresh.id
+
+    if stale.id != fresh.id and tenant_kbs.get(stale.id) is stale:
+        tenant_kbs.pop(stale.id, None)
+    if stale.name != fresh.name and tenant_names.get(stale.name) == stale.id:
+        tenant_names.pop(stale.name, None)
 
 
 def unregister(kb_id: str, kb_name: str) -> None:

@@ -21,6 +21,7 @@ Usage:
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+import inspect
 import json
 import os
 from typing import Any, Optional, cast
@@ -583,6 +584,22 @@ class KnowledgeBase:
             self._search_orchestrator = SearchOrchestrator(self)
 
             self._initialized = True
+
+    async def close(self) -> None:
+        """Release resources created by this KB instance."""
+        resources = [self._vector_db, self._source, self._embedder, self._reranker, self._contextual_processor]
+        for resource in resources:
+            if resource is None:
+                continue
+            close = getattr(resource, "close", None) or getattr(resource, "aclose", None)
+            if not callable(close):
+                continue
+            try:
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as e:  # noqa: BLE001 — teardown must not mask registry replacement
+                logger.warning(f"Failed to close KB resource for '{self.name}': {e}")
 
     async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
         """

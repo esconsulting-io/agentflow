@@ -18,6 +18,7 @@ Advantages over SentenceTransformers:
 - Cost tracking built-in
 """
 
+import asyncio
 from collections import OrderedDict
 import time
 from typing import TYPE_CHECKING, Any
@@ -398,6 +399,93 @@ class LiteLLMEmbedder(BaseEmbedder):
         )
         return [item["embedding"] for item in response.data]
 
+    def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": resolved_model,
+            "input": inputs,
+            "encoding_format": self.encoding_format,
+        }
+
+        if self.dimensions:
+            kwargs["dimensions"] = self.dimensions
+
+        if self.supports_input_type:
+            if "cohere" in resolved_model.lower():
+                kwargs["input_type"] = "search_query"
+            elif "voyage" in resolved_model.lower():
+                kwargs["input_type"] = "query"
+
+        return kwargs
+
+    async def _embed_query_resolved(
+        self,
+        query: str,
+        *,
+        tenant_id: str | None,
+        resolved_model: "ResolvedTenantModel",
+        emit_cache_metric: bool = True,
+        reserve_budget: bool = True,
+    ) -> list[float]:
+        if not query or not query.strip():
+            return []
+
+        cache_key = (resolved_model.model, query)
+        cached = self._query_cache.get(cache_key)
+        if cached is not None:
+            self._query_cache.move_to_end(cache_key)
+            if emit_cache_metric:
+                self._emit_cache_metric(hit=True)
+            return list(cached)
+        if emit_cache_metric:
+            self._emit_cache_metric(hit=False)
+
+        if reserve_budget:
+            self._require_embedding_pricing(resolved_model.model)
+            await check_and_reserve_tenant_capacity(tenant_id)
+
+        kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
+
+        tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+        if tenant_api_key:
+            kwargs["api_key"] = tenant_api_key
+
+        request_start = time.perf_counter()
+        try:
+            response = await litellm.aembedding(**kwargs)
+        except Exception as exc:
+            await self._safe_record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model.model,
+                response=None,
+                input_count=1,
+                input_type=kwargs.get("input_type"),
+                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                success=False,
+                error_type=type(exc).__name__,
+            )
+            raise
+        await self._safe_record_embedding_usage(
+            tenant_id=tenant_id,
+            resolved_model=resolved_model.model,
+            response=response,
+            input_count=1,
+            input_type=kwargs.get("input_type"),
+            duration_ms=int((time.perf_counter() - request_start) * 1000),
+            success=True,
+        )
+        embedding = response.data[0]["embedding"]
+
+        self._query_cache[cache_key] = list(embedding)
+        if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+            self._query_cache.popitem(last=False)
+
+        logger.debug(
+            f"Embedded query via LiteLLM ({self.model})"
+            + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
+        )
+
+        return embedding
+
     async def embed_query(self, query: str) -> list[float]:
         """
         Embed a single query using LiteLLM.
@@ -424,36 +512,69 @@ class LiteLLMEmbedder(BaseEmbedder):
             # request — including budget reservation, since no provider
             # spend will occur.
             resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
-            cache_key = (resolved_model.model, query)
-            cached = self._query_cache.get(cache_key)
-            if cached is not None:
-                self._query_cache.move_to_end(cache_key)
-                self._emit_cache_metric(hit=True)
-                return list(cached)
-            self._emit_cache_metric(hit=False)
+            return await self._embed_query_resolved(
+                query,
+                tenant_id=tenant_id,
+                resolved_model=resolved_model,
+            )
 
-            # Cache miss — gate pricing + budget once before touching the
-            # provider. Pricing is checked against the resolved model so a
-            # BYO remap to an unpriced model is rejected here, not after the
-            # provider call. Mirrors `embed_documents`.
+        except RuntimeError:
+            raise  # BYOK / budget errors must reach the caller
+        except Exception as e:
+            logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
+            raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
+
+    async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
+        """Embed K queries in a single ``aembedding`` call.
+
+        Collapses the K-call fan-out the search orchestrator does for
+        expansion/HyDE queries into one provider round trip while keeping
+        the query-side ``input_type`` (asymmetric models) and the per-query
+        LRU cache. Already-cached queries are served from the cache and only
+        the misses are sent to the provider. If the single batched call
+        fails, fall back to per-query ``embed_query`` so one bad input can't
+        sink the whole search.
+        """
+        if not queries:
+            return []
+        if len(queries) == 1:
+            query = queries[0]
+            if not query or not query.strip():
+                return [None]
+            return [await self.embed_query(query)]
+
+        # Resolve outside the broad try so a resolution failure (DB/policy)
+        # surfaces as itself instead of a NameError from the fallback handler
+        # referencing names that were never bound.
+        tenant_id = get_tenant_id()
+        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+
+        embeddings: list[list[float] | None] = [None] * len(queries)
+        miss_indices: list[int] = []
+        miss_queries: list[str] = []
+
+        try:
+            for idx, query in enumerate(queries):
+                if not query or not query.strip():
+                    continue
+                cache_key = (resolved_model.model, query)
+                cached = self._query_cache.get(cache_key)
+                if cached is not None:
+                    self._query_cache.move_to_end(cache_key)
+                    self._emit_cache_metric(hit=True)
+                    embeddings[idx] = list(cached)
+                else:
+                    self._emit_cache_metric(hit=False)
+                    miss_indices.append(idx)
+                    miss_queries.append(query)
+
+            if not miss_queries:
+                return embeddings
+
             self._require_embedding_pricing(resolved_model.model)
             await check_and_reserve_tenant_capacity(tenant_id)
 
-            kwargs = {
-                "model": resolved_model.model,
-                "input": [query],
-                "encoding_format": self.encoding_format,
-            }
-
-            if self.dimensions:
-                kwargs["dimensions"] = self.dimensions
-
-            # Add input_type for asymmetric models (critical for recall!)
-            if self.supports_input_type:
-                if "cohere" in resolved_model.model.lower():
-                    kwargs["input_type"] = "search_query"
-                elif "voyage" in resolved_model.model.lower():
-                    kwargs["input_type"] = "query"
+            kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
 
             tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
             if tenant_api_key:
@@ -467,7 +588,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                     tenant_id=tenant_id,
                     resolved_model=resolved_model.model,
                     response=None,
-                    input_count=1,
+                    input_count=len(miss_queries),
                     input_type=kwargs.get("input_type"),
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=False,
@@ -478,30 +599,46 @@ class LiteLLMEmbedder(BaseEmbedder):
                 tenant_id=tenant_id,
                 resolved_model=resolved_model.model,
                 response=response,
-                input_count=1,
+                input_count=len(miss_queries),
                 input_type=kwargs.get("input_type"),
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=True,
             )
-            embedding = response.data[0]["embedding"]
 
-            # Store in LRU cache keyed by (model, query)
-            self._query_cache[cache_key] = list(embedding)
-            if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
-                self._query_cache.popitem(last=False)
+            for offset, item in enumerate(response.data):
+                idx = miss_indices[offset]
+                embedding = item["embedding"]
+                embeddings[idx] = embedding
+                cache_key = (resolved_model.model, queries[idx])
+                self._query_cache[cache_key] = list(embedding)
+                if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                    self._query_cache.popitem(last=False)
 
-            logger.debug(
-                f"Embedded query via LiteLLM ({self.model})"
-                + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
-            )
-
-            return embedding
+            return embeddings
 
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
-        except Exception as e:
-            logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
-            raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
+        except Exception as e:  # noqa: BLE001 — degrade to per-query on a batched-call failure
+            logger.warning(f"Batched query embedding failed ({self.model}); falling back to per-query: {e}")
+            fallback_results = await asyncio.gather(
+                *(
+                    self._embed_query_resolved(
+                        query,
+                        tenant_id=tenant_id,
+                        resolved_model=resolved_model,
+                        emit_cache_metric=False,
+                        reserve_budget=False,
+                    )
+                    for query in miss_queries
+                ),
+                return_exceptions=True,
+            )
+            for idx, result in zip(miss_indices, fallback_results, strict=True):
+                if isinstance(result, Exception):
+                    logger.warning(f"Per-query embedding fallback failed for query index {idx}: {result}")
+                    continue
+                embeddings[idx] = result
+            return embeddings
 
     def get_embedding_dimension(self) -> int | None:
         """

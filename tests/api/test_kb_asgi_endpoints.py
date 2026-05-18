@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
@@ -19,6 +20,7 @@ from app.endpoints.knowledge_bases import (
 )
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 
@@ -37,6 +39,7 @@ class FakeKnowledgeBaseRecord:
     id: str
     name: str
     is_public: bool
+    is_active: bool = True
     description: str = "Test KB"
     config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
     created_by_user_id: str = "auth0|kb-test-user"
@@ -72,6 +75,11 @@ class FakeQueryResult:
             return list(self._records)
         return list(self._rows)
 
+    def scalar_one_or_none(self) -> Any | None:
+        if len(self._records) > 1:
+            raise AssertionError(f"Expected at most one fake record, got {len(self._records)}")
+        return self._records[0] if self._records else None
+
 
 class FakeSession:
     def __init__(
@@ -86,16 +94,21 @@ class FakeSession:
         self.params: list[dict[str, Any] | None] = []
 
     async def execute(self, statement, params: dict[str, Any] | None = None) -> FakeQueryResult:
+        compiled_params: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            compiled_params = dict(statement.compile().params)
+
         statement_text = str(statement)
+        statement_lower = statement_text.lower()
         self.statements.append(statement_text)
         self.params.append(params)
 
-        if "agent_knowledge_bases" in statement_text.lower():
+        if "agent_knowledge_bases" in statement_lower:
             requested_ids = {str(kb_id) for kb_id in (params or {}).get("kb_ids", [])}
             rows = [row for row in self._agent_rows if row[0] in requested_ids]
             return FakeQueryResult(rows=rows)
 
-        if "from knowledge_bases k" in statement_text.lower():
+        if "from knowledge_bases k" in statement_lower:
             records = list(self._records)
             if params and params.get("current_user_id"):
                 current_user_id = str(params["current_user_id"])
@@ -131,6 +144,14 @@ class FakeSession:
                     for record in records
                 ]
             )
+
+        if "from knowledge_bases" in statement_lower:
+            records = [record for record in self._records if record.is_active]
+            if "id_1" in compiled_params:
+                records = [record for record in records if record.id == str(compiled_params["id_1"])]
+            if "name_1" in compiled_params:
+                records = [record for record in records if record.name == str(compiled_params["name_1"])]
+            return FakeQueryResult(records=records)
 
         return FakeQueryResult(records=list(self._records))
 
@@ -294,6 +315,8 @@ def auth_user() -> Auth0User:
 
 @pytest.fixture
 def kb_catalog(monkeypatch):
+    kb_registry.clear(global_clear=True)
+
     public_listing_docs = [
         {
             "document_id": "public-alpha-doc",
@@ -441,6 +464,7 @@ def kb_catalog(monkeypatch):
         records=[
             FakeKnowledgeBaseRecord(id=public_kb.id, name=public_kb.name, is_public=True),
             FakeKnowledgeBaseRecord(id=private_kb.id, name=private_kb.name, is_public=False),
+            FakeKnowledgeBaseRecord(id=fallback_kb.id, name=fallback_kb.name, is_public=True),
         ],
         agent_rows=[
             (public_kb.id, "Public Agent"),
@@ -452,14 +476,17 @@ def kb_catalog(monkeypatch):
         return fake_db
 
     monkeypatch.setattr(list_get_endpoints, "get_database", _fake_get_database)
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
 
-    return {
+    catalog = {
         "public": public_kb,
         "private": private_kb,
         "fallback": fallback_kb,
         "fake_db": fake_db,
         "load_calls": load_calls,
     }
+    yield catalog
+    kb_registry.clear(global_clear=True)
 
 
 def _set_dependency_override(dep, value) -> None:
@@ -544,8 +571,11 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
     kb_catalog,
     auth_user: Auth0User,
 ):
-    expected_ids = ["11111111-1111-1111-1111-111111111111"]
-    expected_agents = [["Public Agent"]]
+    expected_ids = [
+        "11111111-1111-1111-1111-111111111111",
+        "33333333-3333-3333-3333-333333333333",
+    ]
+    expected_agents = [["Public Agent"], []]
     try:
         _set_dependency_override(get_current_user, auth_user)
 

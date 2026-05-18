@@ -336,19 +336,18 @@ class SearchExecutor:
                 seen_queries.add(normalized_query)
                 deduplicated_queries.append(query)
         else:
-            # Pre-embed all queries concurrently for caching and deduplication.
-            # We use embed_query (not embed_documents) because asymmetric models
-            # (Cohere, Voyage) use different input_type for queries vs documents.
+            # Pre-embed all queries in one batched call for caching and
+            # deduplication. embed_queries (not embed_documents) preserves the
+            # query-side input_type for asymmetric models (Cohere, Voyage);
+            # the LiteLLM impl collapses K provider round trips into one and
+            # falls back to per-query only on failure.
             import numpy as np
 
-            async def _safe_embed_query(q: str) -> list[float] | None:
-                try:
-                    return await self.kb.embedder.embed_query(q)
-                except Exception as e:  # noqa: BLE001 — pre-embed for dedup; query will be embedded later if needed
-                    logger.warning(f"Failed to pre-embed query for deduplication: {e}")
-                    return None
-
-            query_embeddings_list = await asyncio.gather(*[_safe_embed_query(q) for q in queries])
+            try:
+                query_embeddings_list: list[list[float] | None] = list(await self.kb.embedder.embed_queries(queries))
+            except Exception as e:  # noqa: BLE001 — pre-embed for dedup; queries are re-embedded in run_single if needed
+                logger.warning(f"Failed to batch-embed queries for deduplication: {e}")
+                query_embeddings_list = [None] * len(queries)
 
             # Build embedding cache and semantically deduplicate queries (cosine > 0.95)
             deduplicated_queries = []

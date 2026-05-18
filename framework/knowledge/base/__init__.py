@@ -146,6 +146,24 @@ class BaseEmbedder(ABC):
     async def embed_query(self, query: str) -> list[float]:
         pass
 
+    async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
+        """Embed several queries, preserving query-side ``input_type``.
+
+        Distinct from ``embed_documents``: asymmetric models (Cohere,
+        Voyage) must use the query input type, not the document one.
+        The default fans out to ``embed_query`` concurrently; providers
+        that support a single multi-input call should override this to
+        collapse K round trips into one.
+        """
+        import asyncio
+
+        embeddings: list[list[float] | None] = [None] * len(queries)
+        indexed_queries = [(idx, query) for idx, query in enumerate(queries) if query and query.strip()]
+        results = await asyncio.gather(*(self.embed_query(query) for _, query in indexed_queries))
+        for (idx, _query), embedding in zip(indexed_queries, results, strict=True):
+            embeddings[idx] = embedding
+        return embeddings
+
     def get_embedding_dimension(self) -> int | None:
         """Return embedding dimensionality if known, else None."""
         return None
