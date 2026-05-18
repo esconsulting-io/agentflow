@@ -22,9 +22,6 @@ import litellm.exceptions
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
-    DEFAULT_TOOL_BACKOFF_FACTOR,
-    DEFAULT_TOOL_MAX_RETRIES,
-    DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
 from framework.agents._models import (
@@ -59,10 +56,8 @@ from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService, fold_thinking_delta
 from framework.llm.llm_protocol import LLMService, ResponseMetadata
 from framework.llm.model_registry import normalize_supported_model_id
-from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     Event,
@@ -309,7 +304,6 @@ class Agent(PromptMixin, Executable):
 
         self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
         self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
-        self._tool_retry_config = None
         self._llm_service = llm_service
         self._initialized = False
         # Prompt-config driven toggle for runtime datetime injection.
@@ -443,18 +437,6 @@ class Agent(PromptMixin, Executable):
     def identifier(self) -> str:
         """Get the unique identifier for this agent from the registry."""
         return f"agent_{self.name}"
-
-    @property
-    def tool_retry_config(self) -> dict[str, Any]:
-        """Get tool retry configuration."""
-        if self._tool_retry_config is None:
-            self._tool_retry_config = RetryManager.configure_retry(
-                strategy=RetryStrategy.EXPONENTIAL,
-                max_retries=DEFAULT_TOOL_MAX_RETRIES,
-                retry_delay=DEFAULT_TOOL_RETRY_DELAY,
-                backoff_factor=DEFAULT_TOOL_BACKOFF_FACTOR,
-            )
-        return self._tool_retry_config
 
     def register_tool(self, tool: "Tool") -> None:
         """
