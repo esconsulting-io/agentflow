@@ -41,8 +41,15 @@ class CapturingMemoryManager:
         *,
         conversation_id=None,
         seq_map=None,
-        _persist_checkpoint=True,
-        _force_refresh_summary=False,
+        persist_checkpoint=True,
+        force_refresh_summary=False,
+        allow_background_cold_start=False,
+        summarize_even_if_under_limit=False,
+        allow_background_checkpoint_refresh=True,
+        parent_call_id=None,
+        root_call_id=None,
+        active_model=None,
+        trigger_reason=None,
     ):
         self.calls.append(
             {

@@ -110,6 +110,9 @@ class _FakeToolManager:
     def __init__(self, tools: dict[str, object]):
         self.tools = tools
 
+    def resolve_tool_name(self, name):
+        return name
+
     def get_tool(self, name):
         return self.tools.get(name)
 
