@@ -3,6 +3,7 @@ import json
 import pytest
 
 from framework.agents.agent import Agent
+from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -34,6 +35,7 @@ class EchoSubAgent(SubAgent):
 class CapturingMemoryManager:
     def __init__(self):
         self.calls: list[dict[str, object]] = []
+        self.config = MemoryConfig()
 
     async def manage_conversation_history(
         self,
@@ -50,12 +52,16 @@ class CapturingMemoryManager:
         root_call_id=None,
         active_model=None,
         trigger_reason=None,
+        **_kwargs,
     ):
         self.calls.append(
             {
                 "history_len": len(history),
                 "conversation_id": conversation_id,
                 "seq_map": list(seq_map) if isinstance(seq_map, list) else None,
+                "persist_checkpoint": persist_checkpoint,
+                "force_refresh_summary": force_refresh_summary,
+                "trigger_reason": trigger_reason,
             }
         )
         return history

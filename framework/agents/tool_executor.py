@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -580,6 +581,9 @@ class ToolExecutor:
             conversation_id=context.conversation_id,
         )
 
+        if context.cancellation_token and context.cancellation_token.is_set():
+            return
+
         # Prune conversation history if needed
         pre_prune_history = list(context.conversation_history)
         pre_prune_seq_map = (
@@ -588,20 +592,52 @@ class ToolExecutor:
             else None
         )
         is_sub_agent = bool(context.parent_call_id)
+        # Proactive compaction is folded into this single pass. The preceding
+        # LLM turn (the one that emitted these tool calls) wrote the
+        # provider-reported ``context_usage_percentage`` to the context. When
+        # it has crossed the configured threshold, force a synchronous summary
+        # rebuild HERE so the next iteration's LLM call starts under budget —
+        # instead of running a count-based prune and then immediately
+        # re-entering ``manage_conversation_history`` a second time with
+        # ``force_refresh_summary=True`` (two full tokenization passes back to
+        # back). Below the threshold the count-based prune still applies.
+        usage_pct = context.get_llm_metrics().get("context_usage_percentage")
+        proactive_compaction = False
+        if usage_pct:
+            threshold = self.memory_manager.config.compaction_threshold_pct
+            proactive_compaction = usage_pct > threshold
+            if proactive_compaction:
+                logger.info(
+                    f"Context window usage at {usage_pct:.1f}%, compacting history (threshold={threshold:.1f}%)"
+                )
         # Prefer the resolved model pinned on the context (set by the owning
         # Agent in ``_run_with_history_budget_event``) so the per-call token
         # ceiling fires even when no per-execute ``model`` override is passed.
         # ``self._model_override`` only covers the rare path where a per-tool
         # call overrides the model.
-        context.conversation_history = await self.memory_manager.manage_conversation_history(
-            context.conversation_history or [],
-            conversation_id=context.conversation_id,
-            seq_map=context.conversation_history_seq_map,
-            persist_checkpoint=not is_sub_agent,
-            parent_call_id=context.call_id if is_sub_agent else None,
-            root_call_id=context.root_call_id,
-            active_model=self._model_override or context.active_model,
-        )
+        try:
+            context.conversation_history = await self.memory_manager.manage_conversation_history(
+                context.conversation_history or [],
+                conversation_id=context.conversation_id,
+                seq_map=context.conversation_history_seq_map,
+                persist_checkpoint=not is_sub_agent,
+                force_refresh_summary=proactive_compaction,
+                parent_call_id=context.call_id if is_sub_agent else None,
+                root_call_id=context.root_call_id,
+                active_model=self._model_override or context.active_model,
+                trigger_reason="context_usage_threshold" if proactive_compaction else None,
+            )
+        except HistoryBudgetExceeded as exc:
+            yield Event.error(
+                call_id=context.call_id,
+                error_message=str(exc),
+                error_type="HistoryBudgetExceeded",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+                metadata=context.metadata,
+            )
+            raise
         context.conversation_history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,
             prior_seq_map=pre_prune_seq_map,

@@ -2243,9 +2243,7 @@ class Agent(PromptMixin, Executable):
         buffered_events: list[Event],
         will_reflect: bool,
     ) -> AsyncIterator[Event]:
-        """Persist pre-tool segments via outbox, then run the executor,
-        then check context-window pressure for the next-turn force flag.
-        """
+        """Persist pre-tool segments via outbox, then run the tool executor."""
         # Flush non-content events. With reflection on, the pre-tool
         # content deltas are unevaluated preamble — drop them from the
         # client stream; persistence below still records.
@@ -2321,76 +2319,13 @@ class Agent(PromptMixin, Executable):
         if context.cancellation_token and context.cancellation_token.is_set():
             raise OperationCancelled(context.call_id)
 
-        # Proactive compaction. After every LLM call the provider-reported
-        # ``context_usage_percentage`` is stored on the ExecutionContext via
-        # ``add_llm_metrics``. When usage crosses the configured threshold we
-        # compact NOW so the next iteration's LLM call starts under budget,
-        # rather than forcing a no-tools final turn that drops continued work.
-        usage_pct = context.get_llm_metrics().get("context_usage_percentage")
-        threshold = self.memory_manager.config.compaction_threshold_pct
-        if usage_pct and usage_pct > threshold:
-            logger.info(f"Context window usage at {usage_pct:.1f}%, compacting history (threshold={threshold:.1f}%)")
-            try:
-                async for compaction_event in self._compact_history_now(
-                    context=context,
-                    run_state=run_state,
-                    trigger_reason="context_usage_threshold",
-                ):
-                    yield compaction_event
-            except HistoryBudgetExceeded:
-                # ``_compact_history_now`` already emitted the user-facing
-                # error event. Rethrow so the outer turn loop unwinds cleanly.
-                raise
-
-    async def _compact_history_now(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-        trigger_reason: str,
-    ) -> AsyncIterator[Event]:
-        """Compact ``context.conversation_history`` and emit any error event.
-
-        Wraps ``manage_conversation_history(force_refresh_summary=True)`` with
-        the ``HistoryBudgetExceeded`` failure path so callers don't have to
-        duplicate the boilerplate. Re-raises ``HistoryBudgetExceeded`` after
-        emitting the error event so the outer loop can terminate.
-        """
-        pre_prune_history = list(context.conversation_history)
-        pre_prune_seq_map = (
-            list(context.conversation_history_seq_map)
-            if isinstance(context.conversation_history_seq_map, list)
-            else None
-        )
-        is_sub_agent = bool(context.parent_call_id)
-        try:
-            context.conversation_history = await self.memory_manager.manage_conversation_history(
-                context.conversation_history,
-                conversation_id=context.conversation_id,
-                seq_map=context.conversation_history_seq_map,
-                persist_checkpoint=not is_sub_agent,
-                force_refresh_summary=True,
-                parent_call_id=context.call_id if is_sub_agent else None,
-                root_call_id=context.root_call_id,
-                active_model=run_state.chat_kwargs.get("model"),
-                trigger_reason=trigger_reason,
-            )
-        except HistoryBudgetExceeded as exc:
-            yield Event.error(
-                call_id=context.call_id,
-                error_message=str(exc),
-                error_type="HistoryBudgetExceeded",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-                metadata=context.metadata,
-            )
-            raise
-        context.conversation_history_seq_map = remap_history_seq_map(
-            prior_history=pre_prune_history,
-            prior_seq_map=pre_prune_seq_map,
-            pruned_history=context.conversation_history,
-        )
+        # History management — including proactive threshold-driven compaction —
+        # is performed exactly once per tool turn inside the executor's single
+        # ``manage_conversation_history`` pass (see ``ToolExecutor.execute``).
+        # The executor reads the same ``context_usage_percentage`` written by
+        # the preceding LLM turn and forces a synchronous summary rebuild when
+        # it crosses the threshold, so the next iteration starts under budget
+        # without a second full prune/summary pass here.
 
     async def _run_reflection(
         self,
