@@ -140,6 +140,42 @@ async def _insert_conversation(
         await session.commit()
 
 
+async def _insert_conversation_run(
+    *,
+    conversation_id: str,
+    root_call_id: str,
+    user_id: str,
+    started_at: datetime,
+    duration_ms: int,
+    status: str = "completed",
+) -> None:
+    db = await get_database()
+    completed_at = started_at + timedelta(milliseconds=duration_ms)
+    sql = sa.text(
+        """
+        INSERT INTO conversation_runs (
+            id, conversation_id, root_call_id, user_id, status, started_at, updated_at, completed_at
+        ) VALUES (
+            :id, :conversation_id, :root_call_id, :user_id, :status, :started_at, :completed_at, :completed_at
+        )
+        """
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sql,
+            {
+                "id": f"usage_metrics_run_{uuid.uuid4().hex}",
+                "conversation_id": conversation_id,
+                "root_call_id": root_call_id,
+                "user_id": user_id,
+                "status": status,
+                "started_at": _naive_utc(started_at),
+                "completed_at": _naive_utc(completed_at),
+            },
+        )
+        await session.commit()
+
+
 async def _insert_event(
     *,
     user_id: str = "auth0|alice",
@@ -198,6 +234,9 @@ async def _insert_part(
     seq: int,
     started_at: datetime,
     content: str = "",
+    call_id: str | None = None,
+    parent_call_id: str | None = None,
+    root_call_id: str | None = None,
     tool_name: str | None = None,
     status: str | None = "completed",
     duration_ms: int | None = None,
@@ -206,13 +245,15 @@ async def _insert_part(
 ) -> None:
     db = await get_database()
     completed_at = _naive_utc(started_at + timedelta(milliseconds=duration_ms or 0)) if duration_ms else None
+    resolved_call_id = call_id or f"usage_metrics_call_{uuid.uuid4().hex}"
+    resolved_root_call_id = root_call_id or f"usage_metrics_root_{uuid.uuid4().hex}"
     sql = sa.text(
         """
         INSERT INTO conversation_parts (
-            id, conversation_id, part_type, seq, content, call_id, root_call_id,
+            id, conversation_id, part_type, seq, content, call_id, parent_call_id, root_call_id,
             tool_name, status, started_at, completed_at, duration_ms, feedback, feedback_updated_at
         ) VALUES (
-            :id, :conversation_id, :part_type, :seq, :content, :call_id, :root_call_id,
+            :id, :conversation_id, :part_type, :seq, :content, :call_id, :parent_call_id, :root_call_id,
             :tool_name, :status, :started_at, :completed_at, :duration_ms, :feedback, :feedback_updated_at
         )
         """
@@ -226,8 +267,9 @@ async def _insert_part(
                 "part_type": part_type,
                 "seq": seq,
                 "content": content,
-                "call_id": f"usage_metrics_call_{uuid.uuid4().hex}",
-                "root_call_id": f"usage_metrics_root_{uuid.uuid4().hex}",
+                "call_id": resolved_call_id,
+                "parent_call_id": parent_call_id,
+                "root_call_id": resolved_root_call_id,
                 "tool_name": tool_name,
                 "status": status,
                 "started_at": _naive_utc(started_at),
@@ -329,10 +371,107 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         created_at=now,
     )
 
+    main_root_call_id = "usage_metrics_root_main"
+    bob_root_call_id = "usage_metrics_root_bob"
+    alice_sub_agent_call_id = "usage_metrics_sub_call_alice"
+    bob_sub_agent_call_id = "usage_metrics_sub_call_bob"
+    await _insert_conversation_run(
+        conversation_id=alice_conv_id,
+        root_call_id=main_root_call_id,
+        user_id="auth0|alice",
+        duration_ms=6500,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
+        part_type="agent_reasoning",
+        seq=1,
+        call_id=main_root_call_id,
+        root_call_id=main_root_call_id,
+        duration_ms=800,
+        started_at=now,
+    )
     await _insert_part(
         conversation_id=alice_conv_id,
         part_type="tool_request",
+        seq=2,
+        call_id="usage_metrics_root_tool_search",
+        parent_call_id=main_root_call_id,
+        root_call_id=main_root_call_id,
+        tool_name="search_web",
+        duration_ms=1000,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
+        part_type="sub_agent_request",
+        seq=3,
+        call_id=alice_sub_agent_call_id,
+        parent_call_id=main_root_call_id,
+        root_call_id=main_root_call_id,
+        tool_name="ResearchAgent",
+        duration_ms=2000,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=bob_conv_id,
+        part_type="sub_agent_request",
         seq=1,
+        call_id=bob_sub_agent_call_id,
+        root_call_id=bob_root_call_id,
+        tool_name="DataAgent",
+        status="failed",
+        duration_ms=4000,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
+        part_type="agent_reasoning",
+        seq=4,
+        call_id=alice_sub_agent_call_id,
+        parent_call_id=alice_sub_agent_call_id,
+        root_call_id=main_root_call_id,
+        duration_ms=700,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
+        part_type="agent_text",
+        seq=5,
+        call_id=alice_sub_agent_call_id,
+        parent_call_id=alice_sub_agent_call_id,
+        root_call_id=main_root_call_id,
+        content="Sub-agent synthesis",
+        duration_ms=400,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=bob_conv_id,
+        part_type="agent_reasoning",
+        seq=2,
+        call_id=bob_sub_agent_call_id,
+        parent_call_id=bob_sub_agent_call_id,
+        root_call_id=bob_root_call_id,
+        duration_ms=900,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=bob_conv_id,
+        part_type="agent_text",
+        seq=3,
+        call_id=bob_sub_agent_call_id,
+        parent_call_id=bob_sub_agent_call_id,
+        root_call_id=bob_root_call_id,
+        content="Sub-agent failed synthesis",
+        duration_ms=600,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
+        part_type="tool_request",
+        seq=6,
+        parent_call_id=alice_sub_agent_call_id,
+        root_call_id=main_root_call_id,
         tool_name="search_web",
         duration_ms=600,
         started_at=now,
@@ -340,7 +479,9 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_part(
         conversation_id=alice_conv_id,
         part_type="tool_request",
-        seq=2,
+        seq=7,
+        parent_call_id=alice_sub_agent_call_id,
+        root_call_id=main_root_call_id,
         tool_name="search_web",
         duration_ms=1200,
         started_at=now,
@@ -348,7 +489,9 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_part(
         conversation_id=bob_conv_id,
         part_type="tool_request",
-        seq=1,
+        seq=4,
+        parent_call_id=bob_sub_agent_call_id,
+        root_call_id=bob_root_call_id,
         tool_name="resolve_users",
         status="failed",
         duration_ms=2400,
@@ -357,8 +500,11 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_part(
         conversation_id=alice_conv_id,
         part_type="agent_text",
-        seq=3,
+        seq=8,
+        call_id=main_root_call_id,
+        root_call_id=main_root_call_id,
         content="Helpful answer",
+        duration_ms=500,
         feedback="thumbs_up",
         feedback_updated_at=now,
         started_at=now,
@@ -366,7 +512,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_part(
         conversation_id=bob_conv_id,
         part_type="agent_text",
-        seq=2,
+        seq=5,
         content="Less helpful answer",
         feedback="thumbs_down",
         feedback_updated_at=now,
@@ -375,7 +521,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_part(
         conversation_id=bob_conv_id,
         part_type="agent_text",
-        seq=3,
+        seq=6,
         content="Unrated answer",
         started_at=now,
     )
@@ -394,9 +540,12 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert totals["total_tokens"] == 250
     assert totals["active_users"] == 2
     assert totals["conversations"] == 2
-    assert totals["tool_calls"] == 3
+    assert totals["tool_calls"] == 4
     assert totals["failed_tool_calls"] == 1
-    assert totals["tool_success_rate"] == pytest.approx(66.666666)
+    assert totals["tool_success_rate"] == pytest.approx(75.0)
+    assert totals["sub_agent_calls"] == 2
+    assert totals["failed_sub_agent_calls"] == 1
+    assert totals["sub_agent_success_rate"] == pytest.approx(50.0)
     assert totals["feedback_total"] == 2
     assert totals["feedback_thumbs_up"] == 1
     assert totals["feedback_thumbs_down"] == 1
@@ -406,7 +555,27 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert totals["avg_request_duration_ms"] == pytest.approx(3000.0)
     assert totals["p50_request_duration_ms"] == pytest.approx(3000.0)
     assert totals["p95_request_duration_ms"] == pytest.approx(4800.0)
-    assert totals["avg_tool_duration_ms"] == pytest.approx(1400.0)
+    assert totals["avg_tool_duration_ms"] == pytest.approx(1300.0)
+    assert totals["avg_main_agent_run_duration_ms"] == pytest.approx(6500.0)
+    assert totals["p95_main_agent_run_duration_ms"] == pytest.approx(6500.0)
+    assert totals["avg_main_agent_reasoning_duration_ms"] == pytest.approx(800.0)
+    assert totals["p95_main_agent_reasoning_duration_ms"] == pytest.approx(800.0)
+    assert totals["avg_main_agent_response_duration_ms"] == pytest.approx(500.0)
+    assert totals["p95_main_agent_response_duration_ms"] == pytest.approx(500.0)
+    assert totals["avg_main_agent_direct_tool_duration_ms"] == pytest.approx(1000.0)
+    assert totals["p95_main_agent_direct_tool_duration_ms"] == pytest.approx(1000.0)
+    assert totals["avg_main_agent_sub_agent_duration_ms"] == pytest.approx(3000.0)
+    assert totals["p95_main_agent_sub_agent_duration_ms"] == pytest.approx(3900.0)
+    assert totals["avg_sub_agent_duration_ms"] == pytest.approx(3000.0)
+    assert totals["p50_sub_agent_duration_ms"] == pytest.approx(3000.0)
+    assert totals["p95_sub_agent_duration_ms"] == pytest.approx(3900.0)
+    assert totals["avg_sub_agent_reasoning_duration_ms"] == pytest.approx(800.0)
+    assert totals["p95_sub_agent_reasoning_duration_ms"] == pytest.approx(890.0)
+    assert totals["avg_sub_agent_response_duration_ms"] == pytest.approx(500.0)
+    assert totals["p95_sub_agent_response_duration_ms"] == pytest.approx(590.0)
+    assert totals["avg_sub_agent_nested_tool_duration_ms"] == pytest.approx(2100.0)
+    assert totals["p95_sub_agent_nested_tool_duration_ms"] == pytest.approx(2370.0)
+    assert totals["avg_tool_calls_per_sub_agent_call"] == pytest.approx(1.5)
     assert totals["avg_tokens_per_request"] == pytest.approx(250 / 3)
     assert totals["requests_per_active_user"] == pytest.approx(1.5)
 
@@ -418,36 +587,58 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert by_model["claude-sonnet-4-5"]["success_rate"] == pytest.approx(0.0)
 
     assert [(tool["tool_name"], tool["calls"]) for tool in body["by_tool"]] == [
-        ("search_web", 2),
+        ("search_web", 3),
         ("resolve_users", 1),
     ]
     assert body["by_tool"][0]["success_rate"] == pytest.approx(100.0)
     assert body["by_tool"][1]["failed_calls"] == 1
 
+    by_sub_agent = {row["sub_agent_name"]: row for row in body["by_sub_agent"]}
+    assert by_sub_agent["ResearchAgent"]["calls"] == 1
+    assert by_sub_agent["ResearchAgent"]["avg_duration_ms"] == pytest.approx(2000.0)
+    assert by_sub_agent["ResearchAgent"]["avg_reasoning_duration_ms"] == pytest.approx(700.0)
+    assert by_sub_agent["ResearchAgent"]["avg_response_duration_ms"] == pytest.approx(400.0)
+    assert by_sub_agent["ResearchAgent"]["avg_nested_tool_duration_ms"] == pytest.approx(1800.0)
+    assert by_sub_agent["ResearchAgent"]["avg_tool_calls_per_call"] == pytest.approx(2.0)
+    assert by_sub_agent["DataAgent"]["failed_calls"] == 1
+    assert by_sub_agent["DataAgent"]["success_rate"] == pytest.approx(0.0)
+    assert by_sub_agent["DataAgent"]["avg_reasoning_duration_ms"] == pytest.approx(900.0)
+    assert by_sub_agent["DataAgent"]["avg_response_duration_ms"] == pytest.approx(600.0)
+    assert by_sub_agent["DataAgent"]["avg_nested_tool_duration_ms"] == pytest.approx(2400.0)
+    assert by_sub_agent["DataAgent"]["avg_tool_calls_per_call"] == pytest.approx(1.0)
+
     populated_day = next(row for row in body["by_day"] if row["date"] == now.strftime("%Y-%m-%d"))
     assert populated_day["requests"] == 3
     assert populated_day["active_users"] == 2
     assert populated_day["conversations"] == 2
-    assert populated_day["tool_calls"] == 3
+    assert populated_day["tool_calls"] == 4
+    assert populated_day["sub_agent_calls"] == 2
+    assert populated_day["failed_sub_agent_calls"] == 1
+    assert populated_day["avg_sub_agent_duration_ms"] == pytest.approx(3000.0)
+    assert populated_day["avg_tool_calls_per_sub_agent_call"] == pytest.approx(1.5)
     assert populated_day["feedback_thumbs_up"] == 1
     assert populated_day["feedback_thumbs_down"] == 1
 
     by_user = {row["user_id"]: row for row in body["by_user"]}
     assert len(body["by_user"]) == 2
     assert by_user["auth0|alice"]["requests"] == 2
-    assert by_user["auth0|alice"]["tool_calls"] == 2
+    assert by_user["auth0|alice"]["tool_calls"] == 3
+    assert by_user["auth0|alice"]["sub_agent_calls"] == 1
     assert by_user["auth0|alice"]["feedback_thumbs_up"] == 1
     assert by_user["auth0|bob"]["failed_requests"] == 1
     assert by_user["auth0|bob"]["failed_tool_calls"] == 1
+    assert by_user["auth0|bob"]["failed_sub_agent_calls"] == 1
     assert by_user["auth0|bob"]["feedback_thumbs_down"] == 1
 
     by_agent = {row["agent_id"]: row for row in body["by_agent"]}
     assert len(body["by_agent"]) == 2
     assert by_agent[main_agent_id]["requests"] == 2
     assert by_agent[main_agent_id]["conversations"] == 1
-    assert by_agent[main_agent_id]["tool_calls"] == 2
+    assert by_agent[main_agent_id]["tool_calls"] == 3
+    assert by_agent[main_agent_id]["sub_agent_calls"] == 1
     assert by_agent[sub_agent_id]["failed_requests"] == 1
     assert by_agent[sub_agent_id]["failed_tool_calls"] == 1
+    assert by_agent[sub_agent_id]["failed_sub_agent_calls"] == 1
 
     day_of_week = int(now.strftime("%w"))
     heatmap_bucket = next(
@@ -455,7 +646,8 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     )
     assert heatmap_bucket["requests"] == 3
     assert heatmap_bucket["active_users"] == 2
-    assert heatmap_bucket["tool_calls"] == 3
+    assert heatmap_bucket["tool_calls"] == 4
+    assert heatmap_bucket["sub_agent_calls"] == 2
 
 
 @pytest.mark.asyncio
@@ -490,6 +682,13 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
         started_at=recent,
     )
     await _insert_part(
+        conversation_id=recent_conv_id,
+        part_type="sub_agent_request",
+        seq=2,
+        tool_name="ResearchAgent",
+        started_at=recent,
+    )
+    await _insert_part(
         conversation_id=old_conv_id,
         part_type="tool_request",
         seq=1,
@@ -497,9 +696,16 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
         started_at=old,
     )
     await _insert_part(
+        conversation_id=old_conv_id,
+        part_type="sub_agent_request",
+        seq=2,
+        tool_name="ResearchAgent",
+        started_at=old,
+    )
+    await _insert_part(
         conversation_id=recent_conv_id,
         part_type="agent_text",
-        seq=2,
+        seq=3,
         feedback="thumbs_up",
         feedback_updated_at=recent,
         started_at=recent,
@@ -507,7 +713,7 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     await _insert_part(
         conversation_id=old_conv_id,
         part_type="agent_text",
-        seq=2,
+        seq=3,
         feedback="thumbs_down",
         feedback_updated_at=old,
         started_at=old,
@@ -524,8 +730,10 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     assert recent_totals["requests"] == 1
     assert recent_totals["conversations"] == 1
     assert recent_totals["tool_calls"] == 1
+    assert recent_totals["sub_agent_calls"] == 1
     assert recent_totals["feedback_total"] == 1
     assert all_totals["requests"] == 2
     assert all_totals["conversations"] == 2
     assert all_totals["tool_calls"] == 2
+    assert all_totals["sub_agent_calls"] == 2
     assert all_totals["feedback_total"] == 2

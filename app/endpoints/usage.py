@@ -8,8 +8,8 @@ pre-recorder history, and from the live budget counter managed by
 
 ``GET /api/v1/admin/usage/metrics`` powers the tenant-admin Usage dashboard.
 It adds operational metrics from ``conversations`` and ``conversation_parts``
-for request volume, latency, tool calls, feedback, users, agents, and hourly
-heatmap buckets.
+for request volume, latency, sub-agent calls, tool calls, feedback, users,
+agents, and hourly heatmap buckets.
 
 Contract with the frontend
 --------------------------
@@ -237,6 +237,9 @@ class UsageMetricsTotals(BaseModel):
     tool_calls: int = 0
     failed_tool_calls: int = 0
     tool_success_rate: float | None = None
+    sub_agent_calls: int = 0
+    failed_sub_agent_calls: int = 0
+    sub_agent_success_rate: float | None = None
     feedback_total: int = 0
     feedback_thumbs_up: int = 0
     feedback_thumbs_down: int = 0
@@ -249,6 +252,26 @@ class UsageMetricsTotals(BaseModel):
     avg_tool_duration_ms: float | None = None
     p50_tool_duration_ms: float | None = None
     p95_tool_duration_ms: float | None = None
+    avg_main_agent_run_duration_ms: float | None = None
+    p95_main_agent_run_duration_ms: float | None = None
+    avg_main_agent_reasoning_duration_ms: float | None = None
+    p95_main_agent_reasoning_duration_ms: float | None = None
+    avg_main_agent_response_duration_ms: float | None = None
+    p95_main_agent_response_duration_ms: float | None = None
+    avg_main_agent_direct_tool_duration_ms: float | None = None
+    p95_main_agent_direct_tool_duration_ms: float | None = None
+    avg_main_agent_sub_agent_duration_ms: float | None = None
+    p95_main_agent_sub_agent_duration_ms: float | None = None
+    avg_sub_agent_duration_ms: float | None = None
+    p50_sub_agent_duration_ms: float | None = None
+    p95_sub_agent_duration_ms: float | None = None
+    avg_sub_agent_reasoning_duration_ms: float | None = None
+    p95_sub_agent_reasoning_duration_ms: float | None = None
+    avg_sub_agent_response_duration_ms: float | None = None
+    p95_sub_agent_response_duration_ms: float | None = None
+    avg_sub_agent_nested_tool_duration_ms: float | None = None
+    p95_sub_agent_nested_tool_duration_ms: float | None = None
+    avg_tool_calls_per_sub_agent_call: float | None = None
     avg_tokens_per_request: float | None = None
     requests_per_active_user: float | None = None
 
@@ -264,9 +287,13 @@ class UsageMetricsByDay(BaseModel):
     conversations: int = 0
     tool_calls: int = 0
     failed_tool_calls: int = 0
+    sub_agent_calls: int = 0
+    failed_sub_agent_calls: int = 0
     feedback_thumbs_up: int = 0
     feedback_thumbs_down: int = 0
     avg_request_duration_ms: float | None = None
+    avg_sub_agent_duration_ms: float | None = None
+    avg_tool_calls_per_sub_agent_call: float | None = None
 
 
 class UsageMetricsByModel(BaseModel):
@@ -292,6 +319,23 @@ class UsageMetricsByTool(BaseModel):
     last_called_at: str | None = None
 
 
+class UsageMetricsBySubAgent(BaseModel):
+    sub_agent_name: str
+    calls: int = 0
+    failed_calls: int = 0
+    success_rate: float | None = None
+    avg_duration_ms: float | None = None
+    p95_duration_ms: float | None = None
+    avg_reasoning_duration_ms: float | None = None
+    p95_reasoning_duration_ms: float | None = None
+    avg_response_duration_ms: float | None = None
+    p95_response_duration_ms: float | None = None
+    avg_nested_tool_duration_ms: float | None = None
+    p95_nested_tool_duration_ms: float | None = None
+    avg_tool_calls_per_call: float | None = None
+    last_called_at: str | None = None
+
+
 class UsageMetricsByUser(BaseModel):
     user_id: str | None
     principal_type: str
@@ -303,6 +347,8 @@ class UsageMetricsByUser(BaseModel):
     conversations: int = 0
     tool_calls: int = 0
     failed_tool_calls: int = 0
+    sub_agent_calls: int = 0
+    failed_sub_agent_calls: int = 0
     feedback_thumbs_up: int = 0
     feedback_thumbs_down: int = 0
     avg_request_duration_ms: float | None = None
@@ -319,6 +365,8 @@ class UsageMetricsByAgent(BaseModel):
     conversations: int = 0
     tool_calls: int = 0
     failed_tool_calls: int = 0
+    sub_agent_calls: int = 0
+    failed_sub_agent_calls: int = 0
     feedback_thumbs_up: int = 0
     feedback_thumbs_down: int = 0
     avg_request_duration_ms: float | None = None
@@ -331,6 +379,7 @@ class UsageHeatmapBucket(BaseModel):
     requests: int = 0
     active_users: int = 0
     tool_calls: int = 0
+    sub_agent_calls: int = 0
 
 
 class UsageMetricsResponse(BaseModel):
@@ -340,6 +389,7 @@ class UsageMetricsResponse(BaseModel):
     by_day: list[UsageMetricsByDay]
     by_model: list[UsageMetricsByModel]
     by_tool: list[UsageMetricsByTool]
+    by_sub_agent: list[UsageMetricsBySubAgent]
     by_user: list[UsageMetricsByUser]
     by_agent: list[UsageMetricsByAgent]
     heatmap: list[UsageHeatmapBucket]
@@ -354,6 +404,89 @@ def _failed_tool_call_case(alias: str = "") -> str:
         f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') "
         f"OR {prefix}error_info IS NOT NULL THEN 1 ELSE 0 END"
     )
+
+
+def _part_duration_ms_expr(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"COALESCE({prefix}duration_ms::double precision, "
+        f"CASE WHEN {prefix}completed_at IS NOT NULL AND {prefix}started_at IS NOT NULL "
+        f"THEN GREATEST(EXTRACT(EPOCH FROM ({prefix}completed_at - {prefix}started_at)) * 1000.0, 0.0) "
+        "ELSE NULL END)"
+    )
+
+
+def _timestamp_duration_ms_expr(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"CASE WHEN {prefix}completed_at IS NOT NULL AND {prefix}started_at IS NOT NULL "
+        f"THEN GREATEST(EXTRACT(EPOCH FROM ({prefix}completed_at - {prefix}started_at)) * 1000.0, 0.0) "
+        "ELSE NULL END"
+    )
+
+
+def _sub_agent_calls_cte() -> str:
+    return f"""
+        sub_agent_calls AS (
+            SELECT
+                cp.id,
+                cp.call_id,
+                cp.tool_name,
+                cp.status,
+                cp.error_info,
+                {_part_duration_ms_expr("cp")} AS duration_ms,
+                cp.started_at
+            FROM conversation_parts cp
+            WHERE cp.part_type = 'sub_agent_request'
+              AND cp.started_at >= :legacy_since
+        )"""
+
+
+def _sub_agent_tool_counts_cte() -> str:
+    return """
+        sub_agent_tool_counts AS (
+            SELECT
+                sa.id AS sub_agent_part_id,
+                COUNT(tool_part.id) AS tool_calls
+            FROM sub_agent_calls sa
+            LEFT JOIN conversation_parts tool_part
+                ON tool_part.part_type = 'tool_request'
+               AND tool_part.parent_call_id = sa.call_id
+            GROUP BY sa.id
+        )"""
+
+
+def _sub_agent_step_breakdown_ctes() -> str:
+    return f"""
+        sub_agent_child_durations AS (
+            SELECT
+                sa.id AS sub_agent_part_id,
+                child.part_type,
+                {_part_duration_ms_expr("child")} AS duration_ms
+            FROM sub_agent_calls sa
+            JOIN conversation_parts child
+                ON child.parent_call_id = sa.call_id
+               AND child.part_type IN ('agent_reasoning', 'agent_text', 'tool_request')
+        ),
+        sub_agent_step_breakdown AS (
+            SELECT
+                sa.id AS sub_agent_part_id,
+                SUM(sacd.duration_ms) FILTER (
+                    WHERE sacd.part_type = 'agent_reasoning'
+                      AND sacd.duration_ms IS NOT NULL
+                ) AS reasoning_duration_ms,
+                SUM(sacd.duration_ms) FILTER (
+                    WHERE sacd.part_type = 'agent_text'
+                      AND sacd.duration_ms IS NOT NULL
+                ) AS response_duration_ms,
+                SUM(sacd.duration_ms) FILTER (
+                    WHERE sacd.part_type = 'tool_request'
+                      AND sacd.duration_ms IS NOT NULL
+                ) AS nested_tool_duration_ms
+            FROM sub_agent_calls sa
+            LEFT JOIN sub_agent_child_durations sacd ON sacd.sub_agent_part_id = sa.id
+            GROUP BY sa.id
+        )"""
 
 
 def _resolve_since(range_: RangeLiteral, now: datetime) -> datetime:
@@ -683,6 +816,8 @@ async def get_usage_metrics(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
     params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since)}
+    conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
+    conversation_part_duration_ms = _part_duration_ms_expr("cp")
 
     usage_totals_sql = _usage_query(
         """
@@ -742,6 +877,135 @@ async def get_usage_metrics(
           AND started_at >= :legacy_since
         """
     )
+    latency_totals_sql = sa.text(
+        f"""
+        WITH sub_agent_lookup AS (
+            SELECT DISTINCT call_id
+            FROM conversation_parts
+            WHERE part_type = 'sub_agent_request'
+              AND call_id IS NOT NULL
+        ),
+        main_agent_run_durations AS (
+            SELECT {conversation_run_duration_ms} AS duration_ms
+            FROM conversation_runs cr
+            WHERE cr.started_at >= :legacy_since
+              AND cr.completed_at IS NOT NULL
+        ),
+        main_agent_parts AS (
+            SELECT
+                cp.part_type,
+                {conversation_part_duration_ms} AS duration_ms
+            FROM conversation_parts cp
+            WHERE cp.started_at >= :legacy_since
+              AND (
+                  (
+                      cp.part_type IN ('agent_reasoning', 'agent_text')
+                      AND cp.parent_call_id IS NULL
+                  )
+                  OR (
+                      cp.part_type IN ('tool_request', 'sub_agent_request')
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM sub_agent_lookup sa_lookup
+                          WHERE sa_lookup.call_id = cp.parent_call_id
+                      )
+                  )
+              )
+        ),
+{_sub_agent_calls_cte()},
+{_sub_agent_tool_counts_cte()},
+{_sub_agent_step_breakdown_ctes()},
+        sub_agent_totals AS (
+            SELECT
+                COUNT(*) AS sub_agent_calls,
+                COALESCE(
+                    SUM({_failed_tool_call_case("sa")}),
+                    0
+                ) AS failed_sub_agent_calls,
+                AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
+                percentile_cont(0.50) WITHIN GROUP (ORDER BY sa.duration_ms)
+                    FILTER (WHERE sa.duration_ms IS NOT NULL) AS p50_sub_agent_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY sa.duration_ms)
+                    FILTER (WHERE sa.duration_ms IS NOT NULL) AS p95_sub_agent_duration_ms,
+                AVG(stc.tool_calls::float) AS avg_tool_calls_per_sub_agent_call
+            FROM sub_agent_calls sa
+            LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
+        ),
+        main_agent_run_totals AS (
+            SELECT
+                AVG(duration_ms) FILTER (
+                    WHERE duration_ms IS NOT NULL
+                ) AS avg_main_agent_run_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (WHERE duration_ms IS NOT NULL) AS p95_main_agent_run_duration_ms
+            FROM main_agent_run_durations
+        ),
+        main_agent_step_totals AS (
+            SELECT
+                AVG(duration_ms) FILTER (
+                    WHERE part_type = 'agent_reasoning'
+                      AND duration_ms IS NOT NULL
+                ) AS avg_main_agent_reasoning_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (
+                        WHERE part_type = 'agent_reasoning'
+                          AND duration_ms IS NOT NULL
+                    ) AS p95_main_agent_reasoning_duration_ms,
+                AVG(duration_ms) FILTER (
+                    WHERE part_type = 'agent_text'
+                      AND duration_ms IS NOT NULL
+                ) AS avg_main_agent_response_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (
+                        WHERE part_type = 'agent_text'
+                          AND duration_ms IS NOT NULL
+                    ) AS p95_main_agent_response_duration_ms,
+                AVG(duration_ms) FILTER (
+                    WHERE part_type = 'tool_request'
+                      AND duration_ms IS NOT NULL
+                ) AS avg_main_agent_direct_tool_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (
+                        WHERE part_type = 'tool_request'
+                          AND duration_ms IS NOT NULL
+                    ) AS p95_main_agent_direct_tool_duration_ms,
+                AVG(duration_ms) FILTER (
+                    WHERE part_type = 'sub_agent_request'
+                      AND duration_ms IS NOT NULL
+                ) AS avg_main_agent_sub_agent_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (
+                        WHERE part_type = 'sub_agent_request'
+                          AND duration_ms IS NOT NULL
+                    ) AS p95_main_agent_sub_agent_duration_ms
+            FROM main_agent_parts
+        ),
+        sub_agent_step_totals AS (
+            SELECT
+                AVG(reasoning_duration_ms) FILTER (
+                    WHERE reasoning_duration_ms IS NOT NULL
+                ) AS avg_sub_agent_reasoning_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY reasoning_duration_ms)
+                    FILTER (WHERE reasoning_duration_ms IS NOT NULL) AS p95_sub_agent_reasoning_duration_ms,
+                AVG(response_duration_ms) FILTER (
+                    WHERE response_duration_ms IS NOT NULL
+                ) AS avg_sub_agent_response_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY response_duration_ms)
+                    FILTER (WHERE response_duration_ms IS NOT NULL) AS p95_sub_agent_response_duration_ms,
+                AVG(nested_tool_duration_ms) FILTER (
+                    WHERE nested_tool_duration_ms IS NOT NULL
+                ) AS avg_sub_agent_nested_tool_duration_ms,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY nested_tool_duration_ms)
+                    FILTER (WHERE nested_tool_duration_ms IS NOT NULL) AS p95_sub_agent_nested_tool_duration_ms
+            FROM sub_agent_step_breakdown
+        )
+        SELECT *
+        FROM sub_agent_totals
+        CROSS JOIN main_agent_run_totals
+        CROSS JOIN main_agent_step_totals
+        CROSS JOIN sub_agent_step_totals
+        """
+    )
     feedback_totals_sql = sa.text(
         """
         SELECT
@@ -764,6 +1028,7 @@ async def get_usage_metrics(
             ) AS assistant_messages_with_feedback
         FROM conversation_parts
         WHERE part_type = 'agent_text'
+          AND parent_call_id IS NULL
           AND (
               started_at >= :legacy_since
               OR feedback_updated_at >= :legacy_since
@@ -816,6 +1081,25 @@ async def get_usage_metrics(
         ORDER BY 1 ASC
         """
     )
+    sub_agents_by_day_sql = sa.text(
+        f"""
+        WITH {_sub_agent_calls_cte()},
+{_sub_agent_tool_counts_cte()}
+        SELECT
+            to_char(date_trunc('day', sa.started_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS sub_agent_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("sa")}),
+                0
+            ) AS failed_sub_agent_calls,
+            AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
+            AVG(stc.tool_calls::float) AS avg_tool_calls_per_sub_agent_call
+        FROM sub_agent_calls sa
+        LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """
+    )
     feedback_by_day_sql = sa.text(
         """
         SELECT
@@ -824,6 +1108,7 @@ async def get_usage_metrics(
             COUNT(*) FILTER (WHERE feedback = 'thumbs_down') AS feedback_thumbs_down
         FROM conversation_parts
         WHERE part_type = 'agent_text'
+          AND parent_call_id IS NULL
           AND feedback IS NOT NULL
           AND feedback_updated_at >= :legacy_since
         GROUP BY 1
@@ -865,6 +1150,42 @@ async def get_usage_metrics(
           AND started_at >= :legacy_since
         GROUP BY 1
         ORDER BY calls DESC, tool_name ASC
+        """
+    )
+    by_sub_agent_sql = sa.text(
+        f"""
+        WITH {_sub_agent_calls_cte()},
+{_sub_agent_step_breakdown_ctes()},
+{_sub_agent_tool_counts_cte()}
+        SELECT
+            COALESCE(NULLIF(sa.tool_name, ''), 'Unknown') AS sub_agent_name,
+            COUNT(*) AS calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("sa")}),
+                0
+            ) AS failed_calls,
+            AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY sa.duration_ms)
+                FILTER (WHERE sa.duration_ms IS NOT NULL) AS p95_duration_ms,
+            AVG(ssb.reasoning_duration_ms)
+                FILTER (WHERE ssb.reasoning_duration_ms IS NOT NULL) AS avg_reasoning_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY ssb.reasoning_duration_ms)
+                FILTER (WHERE ssb.reasoning_duration_ms IS NOT NULL) AS p95_reasoning_duration_ms,
+            AVG(ssb.response_duration_ms)
+                FILTER (WHERE ssb.response_duration_ms IS NOT NULL) AS avg_response_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY ssb.response_duration_ms)
+                FILTER (WHERE ssb.response_duration_ms IS NOT NULL) AS p95_response_duration_ms,
+            AVG(ssb.nested_tool_duration_ms)
+                FILTER (WHERE ssb.nested_tool_duration_ms IS NOT NULL) AS avg_nested_tool_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY ssb.nested_tool_duration_ms)
+                FILTER (WHERE ssb.nested_tool_duration_ms IS NOT NULL) AS p95_nested_tool_duration_ms,
+            AVG(stc.tool_calls::float) AS avg_tool_calls_per_call,
+            MAX(sa.started_at) AS last_called_at
+        FROM sub_agent_calls sa
+        LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
+        LEFT JOIN sub_agent_step_breakdown ssb ON ssb.sub_agent_part_id = sa.id
+        GROUP BY 1
+        ORDER BY calls DESC, sub_agent_name ASC
         """
     )
     usage_by_user_sql = _usage_query(
@@ -912,6 +1233,23 @@ async def get_usage_metrics(
         GROUP BY c.user_id
         """
     )
+    sub_agents_by_user_sql = sa.text(
+        f"""
+        SELECT
+            c.user_id,
+            COUNT(*) AS sub_agent_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("cp")}),
+                0
+            ) AS failed_sub_agent_calls
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        WHERE cp.part_type = 'sub_agent_request'
+          AND cp.started_at >= :legacy_since
+          AND c.user_id IS NOT NULL
+        GROUP BY c.user_id
+        """
+    )
     feedback_by_user_sql = sa.text(
         """
         SELECT
@@ -921,6 +1259,7 @@ async def get_usage_metrics(
         FROM conversation_parts cp
         JOIN conversations c ON c.id = cp.conversation_id
         WHERE cp.part_type = 'agent_text'
+          AND cp.parent_call_id IS NULL
           AND cp.feedback IS NOT NULL
           AND cp.feedback_updated_at >= :legacy_since
           AND c.user_id IS NOT NULL
@@ -969,6 +1308,24 @@ async def get_usage_metrics(
         GROUP BY c.agent_id, a.name
         """
     )
+    sub_agents_by_agent_sql = sa.text(
+        f"""
+        SELECT
+            c.agent_id,
+            a.name AS agent_name,
+            COUNT(*) AS sub_agent_calls,
+            COALESCE(
+                SUM({_failed_tool_call_case("cp")}),
+                0
+            ) AS failed_sub_agent_calls
+        FROM conversation_parts cp
+        JOIN conversations c ON c.id = cp.conversation_id
+        LEFT JOIN agents a ON a.id = c.agent_id
+        WHERE cp.part_type = 'sub_agent_request'
+          AND cp.started_at >= :legacy_since
+        GROUP BY c.agent_id, a.name
+        """
+    )
     feedback_by_agent_sql = sa.text(
         """
         SELECT
@@ -980,6 +1337,7 @@ async def get_usage_metrics(
         JOIN conversations c ON c.id = cp.conversation_id
         LEFT JOIN agents a ON a.id = c.agent_id
         WHERE cp.part_type = 'agent_text'
+          AND cp.parent_call_id IS NULL
           AND cp.feedback IS NOT NULL
           AND cp.feedback_updated_at >= :legacy_since
         GROUP BY c.agent_id, a.name
@@ -1011,6 +1369,18 @@ async def get_usage_metrics(
         GROUP BY 1, 2
         """
     )
+    sub_agent_heatmap_sql = sa.text(
+        """
+        SELECT
+            EXTRACT(DOW FROM started_at)::int AS day_of_week,
+            EXTRACT(HOUR FROM started_at)::int AS hour_utc,
+            COUNT(*) AS sub_agent_calls
+        FROM conversation_parts
+        WHERE part_type = 'sub_agent_request'
+          AND started_at >= :legacy_since
+        GROUP BY 1, 2
+        """
+    )
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -1018,23 +1388,29 @@ async def get_usage_metrics(
         active_users_row = (await session.execute(active_users_sql, params)).mappings().one()
         conversations_total_row = (await session.execute(conversations_total_sql, params)).mappings().one()
         tool_totals_row = (await session.execute(tool_totals_sql, params)).mappings().one()
+        latency_totals_row = (await session.execute(latency_totals_sql, params)).mappings().one()
         feedback_totals_row = (await session.execute(feedback_totals_sql, params)).mappings().one()
         usage_by_day_rows = (await session.execute(usage_by_day_sql, params)).mappings().all()
         conversations_by_day_rows = (await session.execute(conversations_by_day_sql, params)).mappings().all()
         tools_by_day_rows = (await session.execute(tools_by_day_sql, params)).mappings().all()
+        sub_agents_by_day_rows = (await session.execute(sub_agents_by_day_sql, params)).mappings().all()
         feedback_by_day_rows = (await session.execute(feedback_by_day_sql, params)).mappings().all()
         by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
         by_tool_rows = (await session.execute(by_tool_sql, params)).mappings().all()
+        by_sub_agent_rows = (await session.execute(by_sub_agent_sql, params)).mappings().all()
         usage_by_user_rows = (await session.execute(usage_by_user_sql, params)).mappings().all()
         conversations_by_user_rows = (await session.execute(conversations_by_user_sql, params)).mappings().all()
         tools_by_user_rows = (await session.execute(tools_by_user_sql, params)).mappings().all()
+        sub_agents_by_user_rows = (await session.execute(sub_agents_by_user_sql, params)).mappings().all()
         feedback_by_user_rows = (await session.execute(feedback_by_user_sql, params)).mappings().all()
         usage_by_agent_rows = (await session.execute(usage_by_agent_sql, params)).mappings().all()
         conversations_by_agent_rows = (await session.execute(conversations_by_agent_sql, params)).mappings().all()
         tools_by_agent_rows = (await session.execute(tools_by_agent_sql, params)).mappings().all()
+        sub_agents_by_agent_rows = (await session.execute(sub_agents_by_agent_sql, params)).mappings().all()
         feedback_by_agent_rows = (await session.execute(feedback_by_agent_sql, params)).mappings().all()
         usage_heatmap_rows = (await session.execute(usage_heatmap_sql, params)).mappings().all()
         tool_heatmap_rows = (await session.execute(tool_heatmap_sql, params)).mappings().all()
+        sub_agent_heatmap_rows = (await session.execute(sub_agent_heatmap_sql, params)).mappings().all()
 
     requests = int(usage_totals_row["requests"])
     failed_requests = int(usage_totals_row["failed_requests"])
@@ -1044,6 +1420,8 @@ async def get_usage_metrics(
     active_users = int(active_users_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
+    sub_agent_calls = int(latency_totals_row["sub_agent_calls"])
+    failed_sub_agent_calls = int(latency_totals_row["failed_sub_agent_calls"])
     feedback_total = int(feedback_totals_row["feedback_total"])
     feedback_thumbs_up = int(feedback_totals_row["feedback_thumbs_up"])
     feedback_thumbs_down = int(feedback_totals_row["feedback_thumbs_down"])
@@ -1061,6 +1439,9 @@ async def get_usage_metrics(
         tool_calls=tool_calls,
         failed_tool_calls=failed_tool_calls,
         tool_success_rate=_safe_percent(tool_calls - failed_tool_calls, tool_calls),
+        sub_agent_calls=sub_agent_calls,
+        failed_sub_agent_calls=failed_sub_agent_calls,
+        sub_agent_success_rate=_safe_percent(sub_agent_calls - failed_sub_agent_calls, sub_agent_calls),
         feedback_total=feedback_total,
         feedback_thumbs_up=feedback_thumbs_up,
         feedback_thumbs_down=feedback_thumbs_down,
@@ -1073,6 +1454,42 @@ async def get_usage_metrics(
         avg_tool_duration_ms=_optional_float(tool_totals_row["avg_tool_duration_ms"]),
         p50_tool_duration_ms=_optional_float(tool_totals_row["p50_tool_duration_ms"]),
         p95_tool_duration_ms=_optional_float(tool_totals_row["p95_tool_duration_ms"]),
+        avg_main_agent_run_duration_ms=_optional_float(latency_totals_row["avg_main_agent_run_duration_ms"]),
+        p95_main_agent_run_duration_ms=_optional_float(latency_totals_row["p95_main_agent_run_duration_ms"]),
+        avg_main_agent_reasoning_duration_ms=_optional_float(
+            latency_totals_row["avg_main_agent_reasoning_duration_ms"]
+        ),
+        p95_main_agent_reasoning_duration_ms=_optional_float(
+            latency_totals_row["p95_main_agent_reasoning_duration_ms"]
+        ),
+        avg_main_agent_response_duration_ms=_optional_float(latency_totals_row["avg_main_agent_response_duration_ms"]),
+        p95_main_agent_response_duration_ms=_optional_float(latency_totals_row["p95_main_agent_response_duration_ms"]),
+        avg_main_agent_direct_tool_duration_ms=_optional_float(
+            latency_totals_row["avg_main_agent_direct_tool_duration_ms"]
+        ),
+        p95_main_agent_direct_tool_duration_ms=_optional_float(
+            latency_totals_row["p95_main_agent_direct_tool_duration_ms"]
+        ),
+        avg_main_agent_sub_agent_duration_ms=_optional_float(
+            latency_totals_row["avg_main_agent_sub_agent_duration_ms"]
+        ),
+        p95_main_agent_sub_agent_duration_ms=_optional_float(
+            latency_totals_row["p95_main_agent_sub_agent_duration_ms"]
+        ),
+        avg_sub_agent_duration_ms=_optional_float(latency_totals_row["avg_sub_agent_duration_ms"]),
+        p50_sub_agent_duration_ms=_optional_float(latency_totals_row["p50_sub_agent_duration_ms"]),
+        p95_sub_agent_duration_ms=_optional_float(latency_totals_row["p95_sub_agent_duration_ms"]),
+        avg_sub_agent_reasoning_duration_ms=_optional_float(latency_totals_row["avg_sub_agent_reasoning_duration_ms"]),
+        p95_sub_agent_reasoning_duration_ms=_optional_float(latency_totals_row["p95_sub_agent_reasoning_duration_ms"]),
+        avg_sub_agent_response_duration_ms=_optional_float(latency_totals_row["avg_sub_agent_response_duration_ms"]),
+        p95_sub_agent_response_duration_ms=_optional_float(latency_totals_row["p95_sub_agent_response_duration_ms"]),
+        avg_sub_agent_nested_tool_duration_ms=_optional_float(
+            latency_totals_row["avg_sub_agent_nested_tool_duration_ms"]
+        ),
+        p95_sub_agent_nested_tool_duration_ms=_optional_float(
+            latency_totals_row["p95_sub_agent_nested_tool_duration_ms"]
+        ),
+        avg_tool_calls_per_sub_agent_call=_optional_float(latency_totals_row["avg_tool_calls_per_sub_agent_call"]),
         avg_tokens_per_request=(total_tokens / requests) if requests > 0 else None,
         requests_per_active_user=(requests / active_users) if active_users > 0 else None,
     )
@@ -1100,6 +1517,13 @@ async def get_usage_metrics(
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.tool_calls = int(row["tool_calls"])
         item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in sub_agents_by_day_rows:
+        day = row["day"]
+        item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
+        item.sub_agent_calls = int(row["sub_agent_calls"])
+        item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
+        item.avg_sub_agent_duration_ms = _optional_float(row["avg_sub_agent_duration_ms"])
+        item.avg_tool_calls_per_sub_agent_call = _optional_float(row["avg_tool_calls_per_sub_agent_call"])
     for row in feedback_by_day_rows:
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
@@ -1133,6 +1557,25 @@ async def get_usage_metrics(
             last_called_at=_iso_z(row["last_called_at"]),
         )
         for row in by_tool_rows
+    ]
+    by_sub_agent = [
+        UsageMetricsBySubAgent(
+            sub_agent_name=row["sub_agent_name"],
+            calls=int(row["calls"]),
+            failed_calls=int(row["failed_calls"]),
+            success_rate=_safe_percent(int(row["calls"]) - int(row["failed_calls"]), int(row["calls"])),
+            avg_duration_ms=_optional_float(row["avg_duration_ms"]),
+            p95_duration_ms=_optional_float(row["p95_duration_ms"]),
+            avg_reasoning_duration_ms=_optional_float(row["avg_reasoning_duration_ms"]),
+            p95_reasoning_duration_ms=_optional_float(row["p95_reasoning_duration_ms"]),
+            avg_response_duration_ms=_optional_float(row["avg_response_duration_ms"]),
+            p95_response_duration_ms=_optional_float(row["p95_response_duration_ms"]),
+            avg_nested_tool_duration_ms=_optional_float(row["avg_nested_tool_duration_ms"]),
+            p95_nested_tool_duration_ms=_optional_float(row["p95_nested_tool_duration_ms"]),
+            avg_tool_calls_per_call=_optional_float(row["avg_tool_calls_per_call"]),
+            last_called_at=_iso_z(row["last_called_at"]),
+        )
+        for row in by_sub_agent_rows
     ]
 
     by_user_index: dict[str, UsageMetricsByUser] = {}
@@ -1170,6 +1613,11 @@ async def get_usage_metrics(
         item = get_user_metrics(user_id)
         item.tool_calls = int(row["tool_calls"])
         item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in sub_agents_by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        item = get_user_metrics(user_id)
+        item.sub_agent_calls = int(row["sub_agent_calls"])
+        item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
     for row in feedback_by_user_rows:
         user_id = _usage_user_id(row["user_id"])
         item = get_user_metrics(user_id)
@@ -1177,7 +1625,10 @@ async def get_usage_metrics(
         item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
     by_user = sorted(
         by_user_index.values(),
-        key=lambda item: (-(item.requests + item.conversations + item.tool_calls), item.user_id or ""),
+        key=lambda item: (
+            -(item.requests + item.conversations + item.tool_calls + item.sub_agent_calls),
+            item.user_id or "",
+        ),
     )
 
     by_agent_index: dict[str, UsageMetricsByAgent] = {}
@@ -1215,6 +1666,10 @@ async def get_usage_metrics(
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.tool_calls = int(row["tool_calls"])
         item.failed_tool_calls = int(row["failed_tool_calls"])
+    for row in sub_agents_by_agent_rows:
+        item = get_agent_metrics(row["agent_id"], row["agent_name"])
+        item.sub_agent_calls = int(row["sub_agent_calls"])
+        item.failed_sub_agent_calls = int(row["failed_sub_agent_calls"])
     for row in feedback_by_agent_rows:
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
@@ -1222,7 +1677,7 @@ async def get_usage_metrics(
     by_agent = sorted(
         by_agent_index.values(),
         key=lambda item: (
-            -(item.requests + item.conversations + item.tool_calls),
+            -(item.requests + item.conversations + item.tool_calls + item.sub_agent_calls),
             item.agent_name or item.agent_id or "",
         ),
     )
@@ -1236,6 +1691,9 @@ async def get_usage_metrics(
     for row in tool_heatmap_rows:
         key = (int(row["day_of_week"]), int(row["hour_utc"]))
         heatmap_index[key].tool_calls = int(row["tool_calls"])
+    for row in sub_agent_heatmap_rows:
+        key = (int(row["day_of_week"]), int(row["hour_utc"]))
+        heatmap_index[key].sub_agent_calls = int(row["sub_agent_calls"])
     heatmap = [heatmap_index[(day, hour)] for day in range(7) for hour in range(24)]
 
     logger.info(
@@ -1246,6 +1704,7 @@ async def get_usage_metrics(
             "range": range_,
             "requests": totals.requests,
             "tool_calls": totals.tool_calls,
+            "sub_agent_calls": totals.sub_agent_calls,
             "feedback_total": totals.feedback_total,
         },
     )
@@ -1257,6 +1716,7 @@ async def get_usage_metrics(
         by_day=by_day,
         by_model=by_model,
         by_tool=by_tool,
+        by_sub_agent=by_sub_agent,
         by_user=by_user,
         by_agent=by_agent,
         heatmap=heatmap,
