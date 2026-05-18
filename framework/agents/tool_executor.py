@@ -34,6 +34,7 @@ from framework.observability.llmobs import (
     sanitize_llmobs_value,
     start_llmobs_span,
 )
+from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import request_part_type_for_kind
 from framework.services.execution_service import ExecutionService
@@ -147,7 +148,15 @@ def _record_context_error(context: ExecutionContext, op: str, exc: BaseException
     errors = context.get_custom_metrics().get("persistence_errors", [])
     if not isinstance(errors, list):
         errors = []
-    errors.append({"op": op, "error_type": type(exc).__name__, "error_message": str(exc)})
+    errors.append(
+        redact_value(
+            {
+                "op": op,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            }
+        )
+    )
     context.add_custom_metric("persistence_errors", errors)
 
 
@@ -1313,8 +1322,8 @@ class ToolExecutor:
             safe_tool_name = tool_name or "<unknown>"
 
             error_result: dict[str, Any] = {
-                "error_message": str(e),
-                "error_type": type(e).__name__,
+                "error_message": redact_text(str(e)),
+                "error_type": redact_text(type(e).__name__, max_chars=256),
             }
 
             if (retryable := getattr(e, "is_retryable", None)) is not None:
@@ -1332,8 +1341,8 @@ class ToolExecutor:
                 terminal_part_seq = context.next_seq()
                 error_event = Event.error(
                     call_id=safe_call_id,
-                    error_message=str(e),
-                    error_type=type(e).__name__,
+                    error_message=error_result["error_message"],
+                    error_type=error_result["error_type"],
                     parent_call_id=context.call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
@@ -1481,8 +1490,8 @@ class ToolExecutor:
                             ),
                             "error_type": "ToolPersistenceError",
                             "persistence_op": "ExecutionService.complete_execution_part",
-                            "original_error_type": type(e).__name__,
-                            "original_error_message": str(e),
+                            "original_error_type": redact_text(type(e).__name__, max_chars=256),
+                            "original_error_message": redact_text(str(e)),
                         }
                         batch.tool_results[tool_call_id] = {
                             "tool_name": tool_name or "<unknown>",

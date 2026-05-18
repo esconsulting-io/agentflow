@@ -219,3 +219,48 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
         "tool_name": "serialize_once_fixture",
         "summary": {"total": 6000},
     }
+
+
+@pytest.mark.asyncio
+async def test_cache_large_result_recovers_full_value_behind_client_bounded_preview(monkeypatch):
+    """A client-bounded event preview must not corrupt the durable cache.
+
+    When a tool result exceeds the event content cap it is wrapped in a
+    truncated preview for the wire. The cache/summary path must still see the
+    full result, not the lossy preview.
+    """
+    from framework.tools.tool import _ClientBoundedToolResult
+
+    full_result = {"items": [{"id": i} for i in range(2500)]}
+    preview = {"truncated": True, "preview": "...", "omitted_chars": 999}
+    bounded = _ClientBoundedToolResult(preview, full_result)
+
+    captured: dict[str, object] = {}
+
+    class _RecordingCache:
+        async def store(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            captured["encoded_data"] = encoded_data
+            return "cr_unbounded0001"
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+    result_summarizers._REGISTRY["unbounded_fixture"] = result_summarizers._CacheConfig(
+        lambda r: {"total": len(r["items"])},
+        "items",
+        cache_threshold=result_summarizers.ALWAYS_CACHE,
+    )
+
+    try:
+        summary = await result_summarizers.cache_large_result(
+            result=bounded,
+            tool_name="unbounded_fixture",
+            conversation_id="conv_unbounded",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("unbounded_fixture", None)
+
+    assert summary is not None, "cache must use the full value, not the truncated preview"
+    assert summary["summary"] == {"total": 2500}
+    # The persisted bytes are the full result, not the preview placeholder.
+    assert '"truncated"' not in str(captured["encoded_data"])
+    assert '"items"' in str(captured["encoded_data"])

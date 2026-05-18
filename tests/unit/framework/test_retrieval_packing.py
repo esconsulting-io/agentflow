@@ -106,6 +106,19 @@ def test_pack_context_escapes_xml_like_attributes():
     assert 'name="A &quot; B"' in packed.llm_input
 
 
+def test_pack_entities_are_bounded_by_aggregate_total():
+    """Many individually-small entities must not blow the total entity budget."""
+    entities = [
+        {"system": "crm", "type": "account", "id": f"a{i}", "name": f"acct{i}", "content": "x" * 45_000}
+        for i in range(3)
+    ]
+    packed = build_llm_input_with_context_tags(message="summarize accounts", entities=entities)
+
+    entity_payload_chars = packed.llm_input.count("x")
+    # 3 * 45_000 = 135_000 raw; the aggregate cap (default 100_000) must clamp it.
+    assert entity_payload_chars <= 100_000, f"entity content not aggregate-bounded: {entity_payload_chars}"
+
+
 def test_pack_document_middle_truncation_includes_truncated_marker():
     file_id = str(uuid.uuid4())
     long_text = "A" * 120_000

@@ -145,13 +145,13 @@ def test_local_mirror_unconditionally_sets_entry():
     # Prime a fresh local lock.
     assert _local_acquire("k1", 10) is True
     assert "k1" in request_dedup._local_locks
-    first_expiry = request_dedup._local_locks["k1"]
+    first_expiry = request_dedup._local_locks["k1"][0]
 
     # Mirror with a different TTL — must overwrite the existing entry
     # and move it to the tail.
     time.sleep(0.02)
     _local_mirror("k1", 20)
-    second_expiry = request_dedup._local_locks["k1"]
+    second_expiry = request_dedup._local_locks["k1"][0]
     assert second_expiry > first_expiry
 
 
@@ -452,7 +452,43 @@ async def test_try_acquire_redis_error_falls_through_to_local(monkeypatch, _mock
 
 
 @pytest.mark.asyncio
-async def test_release_redis_delete(monkeypatch):
+async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
+    """Release of an owned lock must use a Lua compare-and-delete keyed on
+    this request's owner token — never an unconditional ``delete`` — so a
+    request can only ever drop its OWN lock.
+    """
+    mock_redis = AsyncMock()
+    mock_redis.set.return_value = True
+
+    async def _fake_get_redis():
+        return mock_redis
+
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+
+    await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
+    key = "agentflow_request_lock:tenant-a:conv-1:msg-1"
+    owner_token = request_dedup._current_lock_token(key)
+    assert owner_token is not None
+
+    await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+    # No unconditional delete — the compare-and-delete Lua script runs
+    # with the key and this request's owner token.
+    mock_redis.delete.assert_not_awaited()
+    mock_redis.eval.assert_awaited_once()
+    eval_args = mock_redis.eval.call_args.args
+    assert "redis.call('get', KEYS[1]) == ARGV[1]" in eval_args[0]
+    assert eval_args[1] == 1
+    assert eval_args[2] == key
+    assert eval_args[3] == owner_token
+
+
+@pytest.mark.asyncio
+async def test_release_without_owned_token_does_not_touch_redis(monkeypatch):
+    """A release with no recorded owner token (this context never acquired
+    the lock) must NOT issue any Redis mutation — that is exactly the path
+    that would otherwise clobber a different in-flight request's lock.
+    """
     mock_redis = AsyncMock()
 
     async def _fake_get_redis():
@@ -461,18 +497,166 @@ async def test_release_redis_delete(monkeypatch):
     monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
 
     await release_request_lock("tenant-a", "conv-1", "msg-1")
-    mock_redis.delete.assert_awaited_once_with("agentflow_request_lock:tenant-a:conv-1:msg-1")
+
+    mock_redis.eval.assert_not_awaited()
+    mock_redis.delete.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_release_redis_error_does_not_raise(monkeypatch):
     mock_redis = AsyncMock()
-    mock_redis.delete.side_effect = ConnectionError("redis down")
+    mock_redis.set.return_value = True
+    mock_redis.eval.side_effect = ConnectionError("redis down")
 
     async def _fake_get_redis():
         return mock_redis
 
     monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
 
-    # Must not raise even on Redis error.
+    await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
+    # Must not raise even when the compare-and-delete Lua call errors.
     await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+
+# ---------------------------------------------------------------------------
+# Owner-token fencing — a release must only ever drop its OWN lock
+# ---------------------------------------------------------------------------
+
+
+class _FakeRedis:
+    """Minimal in-memory Redis honouring the exact subset the dedup helper
+    uses: ``SET NX PX``, ``GET``, ``DELETE`` and the compare-and-delete
+    ``EVAL`` Lua script. Faithful enough that an unconditional release
+    (es/main) genuinely clobbers a foreign lock while the fenced release
+    (this branch) does not.
+    """
+
+    def __init__(self) -> None:
+        self._store: dict[str, str] = {}
+
+    async def set(self, key, value, px=None, nx=False):  # noqa: ARG002 — px unused: no TTL expiry in-test
+        if nx and key in self._store:
+            return None
+        self._store[key] = value
+        return True
+
+    async def delete(self, key):
+        return 1 if self._store.pop(key, None) is not None else 0
+
+    async def eval(self, script, numkeys, *args):  # noqa: ARG002 — numkeys fixed at 1 by caller
+        key = args[0]
+        token = args[1]
+        # Mirrors: if get(KEYS[1]) == ARGV[1] then del(KEYS[1]) else 0
+        if "redis.call('get', KEYS[1]) == ARGV[1]" not in script:
+            raise AssertionError(f"unexpected release script: {script!r}")
+        if self._store.get(key) == token:
+            self._store.pop(key, None)
+            return 1
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypatch):
+    """Lost-mutual-exclusion regression (Redis path).
+
+    Request A acquires the dedup lock and is still in-flight. A *late /
+    retried* release for the same key — issued from a different request
+    (its own task/context) that does NOT own A's lock — must NOT delete
+    A's still-held lock. Each request runs as its own asyncio task, so
+    each has an isolated owner-token ContextVar exactly like production.
+
+    With es/main's unconditional ``redis_client.delete(key)`` the foreign
+    releaser wipes A's lock and a third request sails through and
+    double-processes. The owner-token compare-and-delete prevents that.
+    """
+    fake = _FakeRedis()
+
+    async def _fake_get_redis():
+        return fake
+
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+    a_holding = asyncio.Event()
+    a_may_release = asyncio.Event()
+
+    async def _request_a():
+        """Acquires, holds the lock across B's lifetime, then releases."""
+        assert (
+            await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is True
+        )
+        a_holding.set()
+        await a_may_release.wait()
+        await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+    async def _request_b_duplicate():
+        """Loses the SET NX race, then runs its own finally-block release.
+        B never owned the lock — its release must be a no-op on A's lock.
+        """
+        assert (
+            await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is False
+        )
+        await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+    a_task = asyncio.create_task(_request_a())
+    await a_holding.wait()
+    assert key in fake._store  # A's lock is live
+    a_token = fake._store[key]
+
+    # B runs fully (acquire-fail + release) while A still holds the lock.
+    await asyncio.create_task(_request_b_duplicate())
+
+    # THE ASSERTION THAT FAILS ON es/main: B's release must NOT have
+    # deleted A's still-held lock.
+    assert key in fake._store, "foreign releaser clobbered another request's in-flight lock"
+    assert fake._store[key] == a_token  # untouched, still A's token
+
+    # A third request still correctly sees the in-flight lock → rejected.
+    assert await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is False
+
+    # A's own release DOES drop the lock (true owner can release).
+    a_may_release.set()
+    await a_task
+    assert key not in fake._store  # true owner released successfully
+
+
+@pytest.mark.asyncio
+async def test_foreign_release_cannot_clobber_other_requests_local_lock(_force_redis_none):
+    """Lost-mutual-exclusion regression (in-memory fallback path).
+
+    Same scenario with Redis unavailable, exercising the local fallback's
+    owner-checked delete. A foreign releaser (no matching owner token in
+    its task/context) must not pop another request's live local lock; the
+    true owner's release must.
+    """
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+    a_holding = asyncio.Event()
+    a_may_release = asyncio.Event()
+
+    async def _request_a():
+        assert (
+            await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is True
+        )
+        a_holding.set()
+        await a_may_release.wait()
+        await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+    async def _request_b_foreign_release():
+        # B never acquired this key → no owner token in its context, so
+        # its release must be a no-op against A's live lock.
+        await release_request_lock("tenant-a", "conv-1", "msg-1")
+
+    a_task = asyncio.create_task(_request_a())
+    await a_holding.wait()
+    assert key in request_dedup._local_locks
+    a_entry = request_dedup._local_locks[key]
+
+    await asyncio.create_task(_request_b_foreign_release())
+
+    assert key in request_dedup._local_locks, "foreign releaser popped another request's local lock"
+    assert request_dedup._local_locks[key] == a_entry  # unchanged
+
+    # A's own release (its task owns the token) DOES drop it.
+    a_may_release.set()
+    await a_task
+    assert key not in request_dedup._local_locks

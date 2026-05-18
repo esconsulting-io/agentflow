@@ -47,8 +47,10 @@ Usage
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextvars import ContextVar
 import time
 from typing import Any
+import uuid
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -57,8 +59,10 @@ logger = get_logger()
 _REQUEST_LOCK_TTL_SEC = 30  # Default lock lifetime
 _FALLBACK_MAX_ENTRIES = 10_000
 
-# In-process fallback when Redis is unavailable.
-_local_locks: OrderedDict[str, float] = OrderedDict()
+# In-process fallback when Redis is unavailable. Values are
+# ``(expires_at_monotonic, owner_token)``.
+_local_locks: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_current_lock_tokens: ContextVar[dict[str, str] | None] = ContextVar("request_dedup_lock_tokens", default=None)
 
 
 def _build_key(tenant_id: str | None, conversation_id: str, message_id: str) -> str:
@@ -73,7 +77,28 @@ async def _get_redis() -> Any | None:
     return await get_shared_redis()
 
 
-def _local_acquire(key: str, ttl_sec: float) -> bool:
+def _remember_lock_token(key: str, token: str) -> None:
+    tokens = dict(_current_lock_tokens.get() or {})
+    tokens[key] = token
+    _current_lock_tokens.set(tokens)
+
+
+def _current_lock_token(key: str) -> str | None:
+    return (_current_lock_tokens.get() or {}).get(key)
+
+
+def _forget_lock_token(key: str, token: str | None) -> None:
+    tokens = dict(_current_lock_tokens.get() or {})
+    if token is None or tokens.get(key) == token:
+        tokens.pop(key, None)
+        _current_lock_tokens.set(tokens)
+
+
+def _new_owner_token() -> str:
+    return uuid.uuid4().hex
+
+
+def _local_acquire(key: str, ttl_sec: float, owner_token: str | None = None) -> bool:
     """Acquire a lock in the per-process fallback map.
 
     Returns True when the lock is newly acquired, False when another
@@ -83,13 +108,14 @@ def _local_acquire(key: str, ttl_sec: float) -> bool:
     # Opportunistic cleanup: drop expired entries while we're walking the
     # front of the OrderedDict. Avoids an unbounded scan on every call.
     while _local_locks:
-        oldest_key, oldest_expiry = next(iter(_local_locks.items()))
+        oldest_key, (oldest_expiry, _) = next(iter(_local_locks.items()))
         if oldest_expiry > now:
             break
         _local_locks.pop(oldest_key, None)
 
-    existing = _local_locks.get(key)
-    if existing is not None and existing > now:
+    existing_entry = _local_locks.get(key)
+    existing_expiry = existing_entry[0] if existing_entry is not None else None
+    if existing_expiry is not None and existing_expiry > now:
         return False
 
     # Re-acquiring an expired entry that wasn't cleaned up by the
@@ -99,22 +125,30 @@ def _local_acquire(key: str, ttl_sec: float) -> bool:
     # the "entries ordered by expiry" invariant the cleanup scan
     # depends on, and causes genuinely-expired entries behind it to
     # accumulate forever.
-    if existing is not None:
+    if existing_entry is not None:
         _local_locks.pop(key, None)
 
     # Bounded growth: drop oldest entry if we're at the cap.
     while len(_local_locks) >= _FALLBACK_MAX_ENTRIES:
         _local_locks.popitem(last=False)
 
-    _local_locks[key] = now + ttl_sec
+    token = owner_token or _new_owner_token()
+    _local_locks[key] = (now + ttl_sec, token)
+    _remember_lock_token(key, token)
     return True
 
 
-def _local_release(key: str) -> None:
-    _local_locks.pop(key, None)
+def _local_release(key: str, owner_token: str | None = None) -> None:
+    token = owner_token or _current_lock_token(key)
+    if token is None:
+        return
+    existing_entry = _local_locks.get(key)
+    if existing_entry is not None and existing_entry[1] == token:
+        _local_locks.pop(key, None)
+    _forget_lock_token(key, token)
 
 
-def _local_mirror(key: str, ttl_sec: float) -> None:
+def _local_mirror(key: str, ttl_sec: float, owner_token: str | None = None) -> None:
     """Unconditionally write an entry to the local fallback map.
 
     Used by ``try_acquire_request_lock`` to mirror a successful Redis
@@ -130,7 +164,9 @@ def _local_mirror(key: str, ttl_sec: float) -> None:
     # Bounded growth: drop oldest entry if we're at the cap.
     while len(_local_locks) >= _FALLBACK_MAX_ENTRIES:
         _local_locks.popitem(last=False)
-    _local_locks[key] = now + ttl_sec
+    token = owner_token or _new_owner_token()
+    _local_locks[key] = (now + ttl_sec, token)
+    _remember_lock_token(key, token)
 
 
 async def try_acquire_request_lock(
@@ -169,9 +205,12 @@ async def try_acquire_request_lock(
         # time". Clamp to >= 1ms so values like 0 still round to the
         # smallest valid expiry instead of tripping the same error.
         ttl_ms = max(1, int(round(ttl_sec * 1000)))
+        owner_token = _new_owner_token()
         try:
-            # SET key value NX PX ttl — atomic "set if not exists with TTL"
-            acquired = await redis_client.set(key, "1", px=ttl_ms, nx=True)
+            # SET key value NX PX ttl — atomic "set if not exists with TTL".
+            # The value is this request's owner token so release can do a
+            # compare-and-delete and only ever drop its OWN lock.
+            acquired = await redis_client.set(key, owner_token, px=ttl_ms, nx=True)
             if acquired:
                 # Mirror the Redis acquire into the local map so a
                 # subsequent retry that lands during a mid-request Redis
@@ -184,7 +223,7 @@ async def try_acquire_request_lock(
                 # Uses ``_local_mirror`` (not ``_local_acquire``) so Redis
                 # is always authoritative and we never reject on stale
                 # local state.
-                _local_mirror(key, ttl_sec)
+                _local_mirror(key, ttl_sec, owner_token=owner_token)
                 _emit_metric("acquired", "redis")
                 return True
             _emit_metric("duplicate", "redis")
@@ -214,13 +253,24 @@ async def release_request_lock(
     if not conversation_id or not message_id:
         return
     key = _build_key(tenant_id, conversation_id, message_id)
+    owner_token = _current_lock_token(key)
     redis_client = await _get_redis()
     if redis_client is not None:
         try:
-            await redis_client.delete(key)
+            if owner_token:
+                # Compare-and-delete: only drop the key if its value is
+                # still THIS request's token. Without the guard, a late
+                # or retried release could delete a *different* in-flight
+                # request's lock (lost mutual exclusion → double-process).
+                await redis_client.eval(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+                    1,
+                    key,
+                    owner_token,
+                )
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
-    _local_release(key)
+    _local_release(key, owner_token=owner_token)
 
 
 def _emit_metric(outcome: str, backend: str) -> None:
@@ -245,7 +295,5 @@ def _emit_metric(outcome: str, backend: str) -> None:
 
 def _reset_for_testing() -> None:
     """Drop all in-process state. Tests call this between cases."""
-    global _redis_client, _redis_checked
     _local_locks.clear()
-    _redis_client = None
-    _redis_checked = False
+    _current_lock_tokens.set({})

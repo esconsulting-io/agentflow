@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import escape
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
@@ -164,6 +165,11 @@ def _build_request_context(
     return request_context
 
 
+def _prompt_escape(value: Any) -> str:
+    """Escape client-provided scalar values before rendering XML-ish prompt context."""
+    return escape(str(value))
+
+
 def _render_page_context(data: dict[str, Any]) -> str | None:
     """Render the 'page' session context key into an XML-ish prompt block."""
     page_id = data.get("page_id")
@@ -172,26 +178,26 @@ def _render_page_context(data: dict[str, Any]) -> str | None:
 
     page_label = data.get("page_label", page_id)
     lines: list[str] = ["<page_context>"]
-    lines.append(f"  page: {page_label} ({page_id})")
+    lines.append(f"  page: {_prompt_escape(page_label)} ({_prompt_escape(page_id)})")
 
     route = data.get("route")
     if isinstance(route, dict):
         path = route.get("path", "")
         query = route.get("query")
         if isinstance(query, dict) and query:
-            qs = "&".join(f"{k}={v}" for k, v in query.items())
-            lines.append(f"  route: {path}?{qs}")
+            qs = "&amp;".join(f"{_prompt_escape(k)}={_prompt_escape(v)}" for k, v in query.items())
+            lines.append(f"  route: {_prompt_escape(path)}?{qs}")
         elif path:
-            lines.append(f"  route: {path}")
+            lines.append(f"  route: {_prompt_escape(path)}")
 
     docs_url = data.get("docs_url")
     if isinstance(docs_url, str) and docs_url.strip():
-        lines.append(f"  docs: {docs_url.strip()}")
+        lines.append(f"  docs: {_prompt_escape(docs_url.strip())}")
 
     llm_context = data.get("llm_context")
     if isinstance(llm_context, str) and llm_context.strip():
         lines.append("")
-        lines.append(f"  {llm_context.strip()}")
+        lines.append(f"  {_prompt_escape(llm_context.strip())}")
 
     visible_data = data.get("data")
     if isinstance(visible_data, dict) and visible_data:
@@ -199,9 +205,9 @@ def _render_page_context(data: dict[str, Any]) -> str | None:
         lines.append("  <visible_data>")
         for key, value in visible_data.items():
             if isinstance(value, list):
-                lines.append(f"    {key}: {', '.join(str(v) for v in value)}")
+                lines.append(f"    {_prompt_escape(key)}: {', '.join(_prompt_escape(v) for v in value)}")
             else:
-                lines.append(f"    {key}: {value}")
+                lines.append(f"    {_prompt_escape(key)}: {_prompt_escape(value)}")
         lines.append("  </visible_data>")
 
     lines.append("</page_context>")
@@ -225,16 +231,16 @@ def _render_selection_context(data: dict[str, Any]) -> str | None:
         return None
     lines = ["<selection_context>"]
     if isinstance(type_, str) and type_.strip():
-        lines.append(f"  type: {type_.strip()}")
-    lines.append(f"  id: {id_.strip()}")
+        lines.append(f"  type: {_prompt_escape(type_.strip())}")
+    lines.append(f"  id: {_prompt_escape(id_.strip())}")
     name = data.get("name")
     if isinstance(name, str) and name.strip():
-        lines.append(f"  name: {name.strip()}")
+        lines.append(f"  name: {_prompt_escape(name.strip())}")
     fields = data.get("fields")
     if isinstance(fields, dict) and fields:
         lines.append("  <fields>")
         for k, v in fields.items():
-            lines.append(f"    {k}: {v}")
+            lines.append(f"    {_prompt_escape(k)}: {_prompt_escape(v)}")
         lines.append("  </fields>")
     lines.append("</selection_context>")
     return "\n".join(lines)

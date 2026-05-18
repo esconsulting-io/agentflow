@@ -68,3 +68,44 @@ def test_customer_entity_resolver_module_name_is_stable(tmp_path):
     resolver_path.write_text("", encoding="utf-8")
 
     assert _customer_resolver_module_name(resolver_path) == _customer_resolver_module_name(resolver_path)
+
+
+@pytest.mark.asyncio
+async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
+    """Same dynamic id but different metadata must resolve as distinct refs."""
+    received: list[list[dict]] = []
+
+    @entity_resolvers.entity_resolver("dynamic")
+    async def resolve_dynamic(refs: list[dict]):
+        received.append(refs)
+        return refs
+
+    refs = [
+        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
+        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q2"}},
+    ]
+
+    await entity_resolvers.resolve_entities(refs)
+
+    assert received, "dynamic resolver should have been invoked"
+    assert len(received[0]) == 2, "distinct-metadata dynamic mentions must not be deduped away"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_mentions_with_identical_metadata_are_deduped():
+    received: list[list[dict]] = []
+
+    @entity_resolvers.entity_resolver("dynamic")
+    async def resolve_dynamic(refs: list[dict]):
+        received.append(refs)
+        return refs
+
+    refs = [
+        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
+        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
+    ]
+
+    await entity_resolvers.resolve_entities(refs)
+
+    assert received
+    assert len(received[0]) == 1, "identical dynamic mentions must still dedupe"

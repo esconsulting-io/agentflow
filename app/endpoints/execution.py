@@ -114,6 +114,7 @@ from framework.prompts.runtime_blocks import (
     route_registered_prompt_blocks,
 )
 from framework.prompts.system_context import conversation_summary_event
+from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
 from framework.services.execution_service import ExecutionService
@@ -713,6 +714,8 @@ async def _persist_error_assistant_message(
     error_message: str,
 ) -> None:
     """Persist an error assistant message so it survives page refresh."""
+    safe_error_type = redact_text(error_type, max_chars=256)
+    safe_error_message = redact_text(error_message)
     try:
         error_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
@@ -724,8 +727,8 @@ async def _persist_error_assistant_message(
             seq=error_seq,
             extra_metadata={
                 "is_error": True,
-                "error_type": error_type,
-                "error_message": error_message,
+                "error_type": safe_error_type,
+                "error_message": safe_error_message,
             },
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
@@ -785,8 +788,8 @@ def _error_info_from_event(event: Any) -> dict[str, Any]:
         error_message = str(content) if content is not None else "Execution failed"
     call_id, parent_call_id, root_call_id = _event_call_ids(event)
     return {
-        "error_type": str(error_type),
-        "error_message": str(error_message),
+        "error_type": redact_text(str(error_type), max_chars=256),
+        "error_message": redact_text(str(error_message)),
         "call_id": call_id,
         "parent_call_id": parent_call_id,
         "root_call_id": root_call_id,
@@ -807,8 +810,8 @@ def _error_info_from_end_result(result: Any) -> dict[str, Any] | None:
     if "error_type" not in result and result.get("success") is not False:
         return None
     return {
-        "error_type": str(result.get("error_type") or "ToolError"),
-        "error_message": str(result["error_message"]),
+        "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),
+        "error_message": redact_text(str(result["error_message"])),
     }
 
 
@@ -1356,13 +1359,18 @@ class _DetachedSseRelay:
 
 
 def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]) -> dict[str, Any]:
+    safe_error_info = redact_value(error_info)
     return {
         "type": "error",
         "call_id": root_call_id,
         "root_call_id": root_call_id,
         "content": {
-            "error_type": error_info.get("error_type", "ExecutionError"),
-            "error_message": error_info.get("error_message", "Execution failed"),
+            "error_type": safe_error_info.get("error_type", "ExecutionError")
+            if isinstance(safe_error_info, dict)
+            else "ExecutionError",
+            "error_message": safe_error_info.get("error_message", "Execution failed")
+            if isinstance(safe_error_info, dict)
+            else "Execution failed",
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -1493,7 +1501,10 @@ async def _direct_tool_persisting_stream(
             try:
                 await record_completion(
                     result=None,
-                    error_info={"error_type": type(exc).__name__, "error_message": str(exc)},
+                    error_info={
+                        "error_type": redact_text(type(exc).__name__, max_chars=256),
+                        "error_message": redact_text(str(exc)),
+                    },
                     status="failed",
                     seq=None,
                 )
@@ -1556,8 +1567,8 @@ async def _consume_detached_chat_stream(
         logger.exception("Detached chat execution failed")
         final_status = "failed"
         error_info = {
-            "error_type": type(e).__name__,
-            "error_message": str(e),
+            "error_type": redact_text(type(e).__name__, max_chars=256),
+            "error_message": redact_text(str(e)),
             "root_call_id": root_call_id,
         }
         await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
@@ -2333,8 +2344,8 @@ async def chat_with_agent(
                 user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
-                    "error_type": type(http_exc).__name__,
-                    "error_message": str(http_exc.detail or http_exc),
+                    "error_type": redact_text(type(http_exc).__name__, max_chars=256),
+                    "error_message": redact_text(str(http_exc.detail or http_exc)),
                 },
             )
             _conversation_run_finalized = True
@@ -2398,8 +2409,8 @@ async def chat_with_agent(
                 user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
-                    "error_type": type(e).__name__,
-                    "error_message": str(e),
+                    "error_type": redact_text(type(e).__name__, max_chars=256),
+                    "error_message": redact_text(str(e)),
                 },
             )
             _conversation_run_finalized = True
@@ -2784,7 +2795,10 @@ async def run_tool_directly(
                 conversation_id=_direct_tool_conversation_id or "",
                 user_id=current_user.auth0_user_id,
                 status="failed",
-                error_info={"error_type": type(e).__name__, "error_message": str(e)},
+                error_info={
+                    "error_type": redact_text(type(e).__name__, max_chars=256),
+                    "error_message": redact_text(str(e)),
+                },
             )
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
@@ -3129,7 +3143,10 @@ async def run_sub_agent_directly(
                 conversation_id=_persisted_conversation_id or "",
                 user_id=current_user.auth0_user_id,
                 status="failed",
-                error_info={"error_type": type(http_exc).__name__, "error_message": str(http_exc.detail)},
+                error_info={
+                    "error_type": redact_text(type(http_exc).__name__, max_chars=256),
+                    "error_message": redact_text(str(http_exc.detail)),
+                },
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id:
@@ -3151,7 +3168,10 @@ async def run_sub_agent_directly(
                 conversation_id=_persisted_conversation_id or "",
                 user_id=current_user.auth0_user_id,
                 status="failed",
-                error_info={"error_type": type(e).__name__, "error_message": str(e)},
+                error_info={
+                    "error_type": redact_text(type(e).__name__, max_chars=256),
+                    "error_message": redact_text(str(e)),
+                },
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id and not _execution_handed_off:
@@ -3354,8 +3374,8 @@ async def compress_conversation_history(
                 pre_compaction_failure_recorded = True
             yield Event.error(
                 call_id=call_id,
-                error_message=str(e),
-                error_type=type(e).__name__,
+                error_message=redact_text(str(e)),
+                error_type=redact_text(type(e).__name__, max_chars=256),
                 seq=ctx.next_seq(),
             )
         finally:

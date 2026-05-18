@@ -3,6 +3,7 @@
 
 from datetime import datetime, timezone
 from functools import cached_property
+from html import escape
 import json
 import time
 from typing import Any
@@ -358,19 +359,19 @@ class PromptMixin:
 
         context_lines: list[str] = []
         if request_context.get("user_name"):
-            context_lines.append(f"Name: {request_context['user_name']}")
+            context_lines.append(f"Name: {escape(str(request_context['user_name']))}")
         if request_context.get("user_email"):
-            context_lines.append(f"Email: {request_context['user_email']}")
+            context_lines.append(f"Email: {escape(str(request_context['user_email']))}")
         if request_context.get("user_company"):
-            context_lines.append(f"Company: {request_context['user_company']}")
+            context_lines.append(f"Company: {escape(str(request_context['user_company']))}")
         if request_context.get("user_title"):
-            context_lines.append(f"Title: {request_context['user_title']}")
+            context_lines.append(f"Title: {escape(str(request_context['user_title']))}")
         if request_context.get("user_department"):
-            context_lines.append(f"Department: {request_context['user_department']}")
+            context_lines.append(f"Department: {escape(str(request_context['user_department']))}")
         if request_context.get("user_is_manager"):
             context_lines.append("Role: Manager")
         if request_context.get("user_timezone"):
-            context_lines.append(f"Timezone: {request_context['user_timezone']}")
+            context_lines.append(f"Timezone: {escape(str(request_context['user_timezone']))}")
         if context_lines:
             parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
 

@@ -228,8 +228,10 @@ def _format_entity_tags(
     max_chars: int,
     head_chars: int,
     tail_chars: int,
+    max_total_chars: int,
 ) -> list[str]:
     tags: list[str] = []
+    remaining_total = max_total_chars if max_total_chars > 0 else None
     for ent in entities:
         if not isinstance(ent, dict):
             continue
@@ -253,7 +255,23 @@ def _format_entity_tags(
             attrs += f' id="{_xml_attr(ent_id)}"'
         if name:
             attrs += f' name="{_xml_attr(name)}"'
-        tags.append(f"<resolved_mention {attrs}>\n{content}\n</resolved_mention>")
+        prefix = f"<resolved_mention {attrs}>\n"
+        suffix = "\n</resolved_mention>"
+        if remaining_total is not None:
+            content_budget = remaining_total - len(prefix) - len(suffix)
+            if content_budget <= 0:
+                break
+            if len(content) > content_budget:
+                content = _middle_truncate(
+                    content,
+                    max_chars=content_budget,
+                    head_chars=min(head_chars, max(0, int(content_budget * 0.7))),
+                    tail_chars=min(tail_chars, max(0, int(content_budget * 0.3))),
+                )
+        tag = f"{prefix}{content}{suffix}"
+        tags.append(tag)
+        if remaining_total is not None:
+            remaining_total -= len(tag)
     return tags
 
 
@@ -269,6 +287,7 @@ def build_llm_input_with_context_tags(
     document_head_chars: int = 10_000,
     document_tail_chars: int = 10_000,
     max_entity_chars: int = 50_000,
+    max_entity_total_chars: int = 100_000,
     entity_head_chars: int = 10_000,
     entity_tail_chars: int = 10_000,
 ) -> AggregatedInput:
@@ -279,6 +298,7 @@ def build_llm_input_with_context_tags(
     entity_tags = _format_entity_tags(
         entities,
         max_chars=max_entity_chars,
+        max_total_chars=max_entity_total_chars,
         head_chars=entity_head_chars,
         tail_chars=entity_tail_chars,
     )

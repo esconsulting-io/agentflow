@@ -32,6 +32,11 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 DEFAULT_TTL_SECONDS = TTL_COMMS
 
 
+def _unbounded_result(result: Any) -> Any:
+    """Recover the full tool result behind a client-bounded event preview."""
+    return getattr(result, "_unbounded_tool_result", result)
+
+
 # ---------------------------------------------------------------------------
 # Summarizer helpers
 # ---------------------------------------------------------------------------
@@ -364,7 +369,8 @@ async def cache_large_result(
     config = _REGISTRY.get(tool_name)
     if config is None or not conversation_id:
         return None
-    if not isinstance(result, dict):
+    full_result = _unbounded_result(result)
+    if not isinstance(full_result, dict):
         return None
 
     threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
@@ -377,11 +383,13 @@ async def cache_large_result(
         # stalled while the payload is converted. It does not copy ``result``;
         # that is safe because the tool return is awaited in ``_run_single_tool``
         # before any sibling can touch it.
-        encoded = await asyncio.to_thread(json.dumps, result, ensure_ascii=False, separators=(",", ":"), default=str)
+        encoded = await asyncio.to_thread(
+            json.dumps, full_result, ensure_ascii=False, separators=(",", ":"), default=str
+        )
         encoded_byte_length = len(encoded.encode("utf-8"))
         if threshold > ALWAYS_CACHE and len(encoded) < threshold:
             return None
-        summary = config.summarizer(result)
+        summary = config.summarizer(full_result)
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache summary failed for {tool_name}, skipping cache",

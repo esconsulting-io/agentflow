@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Coroutine
 import inspect
+import json
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -73,7 +74,7 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return []
 
     by_system: dict[str, list[dict[str, Any]]] = {}
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
     for ref in refs:
         if len(seen) >= MAX_CONTEXT_REFS:
             logger.warning(f"Context refs capped at {MAX_CONTEXT_REFS}; extra refs skipped")
@@ -89,7 +90,26 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if not isinstance(ref_id, str) or not ref_id.strip():
             continue
-        key = (system.strip(), ref_type.strip(), ref_id.strip())
+        normalized_system = system.strip()
+        if normalized_system == "dynamic":
+            # Dynamic mentions of the same id can still resolve to distinct
+            # context when they carry different mention_type_id/metadata, so
+            # those discriminators are part of the dedup identity.
+            metadata = ref.get("metadata")
+            metadata_key = (
+                json.dumps(metadata, sort_keys=True, separators=(",", ":"), default=str)
+                if isinstance(metadata, dict)
+                else ""
+            )
+            key: tuple[str, ...] = (
+                normalized_system,
+                ref_type.strip(),
+                ref_id.strip(),
+                str(ref.get("mention_type_id") or "").strip(),
+                metadata_key,
+            )
+        else:
+            key = (normalized_system, ref_type.strip(), ref_id.strip())
         if key in seen:
             continue
         seen.add(key)

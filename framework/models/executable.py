@@ -24,6 +24,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.security.redaction import redact_text, redact_value
 from framework.tools.progress import is_live_stream_content_type
 from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
@@ -785,9 +786,11 @@ class Executable(ABC):
             error_info = None
             if isinstance(e, FrameworkError):
                 try:
-                    error_info = e.to_error_info().model_dump()  # type: ignore[attr-defined]
+                    error_info = redact_value(e.to_error_info().model_dump())  # type: ignore[attr-defined]
                 except (ValueError, TypeError, RuntimeError):
                     error_info = None
+            safe_error_type = redact_text(type(e).__name__, max_chars=256)
+            safe_error_message = redact_text(str(e))
 
             # Persist error as agent text part for root-level agent executions only.
             # This ensures errors are visible on page refresh.
@@ -810,8 +813,8 @@ class Executable(ABC):
                         seq=context.next_seq(),
                         extra_metadata={
                             "is_error": True,
-                            "error_type": type(e).__name__,
-                            "error_message": str(e),
+                            "error_type": safe_error_type,
+                            "error_message": safe_error_message,
                             "error_info": error_info,
                         },
                     )
@@ -833,8 +836,8 @@ class Executable(ABC):
                 parent_call_id=parent_call_id,
                 root_call_id=context.root_call_id,
                 content={
-                    "error_message": str(e),
-                    "error_type": type(e).__name__,
+                    "error_message": safe_error_message,
+                    "error_type": safe_error_type,
                     "error_info": error_info,
                     "executable": {
                         "name": self.name,
@@ -860,14 +863,18 @@ class Executable(ABC):
                 llmobs_status = (
                     "success" if success else ("cancelled" if terminal_error_type == "OperationCancelled" else "error")
                 )
+                safe_terminal_error_type = (
+                    redact_text(terminal_error_type, max_chars=256) if terminal_error_type else None
+                )
+                safe_terminal_error_message = redact_text(terminal_error_message) if terminal_error_message else None
                 llmobs_output = (
                     sanitize_llmobs_value(final_result)
                     if success
                     else sanitize_llmobs_value(
                         {
                             "status": llmobs_status,
-                            "error_type": terminal_error_type,
-                            "error_message": terminal_error_message,
+                            "error_type": safe_terminal_error_type,
+                            "error_message": safe_terminal_error_message,
                             "result": final_result,
                         }
                     )
@@ -889,8 +896,8 @@ class Executable(ABC):
                 else:
                     _tag_span("duration_ms", duration * 1000)
                 if not success and terminal_error_type:
-                    _tag_span("error.type", terminal_error_type)
-                    _tag_span("error.msg", terminal_error_message or "")
+                    _tag_span("error.type", redact_text(terminal_error_type, max_chars=256))
+                    _tag_span("error.msg", redact_text(terminal_error_message or ""))
                 if not _obs_span_closed:
                     _obs_span_cm.__exit__(None, None, None)
             except (ValueError, TypeError, RuntimeError):
@@ -960,8 +967,8 @@ class Executable(ABC):
                         metrics=ExecutionMetrics(
                             duration=duration,
                             success=False,
-                            error_type=terminal_error_type or "ExecutionError",
-                            error_message=terminal_error_message,
+                            error_type=redact_text(terminal_error_type or "ExecutionError", max_chars=256),
+                            error_message=redact_text(terminal_error_message) if terminal_error_message else None,
                             total_tokens=llm_metrics.get("total_tokens", 0),
                             input_tokens=llm_metrics.get("input_tokens", 0),
                             output_tokens=llm_metrics.get("output_tokens", 0),

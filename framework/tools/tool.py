@@ -18,7 +18,7 @@ import json
 import math
 import os
 import time
-from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
+from typing import Any, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
 
 from framework.artifacts.defaults import normalize_progress_phrases
@@ -113,6 +113,23 @@ _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
 MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
 
 
+class _ClientBoundedToolResult(dict):
+    """Dict-shaped public preview that keeps the full value for internal cache/history paths.
+
+    Invariant: the full payload rides on the ``_unbounded_tool_result``
+    instance attribute, NOT in the dict body, and is recovered downstream
+    by ``result_summarizers._unbounded_result`` via ``getattr``. Because a
+    plain ``dict(...)`` / ``{**copy}`` of this object yields a real ``dict``
+    that silently drops the attribute, any code on the path between here and
+    ``cache_large_result`` must pass this object through by reference and
+    never shallow-copy it into a bare dict, or large results stop caching.
+    """
+
+    def __init__(self, preview_payload: dict[str, Any], unbounded_result: Any) -> None:
+        super().__init__(preview_payload)
+        self._unbounded_tool_result = unbounded_result
+
+
 # Worst-case characters a single source character can expand to in a compact
 # JSON string body: a control char escaped as ``\uXXXX``. Used to derive a
 # cheap upper bound on the encoded length of a ``str`` without encoding it.
@@ -155,12 +172,13 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
         encoded = str(jsonable)
     if len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS:
         return jsonable
-    return {
+    preview_payload = {
         "truncated": True,
         "original_type": type(jsonable).__name__,
         "preview": encoded[:MAX_TOOL_EVENT_CONTENT_CHARS],
         "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
     }
+    return _ClientBoundedToolResult(preview_payload, jsonable)
 
 
 def _strip_framework_injected_params_from_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -1019,6 +1037,38 @@ class Tool(Executable):
 
         return args
 
+    async def _await_approval_response(
+        self,
+        future: asyncio.Future,
+        context: ExecutionContext,
+    ) -> Any:
+        """Wait for approval without cancelling the manager-owned future."""
+        cancellation_token = context.cancellation_token
+        if cancellation_token is None:
+            return await future
+        if cancellation_token.is_set():
+            raise OperationCancelled(context.call_id)
+
+        cancel_task = asyncio.create_task(cancellation_token.wait())
+        try:
+            done, _ = await asyncio.wait({future, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
+            if future in done:
+                return future.result()
+            raise OperationCancelled(context.call_id)
+        finally:
+            cancel_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await cancel_task
+
+    @staticmethod
+    def _coerce_approval_status(status: Any) -> ApprovalStatus | None:
+        if isinstance(status, ApprovalStatus):
+            return status
+        try:
+            return ApprovalStatus(str(status))
+        except (TypeError, ValueError):
+            return None
+
     async def _handle_approval_workflow(
         self,
         validated_args: dict[str, Any],
@@ -1096,9 +1146,26 @@ class Tool(Executable):
             seq=context.next_seq(),
         )
 
-        response = await future
+        try:
+            response = await self._await_approval_response(future, context)
+        except (OperationCancelled, asyncio.CancelledError, GeneratorExit):
+            with contextlib.suppress(Exception):
+                await mgr.cancel_approval(
+                    approval_request.id,
+                    reason="Execution was cancelled while waiting for approval",
+                    canceller_id=getattr(context, "user_id", None) or "system",
+                )
+            raise
+        finally:
+            cleanup_request = getattr(mgr, "_cleanup_request", None)
+            if callable(cleanup_request):
+                cleanup = cast(Callable[[str], Awaitable[None]], cleanup_request)
+                with contextlib.suppress(Exception):
+                    await cleanup(approval_request.id)
 
-        if response.status == ApprovalStatus.DENIED:
+        response_status = self._coerce_approval_status(getattr(response, "status", None))
+
+        if response_status == ApprovalStatus.DENIED:
             denial_reason = getattr(response, "reason", None)
             approver = getattr(response, "approver", "Unknown")
             with contextlib.suppress(Exception):
@@ -1140,7 +1207,7 @@ class Tool(Executable):
                     "reason": denial_reason,
                 },
             )
-        elif response.status == ApprovalStatus.TIMEOUT:
+        elif response_status == ApprovalStatus.TIMEOUT:
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_TIMEOUT,
@@ -1172,9 +1239,32 @@ class Tool(Executable):
                 error_type="APPROVAL_TIMEOUT",
                 details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
             )
+        elif response_status == ApprovalStatus.CANCELLED:
+            reason = getattr(response, "reason", None) or "Approval request was cancelled"
+            raise ToolExecutionError(
+                message=redact_text(f"Approval cancelled for tool '{self.name}': {reason}"),
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="APPROVAL_CANCELLED",
+                details={"approval_request_id": approval_request.id, "reason": reason},
+            )
+        elif response_status not in {ApprovalStatus.APPROVED, ApprovalStatus.BYPASSED}:
+            status_label = getattr(response, "status", None)
+            raise ToolExecutionError(
+                message=redact_text(f"Approval did not resolve to an executable status for tool '{self.name}'"),
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="APPROVAL_INVALID_STATUS",
+                details={"approval_request_id": approval_request.id, "status": str(status_label)},
+            )
         else:
-            if response.modified_arguments is not None:
-                updated_args = dict(response.modified_arguments)
+            modified_arguments = getattr(response, "modified_arguments", None)
+            if modified_arguments is not None:
+                updated_args = dict(modified_arguments)
                 updated_args.pop("blocking", None)
                 for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
                     updated_args.pop(param_name, None)
@@ -1188,7 +1278,11 @@ class Tool(Executable):
             # Approved / bypassed
             with contextlib.suppress(Exception):
                 yield Event(
-                    type=EventType.APPROVAL_APPROVED,
+                    type=(
+                        EventType.APPROVAL_BYPASSED
+                        if response_status == ApprovalStatus.BYPASSED
+                        else EventType.APPROVAL_APPROVED
+                    ),
                     call_id=context.call_id,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
@@ -1197,13 +1291,15 @@ class Tool(Executable):
                         "tool_name": self.name,
                         "approver": getattr(response, "approver", "System"),
                         "auto_approved": getattr(response, "auto_approved", False),
-                        "modified_arguments": response.modified_arguments,
+                        "modified_arguments": modified_arguments,
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
                         display_name=f"{self.name}",
                         label=self.label or self.name,
-                        description="Approval granted",
+                        description=(
+                            "Approval bypassed" if response_status == ApprovalStatus.BYPASSED else "Approval granted"
+                        ),
                         content_type="approval",
                         show_prompt_to_user=self.show_prompt_to_user,
                         show_in_timeline=self.show_in_timeline,

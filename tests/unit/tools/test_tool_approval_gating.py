@@ -281,3 +281,73 @@ async def test_tool_emits_approval_timeout_before_error():
 
     error_events = [e for e in events if e.type == EventType.ERROR]
     assert len(error_events) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_approval_does_not_execute_tool():
+    """A cancelled approval must fail closed, not fall through to execution."""
+    t = _approval_calc_tool()
+    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+
+    approval_event = None
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+
+    assert approval_event is not None
+    req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
+    assert req_id is not None
+
+    mgr = get_approval_manager()
+    cancelled = await mgr.cancel_approval(req_id, reason="run cancelled", canceller_id="tester")
+    assert cancelled is True
+
+    events = [approval_event]
+    async for ev in agen:
+        events.append(ev)
+
+    # The tool's add(2, 3) must never run for a cancelled approval.
+    result_deltas = [e for e in events if e.type == EventType.DELTA and e.content == 5]
+    assert not result_deltas, "Cancelled approval must not execute the tool"
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    error_info = error_events[0].content.get("error_info")
+    assert isinstance(error_info, dict)
+    assert error_info.get("error_type") == "APPROVAL_CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_approval_status_fails_closed():
+    """A non-executable, non-cancelled status must not be treated as approved."""
+    t = _approval_calc_tool()
+    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+
+    approval_event = None
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+
+    assert approval_event is not None
+    req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
+    assert req_id is not None
+
+    mgr = get_approval_manager()
+    # PENDING is not an executable terminal status; resolving the future with
+    # it must fail closed rather than fall through to the approved branch.
+    await mgr.respond_to_approval(req_id, status=ApprovalStatus.PENDING, approver_id="tester")
+
+    events = [approval_event]
+    async for ev in agen:
+        events.append(ev)
+
+    result_deltas = [e for e in events if e.type == EventType.DELTA and e.content == 5]
+    assert not result_deltas, "Unexpected approval status must not execute the tool"
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert len(error_events) == 1
+    error_info = error_events[0].content.get("error_info")
+    assert isinstance(error_info, dict)
+    assert error_info.get("error_type") == "APPROVAL_INVALID_STATUS"
