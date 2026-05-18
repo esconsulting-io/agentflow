@@ -75,6 +75,12 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     """Build an ``agents`` row dict from a registered name + its dumped decorator config."""
+    metadata: dict[str, Any] = {}
+    if config.get("label") is not None:
+        metadata["label"] = config["label"]
+    if config.get("icon_color") is not None:
+        metadata["icon_color"] = config["icon_color"]
+
     agent_data: dict[str, Any] = {
         "name": name,
         "description": config.get("description", f"System agent: {name}"),
@@ -92,10 +98,21 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", 3),
     }
+    if metadata:
+        agent_data["metadata"] = metadata
     agent_id = config.get("id")
     if agent_id:
         agent_data["agent_id"] = agent_id
     return agent_data
+
+
+def _merge_existing_agent_metadata(agent_data: dict[str, Any], existing: Any) -> None:
+    desired_metadata = agent_data.get("metadata")
+    if not isinstance(desired_metadata, dict):
+        return
+    existing_metadata = getattr(existing, "metadata", None) if existing else None
+    if isinstance(existing_metadata, dict) and existing_metadata:
+        agent_data["metadata"] = {**existing_metadata, **desired_metadata}
 
 
 def _configured_database_name(db: Any) -> str | None:
@@ -151,7 +168,10 @@ async def _upsert_system_agents(db: Any) -> int:
             logger.warning(f"System agent '{name}' has no _agent_config; skipping upsert")
             continue
 
-        await db.upsert_agent(_build_agent_data(name, agent_config.model_dump()))
+        agent_data = _build_agent_data(name, agent_config.model_dump())
+        if existing:
+            _merge_existing_agent_metadata(agent_data, existing)
+        await db.upsert_agent(agent_data)
         upserted += 1
 
     return upserted

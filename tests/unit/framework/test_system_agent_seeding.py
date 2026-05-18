@@ -1,7 +1,7 @@
 from agents import register_agent_implementations
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
-from framework.bootstrap.tenant_bootstrap import _build_agent_data
+from framework.bootstrap.tenant_bootstrap import _build_agent_data, _merge_existing_agent_metadata
 
 
 def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
@@ -50,3 +50,42 @@ def test_agent_bootstrap_persists_response_defaults():
 
     assert agent_data["voice"] == "friendly"
     assert agent_data["style"] == "balanced"
+
+
+def test_agent_bootstrap_persists_display_label_metadata():
+    agent_data = _build_agent_data(
+        "AtScaleAgent",
+        {
+            "description": "test",
+            "label": "AtScale",
+            "icon_color": "blue",
+        },
+    )
+
+    assert agent_data["metadata"]["label"] == "AtScale"
+    assert agent_data["metadata"]["icon_color"] == "blue"
+
+
+def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys():
+    class ExistingAgent:
+        metadata = {
+            "animation_type": "pulse",
+            "label": "Old label",
+        }
+
+    agent_data = _build_agent_data(
+        "AtScaleAgent",
+        {
+            "description": "test",
+            "label": "AtScale",
+            "icon_color": "blue",
+        },
+    )
+
+    _merge_existing_agent_metadata(agent_data, ExistingAgent())
+
+    assert agent_data["metadata"] == {
+        "animation_type": "pulse",
+        "label": "AtScale",
+        "icon_color": "blue",
+    }
