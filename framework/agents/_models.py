@@ -30,6 +30,11 @@ class ChatTurnResult:
     # turns with tool_use; passing the plain ``reasoning`` text alone loses
     # the signature and silently downgrades extended thinking on turn 2+.
     thinking_blocks: list[dict[str, Any]] | None = None
+    # Artifact rows the ArtifactMiddleware persisted while streaming this
+    # turn. A reflection-rejected draft never reaches the user, so the
+    # reject path drives these rows terminal — without this they would
+    # survive as records for content the user never saw.
+    streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass

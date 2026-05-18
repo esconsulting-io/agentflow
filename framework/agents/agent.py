@@ -86,6 +86,7 @@ from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
     ARTIFACT_MARKER_TAG_PATTERN,
     ArtifactMiddleware,
+    supersede_streamed_artifacts,
 )
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import get_live_stream_content_type
@@ -1057,6 +1058,11 @@ class Agent(PromptMixin, Executable):
             # Artifact middleware rewrites artifact XML in the stream into
             # structured markers; clients see markers, not raw XML.
             artifact_middleware = None
+            # Stable reference: the rescue path rebinds ``artifact_middleware``
+            # to None mid-stream, but the object (and the ids it persisted up
+            # to that point) must still be reachable for reflection-reject
+            # cleanup once the stream ends.
+            artifact_middleware_ref: ArtifactMiddleware | None = None
             if context.conversation_id:
                 msg_id_for_artifacts = f"msg_asst_{context.call_id}"
                 artifact_middleware = ArtifactMiddleware(
@@ -1064,6 +1070,7 @@ class Agent(PromptMixin, Executable):
                     msg_id_for_artifacts,
                     expand_cache_refs=(context.depth == 0),
                 )
+                artifact_middleware_ref = artifact_middleware
 
             def _drain_artifact_live_stream_events() -> list[Event]:
                 if artifact_middleware is None:
@@ -1255,6 +1262,8 @@ class Agent(PromptMixin, Executable):
             }
             if context.parent_call_id is not None and artifact_passthrough_markers:
                 final_payload["artifact_markers"] = artifact_passthrough_markers
+            if artifact_middleware_ref is not None and artifact_middleware_ref.streamed_artifact_ids:
+                final_payload["streamed_artifact_ids"] = artifact_middleware_ref.streamed_artifact_ids
 
             yield Event.delta(
                 call_id=context.call_id,
@@ -1404,6 +1413,7 @@ class Agent(PromptMixin, Executable):
         # it) — without this, streamed reasoning would be persisted as empty.
         reasoning_buffer = ""
         turn_thinking_blocks: list[dict[str, Any]] | None = None
+        turn_streamed_artifact_ids: list[str] = []
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
@@ -1535,6 +1545,9 @@ class Agent(PromptMixin, Executable):
                         turn_reasoning = event.content.get("reasoning_summary") or reasoning_buffer
                         raw_blocks = event.content.get("thinking_blocks")
                         turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
+                        raw_artifact_ids = event.content.get("streamed_artifact_ids")
+                        if isinstance(raw_artifact_ids, list):
+                            turn_streamed_artifact_ids = [a for a in raw_artifact_ids if isinstance(a, str)]
                         break
                     elif isinstance(event.content, str):
                         if getattr(event.metadata, "content_type", None) == "reasoning":
@@ -1616,6 +1629,7 @@ class Agent(PromptMixin, Executable):
                 reasoning_completed_at=reasoning_completed_at,
                 durable_text_part_id=durable_text_part_id,
                 thinking_blocks=turn_thinking_blocks,
+                streamed_artifact_ids=turn_streamed_artifact_ids,
             ),
         )
 
@@ -2192,6 +2206,13 @@ class Agent(PromptMixin, Executable):
                     if refinement is not None:
                         reflection_request = refinement
             if reflection_request == "refine":
+                # The buffered draft is discarded below; any artifact rows it
+                # persisted while streaming were never delivered to the user,
+                # so drive them terminal before retrying. Without this they
+                # survive as records the user never saw (an actionable draft
+                # for content that was rejected).
+                if turn_result.streamed_artifact_ids:
+                    await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
                 yield None, TurnOutcome.CONTINUE
                 return
 

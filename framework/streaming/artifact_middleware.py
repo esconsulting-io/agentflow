@@ -228,6 +228,61 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     "complete": {"complete"},
     "error": {"error"},
 }
+# Stream statuses an artifact must NOT linger in to be a real, user-facing
+# record. ``framework.services.artifact_review_markers`` mirrors this set as
+# its review-marker suppression gate: an artifact in one of these states is
+# never projected as an actionable draft.
+TERMINAL_UNUSABLE_STREAM_STATUS = "error"
+
+
+def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str, Any]:
+    """Build the persisted ``state`` patch for an artifact's terminal status.
+
+    Pure function of ``artifact_type`` + ``stream_status`` (no middleware
+    instance state), so the reflection-reject supersede path can reuse the
+    exact patch the streaming finalize/rescue paths write.
+    """
+    state: dict[str, Any] = {"stream_status": stream_status}
+    if stream_status in {"complete", "error"} and artifact_uses_progress_stream(
+        artifact_type,
+        artifact_default=get_artifact_default(artifact_type),
+    ):
+        state.update({"status_label": None, "progress_phase": None})
+    return state
+
+
+async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
+    """Drive each given artifact row to a terminal ``error`` status.
+
+    Used when reflection rejects a buffered draft: the rows the draft
+    persisted while streaming were never delivered to the user, so they must
+    not linger as real/in-progress records. Driving them to ``error`` reuses
+    the same review-marker suppression gate the cancel / idle-timeout rescue
+    path relies on (``artifact_review_markers._UNUSABLE_STREAM_STATUSES``), so
+    a rejected draft's artifacts are never projected as actionable.
+
+    The middleware's ``complete -> complete`` transition lock does not apply:
+    that lock constrains the middleware's own emission, and the rejected
+    draft's middleware is already finished. Best-effort per row — one failure
+    must not abort the others or the refine turn.
+    """
+    for artifact_id in artifact_ids:
+        try:
+            artifact = await ArtifactService.get_artifact(artifact_id)
+            if artifact is None:
+                continue
+            existing_state = artifact.state if isinstance(artifact.state, dict) else {}
+            if existing_state.get("stream_status") == TERMINAL_UNUSABLE_STREAM_STATUS:
+                continue
+            await ArtifactService.update_artifact_state(
+                artifact_id=artifact_id,
+                state=terminal_artifact_state(artifact.artifact_type, TERMINAL_UNUSABLE_STREAM_STATUS),
+            )
+        except (ValueError, TypeError, RuntimeError) as e:
+            logger.warning(
+                f"Failed to supersede rejected-draft artifact {artifact_id}: {e}",
+                exc_info=True,
+            )
 
 
 class ArtifactMiddleware:
@@ -273,6 +328,12 @@ class ArtifactMiddleware:
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
         self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
+        # Every artifact id this stream created or wrote content to. Reflection
+        # buffers a draft and discards it on rejection; the artifact rows the
+        # draft persisted would otherwise survive as records the user never
+        # saw. The reject path walks this set and drives each row terminal.
+        # Insertion-ordered (dict keys) so supersede is deterministic.
+        self._streamed_artifact_ids: dict[str, None] = {}
         self.artifact_execution_marked = False  # Whether "executing" state has been persisted
         self.last_emitted_artifact_marker: str | None = None
         self.last_partial_renderable_unit_count = 0
@@ -1524,12 +1585,17 @@ class ArtifactMiddleware:
             self._queued_live_stream_payloads.append(payload)
 
     def _terminal_artifact_state(self, artifact_type: str, stream_status: str) -> dict[str, Any]:
-        state: dict[str, Any] = {"stream_status": stream_status}
-        if stream_status in {"complete", "error"} and self._artifact_uses_progress_stream(
-            get_artifact_default(artifact_type)
-        ):
-            state.update({"status_label": None, "progress_phase": None})
-        return state
+        return terminal_artifact_state(artifact_type, stream_status)
+
+    def _track_streamed_artifact(self, artifact_id: str) -> None:
+        """Record an artifact id this stream persisted, for reject cleanup."""
+        if artifact_id:
+            self._streamed_artifact_ids[artifact_id] = None
+
+    @property
+    def streamed_artifact_ids(self) -> list[str]:
+        """Artifact ids this stream created or wrote content to, in order."""
+        return list(self._streamed_artifact_ids)
 
     async def _emit_artifact_progress_marker_if_needed(self) -> str:
         if not self.active_artifact_id or not self.tag_type:
@@ -1813,6 +1879,7 @@ class ArtifactMiddleware:
 
         self._assert_stream_status_transition("in_progress")
         self.active_artifact_id = artifact.id
+        self._track_streamed_artifact(artifact.id)
         if self._artifact_uses_progress_stream(artifact_default):
             self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
@@ -1966,6 +2033,7 @@ class ArtifactMiddleware:
                     updated_by_part_id=self.message_id,
                 )
             if artifact:
+                self._track_streamed_artifact(artifact.id)
                 context_state = artifact.state or {}
                 if stream_status:
                     state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
@@ -2002,6 +2070,7 @@ class ArtifactMiddleware:
                 **self._terminal_artifact_state(self.tag_type, stream_status_to_emit),
             },
         )
+        self._track_streamed_artifact(artifact.id)
 
         has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
         await self._write_artifact_context(

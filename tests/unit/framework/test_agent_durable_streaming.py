@@ -180,6 +180,11 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
         def drain_live_stream_payloads(self) -> list[dict]:
             return []
 
+        @property
+        def streamed_artifact_ids(self) -> list[str]:
+            # Passthrough persists no artifact rows.
+            return []
+
     agent = Agent(
         name="ArtifactAgent",
         llm_service=MockLLMService(responses=[f"Before {marker} after"]),
