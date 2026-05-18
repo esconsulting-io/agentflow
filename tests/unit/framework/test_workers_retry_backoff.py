@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_current_tenant
 from framework.workers.scheduled_wake_worker import ScheduledWakeWorker
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -64,3 +66,17 @@ def test_retry_delay_when_base_equals_max(monkeypatch: pytest.MonkeyPatch) -> No
     assert worker._retry_delay_seconds(1) == 45
     assert worker._retry_delay_seconds(2) == 45
     assert worker._retry_delay_seconds(10) == 45
+
+
+@pytest.mark.asyncio
+async def test_setup_uses_normalized_tenant_for_database_and_tool_context() -> None:
+    worker = ScheduledWakeWorker(tenant=" Tenant_A ")
+
+    try:
+        await worker.setup()
+
+        assert worker.tenant == "tenant_a"
+        assert get_current_tenant() == "tenant_a"
+        assert get_tenant_id() == "tenant_a"
+    finally:
+        await worker.teardown()

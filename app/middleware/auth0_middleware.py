@@ -20,6 +20,7 @@ import jwt
 from pydantic import BaseModel, Field
 
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, settings
+from framework.context.tool_context import set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import (
@@ -413,7 +414,25 @@ def _apply_usage_context(*, user_id: str, auth0_principal_type: str) -> None:
     request_principal_type.set(billing_type)
 
 
-def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
+def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str) -> str:
+    """Bind both tenant ContextVars for the request from a resolved principal.
+
+    The framework keeps two independent tenant ContextVars: the DB-routing one
+    (``framework.database.connection._current_tenant``, set via
+    ``set_current_tenant``) and the tool-execution one
+    (``framework.context.tool_context.current_tenant_id``, set via
+    ``set_tenant_context``). Tenant-scoped reads such as
+    ``ResultCache``/``clear_conversation`` resolve through the latter and fail
+    closed (cache miss / skipped purge) when it is unset.
+
+    Endpoints that route through ``set_request_tool_context`` bind both, but the
+    ``conversations.py`` cached-result GET and DELETE handlers (and the
+    scheduled-wake worker) do not, so binding the tool-context tenant here — the
+    single point every authenticated principal already passes through for DB
+    tenant binding — keeps the two vars consistent on every authenticated path.
+    The per-endpoint ``set_request_tool_context`` call remains valid and
+    idempotent on top of this.
+    """
     try:
         tenant_name = validate_tenant_name(tenant_name)
     except ValueError as exc:
@@ -421,6 +440,7 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
 
     try:
         set_current_tenant(tenant_name)
+        set_tenant_context(tenant_name, user_id)
     except (RuntimeError, ValueError) as exc:
         logger.error(f"Failed to set tenant context for tenant {tenant_name}: {exc}")
         raise HTTPException(
@@ -451,6 +471,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         )
     tenant_name = _apply_tenant_context(
         token_tenant,
+        user_id=user_id,
         invalid_detail="Machine token includes an invalid tenant claim.",
     )
 
@@ -508,6 +529,7 @@ async def _build_user_principal(
     try:
         tenant_name = _apply_tenant_context(
             tenant_name,
+            user_id=auth0_user_id,
             invalid_detail="User account has an invalid tenant mapping. Contact your administrator.",
         )
     except HTTPException as exc:
@@ -614,7 +636,11 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
         dev_user = _get_dev_user()
-        set_current_tenant(dev_user.tenant_name)
+        _apply_tenant_context(
+            dev_user.tenant_name,
+            user_id=dev_user.auth0_user_id,
+            invalid_detail="Dev bypass tenant is invalid.",
+        )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 
@@ -649,7 +675,11 @@ async def get_current_principal(
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
         dev_user = _get_dev_user()
-        set_current_tenant(dev_user.tenant_name)
+        _apply_tenant_context(
+            dev_user.tenant_name,
+            user_id=dev_user.auth0_user_id,
+            invalid_detail="Dev bypass tenant is invalid.",
+        )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 
@@ -703,7 +733,11 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user()
-        set_current_tenant(dev_user.tenant_name)
+        _apply_tenant_context(
+            dev_user.tenant_name,
+            user_id=dev_user.auth0_user_id,
+            invalid_detail="Dev bypass tenant is invalid.",
+        )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         return dev_user
 

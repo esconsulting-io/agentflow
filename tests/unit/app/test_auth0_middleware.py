@@ -668,3 +668,117 @@ def test_apply_usage_context_maps_machine_to_service(_reset_usage_context):
 
     assert request_user_id.get() == "svc-user"
     assert request_principal_type.get() == "service"
+
+
+# ---------------------------------------------------------------------------
+# Tool-context tenant binding (adversarial ADV-3 P0).
+#
+# The framework keeps two independent tenant ContextVars: the DB-routing one
+# (``framework.database.connection`` / ``set_current_tenant``) and the
+# tool-execution one (``framework.context.tool_context.current_tenant_id`` /
+# ``get_tenant_id``). Tenant-scoped reads (``ResultCache.get`` /
+# ``clear_conversation``) resolve through the latter and fail closed when it
+# is unset. The ``conversations.py`` cached-result GET/DELETE handlers and the
+# scheduled-wake worker never call ``set_request_tool_context``, so the auth
+# dependency itself must bind the tool-context tenant on every authenticated
+# path or artifact/cached-result expansion 404s and conversation deletes
+# orphan cached rows. ``set_current_tenant`` is stubbed (DB-routing side) so
+# these assert only the tool-context var the cache actually reads.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_user_token_binds_tool_context_tenant(monkeypatch):
+    """A real user token makes ``get_tenant_id()`` return the JWT tenant.
+
+    Without this the conversations cached-result GET endpoints (which only
+    resolve the principal, never ``set_request_tool_context``) leave the
+    tool-context tenant unset and ``ResultCache`` fails closed → SPA 404.
+    """
+    from framework.context.tool_context import get_tenant_context, get_tenant_id
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_user(_credentials())
+
+    assert get_tenant_id() == "tenant-good"
+    # User id is bound too — the tenant binding must not clobber it to None.
+    assert get_tenant_context() == ("tenant-good", "auth0|user-1")
+
+
+@pytest.mark.asyncio
+async def test_machine_principal_binds_tool_context_tenant(monkeypatch):
+    """A verified M2M principal binds ``get_tenant_id()`` to the token tenant.
+
+    The scheduled background paths a machine principal drives must be able to
+    write/serve ``cached_results`` rather than silently skipping the cache.
+    """
+    from framework.context.tool_context import get_tenant_context, get_tenant_id
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        return {
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+            "azp": "svc-client-id",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_principal(
+        _request({"snc-tenant": "tenant-good", "snc-userid": "on-behalf-of-user"}),
+        _credentials(),
+    )
+
+    assert get_tenant_id() == "tenant-good"
+    assert get_tenant_context() == ("tenant-good", "on-behalf-of-user")
+
+
+@pytest.mark.asyncio
+async def test_dev_bypass_binds_tool_context_tenant(monkeypatch):
+    """Dev-bypass routes through ``_apply_tenant_context`` and binds the
+    tool-context tenant just like real principals."""
+    from framework.context.tool_context import get_tenant_id
+
+    expected_dev_user = _auth0_user(user_id="dev|local-user", tenant="dev-tenant")
+
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    await auth0_middleware.get_current_user(None)
+
+    assert get_tenant_id() == "dev-tenant"
+
+
+@pytest.mark.asyncio
+async def test_apply_tenant_context_binds_both_tenant_vars(monkeypatch):
+    """``_apply_tenant_context`` is the single point that binds *both* the
+    DB-routing and tool-context tenant vars, keeping them consistent."""
+    from framework.context.tool_context import get_tenant_id
+
+    seen: list[str | None] = []
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda name: seen.append(name))
+
+    returned = auth0_middleware._apply_tenant_context(
+        "tenant-good",
+        user_id="auth0|user-1",
+        invalid_detail="irrelevant",
+    )
+
+    assert returned == "tenant-good"
+    assert seen == ["tenant-good"]
+    assert get_tenant_id() == "tenant-good"

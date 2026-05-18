@@ -15,6 +15,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
+from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
@@ -25,6 +26,7 @@ CACHED_RESULTS_TABLE = sa.Table(
     "cached_results",
     sa.MetaData(),
     sa.Column("id", sa.String(20), primary_key=True),
+    sa.Column("tenant_id", sa.String(255), nullable=True),
     sa.Column("conversation_id", sa.String(255), nullable=False),
     sa.Column("data", JSONB, nullable=False),
     sa.Column("items_key", sa.String(255), nullable=True),
@@ -38,8 +40,34 @@ _NOT_EXPIRED = sa.or_(
 )
 
 
+def _scoped_predicate(conversation_id: str, cache_id: str) -> sa.ColumnElement[bool] | None:
+    """Build the tenant + conversation + freshness predicate for a read.
+
+    ``cached_results`` is a single table shared across every tenant, so a
+    cache_id resolution must be pinned to the caller's tenant — conversation
+    scoping alone is insufficient for the CRM/email/Slack payloads it holds.
+
+    Returns ``None`` (caller treats as a miss) when no tenant is bound to the
+    execution context: a read with no provable owner must never fall back to
+    serving another tenant's row.
+    """
+    tenant_id = get_tenant_id()
+    if tenant_id is None:
+        logger.error(
+            "ResultCache read without tenant context; treating as cache miss",
+            data={"cache_id": cache_id, "conversation_id": conversation_id},
+        )
+        return None
+    return sa.and_(
+        CACHED_RESULTS_TABLE.c.id == cache_id,
+        CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
+        CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+        _NOT_EXPIRED,
+    )
+
+
 class ResultCache:
-    """Conversation-scoped cache for large tool results, stored in PostgreSQL."""
+    """Tenant- and conversation-scoped cache for large tool results, in PostgreSQL."""
 
     async def store(
         self,
@@ -49,7 +77,7 @@ class ResultCache:
         *,
         items_key: str | None = None,
         ttl_seconds: int,
-    ) -> str:
+    ) -> str | None:
         """Store an already-serialized result in Postgres, return cache_id (``cr_<uuid12>``).
 
         ``encoded_data`` is the JSON the caller already produced and
@@ -59,11 +87,22 @@ class ResultCache:
         being handed back to SQLAlchemy as a dict, which would re-run
         ``json.dumps`` at bind time.
 
+        Returns ``None`` (caller skips caching) when no tenant is bound to the
+        execution context: ``cached_results`` is shared across tenants, so a
+        row written without a tenant could later be served cross-tenant.
+
         ``ttl_seconds`` is required: callers (``register_cached_tool`` /
         ``_REGISTRY``) all pick a deliberate TTL bucket (``TTL_CRM`` /
         ``TTL_COMMS`` / ``TTL_REALTIME`` / ``TTL_METADATA``). Values
         ``<= 0`` skip expiry entirely.
         """
+        tenant_id = get_tenant_id()
+        if tenant_id is None:
+            logger.error(
+                "ResultCache store without tenant context; skipping cache",
+                data={"conversation_id": conversation_id},
+            )
+            return None
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
         if encoded_byte_length > MAX_RESULT_CACHE_BYTES:
             raise ValueError(f"Cached tool result exceeds {MAX_RESULT_CACHE_BYTES} bytes")
@@ -73,6 +112,7 @@ class ResultCache:
             await session.execute(
                 sa.insert(CACHED_RESULTS_TABLE).values(
                     id=cache_id,
+                    tenant_id=tenant_id,
                     conversation_id=conversation_id,
                     data=sa.cast(sa.bindparam("data_json", encoded_data, type_=sa.Text()), JSONB),
                     items_key=items_key,
@@ -84,28 +124,24 @@ class ResultCache:
 
     async def get(self, conversation_id: str, cache_id: str) -> dict | None:
         """Retrieve full cached result dict. Returns None if expired or missing."""
+        predicate = _scoped_predicate(conversation_id, cache_id)
+        if predicate is None:
+            return None
         db = await get_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(CACHED_RESULTS_TABLE.c.data).where(
-                    CACHED_RESULTS_TABLE.c.id == cache_id,
-                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
-                    _NOT_EXPIRED,
-                )
-            )
+            result = await session.execute(sa.select(CACHED_RESULTS_TABLE.c.data).where(predicate))
             row = result.first()
         return row.data if row else None
 
     async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None:
         """Retrieve just the items array for artifact expansion. Returns None if expired."""
+        predicate = _scoped_predicate(conversation_id, cache_id)
+        if predicate is None:
+            return None
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(
-                    CACHED_RESULTS_TABLE.c.id == cache_id,
-                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
-                    _NOT_EXPIRED,
-                )
+                sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(predicate)
             )
             row = result.first()
 
@@ -121,18 +157,38 @@ class ResultCache:
         return obj if isinstance(obj, list) else None
 
     async def clear_conversation(self, conversation_id: str) -> None:
-        """Delete all entries for a conversation."""
+        """Delete this tenant's entries for a conversation.
+
+        Scoped to the bound tenant so deleting a conversation can never reach
+        across the shared table into another tenant's cached rows. With no
+        tenant context there is no provable owner — skip rather than delete
+        cross-tenant; orphaned rows expire on their own TTL.
+        """
+        tenant_id = get_tenant_id()
+        if tenant_id is None:
+            logger.error(
+                "ResultCache clear_conversation without tenant context; skipping",
+                data={"conversation_id": conversation_id},
+            )
+            return
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.delete(CACHED_RESULTS_TABLE).where(
+                    CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
                     CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
                 )
             )
             await session.commit()
 
     async def cleanup_expired(self, *, batch_size: int = 1000) -> int:
-        """Delete expired entries in batches to avoid long-running locks."""
+        """Delete expired entries in batches to avoid long-running locks.
+
+        Deliberately tenant-agnostic: this is a time-only TTL sweep
+        (``expires_at <= now()``) that exposes no payload, runs from a
+        tenant-less maintenance context, and must still reap NULL-tenant
+        orphan rows. The cross-tenant guard belongs on read/serve paths.
+        """
         db = await get_database()
         total_deleted = 0
         while True:

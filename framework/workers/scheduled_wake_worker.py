@@ -15,7 +15,8 @@ from typing import Any
 from tenacity import RetryCallState, wait_exponential
 
 from framework.batch.processor import _trigger_scheduled_sleep_followup
-from framework.database.connection import set_current_tenant
+from framework.context.tool_context import clear_context, set_tenant_context
+from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import (
     claim_due_scheduled_wakeups,
@@ -70,6 +71,7 @@ class ScheduledWakeWorker(PollingWorker):
 
     def __init__(self, tenant: str | None = None):
         super().__init__(tenant)
+        self.tenant = validate_tenant_name(self.tenant)
         self.poll_interval = _int_env("SCHEDULED_WAKE_POLL_INTERVAL_SECONDS", default=5, minimum=1)
         self.claim_limit = _int_env("SCHEDULED_WAKE_CLAIM_LIMIT", default=25, minimum=1)
         self.claim_lease_seconds = _int_env("SCHEDULED_WAKE_CLAIM_LEASE_SECONDS", default=900, minimum=30)
@@ -81,11 +83,21 @@ class ScheduledWakeWorker(PollingWorker):
         )
 
     async def setup(self) -> None:
-        # Ensure all DB calls in this worker are scoped to the intended tenant.
+        # Bind both tenant ContextVars: the DB-routing one
+        # (``set_current_tenant``) so this worker's own queries are tenant
+        # scoped, and the tool-execution one (``set_tenant_context``) so the
+        # woken agent run triggered via ``_trigger_scheduled_sleep_followup``
+        # — which inherits this ambient context rather than re-binding it —
+        # resolves tenant-scoped reads (``ResultCache``) instead of failing
+        # closed. There is no user principal for a tenant background worker.
         set_current_tenant(self.tenant)
+        set_tenant_context(self.tenant, None)
 
     async def teardown(self) -> None:
-        set_current_tenant(None)
+        # ``clear_context`` resets every request ContextVar and also calls
+        # ``set_current_tenant(None)``, so it symmetrically unwinds both vars
+        # bound in ``setup`` at the worker boundary.
+        clear_context()
 
     async def poll(self) -> None:
         wakeups = await claim_due_scheduled_wakeups(

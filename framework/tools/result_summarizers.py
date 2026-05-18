@@ -404,6 +404,11 @@ async def cache_large_result(
             data={"tool_name": tool_name, "error": str(exc)},
         )
         return None
+    if cache_id is None:
+        # No tenant context: ResultCache skipped the write. Returning a summary
+        # with a null cache_id would hand the LLM an unresolvable reference, so
+        # skip caching and let the caller use the full result.
+        return None
     return {
         "cache_id": cache_id,
         "tool_name": tool_name,

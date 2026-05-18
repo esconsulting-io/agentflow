@@ -18,8 +18,9 @@ import uuid
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database
+from framework.database.connection import close_database, get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -37,10 +38,23 @@ pytestmark = [
 ]
 
 
+def _env_tenant() -> str:
+    return validate_tenant_name(os.environ["TENANT"])
+
+
+def _encode_payload(payload: dict) -> tuple[str, int]:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    return encoded, len(encoded.encode("utf-8"))
+
+
 @pytest.fixture(autouse=True)
 async def _fresh_db_instance():
     await close_database()
+    # ``cached_results`` is tenant-scoped: ``ResultCache.store`` skips the
+    # write and reads miss without a tenant bound to the execution context.
+    set_tenant_context(_env_tenant(), "user_cached_result_it")
     yield
+    clear_context()
 
 
 @pytest.mark.asyncio
@@ -53,13 +67,115 @@ async def test_cr_prefix_round_trips_cached_result():
 
     try:
         cache = get_result_cache()
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-        cache_id = await cache.store(conversation_id, encoded, len(encoded.encode("utf-8")), ttl_seconds=300)
+        encoded, encoded_byte_length = _encode_payload(payload)
+        cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
 
         result = await get_cached_result(cache_id, conversation_id=conversation_id)
 
         assert result == payload
     finally:
+        await get_result_cache().clear_conversation(conversation_id)
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_cr_cache_id_does_not_resolve_under_other_tenant():
+    """A cache_id stored under tenant A must not resolve under tenant B.
+
+    ``cached_results`` is a single table shared across every tenant. The only
+    pre-H14 isolation was conversation_id + a 48-bit cache_id; this asserts
+    the tenant predicate so a leaked/guessed cache_id can never cross the
+    tenant boundary (audit finding H14).
+    """
+    tenant_a = _env_tenant()
+    tenant_b = f"{tenant_a}_other_{uuid.uuid4().hex[:8]}"
+    payload = {"items": [{"id": 1, "secret": "tenant-a-only"}], "total": 1}
+
+    set_tenant_context(tenant_a, "user_a")
+    conv = await ConversationService.create_conversation(title="cr xtenant")
+    conversation_id = conv.id
+    cache = get_result_cache()
+    encoded, encoded_byte_length = _encode_payload(payload)
+    cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+    assert cache_id is not None
+
+    try:
+        # Same tenant resolves it.
+        assert await cache.get(conversation_id, cache_id) == payload
+
+        # A different tenant, same conversation_id + cache_id: must miss on
+        # every read path, and the resolver tool must raise rather than serve.
+        set_tenant_context(tenant_b, "user_b")
+        assert await cache.get(conversation_id, cache_id) is None
+        assert await cache.get_items(conversation_id, cache_id) is None
+        with pytest.raises(ToolError, match=cache_id):
+            await get_cached_result(cache_id, conversation_id=conversation_id)
+
+        # Tenant B clearing the conversation must not delete tenant A's row.
+        await cache.clear_conversation(conversation_id)
+        set_tenant_context(tenant_a, "user_a")
+        assert await cache.get(conversation_id, cache_id) == payload
+    finally:
+        set_tenant_context(tenant_a, "user_a")
+        await get_result_cache().clear_conversation(conversation_id)
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_store_without_tenant_context_skips_cache():
+    """No tenant bound → store skips (returns None) instead of writing an
+    unscoped, cross-tenant-resolvable row."""
+    clear_context()
+    conv_id = f"conv_no_tenant_{uuid.uuid4().hex[:8]}"
+    try:
+        payload = {"items": [1]}
+        encoded, encoded_byte_length = _encode_payload(payload)
+        cache_id = await get_result_cache().store(conv_id, encoded, encoded_byte_length, ttl_seconds=300)
+        assert cache_id is None
+    finally:
+        set_tenant_context(_env_tenant(), "user_cached_result_it")
+
+
+@pytest.mark.asyncio
+async def test_principal_tenant_binding_resolves_cached_result():
+    """Principal resolution alone (no ``set_request_tool_context``) must make
+    cached-result reads resolve.
+
+    Reproduces the conversations cached-result GET path: those handlers only
+    resolve a principal via the auth dependency and never call
+    ``set_request_tool_context``. ``_apply_tenant_context`` (the single tenant
+    binding point every authenticated principal passes through) must therefore
+    bind the tool-context tenant so ``ResultCache.get`` resolves instead of
+    failing closed → 404 for every tenant.
+    """
+    from app.middleware import auth0_middleware
+
+    tenant = _env_tenant()
+    payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
+
+    set_tenant_context(tenant, "user_store")
+    conv = await ConversationService.create_conversation(title="principal bind")
+    conversation_id = conv.id
+    encoded, encoded_byte_length = _encode_payload(payload)
+    cache_id = await get_result_cache().store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+    assert cache_id is not None
+
+    try:
+        # Drop all request context, then bind ONLY via the real middleware
+        # helper — exactly what a cached-result GET request does (principal
+        # resolution, no per-endpoint tool-context setup).
+        clear_context()
+        assert await get_result_cache().get(conversation_id, cache_id) is None
+
+        auth0_middleware._apply_tenant_context(
+            tenant,
+            user_id="auth0|reader",
+            invalid_detail="irrelevant",
+        )
+        assert await get_result_cache().get(conversation_id, cache_id) == payload
+        assert await get_result_cache().get_items(conversation_id, cache_id) == payload["items"]
+    finally:
+        set_tenant_context(tenant, "user_store")
         await get_result_cache().clear_conversation(conversation_id)
         await ConversationService.delete_conversation(conversation_id)
 
