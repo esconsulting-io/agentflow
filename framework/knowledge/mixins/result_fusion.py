@@ -4,6 +4,7 @@ Verified: rank-bm25 v0.2.2
 """
 
 from collections import defaultdict
+import hashlib
 import logging
 from typing import Any
 
@@ -194,71 +195,94 @@ class ReciprocalRankFusion:
         return doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
 
 
+def _cross_kb_dedup_key(doc: Document) -> str:
+    """
+    Stable chunk identity for cross-KB dedup.
+
+    The same chunk ingested into multiple KBs must collapse to one entry.
+    ``document_id`` + ``chunk_index`` is the canonical chunk identity (set at
+    ingestion in knowledge_base.py). When either is absent the per-KB
+    ``Document.id`` is a fresh UUID and cannot match across KBs, so fall back
+    to a content hash, which is stable for byte-identical chunks.
+    """
+    metadata = doc.metadata or {}
+    document_id = metadata.get("document_id")
+    chunk_index = metadata.get("chunk_index")
+    if chunk_index is None:
+        chunk_index = metadata.get("chunk_number")
+    if document_id is not None and chunk_index is not None:
+        return f"docid::{document_id}::{chunk_index}"
+    return f"content::{hashlib.sha256((doc.content or '').encode('utf-8')).hexdigest()}"
+
+
 def fuse_cross_kb_results(
     per_kb_results: list[tuple[str, list[Document]]],
 ) -> list[Document]:
     """
-    Merge results from multiple knowledge bases using actual relevance scores.
+    Fuse results from multiple knowledge bases by per-KB rank (RRF).
 
-    Cross-KB documents are disjoint (each exists in exactly one KB), so rank-based
-    RRF produces identical scores for every KB's top result. Instead, we use the
-    absolute relevance scores already computed during within-KB search:
+    There is no commensurate way to compare raw relevance scores across
+    heterogeneous KBs: cosine ``semantic_score`` and ``ts_rank_cd``
+    ``ts_rank_score`` live on different scales, and re-sorting on them also
+    discards each KB's upstream MMR + reranker ordering. Instead, each KB's
+    list arrives already in its final intended order (post-rerank, post-MMR
+    — see ``KnowledgeBase.search``) and is fused with Reciprocal Rank Fusion::
 
-    - semantic_score (cosine similarity): directly comparable across KBs
-    - ts_rank_score (raw ts_rank_cd): comparable keyword relevance across KBs
-    - Falls back to within-KB RRF score for context chunks / edge cases
+        score = Σ_kb 1 / (k + rank_in_that_kb)
+
+    ``k`` is the same RRF constant used for within-KB fusion
+    (``ReciprocalRankFusion().k``) — one source of truth.
+
+    Chunks are deduplicated by stable identity (see ``_cross_kb_dedup_key``);
+    the best-RRF-positioned instance is kept and KB provenance is unioned into
+    ``fusion_sources``. A single KB through this path is an order-preserving
+    no-op (one rank list → RRF is strictly monotonic in rank).
 
     Args:
-        per_kb_results: List of (kb_name, documents) tuples from each KB search
+        per_kb_results: List of (kb_name, documents) tuples, each list already
+            in that KB's final post-MMR/post-rerank order.
 
     Returns:
-        Score-ranked list of Documents with cross-KB scores in metadata
+        Rank-fused list of Documents with ``rrf_score`` and unioned
+        ``fusion_sources`` in metadata.
     """
-    all_docs: list[Document] = []
+    k = ReciprocalRankFusion().k
+
+    rrf_scores: dict[str, float] = defaultdict(float)
+    chosen_doc: dict[str, Document] = {}
+    chosen_rank: dict[str, int] = {}
+    source_kbs: dict[str, list[str]] = defaultdict(list)
 
     for kb_name, docs in per_kb_results:
-        for doc in docs:
-            cross_score = _extract_cross_kb_score(doc.metadata)
+        for rank, doc in enumerate(docs, 1):
+            key = _cross_kb_dedup_key(doc)
+            rrf_scores[key] += 1.0 / (k + rank)
+            if kb_name not in source_kbs[key]:
+                source_kbs[key].append(kb_name)
+            # Keep the instance with the strongest single-KB rank (smallest
+            # rank). RRF score is the sum across KBs; the kept Document is
+            # the best-positioned occurrence so its content/metadata is the
+            # one most relevant to the query.
+            if key not in chosen_doc or rank < chosen_rank[key]:
+                chosen_doc[key] = doc
+                chosen_rank[key] = rank
 
-            doc.metadata = {
-                **doc.metadata,
-                "score": cross_score,
-                "rrf_score": cross_score,
-                "fusion_sources": [kb_name],
-                "kb_name": kb_name,
-            }
-            all_docs.append(doc)
+    fused: list[Document] = []
+    for key, score in rrf_scores.items():
+        doc = chosen_doc[key]
+        sources = source_kbs[key]
+        doc.metadata = {
+            **doc.metadata,
+            "score": score,
+            "rrf_score": score,
+            "fusion_sources": sources,
+            "kb_name": sources[0],
+        }
+        fused.append(doc)
 
-    # Deterministic sort: score desc, document id asc
-    all_docs.sort(key=lambda d: (-float(d.metadata.get("score", 0)), str(getattr(d, "id", ""))))
-    return all_docs
-
-
-def _extract_cross_kb_score(metadata: dict) -> float:
-    """
-    Extract the best cross-KB-comparable relevance score from document metadata.
-
-    semantic_score (cosine similarity) is the gold standard — it measures absolute
-    query-document similarity in the same vector space regardless of KB.
-
-    For keyword-only results, ts_rank_score (raw ts_rank_cd before per-KB
-    normalization) is used. These values are naturally smaller than the semantic
-    threshold (0.3+), so keyword-only results rank below semantic matches.
-    """
-    semantic = metadata.get("semantic_score")
-    if semantic is not None:
-        return float(semantic)
-
-    ts_rank = metadata.get("ts_rank_score")
-    if ts_rank is not None:
-        return float(ts_rank)
-
-    for key in ("original_score", "score", "rrf_score"):
-        val = metadata.get(key)
-        if val is not None:
-            return float(val)
-
-    return 0.0
+    # Deterministic tie-break: RRF score desc, then stable dedup key asc.
+    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), _cross_kb_dedup_key(d)))
+    return fused
 
 
 def fuse_multi_query_results(

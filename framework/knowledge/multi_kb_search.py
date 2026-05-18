@@ -94,7 +94,7 @@ async def search_multiple_kbs(
     This function handles:
     - Parallel KB initialization and search (with concurrency limit)
     - Per-KB timeout handling
-    - Cross-KB score-based merging for consistent ranking
+    - Cross-KB rank fusion (RRF) preserving each KB's post-MMR/rerank order
     - Standardized response format
 
     Args:
@@ -219,7 +219,9 @@ async def search_multiple_kbs(
             },
         }
 
-    # Merge cross-KB results using actual relevance scores (not rank-based RRF)
+    # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
+    # not commensurate across heterogeneous KBs. Each KB's list is already in
+    # its final post-rerank/post-MMR order; RRF preserves that for a single KB.
     fused_documents = fuse_cross_kb_results(fusion_input)
 
     # Limit results
