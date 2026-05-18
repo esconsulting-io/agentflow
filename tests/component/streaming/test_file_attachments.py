@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from framework.attachments.ingestion import estimate_tokens
+from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.parsers import (
     CSVParser,
     ImageParser,
@@ -399,22 +399,22 @@ def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> dict
     }
 
 
-def test_token_estimation():
-    """Test token estimation functionality"""
+async def test_token_counting():
+    """Test attachment token counting functionality."""
     # Test basic cases
-    assert estimate_tokens("Hello world") > 0
-    assert estimate_tokens("") == 0
-    assert estimate_tokens("This is a longer text") > estimate_tokens("Short")
+    assert await count_attachment_tokens("Hello world") > 0
+    assert await count_attachment_tokens("") == 0
+    assert await count_attachment_tokens("This is a longer text") > await count_attachment_tokens("Short")
 
     # COMPREHENSIVE ACCURACY VALIDATION
     test_cases = [
-        ("Hello world", estimate_tokens("Hello world")),
+        ("Hello world", await count_attachment_tokens("Hello world")),
         (
             "This is a longer text with more words",
-            estimate_tokens("This is a longer text with more words"),
+            await count_attachment_tokens("This is a longer text with more words"),
         ),
-        ("", estimate_tokens("")),
-        ("Single", estimate_tokens("Single")),
+        ("", await count_attachment_tokens("")),
+        ("Single", await count_attachment_tokens("Single")),
     ]
 
     accuracy_results = []

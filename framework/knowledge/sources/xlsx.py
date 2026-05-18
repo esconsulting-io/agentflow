@@ -11,6 +11,7 @@ from pathlib import Path
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -50,59 +51,67 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
             file_path: Path to the Excel file
             max_rows: Maximum rows to read per sheet (default 1000)
         """
-        import pandas as pd
 
-        # Read all sheets
-        all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=max_rows)
+        def read_sync() -> tuple[str, dict]:
+            import pandas as pd
 
-        content_parts = []
-        metadata = {"sheet_count": len(all_sheets), "sheets": []}
+            # Read all sheets
+            all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=max_rows)
 
-        for sheet_name, df in all_sheets.items():
-            # Skip empty sheets
-            if df.empty:
-                continue
+            content_parts = []
+            metadata = {"sheet_count": len(all_sheets), "sheets": []}
 
-            sheet_metadata = {
-                "sheet_name": sheet_name,
-                "rows": len(df),
-                "columns": len(df.columns),
-                "column_names": list(df.columns),
-            }
+            for sheet_name, df in all_sheets.items():
+                # Skip empty sheets
+                if df.empty:
+                    continue
 
-            # Convert DataFrame to readable text
-            sheet_content = [f"\n=== SHEET: {sheet_name} ==="]
-            sheet_content.append(f"Dimensions: {len(df)} rows × {len(df.columns)} columns")
+                sheet_metadata = {
+                    "sheet_name": sheet_name,
+                    "rows": len(df),
+                    "columns": len(df.columns),
+                    "column_names": list(df.columns),
+                }
 
-            if not df.empty:
-                # Add column headers
-                sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
+                # Convert DataFrame to readable text
+                sheet_content = [f"\n=== SHEET: {sheet_name} ==="]
+                sheet_content.append(f"Dimensions: {len(df)} rows × {len(df.columns)} columns")
 
-                # Add sample of data (first few rows)
-                sheet_content.append("\nData preview:")
+                if not df.empty:
+                    # Add column headers
+                    sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
 
-                # Convert to string representation, handling various data types
-                df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
-                sheet_content.append(df_str)
+                    # Add sample of data (first few rows)
+                    sheet_content.append("\nData preview:")
 
-                # Add summary statistics for numeric columns
-                numeric_cols = df.select_dtypes(include=["number"]).columns
-                if len(numeric_cols) > 0:
-                    sheet_content.append("\nNumeric column summaries:")
-                    for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
-                        series = df[col].dropna()
-                        if len(series) > 0:
-                            sheet_content.append(
-                                f"  {col}: min={series.min():.2f}, max={series.max():.2f}, mean={series.mean():.2f}"
-                            )
+                    # Convert to string representation, handling various data types
+                    df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
+                    sheet_content.append(df_str)
 
-            content_parts.append("\n".join(sheet_content))
-            metadata["sheets"].append(sheet_metadata)
+                    # Add summary statistics for numeric columns
+                    numeric_cols = df.select_dtypes(include=["number"]).columns
+                    if len(numeric_cols) > 0:
+                        sheet_content.append("\nNumeric column summaries:")
+                        for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
+                            series = df[col].dropna()
+                            if len(series) > 0:
+                                sheet_content.append(
+                                    f"  {col}: min={series.min():.2f}, max={series.max():.2f}, mean={series.mean():.2f}"
+                                )
 
-        content = "\n\n".join(content_parts)
-        logger.debug(f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets")
+                content_parts.append("\n".join(sheet_content))
+                metadata["sheets"].append(sheet_metadata)
 
-        return content, metadata
+            content = "\n\n".join(content_parts)
+            logger.debug(f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets")
+
+            return content, metadata
+
+        return await run_with_timeout(
+            read_sync,
+            timeout_type="general",
+            wrap_errors=False,
+        )
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """

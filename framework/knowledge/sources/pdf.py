@@ -3,8 +3,6 @@ from collections.abc import AsyncGenerator
 import logging
 import os
 
-import fitz  # PyMuPDF
-
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
@@ -36,7 +34,9 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
     async def _read_pdf(self, file_path: str) -> tuple[str, dict]:
         """Reads a PDF file and returns its text content with metadata."""
 
-        def read_sync():
+        def read_sync() -> tuple[str, dict]:
+            import fitz  # PyMuPDF
+
             doc = fitz.open(file_path)
             text_parts = []
             metadata = {

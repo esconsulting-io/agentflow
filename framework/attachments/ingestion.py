@@ -5,6 +5,7 @@ Handles the processing pipeline: upload -> parse -> validate -> store metadata.
 Metadata is stored in PostgreSQL database (attachments table).
 """
 
+import asyncio
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -101,15 +102,18 @@ async def _save_metadata_or_rollback_s3(
         raise
 
 
-def estimate_tokens(text: str, model: str = "gpt-5.4") -> int:
+async def count_attachment_tokens(text: str, model: str = "gpt-5.4") -> int:
     """
-    Fast token estimation using LiteLLM.
+    Count parsed attachment text tokens with LiteLLM's local tokenizer.
 
-    Uses LiteLLM token counting for accurate counts.
+    This is a preflight context-budget guard, not provider usage from a model
+    call. ``litellm.token_counter`` is CPU-bound and runs on text up to
+    ``MAX_TEXT_LENGTH`` chars, so it is offloaded to a worker thread to keep the
+    request event loop responsive.
     """
     target_model = model or DEFAULT_AGENT_LLM_MODEL
     try:
-        return litellm.token_counter(model=target_model, text=text)
+        return await asyncio.to_thread(litellm.token_counter, model=target_model, text=text)
     except Exception as e:
         raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
 
@@ -177,10 +181,13 @@ async def ingest_file(
             parser = get_parser(file_path)
             parsed_content = await parser.parse(file_path)
 
-        # Estimate tokens and validate context size
-        estimated_tokens = estimate_tokens(parsed_content["text"])
-        if estimated_tokens > MAX_CONTEXT_TOKENS:
-            raise ValueError(f"File content too large: {estimated_tokens:,} tokens (max: {MAX_CONTEXT_TOKENS:,})")
+        # Count parsed text before storing so oversized attachments cannot
+        # later blow the chat context budget. The persisted API field remains
+        # ``estimated_tokens`` because final prompt usage depends on future
+        # model/context assembly.
+        token_count = await count_attachment_tokens(parsed_content["text"])
+        if token_count > MAX_CONTEXT_TOKENS:
+            raise ValueError(f"File content too large: {token_count:,} tokens (max: {MAX_CONTEXT_TOKENS:,})")
 
         # Generate unique file ID
         file_id = str(uuid.uuid4())
@@ -208,7 +215,7 @@ async def ingest_file(
             "conversation_id": conversation_id,
             "uploaded_by_user_id": uploaded_by_user_id,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
-            "estimated_tokens": estimated_tokens,
+            "estimated_tokens": token_count,
             "summary": parsed_content["summary"],
             "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
@@ -224,7 +231,7 @@ async def ingest_file(
 
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
-            f"-> {estimated_tokens:,} tokens for {agent_id}/{conversation_id}"
+            f"-> {token_count:,} tokens for {agent_id}/{conversation_id}"
         )
 
         return {"file_id": file_id, "metadata": metadata, "content": parsed_content}

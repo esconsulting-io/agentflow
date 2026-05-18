@@ -12,6 +12,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
+from framework.utils.timeout_utils import run_with_timeout
 from framework.vision.analyzer import VisionAnalyzer
 
 logger = get_logger()
@@ -26,20 +27,28 @@ class PDFParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            import fitz  # PyMuPDF
 
-            doc = fitz.open(file_path)
-            text_parts = []
+            def read_sync() -> tuple[str, int]:
+                import fitz  # PyMuPDF
 
-            for page_num in range(doc.page_count):
-                page = doc.load_page(page_num)
-                page_text = page.get_text()
-                if page_text.strip():
-                    text_parts.append(page_text)
+                doc = fitz.open(file_path)
+                text_parts = []
 
-            text = "\n".join(text_parts)
-            page_count = doc.page_count
-            doc.close()
+                for page_num in range(doc.page_count):
+                    page = doc.load_page(page_num)
+                    page_text = page.get_text()
+                    if page_text.strip():
+                        text_parts.append(page_text)
+
+                page_count = doc.page_count
+                doc.close()
+                return "\n".join(text_parts), page_count
+
+            text, page_count = await run_with_timeout(
+                read_sync,
+                timeout_type="general",
+                wrap_errors=False,
+            )
 
             if len(text) > MAX_TEXT_LENGTH:
                 text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
@@ -110,33 +119,41 @@ class CSVParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            import pandas as pd
 
-            df = pd.read_csv(file_path)
-            schema = {col: str(dtype) for col, dtype in df.dtypes.items()}
-            preview_df = df.head(MAX_PREVIEW_ROWS)
-            markdown_table = preview_df.to_markdown(index=False, tablefmt="grid")
+            def read_sync() -> dict[str, Any]:
+                import pandas as pd
 
-            text_parts = [
-                f"CSV File: {os.path.basename(file_path)}",
-                f"Rows: {len(df):,}, Columns: {len(df.columns)}",
-                "Schema:",
-                *[f"- {col}: {dtype}" for col, dtype in schema.items()],
-                "\nPreview:",
-                markdown_table,
-            ]
+                df = pd.read_csv(file_path)
+                schema = {col: str(dtype) for col, dtype in df.dtypes.items()}
+                preview_df = df.head(MAX_PREVIEW_ROWS)
+                markdown_table = preview_df.to_markdown(index=False, tablefmt="grid")
 
-            text = "\n".join(text_parts)
+                text_parts = [
+                    f"CSV File: {os.path.basename(file_path)}",
+                    f"Rows: {len(df):,}, Columns: {len(df.columns)}",
+                    "Schema:",
+                    *[f"- {col}: {dtype}" for col, dtype in schema.items()],
+                    "\nPreview:",
+                    markdown_table,
+                ]
 
-            return {
-                "text": text,
-                "structured": {
-                    "schema": schema,
-                    "row_count": len(df),
-                    "column_count": len(df.columns),
-                },
-                "summary": f"CSV with {len(df):,} rows, {len(df.columns)} columns",
-            }
+                text = "\n".join(text_parts)
+
+                return {
+                    "text": text,
+                    "structured": {
+                        "schema": schema,
+                        "row_count": len(df),
+                        "column_count": len(df.columns),
+                    },
+                    "summary": f"CSV with {len(df):,} rows, {len(df.columns)} columns",
+                }
+
+            return await run_with_timeout(
+                read_sync,
+                timeout_type="general",
+                wrap_errors=False,
+            )
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing CSV file {file_path}: {e}")
             return {
@@ -202,26 +219,34 @@ class ExcelParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            import pandas as pd
 
-            excel_file = pd.ExcelFile(file_path)
-            text_parts = [f"Excel File: {os.path.basename(file_path)}"]
+            def read_sync() -> dict[str, Any]:
+                import pandas as pd
 
-            for sheet_name in excel_file.sheet_names[:3]:  # Limit to 3 sheets
-                df = pd.read_excel(excel_file, sheet_name=sheet_name)
-                text_parts.append(f"\n--- Sheet: {sheet_name} ---")
-                text_parts.append(df.head(MAX_PREVIEW_ROWS).to_string())
+                excel_file = pd.ExcelFile(file_path)
+                text_parts = [f"Excel File: {os.path.basename(file_path)}"]
 
-            if len(excel_file.sheet_names) > 3:
-                text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
+                for sheet_name in excel_file.sheet_names[:3]:  # Limit to 3 sheets
+                    df = pd.read_excel(excel_file, sheet_name=sheet_name)
+                    text_parts.append(f"\n--- Sheet: {sheet_name} ---")
+                    text_parts.append(df.head(MAX_PREVIEW_ROWS).to_string())
 
-            text = "\n".join(text_parts)
+                if len(excel_file.sheet_names) > 3:
+                    text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
 
-            return {
-                "text": text,
-                "structured": {"sheets": excel_file.sheet_names},
-                "summary": f"Excel file with {len(excel_file.sheet_names)} sheets",
-            }
+                text = "\n".join(text_parts)
+
+                return {
+                    "text": text,
+                    "structured": {"sheets": excel_file.sheet_names},
+                    "summary": f"Excel file with {len(excel_file.sheet_names)} sheets",
+                }
+
+            return await run_with_timeout(
+                read_sync,
+                timeout_type="general",
+                wrap_errors=False,
+            )
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing Excel file {file_path}: {e}")
             return {
