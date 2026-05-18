@@ -2,7 +2,8 @@ import pytest
 
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
-from framework.tools.tool import Tool
+from framework.tools import tool as tool_module
+from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 
 pytestmark = pytest.mark.unit
 
@@ -76,3 +77,65 @@ def test_framework_agents_public_import_exports_subagent():
 
     assert Agent.__name__ == "Agent"
     assert SubAgent.__name__ == "SubAgent"
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        "hello world",
+        "a short streamed token delta",
+        "x" * 1000,
+        42,
+        3.14,
+        True,
+        None,
+    ],
+)
+def test_bounded_jsonable_short_delta_skips_full_json_dumps(monkeypatch, delta):
+    """Streaming-sized scalars/strings must not pay a full ``json.dumps`` encode.
+
+    The cap check used to ``json.dumps``-encode every delta just to measure it.
+    A delta that cannot approach the cap takes the fast path, so ``json.dumps``
+    is never reached for it.
+    """
+
+    def exploding_json_dumps(*_args, **_kwargs):
+        raise AssertionError("json.dumps must not be invoked for sub-cap deltas")
+
+    monkeypatch.setattr(tool_module.json, "dumps", exploding_json_dumps)
+
+    assert _bounded_tool_result_to_jsonable(delta) == delta
+
+
+def test_bounded_jsonable_oversized_string_is_still_capped():
+    """Genuinely oversized content is truncated exactly as before the fast path."""
+    oversized = "z" * (MAX_TOOL_EVENT_CONTENT_CHARS + 25)
+
+    bounded = _bounded_tool_result_to_jsonable(oversized)
+
+    assert isinstance(bounded, dict)
+    assert bounded["truncated"] is True
+    assert bounded["original_type"] == "str"
+    assert len(bounded["preview"]) == MAX_TOOL_EVENT_CONTENT_CHARS
+    # Compact JSON adds the two surrounding quotes to the raw length.
+    assert bounded["omitted_chars"] == (len(oversized) + 2) - MAX_TOOL_EVENT_CONTENT_CHARS
+
+
+def test_bounded_jsonable_oversized_container_is_still_capped():
+    """A large non-scalar payload bypasses the fast path and is truncated."""
+    oversized = {"chunk": "q" * (MAX_TOOL_EVENT_CONTENT_CHARS + 10)}
+
+    bounded = _bounded_tool_result_to_jsonable(oversized)
+
+    assert isinstance(bounded, dict)
+    assert bounded["truncated"] is True
+    assert bounded["original_type"] == "dict"
+    assert len(bounded["preview"]) == MAX_TOOL_EVENT_CONTENT_CHARS
+    assert bounded["omitted_chars"] > 0
+
+
+def test_bounded_jsonable_small_container_still_serialized():
+    """Small containers stay on the full path but pass through unchanged."""
+    payload = {"a": 1, "b": ["x", "y"], "c": None}
+
+    assert _bounded_tool_result_to_jsonable(payload) == payload

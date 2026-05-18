@@ -464,6 +464,164 @@ async def test_get_current_principal_uses_user_path_when_user_token_is_valid(mon
 
 
 @pytest.mark.asyncio
+async def test_get_current_principal_verifies_machine_token_exactly_once(monkeypatch):
+    """A machine token is routed by its unverified claims and verified once.
+
+    Previously every request verified as a user first and re-verified as a
+    machine on failure (two JWKS lookups + two decodes for every machine
+    call). The unverified ``gty``/``sub`` peek now selects the machine
+    verifier directly, so ``_verify_user_token`` is never called and the
+    machine token is verified a single time.
+    """
+    verify_calls: list[str] = []
+
+    def fake_unverified_decode(_token, **kwargs):
+        assert kwargs["options"]["verify_signature"] is False
+        return {"sub": "svc-client@clients", "gty": "client-credentials"}
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise AssertionError("_verify_user_token must not run for a machine-classified token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        verify_calls.append("machine")
+        return {
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+            "azp": "svc-client-id",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    principal = await auth0_middleware.get_current_principal(
+        _request({"snc-tenant": "tenant-good", "snc-userid": "service-user"}),
+        _credentials(),
+    )
+
+    assert principal.principal_type == "machine"
+    assert principal.auth0_user_id == "service-user"
+    assert principal.token_subject == "svc-client@clients"
+    assert verify_calls == ["machine"]
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_machine_token_surfaces_machine_failure_once(monkeypatch):
+    """A machine-classified token that fails machine verification surfaces that
+    exception directly, without first attempting (and discarding) user
+    verification."""
+
+    def fake_unverified_decode(_token, **_kwargs):
+        return {"sub": "svc-client@clients", "gty": "client-credentials"}
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise AssertionError("_verify_user_token must not run for a machine-classified token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Machine token has expired")
+
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_principal(
+            _request({"snc-tenant": "tenant-good", "snc-userid": "service-user"}),
+            _credentials(),
+        )
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Machine token has expired"
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_user_token_uses_user_path_after_unverified_peek(monkeypatch):
+    """A non-machine unverified payload still resolves through the user path,
+    and the machine verifier is never consulted for a valid user token."""
+
+    def fake_unverified_decode(_token, **_kwargs):
+        return {"sub": "auth0|user-1"}
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            "name": "User Name",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    async def fail_machine_verification(_token: str) -> dict:
+        raise AssertionError("_verify_machine_token should not be called for valid user tokens")
+
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_machine_verification)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    principal = await auth0_middleware.get_current_principal(_request(), _credentials())
+
+    assert principal.principal_type == "user"
+    assert principal.auth0_user_id == "auth0|user-1"
+    assert principal.tenant_name == "tenant-good"
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_undecodable_token_falls_back_to_legacy_path(monkeypatch):
+    """An unverified-decode failure must not change behavior: the request
+    falls through to the unchanged user→machine fallback (a non-machine
+    machine failure still surfaces as the machine exception)."""
+
+    def fake_unverified_decode(_token, **_kwargs):
+        raise auth0_middleware.jwt.DecodeError("not a jwt")
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid machine token")
+
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_principal(_request(), _credentials())
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Invalid machine token"
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_non_machine_failure_surfaces_user_exception(monkeypatch):
+    """For a non-machine token, a 403 machine-classification rejection still
+    yields the original user exception (legacy fallback unchanged)."""
+
+    def fake_unverified_decode(_token, **_kwargs):
+        return {"sub": "auth0|user-1"}
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="User token has expired")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        raise HTTPException(
+            status_code=403,
+            detail=auth0_middleware.MACHINE_TOKEN_CLASSIFICATION_DETAIL,
+        )
+
+    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_principal(_request(), _credentials())
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "User token has expired"
+
+
+@pytest.mark.asyncio
 async def test_get_optional_user_returns_none_without_credentials(monkeypatch):
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     assert await auth0_middleware.get_optional_user(None) is None

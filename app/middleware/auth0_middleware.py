@@ -689,6 +689,29 @@ async def get_current_principal(
     access_token = credentials.credentials
     token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
 
+    # Read the (unverified) claims once to pick the correct verifier instead of
+    # always verifying as a user and re-verifying as a machine on failure. The
+    # ``gty``/``sub`` fields that classify a token are signature-independent, so
+    # this only routes the request — every accept/reject outcome is still
+    # decided by a single signed verification below. A non-machine or
+    # undecodable payload falls through to the unchanged user→machine path.
+    try:
+        unverified_claims = jwt.decode(
+            token,
+            options={
+                "verify_signature": False,
+                "verify_exp": False,
+                "verify_aud": False,
+                "verify_iss": False,
+            },
+        )
+    except jwt.InvalidTokenError:
+        unverified_claims = None
+
+    if isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
+        machine_claims = await _verify_machine_token(token)
+        return await _get_machine_principal(request, token, claims=machine_claims)
+
     try:
         user_claims = await _verify_user_token(token)
     except HTTPException as user_exc:

@@ -15,6 +15,7 @@ from dataclasses import replace
 from functools import cached_property
 import inspect
 import json
+import math
 import os
 import time
 from typing import Any, Optional, Protocol, TypeGuard, get_type_hints, runtime_checkable
@@ -112,7 +113,41 @@ _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
 MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
 
 
+# Worst-case characters a single source character can expand to in a compact
+# JSON string body: a control char escaped as ``\uXXXX``. Used to derive a
+# cheap upper bound on the encoded length of a ``str`` without encoding it.
+_JSON_STR_MAX_CHAR_EXPANSION = 6
+
+
+def _definitely_within_cap(value: Any) -> bool:
+    """True only when ``value``'s compact-JSON length is provably <= the cap.
+
+    Streaming token deltas are almost always a short ``str`` (or a JSON
+    scalar) that cannot approach ``MAX_TOOL_EVENT_CONTENT_CHARS``. For those
+    we can bound the encoded size from a cheap ``len`` without walking the
+    value or running a full ``json.dumps`` purely to length-check it.
+
+    The bound is intentionally conservative: it never reports ``True`` for a
+    value whose encoded form could exceed the cap, so the truncation branch
+    is preserved exactly for genuinely large content.
+    """
+    if value is None or isinstance(value, (bool, int)):
+        # Compact JSON for these contains no escaping, so the decimal/repr
+        # length is an exact upper bound (matters only for pathological ints).
+        return len(str(value)) <= MAX_TOOL_EVENT_CONTENT_CHARS
+    if isinstance(value, float):
+        return math.isfinite(value) and len(str(value)) <= MAX_TOOL_EVENT_CONTENT_CHARS
+    if isinstance(value, str):
+        # Every source char expands to at most ``\uXXXX`` plus the two
+        # surrounding quotes; if even that worst case fits, the real
+        # encoding does too.
+        return len(value) * _JSON_STR_MAX_CHAR_EXPANSION + 2 <= MAX_TOOL_EVENT_CONTENT_CHARS
+    return False
+
+
 def _bounded_tool_result_to_jsonable(value: Any) -> Any:
+    if _definitely_within_cap(value):
+        return tool_result_to_jsonable(value)
     jsonable = tool_result_to_jsonable(value)
     try:
         encoded = json.dumps(jsonable, ensure_ascii=False, separators=(",", ":"), default=str)
