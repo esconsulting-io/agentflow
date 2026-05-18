@@ -27,7 +27,13 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_TIMEOUT,
 )
-from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnResult,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -935,6 +941,7 @@ class Agent(PromptMixin, Executable):
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        injection_invariants: RuntimeContextInvariants | None = None,
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response."""
         if tools is None:
@@ -955,6 +962,7 @@ class Agent(PromptMixin, Executable):
         working_messages = self._inject_runtime_context_into_messages(
             messages=working_messages,
             request_context=request_context,
+            invariants=injection_invariants,
         )
 
         llm_config = self.config.llm_config.copy()
@@ -1354,6 +1362,7 @@ class Agent(PromptMixin, Executable):
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        injection_invariants: RuntimeContextInvariants | None = None,
         durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
@@ -1456,6 +1465,7 @@ class Agent(PromptMixin, Executable):
                 response_chain=response_chain,
                 system_messages=system_messages,
                 tools=tools,
+                injection_invariants=injection_invariants,
             ):
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, dict) and "tool_calls" in event.content:
@@ -1854,6 +1864,13 @@ class Agent(PromptMixin, Executable):
         cached_system_messages = self._build_system_messages(request_context=request_context)
         cached_tools = self._resolve_selected_tool_definitions(selected_tools)
 
+        # The runtime-context prefixes/reminders/non-datetime blocks derive
+        # purely from request_context, which is fixed for the whole run;
+        # resolved once here so each turn only re-derives the cheap per-turn
+        # pieces (datetime block + latest-user target).
+        # See _inject_runtime_context_into_messages.
+        injection_invariants = self._resolve_runtime_context_invariants(request_context)
+
         # One ToolExecutor per _do(); sub-agents resolve via tool_manager by role.
         executor = ToolExecutor(
             tool_manager=self.tool_manager,
@@ -1876,6 +1893,7 @@ class Agent(PromptMixin, Executable):
             "response_chain": response_chain,
             "system_messages": cached_system_messages,
             "tools": cached_tools,
+            "injection_invariants": injection_invariants,
         }
 
         llmobs_handle = start_llmobs_span(

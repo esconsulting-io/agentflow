@@ -7,6 +7,7 @@ import json
 import time
 from typing import Any
 
+from framework.agents._models import RuntimeContextInvariants
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
@@ -467,6 +468,7 @@ class PromptMixin:
         *,
         messages: list[dict[str, Any]],
         request_context: dict[str, Any] | None,
+        invariants: RuntimeContextInvariants | None = None,
     ) -> list[dict[str, Any]]:
         """
         Inject runtime context into the latest user message for the active turn.
@@ -477,6 +479,22 @@ class PromptMixin:
         the latest user message already carries one (rebuilder prepended it
         before the active turn ran) the datetime slot is dropped here to
         avoid a double-wrap. Page / selection context still applies.
+
+        ``request_context`` is fixed for the whole ``_do()`` run, so the
+        prefixes, reminders, and non-datetime context blocks derive from it
+        and are invariant for the run: resolved once into ``invariants`` and
+        reused every turn so the provider prompt-cache prefix stays stable.
+
+        The injection *target* (latest user message) and the datetime block
+        are re-derived every turn — both are cheap and genuinely per-turn:
+        the latest-user reverse scan is O(history), and compaction / reactive
+        recovery can replace ``conversation_history`` wholesale (so a memoized
+        index could point at a different same-content turn), while a sub-agent
+        parent injection can append a later user turn mid-loop. The datetime
+        block must reflect the current ``now``. Output is byte-identical to
+        resolving everything from scratch each turn; only *when* the
+        run-invariant work happens changed. Without ``invariants`` (direct
+        ``chat`` calls outside a run) every turn resolves from scratch.
         """
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
@@ -486,14 +504,22 @@ class PromptMixin:
         if latest_user_idx is None:
             return messages
 
+        if invariants is None:
+            invariants = self._resolve_runtime_context_invariants(request_context)
+
         already_has_datetime = self._content_has_datetime(messages[latest_user_idx].get("content"))
-        context_blocks = self._build_runtime_system_context_blocks(
-            request_context,
-            include_datetime=not already_has_datetime,
-        )
-        reminder_blocks = self._extract_user_prompt_blocks(request_context, "_user_prompt_reminder_blocks")
-        prefixes = self._extract_user_prompt_blocks(request_context, "_user_prompt_prefix_blocks")
-        if not context_blocks and not reminder_blocks and not prefixes:
+        include_datetime = not already_has_datetime and invariants.should_include_datetime
+
+        context_blocks: list[str] = []
+        if include_datetime:
+            datetime_block = self._try_build_runtime_context_block(
+                "datetime", self._build_datetime_context_block, request_context
+            )
+            if datetime_block:
+                context_blocks.append(datetime_block)
+        context_blocks.extend(invariants.context_blocks_without_datetime)
+
+        if not context_blocks and not invariants.reminders and not invariants.prefixes:
             return messages
 
         updated_messages = list(messages)
@@ -501,12 +527,33 @@ class PromptMixin:
         updated = dict(original)
         updated["content"] = compose_user_content_with_runtime_context(
             original.get("content"),
-            prefixes=prefixes,
+            prefixes=invariants.prefixes,
             context_blocks=context_blocks,
-            reminders=reminder_blocks,
+            reminders=invariants.reminders,
         )
         updated_messages[latest_user_idx] = updated
         return updated_messages
+
+    def _resolve_runtime_context_invariants(
+        self,
+        request_context: dict[str, Any] | None,
+    ) -> RuntimeContextInvariants:
+        """Resolve the run-invariant injection inputs from ``request_context``.
+
+        Everything here is a pure function of ``request_context``, which
+        ``_prepare_run`` builds once and never mutates mid-run. The datetime
+        block and the injection target are excluded — they are the only
+        per-turn-varying inputs and are derived by the caller every turn.
+        """
+        return RuntimeContextInvariants(
+            should_include_datetime=self._should_include_datetime(request_context),
+            context_blocks_without_datetime=self._build_runtime_system_context_blocks(
+                request_context,
+                include_datetime=False,
+            ),
+            reminders=self._extract_user_prompt_blocks(request_context, "_user_prompt_reminder_blocks"),
+            prefixes=self._extract_user_prompt_blocks(request_context, "_user_prompt_prefix_blocks"),
+        )
 
     # Prefix the rebuilder always emits when it wraps a prior user turn. We
     # match the ANCHORED form (not just "<datetime>") so a user message that

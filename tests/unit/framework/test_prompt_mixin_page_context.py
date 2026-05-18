@@ -443,3 +443,284 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
     assert user_content.endswith("</system_reminders>")
     assert "<datetime>\nToday\n</datetime>" in user_content
     assert "<system_reminders>" in user_content
+
+
+# ---------------------------------------------------------------------------
+# Per-run injection memo: run-invariant blocks resolved once; the latest-user
+# target and the datetime block are re-derived every turn.
+# ---------------------------------------------------------------------------
+
+
+def _strip_datetime_block(content: str) -> str:
+    """Drop the ``<datetime>...</datetime>`` slot so the rest can be compared."""
+    start = content.find("<datetime>")
+    if start == -1:
+        return content
+    end = content.find("</datetime>", start)
+    if end == -1:
+        return content
+    end += len("</datetime>")
+    return content[:start] + content[end:]
+
+
+class _CountingMixinHost(_MixinHost):
+    """Counts run-invariant resolutions and emits a turn-varying datetime."""
+
+    def __init__(self):
+        super().__init__()
+        self.resolve_calls = 0
+        self._datetime_tick = 0
+
+    def _resolve_runtime_context_invariants(self, request_context):
+        self.resolve_calls += 1
+        return super()._resolve_runtime_context_invariants(request_context)
+
+    def _build_datetime_context_block(self, request_context):
+        # Real injector calls datetime.now() here; substitute a deterministic
+        # monotonically-changing value so the test can isolate the one slot
+        # that is allowed to vary per turn.
+        self._datetime_tick += 1
+        return f"<datetime>\n  tick: {self._datetime_tick}\n</datetime>"
+
+
+def _fresh_resolve(host_cls, messages, request_context):
+    """Compose the same turn from scratch with no shared invariants memo —
+    the reference the per-run path must stay byte-identical to.
+    """
+    fresh_host = host_cls()
+    return fresh_host._inject_runtime_context_into_messages(
+        messages=list(messages),
+        request_context=request_context,
+        invariants=None,
+    )
+
+
+def test_injection_invariants_resolved_once_only_datetime_varies():
+    host = _CountingMixinHost()
+    request_context = {
+        "runtime_prompt_blocks": {"page": "<page_context>dashboard</page_context>"},
+        "_user_prompt_prefix_blocks": ["<selected_account>\nAcme\n</selected_account>"],
+        "_user_prompt_reminder_blocks": ["<reminder>\nbe concise\n</reminder>"],
+    }
+    # _prepare_run resolves the run-invariant blocks exactly once.
+    invariants = host._resolve_runtime_context_invariants(request_context)
+    assert host.resolve_calls == 1
+
+    history = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "summarize this account"},
+    ]
+
+    # Turn 1.
+    out1 = host._inject_runtime_context_into_messages(
+        messages=list(history), request_context=request_context, invariants=invariants
+    )
+    # Turn 2: identical history (e.g. empty-response retry / forced-final).
+    out2 = host._inject_runtime_context_into_messages(
+        messages=list(history), request_context=request_context, invariants=invariants
+    )
+    # Turn 3: history grew by a tool round-trip (assistant + tool messages
+    # appended). Latest user message is unchanged.
+    history += [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "result"},
+    ]
+    out3 = host._inject_runtime_context_into_messages(
+        messages=list(history), request_context=request_context, invariants=invariants
+    )
+
+    # The run-invariant blocks were resolved exactly once for the whole run —
+    # passing them through every turn never re-resolves.
+    assert host.resolve_calls == 1
+
+    c1, c2, c3 = out1[1]["content"], out2[1]["content"], out3[1]["content"]
+    # The datetime slot is rebuilt every turn (current "now").
+    assert "tick: 1" in c1
+    assert "tick: 2" in c2
+    assert "tick: 3" in c3
+    # Everything except the datetime slot is byte-identical across turns —
+    # this is the provider prompt-cache prefix-stability guarantee.
+    assert _strip_datetime_block(c1) == _strip_datetime_block(c2) == _strip_datetime_block(c3)
+    # Byte-identical to a from-scratch (no-memo) resolve of the same turn —
+    # the memo changes only *when* the invariant work runs, not the output.
+    fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
+    assert _strip_datetime_block(fresh[1]["content"]) == _strip_datetime_block(c3)
+    # Tool messages flow through untouched; only the user turn is rewritten.
+    assert out3[-1] == {"role": "tool", "tool_call_id": "t1", "content": "result"}
+    assert out3[0]["content"] == "stable system prefix"
+
+
+def test_injection_targets_appended_user_turn_without_reresolving_invariants():
+    """A sub-agent parent injection appends a later user turn mid-loop. The
+    latest-user target is re-derived every turn (cheap reverse scan), so it
+    follows the new message — and the run-invariant blocks are NOT re-resolved.
+    """
+    host = _CountingMixinHost()
+    request_context = {
+        "runtime_prompt_blocks": {"page": "<page_context>dashboard</page_context>"},
+    }
+    invariants = host._resolve_runtime_context_invariants(request_context)
+    assert host.resolve_calls == 1
+
+    history = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "first task"},
+    ]
+    out1 = host._inject_runtime_context_into_messages(
+        messages=list(history), request_context=request_context, invariants=invariants
+    )
+    assert "first task" in out1[1]["content"]
+
+    history.append({"role": "user", "content": "parent says: also do this"})
+    out2 = host._inject_runtime_context_into_messages(
+        messages=list(history), request_context=request_context, invariants=invariants
+    )
+    # Injection now targets the newly appended user turn, not the old one.
+    assert "parent says: also do this" in out2[-1]["content"]
+    assert "<page_context>dashboard</page_context>" in out2[-1]["content"]
+    assert out2[1] == {"role": "user", "content": "first task"}
+    # Re-deriving the target never re-resolves the run-invariant blocks.
+    assert host.resolve_calls == 1
+    # Byte-identical to a from-scratch resolve of this exact (post-append) turn.
+    fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
+    assert _strip_datetime_block(fresh[-1]["content"]) == _strip_datetime_block(out2[-1]["content"])
+
+
+def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
+    """ADV-5 P1-D regression.
+
+    Compaction / reactive recovery (tool_executor reassigns
+    ``context.conversation_history``) can replace the working list with
+    ``front + [summary] + recent``. A *different* user message with content
+    identical to an earlier turn ("yes" / "ok" / "continue") can then land at
+    the index the earlier target occupied. A memoized ``target_index`` +
+    memoized ``original_content`` would still match (same string, same slot)
+    and inject the runtime context into the WRONG (already-answered) turn,
+    while the genuine current turn silently gets none.
+
+    Because the latest-user target is re-derived every turn (reverse scan),
+    injection follows the genuine current latest user message, and the output
+    is byte-identical to a from-scratch resolve of the post-compaction list.
+    """
+    host = _CountingMixinHost()
+    request_context = {
+        "runtime_prompt_blocks": {"page": "<page_context>dashboard</page_context>"},
+        "_user_prompt_reminder_blocks": ["<reminder>\nbe concise\n</reminder>"],
+    }
+    invariants = host._resolve_runtime_context_invariants(request_context)
+    assert host.resolve_calls == 1
+
+    # Pre-compaction history. Latest user turn ("continue") sits at index 3.
+    pre = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "kick off the long analysis"},
+        {"role": "assistant", "content": "working on it"},
+        {"role": "user", "content": "continue"},
+    ]
+    out_pre = host._inject_runtime_context_into_messages(
+        messages=list(pre), request_context=request_context, invariants=invariants
+    )
+    assert "continue" in out_pre[3]["content"]
+    assert "<page_context>dashboard</page_context>" in out_pre[3]["content"]
+
+    # Compaction replaces conversation_history wholesale: front + [summary] +
+    # recent. The OLD "continue" turn is now a *different*, already-answered
+    # message that happens to occupy index 3 again with byte-identical
+    # content. The genuine current user turn is the LAST message.
+    post = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "kick off the long analysis"},
+        {"role": "assistant", "content": "[summary] prior turns condensed"},
+        {"role": "user", "content": "continue"},  # stale-content collision at idx 3
+        {"role": "assistant", "content": "done with that step"},
+        {"role": "user", "content": "now summarize the result"},  # genuine current turn
+    ]
+    out_post = host._inject_runtime_context_into_messages(
+        messages=list(post), request_context=request_context, invariants=invariants
+    )
+
+    # The genuine current turn (last message) receives the runtime context...
+    assert "now summarize the result" in out_post[-1]["content"]
+    assert "<page_context>dashboard</page_context>" in out_post[-1]["content"]
+    assert "<reminder>\nbe concise\n</reminder>" in out_post[-1]["content"]
+    # ...and the stale same-content collision at idx 3 is left PRISTINE
+    # (no double injection into an already-answered turn).
+    assert out_post[3] == {"role": "user", "content": "continue"}
+    # Re-deriving the target after compaction never re-resolves invariants.
+    assert host.resolve_calls == 1
+    # Byte-identical to a from-scratch resolve of the post-compaction list.
+    fresh = _fresh_resolve(_CountingMixinHost, post, request_context)
+    assert _strip_datetime_block(fresh[-1]["content"]) == _strip_datetime_block(out_post[-1]["content"])
+    assert fresh[3] == out_post[3]
+
+
+def test_injection_byte_identical_to_es_main_behavior_no_memo():
+    """The no-memo path (direct ``chat`` outside a run) is unchanged from
+    es/main: target = reverse-scan latest user, datetime included unless the
+    message already carries the rebuilder wrap, blocks composed in order
+    (datetime, then runtime context).
+    """
+    host = _MixinHost()
+    request_context = {
+        "runtime_prompt_blocks": {"page": "<page_context>home</page_context>"},
+        "_user_prompt_prefix_blocks": ["<selected_account>\nAcme\n</selected_account>"],
+        "_user_prompt_reminder_blocks": ["<reminder>\nbe concise\n</reminder>"],
+    }
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "ack"},
+        {"role": "user", "content": "what's here?"},
+    ]
+    no_memo = host._inject_runtime_context_into_messages(
+        messages=list(messages), request_context=request_context, invariants=None
+    )
+    with_memo = host._inject_runtime_context_into_messages(
+        messages=list(messages),
+        request_context=request_context,
+        invariants=host._resolve_runtime_context_invariants(request_context),
+    )
+    # Same target (latest user, idx 3); same composition; only the live
+    # datetime "now" may differ between the two calls.
+    assert no_memo[1] == {"role": "user", "content": "first"}
+    assert "what's here?" in no_memo[3]["content"]
+    assert no_memo[3]["content"].startswith("<selected_account>")
+    assert "<page_context>home</page_context>" in no_memo[3]["content"]
+    assert _strip_datetime_block(no_memo[3]["content"]) == _strip_datetime_block(with_memo[3]["content"])
+
+
+def test_injection_skips_datetime_when_target_already_wrapped_per_turn():
+    """``already_has_datetime`` is a property of the *target message*, so it
+    is evaluated every turn (not memoized): a rebuilt history whose latest
+    user turn already carries the rebuilder ``<datetime>`` wrap must not get
+    a second datetime block.
+    """
+    host = _MixinHost()
+    request_context = {"runtime_prompt_blocks": {"page": "<page_context>home</page_context>"}}
+    invariants = host._resolve_runtime_context_invariants(request_context)
+
+    # Turn A: plain latest user message → datetime IS injected.
+    plain = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hello"},
+    ]
+    out_a = host._inject_runtime_context_into_messages(
+        messages=list(plain), request_context=request_context, invariants=invariants
+    )
+    assert "<datetime>" in out_a[1]["content"]
+
+    # Turn B: same run, but the latest user turn was rebuilt with the
+    # rebuilder's anchored datetime wrap already present → no double-wrap.
+    wrapped = [
+        {"role": "system", "content": "sys"},
+        {
+            "role": "user",
+            "content": "<system_context>\n<datetime>\n  already here\n</datetime>\n</system_context>\nhello",
+        },
+    ]
+    out_b = host._inject_runtime_context_into_messages(
+        messages=list(wrapped), request_context=request_context, invariants=invariants
+    )
+    # Exactly one datetime block (the pre-existing one); none added.
+    assert out_b[1]["content"].count("<datetime>") == 1
+    assert "<page_context>home</page_context>" in out_b[1]["content"]
