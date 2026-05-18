@@ -19,6 +19,7 @@ from framework.logging.enhanced_logger import get_logger
 from tools.calls.call_state import (
     VapiCallState,
     append_transcript,
+    duration_seconds_from_vapi_data,
     finalize_call,
     find_active_by_phone,
     get_call,
@@ -121,15 +122,7 @@ async def vapi_webhook(request: Request) -> JSONResponse:
         ended_reason = message.get("endedReason", call_obj.get("endedReason"))
         raw_messages = artifact.get("messages") or []
 
-        started_at = call_obj.get("startedAt")
-        ended_at = call_obj.get("endedAt")
-        duration = None
-        if started_at and ended_at:
-            from datetime import datetime
-
-            start = datetime.fromisoformat(started_at)
-            end = datetime.fromisoformat(ended_at)
-            duration = int((end - start).total_seconds())
+        duration = duration_seconds_from_vapi_data(call_obj)
 
         recording = artifact.get("recording") or {}
         recording_url = recording.get("url") or call_obj.get("recordingUrl")

@@ -23,6 +23,7 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 
 DEFAULT_ROW_LIMIT = 1000
+MAX_ROW_LIMIT = 10000
 
 # Statement-type tuples — both validators use them for whitelist + nested-DML walks.
 SELECT_LIKE_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
@@ -196,25 +197,42 @@ def find_function_in_from(stmt: exp.Expression) -> str | None:  # type: ignore[r
     return None
 
 
-def inject_limit_if_missing(
+def enforce_row_limit(
     stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
     default_limit: int,
     issues: list[ValidationIssue],
 ) -> None:
-    """Append a default LIMIT to the outer select-like node when one is missing.
+    """Bound the outer SELECT-like node's row count.
 
-    Both ``exp.Select`` and the set-operation nodes (``Union``/``Except``/
-    ``Intersect``) expose a ``limit`` slot via ``args`` and accept
-    ``set("limit", ...)``.
+    A missing LIMIT gets ``default_limit`` appended (same as the historical
+    ``inject_limit_if_missing``). An explicit user LIMIT is preserved as-is so
+    long as it does not exceed ``MAX_ROW_LIMIT``. ``LIMIT ALL`` / ``LIMIT NULL``
+    / ``FETCH FIRST ROWS ONLY`` are unbounded in Snowflake for our purposes and
+    are rewritten to ``MAX_ROW_LIMIT`` alongside explicit oversized counts.
     """
-    if stmt.args.get("limit") is not None:
+    default_limit = max(1, min(int(default_limit), MAX_ROW_LIMIT))
+    limit_node = stmt.args.get("limit")
+    if limit_node is None:
+        stmt.set("limit", exp.Limit(expression=exp.Literal.number(default_limit)))
+        issues.append(
+            ValidationIssue(
+                "info",
+                "LIMIT_INJECTED",
+                f"No LIMIT clause found; appended LIMIT {default_limit}.",
+            )
+        )
         return
-    stmt.set("limit", exp.Limit(expression=exp.Literal.number(default_limit)))
+
+    current_limit = read_limit(stmt)
+    if current_limit is not None and 0 <= current_limit <= MAX_ROW_LIMIT:
+        return
+
+    _set_limit_value(limit_node, MAX_ROW_LIMIT)
     issues.append(
         ValidationIssue(
-            "info",
-            "LIMIT_INJECTED",
-            f"No LIMIT clause found; appended LIMIT {default_limit}.",
+            "warning",
+            "LIMIT_CAPPED",
+            f"Requested row limit was unbounded or above the hard cap; capped at {MAX_ROW_LIMIT}.",
         )
     )
 
@@ -225,13 +243,24 @@ def read_limit(stmt: exp.Expression) -> int | None:  # type: ignore[reportPrivat
     limit_node = stmt.args.get("limit")
     if limit_node is None:
         return None
-    expression = limit_node.expression if hasattr(limit_node, "expression") else None
+    if isinstance(limit_node, exp.Fetch):
+        expression = limit_node.args.get("count")
+    else:
+        expression = limit_node.expression if hasattr(limit_node, "expression") else None
     if expression is None or not isinstance(expression, exp.Literal):
         return None
     try:
         return int(expression.this)
     except (TypeError, ValueError):
         return None
+
+
+def _set_limit_value(limit_node: exp.Expression, value: int) -> None:  # type: ignore[reportPrivateImportUsage]
+    literal = exp.Literal.number(value)
+    if isinstance(limit_node, exp.Fetch):
+        limit_node.set("count", literal)
+    else:
+        limit_node.set("expression", literal)
 
 
 def warn_on_select_star(

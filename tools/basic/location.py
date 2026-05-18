@@ -1,10 +1,10 @@
 """
 Location Detection Tool
 
-Detects user location using multiple methods:
-1. IP-based geolocation (automatic, no permissions needed)
-2. Browser geolocation (high accuracy, requires user permission - future enhancement)
-3. Session storage (user-set preferred location - future enhancement)
+Detects user location from explicit client-provided coordinates.
+
+Server-side IP geolocation is intentionally not used because it resolves the
+backend egress IP, not the end user's device location.
 """
 
 from typing import Any, Literal
@@ -18,6 +18,10 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import LocationResult
 
 logger = get_logger()
+_MISSING = object()
+_LATITUDE_KEYS = ("latitude", "lat")
+_LONGITUDE_KEYS = ("longitude", "lon", "lng")
+_ACCURACY_KEYS = ("accuracy_meters", "accuracy")
 
 
 @tool(
@@ -27,7 +31,7 @@ logger = get_logger()
     icon_color="green",
     tags=["location", "geolocation", "utility"],
     group="Basic Utilities",
-    description="Detect user's location using IP geolocation or browser data",
+    description="Resolve a user location from browser/client-provided coordinates",
 )
 async def get_user_location(
     method: Literal["auto", "ip", "manual"] = "auto",
@@ -36,16 +40,17 @@ async def get_user_location(
     **_kwargs,  # Framework-injected context
 ) -> LocationResult:
     """
-    Detect user's current location using various methods.
+    Resolve the user's current location from explicit coordinates.
 
     This tool can determine the user's location through:
-    - IP geolocation (automatic, works everywhere)
     - Manual coordinates (when lat/lon provided)
-    - Future: Browser geolocation API for high accuracy
-    - Future: Session-stored user preferences
+    - Browser geolocation API coordinates passed from the client
+
+    Server-side IP geolocation is disabled. The backend only sees server egress
+    IPs, so reporting that as the user's location would be misleading.
 
     Args:
-        method (str): Detection method - "auto", "ip", "manual"
+        method (str): Detection method - "auto", "ip", "manual". "ip" is disabled server-side.
         latitude (float, optional): Manual latitude for precise location
         longitude (float, optional): Manual longitude for precise location
         **kwargs: Framework-injected context parameters
@@ -60,17 +65,21 @@ async def get_user_location(
     logger.info(f"Starting location detection with method: {method}")
 
     try:
-        # Handle manual location input
-        if method == "manual" or (latitude is not None and longitude is not None):
+        if method == "manual" or latitude is not None or longitude is not None:
             if latitude is None or longitude is None:
-                raise ValueError("Both latitude and longitude required for manual location")
+                raise ToolError(
+                    "Both latitude and longitude are required to resolve a user location.",
+                    tool_name="get_user_location",
+                    error_type="LOCATION_COORDINATES_REQUIRED",
+                    is_retryable=False,
+                )
+            latitude, longitude = _normalize_coordinates(latitude, longitude)
 
             logger.info(f"Using manual location: {latitude}, {longitude}")
 
-            # Reverse geocode the coordinates to get address info
             location_data = await _reverse_geocode(latitude, longitude)
 
-            result = LocationResult(
+            return LocationResult(
                 latitude=latitude,
                 longitude=longitude,
                 city=location_data.get("city"),
@@ -84,36 +93,42 @@ async def get_user_location(
                 map_url=f"https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}&zoom=12",
             )
 
-            return result
+        browser_location = _extract_browser_location(_kwargs)
+        if browser_location is not None:
+            latitude, longitude, metadata = browser_location
 
-        # Default to IP geolocation for "auto" or "ip" methods
-        logger.info("Using IP geolocation for location detection")
+            logger.info("Using browser-provided location coordinates")
 
-        # Get location from IP address
-        location_data = await _get_ip_location()
+            location_data = await _reverse_geocode(latitude, longitude)
+            location_data = _merge_browser_location_metadata(location_data, metadata)
 
-        result = LocationResult(
-            latitude=location_data["latitude"],
-            longitude=location_data["longitude"],
-            city=location_data.get("city"),
-            region=location_data.get("region"),
-            country=location_data.get("country"),
-            country_code=location_data.get("country_code"),
-            timezone=location_data.get("timezone"),
-            accuracy_meters=location_data.get("accuracy_meters", 10000.0),  # IP location is approximate
-            detection_method="ip_geolocation",
-            formatted_address=location_data.get("formatted_address"),
-            map_url=f"https://www.openstreetmap.org/?mlat={location_data['latitude']}&mlon={location_data['longitude']}&zoom=10",
+            return LocationResult(
+                latitude=latitude,
+                longitude=longitude,
+                city=location_data.get("city"),
+                region=location_data.get("region"),
+                country=location_data.get("country"),
+                country_code=location_data.get("country_code"),
+                timezone=location_data.get("timezone"),
+                accuracy_meters=_coerce_optional_accuracy(metadata),
+                detection_method="browser_geolocation",
+                formatted_address=location_data.get("formatted_address"),
+                map_url=f"https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}&zoom=12",
+            )
+
+        raise ToolError(
+            "Browser location was not provided by the client. Send Geolocation API coordinates in session context "
+            "or pass latitude and longitude explicitly. Server-side IP geolocation is disabled because it would "
+            "identify the backend egress IP, not the user's device location.",
+            tool_name="get_user_location",
+            error_type="LOCATION_COORDINATES_REQUIRED",
+            is_retryable=False,
         )
 
-        logger.info(f"Location detected: {result.city}, {result.country} ({result.latitude}, {result.longitude})")
-        return result
-
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Location detection failed: {e}")
-
-        # Don't mask location detection failures with fake data
-        # Return proper error so the user knows location is unavailable
         raise ToolError(
             f"Location detection failed: {e}",
             tool_name="get_user_location",
@@ -122,63 +137,117 @@ async def get_user_location(
         ) from e
 
 
-async def _get_ip_location() -> dict[str, Any]:
-    """Get location from IP address using a free geolocation service."""
+def _coerce_coordinate(value: Any, *, field_name: str) -> float:
+    if isinstance(value, bool):
+        raise ToolError(
+            f"{field_name} must be a number.",
+            tool_name="get_user_location",
+            error_type="INVALID_COORDINATES",
+            is_retryable=False,
+        )
     try:
-        # Using ipapi.co - free tier allows 1000 requests/day
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get("https://ipapi.co/json/")
-            response.raise_for_status()
-            data = response.json()
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ToolError(
+            f"{field_name} must be a number.",
+            tool_name="get_user_location",
+            error_type="INVALID_COORDINATES",
+            is_retryable=False,
+        ) from exc
 
-            # Handle potential API errors
-            if "error" in data:
-                raise Exception(f"IP geolocation API error: {data['error']}")
 
-            return {
-                "latitude": float(data.get("latitude", 0)),
-                "longitude": float(data.get("longitude", 0)),
-                "city": data.get("city"),
-                "region": data.get("region"),
-                "country": data.get("country_name"),
-                "country_code": data.get("country_code"),
-                "timezone": data.get("timezone"),
-                "accuracy_meters": 10000.0,  # IP geolocation is city-level accurate
-                "formatted_address": (
-                    f"{data.get('city', '')}, {data.get('region', '')}, {data.get('country_name', '')}"
-                ),
-            }
+def _normalize_coordinates(latitude: Any, longitude: Any) -> tuple[float, float]:
+    latitude = _coerce_coordinate(latitude, field_name="latitude")
+    longitude = _coerce_coordinate(longitude, field_name="longitude")
+    if not -90 <= latitude <= 90:
+        raise ToolError(
+            "Latitude must be between -90 and 90.",
+            tool_name="get_user_location",
+            error_type="INVALID_COORDINATES",
+            is_retryable=False,
+        )
+    if not -180 <= longitude <= 180:
+        raise ToolError(
+            "Longitude must be between -180 and 180.",
+            tool_name="get_user_location",
+            error_type="INVALID_COORDINATES",
+            is_retryable=False,
+        )
+    return latitude, longitude
 
-    except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
-        logger.warning(f"Primary IP geolocation failed: {e}, trying backup service")
 
-        # Backup service: ip-api.com
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get("http://ip-api.com/json/")
-                response.raise_for_status()
-                data = response.json()
+def _first_present(source: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in source:
+            return source[key]
+    return _MISSING
 
-                if data.get("status") != "success":
-                    raise Exception(f"Backup IP geolocation failed: {data.get('message', 'Unknown error')}")
 
-                return {
-                    "latitude": float(data.get("lat", 0)),
-                    "longitude": float(data.get("lon", 0)),
-                    "city": data.get("city"),
-                    "region": data.get("regionName"),
-                    "country": data.get("country"),
-                    "country_code": data.get("countryCode"),
-                    "timezone": data.get("timezone"),
-                    "accuracy_meters": 10000.0,
-                    "formatted_address": (
-                        f"{data.get('city', '')}, {data.get('regionName', '')}, {data.get('country', '')}"
-                    ),
-                }
+def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dict[str, Any]] | None:
+    """Read the browser_location normalized by request_preparation.
 
-        except Exception as backup_error:
-            logger.error(f"Backup IP geolocation also failed: {backup_error}")
-            raise Exception("All IP geolocation services failed") from backup_error
+    ``request_preparation._extract_browser_location_context`` is the single
+    place that pulls and whitelists client geolocation off session context; it
+    publishes the result under ``request_context["browser_location"]``.
+    """
+    request_context = kwargs.get("request_context")
+    if not isinstance(request_context, dict):
+        return None
+    candidate = request_context.get("browser_location")
+    if not isinstance(candidate, dict):
+        return None
+
+    latitude = _first_present(candidate, _LATITUDE_KEYS)
+    longitude = _first_present(candidate, _LONGITUDE_KEYS)
+    if latitude is _MISSING and longitude is _MISSING:
+        return None
+    if latitude is _MISSING or longitude is _MISSING:
+        raise ToolError(
+            "Browser location must include both latitude and longitude.",
+            tool_name="get_user_location",
+            error_type="LOCATION_COORDINATES_REQUIRED",
+            is_retryable=False,
+        )
+    latitude, longitude = _normalize_coordinates(latitude, longitude)
+    return latitude, longitude, candidate
+
+
+def _coerce_optional_accuracy(metadata: dict[str, Any]) -> float | None:
+    accuracy = _first_present(metadata, _ACCURACY_KEYS)
+    if accuracy is _MISSING or accuracy is None or isinstance(accuracy, bool):
+        return None
+    try:
+        accuracy_meters = float(accuracy)
+    except (TypeError, ValueError):
+        return None
+    return accuracy_meters if accuracy_meters >= 0 else None
+
+
+def _optional_string(metadata: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _merge_browser_location_metadata(location_data: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(location_data)
+    fallback_fields = {
+        "city": ("city",),
+        "region": ("region",),
+        "country": ("country",),
+        "country_code": ("country_code",),
+        "timezone": ("timezone",),
+        "formatted_address": ("formatted_address", "address"),
+    }
+    for result_key, metadata_keys in fallback_fields.items():
+        if merged.get(result_key):
+            continue
+        value = _optional_string(metadata, *metadata_keys)
+        if value:
+            merged[result_key] = value.upper() if result_key == "country_code" else value
+    return merged
 
 
 async def _reverse_geocode(latitude: float, longitude: float) -> dict[str, Any]:
@@ -198,8 +267,12 @@ async def _reverse_geocode(latitude: float, longitude: float) -> dict[str, Any]:
             response = await client.get(url, params=params, headers=headers)
             response.raise_for_status()
             data = response.json()
+            if not isinstance(data, dict):
+                raise TypeError("Reverse geocoding response was not an object")
 
             address = data.get("address", {})
+            if not isinstance(address, dict):
+                address = {}
 
             return {
                 "city": address.get("city") or address.get("town") or address.get("village"),

@@ -15,6 +15,25 @@ logger = get_logger()
 
 _USER_PROFILE_CACHE_TTL_SEC = 120
 _USER_PROFILE_CACHE_MAX_ENTRIES = 500
+_BROWSER_LOCATION_NAMESPACES = ("browser_location", "location", "geolocation")
+_BROWSER_LOCATION_FIELDS = frozenset(
+    {
+        "latitude",
+        "longitude",
+        "lat",
+        "lon",
+        "lng",
+        "accuracy",
+        "accuracy_meters",
+        "timezone",
+        "city",
+        "region",
+        "country",
+        "country_code",
+        "formatted_address",
+        "address",
+    }
+)
 
 
 # Shared cache for per-(tenant, user) GraphQL profile lookups. Backed by
@@ -146,12 +165,18 @@ def _build_request_context(
         request_context["prompt_configs"] = prompt_configs
 
     if isinstance(session_context, dict) and session_context:
+        browser_location = _extract_browser_location_context(session_context)
+        if browser_location:
+            request_context["browser_location"] = browser_location
+
         runtime_blocks = request_context.setdefault("runtime_prompt_blocks", {})
         for namespace, raw in session_context.items():
             if not isinstance(raw, dict):
                 continue
             renderer = _SESSION_CONTEXT_RENDERERS.get(namespace)
             if renderer is None:
+                if namespace in _BROWSER_LOCATION_NAMESPACES:
+                    continue
                 # Unknown namespace from the SPA; skip but log once per key
                 # so operators notice new fields that aren't wired into a
                 # renderer yet. Can't raise — that would break rollout when
@@ -168,6 +193,22 @@ def _build_request_context(
 def _prompt_escape(value: Any) -> str:
     """Escape client-provided scalar values before rendering XML-ish prompt context."""
     return escape(str(value))
+
+
+def _extract_browser_location_context(session_context: dict[str, Any]) -> dict[str, Any] | None:
+    """Preserve browser geolocation context for tools without prompt-injecting it."""
+    for namespace in _BROWSER_LOCATION_NAMESPACES:
+        raw = session_context.get(namespace)
+        if not isinstance(raw, dict):
+            continue
+        browser_location = {
+            key: value
+            for key, value in raw.items()
+            if key in _BROWSER_LOCATION_FIELDS and (value is None or isinstance(value, str | int | float | bool))
+        }
+        if browser_location:
+            return browser_location
+    return None
 
 
 def _render_page_context(data: dict[str, Any]) -> str | None:

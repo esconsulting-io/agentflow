@@ -6,7 +6,7 @@ import pytest
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
 
-pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
 
 class _FakeResponse:
@@ -89,3 +89,94 @@ async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pyt
     assert output_data["result_type"] == "vapi_call_transcript"
     assert output_data["call_id"] == "vapi_live_123"
     assert output_data["transcript_messages"] == [{"role": "assistant", "content": "Hi Alex, this is Syncly."}]
+
+
+class TestPhoneNumberHardening:
+    """Pre-fix make_call passed the raw phone string straight to Vapi and
+    logged it verbatim; there was no E.164 validation or masking."""
+
+    def test_normalizes_formatted_international_number(self) -> None:
+        assert call_tools._normalize_phone_number("+1 (415) 555-1234") == "+14155551234"
+
+    def test_normalizes_00_international_prefix(self) -> None:
+        assert call_tools._normalize_phone_number("0044 20 7946 0958") == "+442079460958"
+
+    def test_rejects_non_e164_garbage(self) -> None:
+        with pytest.raises(ValueError, match="E.164"):
+            call_tools._normalize_phone_number("call my office")
+
+    def test_rejects_extension(self) -> None:
+        with pytest.raises(ValueError, match="extension"):
+            call_tools._normalize_phone_number("+14155551234 ext 99")
+
+    def test_rejects_empty(self) -> None:
+        with pytest.raises(ValueError, match="required"):
+            call_tools._normalize_phone_number("   ")
+
+    def test_mask_keeps_only_last_four(self) -> None:
+        masked = call_tools._mask_phone_number("+14155559876")
+        assert masked == "+***9876"
+        assert "415555" not in masked
+
+    def test_mask_short_value_fully_redacted(self) -> None:
+        assert call_tools._mask_phone_number("12") == "[redacted]"
+
+
+class TestVapiErrorRedaction:
+    def test_phone_and_secret_stripped_from_error_body(self) -> None:
+        class _Resp:
+            status_code = 400
+
+            def json(self) -> dict[str, object]:
+                return {
+                    "message": "call to +14155559876 failed",
+                    "authorization": "Bearer FAKE-not-a-real-token-001",
+                    "customer": {"number": "+14155559876"},
+                }
+
+            @property
+            def text(self) -> str:
+                return "ignored"
+
+        out = call_tools._redacted_vapi_response(_Resp())
+        assert "+14155559876" not in out
+        assert "4155559876" not in out
+        assert "FAKE-not-a-real-token-001" not in out
+        assert "[REDACTED]" in out  # secret-bearing key redacted by redact_value
+
+    def test_non_json_body_phone_stripped(self) -> None:
+        class _Resp:
+            status_code = 500
+
+            def json(self) -> dict[str, object]:
+                raise ValueError("not json")
+
+            @property
+            def text(self) -> str:
+                return "upstream error dialing +442079460958 now"
+
+        out = call_tools._redacted_vapi_response(_Resp())
+        assert "+442079460958" not in out
+        assert "442079460958" not in out
+
+
+class TestDurationFromVapiData:
+    def test_iso_z_suffix_parsed(self) -> None:
+        # Pre-fix call_tools used datetime.fromisoformat directly, which raised
+        # on the trailing 'Z' that Vapi emits.
+        seconds = call_state.duration_seconds_from_vapi_data(
+            {"startedAt": "2026-05-18T10:00:00.000Z", "endedAt": "2026-05-18T10:02:30.000Z"}
+        )
+        assert seconds == 150
+
+    def test_missing_timestamps_returns_none(self) -> None:
+        assert call_state.duration_seconds_from_vapi_data({"startedAt": "2026-05-18T10:00:00Z"}) is None
+
+    def test_negative_duration_clamped_to_zero(self) -> None:
+        seconds = call_state.duration_seconds_from_vapi_data(
+            {"startedAt": "2026-05-18T10:05:00Z", "endedAt": "2026-05-18T10:00:00Z"}
+        )
+        assert seconds == 0
+
+    def test_unparseable_timestamp_returns_none(self) -> None:
+        assert call_state.duration_seconds_from_vapi_data({"startedAt": "not-a-date", "endedAt": "also-bad"}) is None

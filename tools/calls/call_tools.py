@@ -1,4 +1,6 @@
 import asyncio
+import json
+import re
 from typing import Any
 
 import httpx
@@ -7,6 +9,8 @@ from config.settings import MAIN_AGENT_NAME, settings
 from framework import tool
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text, redact_value
+from tools.calls.call_state import duration_seconds_from_vapi_data
 
 logger = get_logger()
 
@@ -14,6 +18,10 @@ VAPI_BASE_URL = "https://api.vapi.ai"
 POLL_INTERVAL_SECONDS = 5
 POLL_TIMEOUT_SECONDS = 600
 TOOL_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 60
+_E164_PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+_PHONE_ALLOWED_CHARS_RE = re.compile(r"^[+()\-.\s\d]+$")
+_PHONE_EXTENSION_RE = re.compile(r"(?:\bext\b|extension|[;,#]|(?:^|\s)x\s*\d)", re.IGNORECASE)
+_PHONE_IN_TEXT_RE = re.compile(r"(?<!\w)\+?[1-9]\d{7,14}(?!\w)")
 
 
 def _vapi_headers() -> dict[str, str]:
@@ -23,6 +31,49 @@ def _vapi_headers() -> dict[str, str]:
         "Authorization": f"Bearer {settings.VAPI_API_KEY}",
         "Content-Type": "application/json",
     }
+
+
+def _normalize_phone_number(phone_number: str) -> str:
+    if not isinstance(phone_number, str):
+        raise ValueError("phone_number must be a string in E.164 format, e.g. +14155551234")
+
+    raw_phone = phone_number.strip()
+    if not raw_phone:
+        raise ValueError("phone_number is required in E.164 format, e.g. +14155551234")
+    if _PHONE_EXTENSION_RE.search(raw_phone):
+        raise ValueError("phone_number must not include extensions; use E.164 format, e.g. +14155551234")
+    if not _PHONE_ALLOWED_CHARS_RE.fullmatch(raw_phone):
+        raise ValueError("phone_number contains unsupported characters; use E.164 format, e.g. +14155551234")
+
+    normalized = re.sub(r"[\s().-]", "", raw_phone)
+    if normalized.startswith("00"):
+        normalized = f"+{normalized[2:]}"
+    if not _E164_PHONE_RE.fullmatch(normalized):
+        raise ValueError("phone_number must be E.164 format with country code, e.g. +14155551234")
+    return normalized
+
+
+def _mask_phone_number(phone_number: str) -> str:
+    digits = "".join(ch for ch in phone_number if ch.isdigit())
+    if len(digits) <= 4:
+        return "[redacted]"
+    return f"+***{digits[-4:]}"
+
+
+def _redacted_vapi_response(response: httpx.Response) -> str:
+    """Strip secrets and phone numbers from a Vapi error body before logging.
+
+    ``redact_value``/``redact_text`` already drop secret-bearing keys and bound
+    size; the only Vapi-specific gap is the customer phone number, so phone
+    digits are masked as a thin post-pass rather than re-walking the structure.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return _PHONE_IN_TEXT_RE.sub("[REDACTED_PHONE]", redact_text(response.text, max_chars=1000))
+    redacted = redact_value(body, max_depth=4, max_items=20, max_string=1000)
+    serialized = json.dumps(redacted, sort_keys=True, default=str)
+    return _PHONE_IN_TEXT_RE.sub("[REDACTED_PHONE]", serialized)
 
 
 def _build_system_message(objective: str, context: str | None, contact_name: str | None) -> str:
@@ -90,7 +141,7 @@ async def _initiate_call(
             json=payload,
         )
         if response.status_code not in (200, 201):
-            raise Exception(f"Vapi API error (status {response.status_code}): {response.text}")
+            raise RuntimeError(f"Vapi API error (status {response.status_code}): {_redacted_vapi_response(response)}")
         return response.json()
 
 
@@ -213,21 +264,11 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     else:
         resolved_status = "completed"
 
-    started_at = call_data.get("startedAt")
-    ended_at = call_data.get("endedAt")
-    duration = None
-    if started_at and ended_at:
-        from datetime import datetime
-
-        start = datetime.fromisoformat(started_at)
-        end = datetime.fromisoformat(ended_at)
-        duration = int((end - start).total_seconds())
-
     return {
         "call_id": call_data.get("id"),
         "status": resolved_status,
         "ended_reason": ended_reason,
-        "duration_seconds": duration,
+        "duration_seconds": duration_seconds_from_vapi_data(call_data),
         "transcript": transcript,
         "summary": call_data.get("summary", ""),
         "recording_url": call_data.get("recordingUrl"),
@@ -272,13 +313,14 @@ async def make_call(
     Returns:
         dict: Call outcome including status, transcript, summary, duration, and recording URL
     """
+    normalized_phone = _normalize_phone_number(phone_number)
     system_message = _build_system_message(objective, context, contact_name)
     tenant_id, user_id = get_tenant_context()
     if not tenant_id or not user_id:
         raise ValueError("Voice calls require tenant and user execution context")
 
-    logger.info(f"Initiating voice call to {phone_number}")
-    call_data = await _initiate_call(phone_number, system_message, first_message, contact_name)
+    logger.info(f"Initiating voice call to {_mask_phone_number(normalized_phone)}")
+    call_data = await _initiate_call(normalized_phone, system_message, first_message, contact_name)
     call_id = call_data["id"]
     logger.info(f"Call initiated: {call_id}, polling for completion")
 
@@ -286,7 +328,7 @@ async def make_call(
 
     await register_call_state(
         call_id,
-        phone_number=phone_number,
+        phone_number=normalized_phone,
         tenant_id=tenant_id,
         user_id=user_id,
         contact_name=contact_name,
