@@ -34,7 +34,7 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import copy
 from datetime import datetime, timezone
@@ -58,7 +58,11 @@ from config.settings import (
     LLM_RATE_LIMIT_RPM_PER_USER,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
     LLM_STREAM_IDLE_TIMEOUT,
-    LLM_STREAM_NUM_RETRIES,
+    LLM_STREAM_RETRY_BACKOFF_FACTOR,
+    LLM_STREAM_RETRY_BASE_DELAY,
+    LLM_STREAM_RETRY_MAX_ATTEMPTS,
+    LLM_STREAM_RETRY_MAX_DELAY,
+    LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
 )
 from framework.billing.pricing import PRICING_VERSION, compute_cost
@@ -78,8 +82,10 @@ from framework.llm.model_registry import (
     map_reasoning_effort_for_model,
     normalize_temperature_for_model,
 )
+from framework.llm.retry_manager import RetryManager
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.models.core_models import RetryStrategy
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
     annotate_llm_span,
@@ -207,6 +213,26 @@ class _StreamSlotHandle:
 
     def __init__(self) -> None:
         self.slot_stream: _LLMSlotStream | None = None
+
+
+# Idempotent transient provider failures that the single interactive-path
+# RetryManager layer retries. Deliberately the *explicit* leaf classes, NOT
+# the broad ``litellm.APIError`` base: ``ContextWindowExceededError`` (a
+# ``BadRequestError``), ``AuthenticationError`` and other ``BadRequestError``
+# subclasses are *also* ``APIError`` subclasses in litellm 1.84.0, and those
+# must propagate immediately — retrying them just burns the turn budget.
+# Retrying a generation is idempotent for correctness (a re-run completion is
+# fine); the only cost is double-billing a retried-but-succeeded call, kept
+# small by the low attempt cap. (``litellm.exceptions.Timeout`` is itself a
+# subclass of ``APIConnectionError`` here, but both are listed explicitly so
+# the policy stays correct if that hierarchy changes upstream.)
+LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = (
+    litellm.exceptions.RateLimitError,
+    litellm.exceptions.Timeout,
+    litellm.exceptions.APIConnectionError,
+    litellm.exceptions.ServiceUnavailableError,
+    litellm.exceptions.InternalServerError,
+)
 
 
 # ============================================================================
@@ -1766,6 +1792,59 @@ class LiteLLMService:
                 self._llm_semaphore.release()
             raise
 
+    @staticmethod
+    def _interactive_open_retry_config() -> dict[str, Any]:
+        """Single jittered RetryManager config for the interactive stream open.
+
+        litellm's *internal* retries are disabled (``num_retries=0``) on the
+        interactive streaming path; this is the *one* layer that retries it.
+        Reusing ``RetryManager``'s ``EXPONENTIAL`` strategy gets the jittered
+        ``wait_random_exponential`` the codebase already standardised on
+        (``retry_manager.py`` docstring) — concurrent callers that all hit a
+        provider 429 back off on de-correlated schedules instead of colliding
+        on the same retry tick. ``max_total_retry_time`` bounds the *whole*
+        sequence (all opens + backoffs) via ``stop_after_delay`` so jittered
+        retries cannot exceed the agent's total turn budget.
+        """
+        return RetryManager.configure_retry(
+            strategy=RetryStrategy.EXPONENTIAL,
+            max_retries=max(LLM_STREAM_RETRY_MAX_ATTEMPTS - 1, 0),
+            retry_delay=LLM_STREAM_RETRY_BASE_DELAY,
+            backoff_factor=LLM_STREAM_RETRY_BACKOFF_FACTOR,
+            retry_on_exceptions=list(LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS),
+            max_retry_time=LLM_STREAM_RETRY_MAX_DELAY,
+            max_total_retry_time=LLM_STREAM_RETRY_MAX_TOTAL,
+        )
+
+    async def _open_stream_with_retry(
+        self,
+        open_fn: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        """Retry the streaming-open seam through the single jittered layer.
+
+        ``open_fn`` must perform exactly one open attempt: acquire a slot via
+        ``_llm_stream_slot``, open the provider stream, wrap it, and ``return``
+        the managed stream. This wrapper retries *only* the open — never a
+        partially consumed stream:
+
+        - On success ``open_fn`` returns inside its own ``_llm_stream_slot``
+          ``async with``; the slot is owned by the returned stream and no
+          retry runs.
+        - On a transient open failure the exception propagates *out of*
+          ``open_fn``, which means ``_llm_stream_slot``'s ``finally`` has
+          already released that attempt's slot. Only then does the tenacity
+          layer sleep (jittered backoff) and re-invoke ``open_fn``, which
+          acquires a *fresh* slot. The slot is therefore never held across a
+          backoff sleep, and the global pool is not pinned while waiting.
+        - Non-transient errors (ContextWindowExceeded / Auth / budget) are not
+          in the retry set, so they propagate immediately with their typed
+          identity intact (preserving the #42 public-contract exceptions).
+        """
+        return await RetryManager.execute_with_retry(
+            open_fn,
+            self._interactive_open_retry_config(),
+        )
+
     async def _wrap_stream_with_metrics(
         self,
         stream_generator,
@@ -2276,6 +2355,10 @@ class LiteLLMService:
             "stream": stream,
             "timeout": self.request_timeout,
         }
+        if stream:
+            # Keep litellm's own stream read bounded too; AgentFlow also wraps
+            # yielded chunks with LLM_STREAM_IDLE_TIMEOUT below.
+            litellm_params["stream_timeout"] = LLM_STREAM_IDLE_TIMEOUT
 
         # Add optional parameters. Tool definitions get Anthropic cache_control
         # stamped on the last entry so the tools array is cached as a single
@@ -2409,37 +2492,49 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    async with self._llm_stream_slot() as _slot:
-                        result = await litellm.acompletion(
-                            **litellm_params,
-                            num_retries=LLM_STREAM_NUM_RETRIES,
-                        )
 
-                        request_duration = time.perf_counter() - request_start
-                        _llm_span.set_tag("llm.ttft_seconds", request_duration)
-                        _emit_llm_histograms_async(
-                            model=target_model,
-                            histograms={"llm.ttft_seconds": request_duration},
-                            counters={"llm.calls": 1},
-                        )
-                        _slot.slot_stream = self._wrap_stream_with_llm_slot(result)
-                        metrics_stream = self._wrap_stream_with_metrics(
-                            _slot.slot_stream,
-                            messages,
-                            target_model,
-                            context,
-                            stream,
-                            request_start,
-                            reasoning_effort=litellm_params.get("reasoning_effort"),
-                            span=_llm_span,
-                            span_cm=_llm_span_cm,
-                            llmobs_span=_cc_llmobs_span_handle,
-                            llmobs_input_data=_cc_llmobs_input_data,
-                            llmobs_model_provider=_cc_model_provider,
-                            llmobs_operation="chat_completion",
-                            tenant_id=tenant_id,
-                        )
-                        return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+                    async def _open_chat_stream() -> Any:
+                        # One open attempt. The slot lives entirely inside this
+                        # ``async with``: on success the returned stream owns
+                        # it; on a transient failure ``_llm_stream_slot``'s
+                        # ``finally`` releases it *before* the retry layer
+                        # sleeps, so no slot is pinned across backoff.
+                        # ``num_retries=0`` makes litellm's internal retry a
+                        # no-op — this is the single retry owner for the
+                        # interactive path (no stacking, jittered backoff).
+                        async with self._llm_stream_slot() as _slot:
+                            result = await litellm.acompletion(
+                                **litellm_params,
+                                num_retries=0,
+                            )
+
+                            request_duration = time.perf_counter() - request_start
+                            _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                            _emit_llm_histograms_async(
+                                model=target_model,
+                                histograms={"llm.ttft_seconds": request_duration},
+                                counters={"llm.calls": 1},
+                            )
+                            _slot.slot_stream = self._wrap_stream_with_llm_slot(result)
+                            metrics_stream = self._wrap_stream_with_metrics(
+                                _slot.slot_stream,
+                                messages,
+                                target_model,
+                                context,
+                                stream,
+                                request_start,
+                                reasoning_effort=litellm_params.get("reasoning_effort"),
+                                span=_llm_span,
+                                span_cm=_llm_span_cm,
+                                llmobs_span=_cc_llmobs_span_handle,
+                                llmobs_input_data=_cc_llmobs_input_data,
+                                llmobs_model_provider=_cc_model_provider,
+                                llmobs_operation="chat_completion",
+                                tenant_id=tenant_id,
+                            )
+                            return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+
+                    return await self._open_stream_with_retry(_open_chat_stream)
             except Exception as e:
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*sys.exc_info())
@@ -3653,44 +3748,57 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                async with self._llm_stream_slot() as _slot:
-                    raw_stream = await _litellm_any.aresponses(
-                        **params,
-                        num_retries=LLM_STREAM_NUM_RETRIES,
-                    )
 
-                    request_duration = time.perf_counter() - request_start
-                    logger.info(
-                        f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
-                    )
+                async def _open_responses_stream() -> Any:
+                    # One open attempt; slot scoped to this ``async with``.
+                    # ``num_retries=0`` disables litellm's internal retry so
+                    # this is the single retry owner (jittered, no stacking);
+                    # on a transient open failure the slot is released by
+                    # ``_llm_stream_slot``'s ``finally`` *before* the retry
+                    # layer's backoff. A stale ``previous_response_id`` is a
+                    # BadRequest-class error (not in the retry set), so it
+                    # propagates immediately and the outer handler maps it to
+                    # the typed ``InvalidPreviousResponseIdError`` unchanged.
+                    async with self._llm_stream_slot() as _slot:
+                        raw_stream = await _litellm_any.aresponses(
+                            **params,
+                            num_retries=0,
+                        )
 
-                    _resp_span.set_tag("llm.ttft_seconds", request_duration)
-                    _emit_llm_histograms_async(
-                        model=target_model,
-                        histograms={"llm.ttft_seconds": request_duration},
-                        counters={"llm.calls": 1},
-                    )
+                        request_duration = time.perf_counter() - request_start
+                        logger.info(
+                            f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
+                        )
 
-                    _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
-                    adapted = self._adapt_responses_stream(_slot.slot_stream, response_metadata)
-                    metrics_stream = self._wrap_stream_with_metrics(
-                        adapted,
-                        messages,
-                        target_model,
-                        context,
-                        stream,
-                        request_start,
-                        reasoning_effort=reasoning_effort,
-                        response_metadata=response_metadata,
-                        span=_resp_span,
-                        span_cm=_resp_span_cm,
-                        llmobs_span=llmobs_span_handle,
-                        llmobs_input_data=llmobs_input_data,
-                        llmobs_model_provider=llmobs_model_provider,
-                        llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
-                        tenant_id=tenant_id,
-                    )
-                    return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+                        _resp_span.set_tag("llm.ttft_seconds", request_duration)
+                        _emit_llm_histograms_async(
+                            model=target_model,
+                            histograms={"llm.ttft_seconds": request_duration},
+                            counters={"llm.calls": 1},
+                        )
+
+                        _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
+                        adapted = self._adapt_responses_stream(_slot.slot_stream, response_metadata)
+                        metrics_stream = self._wrap_stream_with_metrics(
+                            adapted,
+                            messages,
+                            target_model,
+                            context,
+                            stream,
+                            request_start,
+                            reasoning_effort=reasoning_effort,
+                            response_metadata=response_metadata,
+                            span=_resp_span,
+                            span_cm=_resp_span_cm,
+                            llmobs_span=llmobs_span_handle,
+                            llmobs_input_data=llmobs_input_data,
+                            llmobs_model_provider=llmobs_model_provider,
+                            llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+                            tenant_id=tenant_id,
+                        )
+                        return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+
+                return await self._open_stream_with_retry(_open_responses_stream)
         except Exception as e:
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):

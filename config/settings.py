@@ -135,12 +135,32 @@ LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))
 # a provider that never responds at all can't pin a slot indefinitely.
 LLM_STREAM_FIRST_CHUNK_TIMEOUT = float(os.getenv("LLM_STREAM_FIRST_CHUNK_TIMEOUT", "300"))
 
-# Retry attempts for the interactive streaming open phase (pre-first-chunk).
-# The streaming path holds a global LLM concurrency slot for the entire
-# request, so retries + provider backoff multiply slot-hold time across the
-# whole pool. Keep this low on the latency-sensitive chat path; mid-stream
-# failures are not retried (the slot is released before any backoff).
-LLM_STREAM_NUM_RETRIES = int(os.getenv("LLM_STREAM_NUM_RETRIES", "1"))
+# Interactive streaming-open retry policy (single source of truth).
+#
+# litellm's *internal* retries are disabled (num_retries=0) on the interactive
+# streaming chat/responses path; that path's retries are owned by ONE jittered
+# RetryManager layer wrapping the stream *open* only. This removes the
+# stacking/no-jitter/zero-delay failure modes of litellm's per-exception
+# retry strategy and gives the hot path the jitter the codebase already wants
+# (one philosophy, no double-retry).
+#
+# Constraints baked into the defaults:
+#  - The streaming path holds a global LLM concurrency slot for the whole
+#    request, so retries must stay cheap and the slot must be released before
+#    any backoff (the open is retried *around* the slot, not inside it). Keep
+#    attempts low on the latency-sensitive chat path.
+#  - The whole sequence (all opens + jittered backoffs) must fit inside the
+#    agent's DEFAULT_LLM_TIMEOUT total turn budget; LLM_STREAM_RETRY_MAX_TOTAL
+#    is the wall-clock ceiling enforced via tenacity stop_after_delay, well
+#    inside the 300s envelope.
+#  - Only idempotent transient provider failures are retried (rate limit /
+#    timeout / connection / 5xx); non-transient errors
+#    (ContextWindowExceeded / Auth / budget) propagate immediately.
+LLM_STREAM_RETRY_MAX_ATTEMPTS = int(os.getenv("LLM_STREAM_RETRY_MAX_ATTEMPTS", "3"))
+LLM_STREAM_RETRY_BASE_DELAY = float(os.getenv("LLM_STREAM_RETRY_BASE_DELAY", "0.5"))
+LLM_STREAM_RETRY_BACKOFF_FACTOR = float(os.getenv("LLM_STREAM_RETRY_BACKOFF_FACTOR", "2.0"))
+LLM_STREAM_RETRY_MAX_DELAY = float(os.getenv("LLM_STREAM_RETRY_MAX_DELAY", "8.0"))
+LLM_STREAM_RETRY_MAX_TOTAL = float(os.getenv("LLM_STREAM_RETRY_MAX_TOTAL", "30.0"))
 
 DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0

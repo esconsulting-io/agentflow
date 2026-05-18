@@ -1069,3 +1069,280 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
     assert exc_info.value.timeout_seconds == 0.05
     assert exc_info.value.stage == "inter_chunk"
     await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+# ---------------------------------------------------------------------------
+# Option B retry reconciliation (#75): the interactive streaming-open path has
+# exactly ONE retry owner — the jittered RetryManager layer — with litellm's
+# internal retries disabled (num_retries=0). These tests mock only the
+# litellm + observability boundary; the real semaphore, _llm_stream_slot,
+# _open_stream_with_retry, _interactive_open_retry_config, RetryManager and
+# tenacity all run.
+# ---------------------------------------------------------------------------
+
+
+_OPTB_PATCHES = (
+    "framework.llm.litellm_service.normalize_llm_parameters",
+    "framework.llm.litellm_service.start_llm_span",
+    "framework.llm.litellm_service.finish_llm_span",
+    "framework.llm.litellm_service.annotate_llm_span",
+    "framework.llm.litellm_service.annotation_context",
+    "framework.llm.litellm_service.build_prompt_metadata",
+    "framework.llm.litellm_service.build_input_data",
+    "framework.observability.tracing.start_span",
+    "framework.observability.metrics.MetricsClient.get",
+)
+
+
+@contextlib.contextmanager
+def _optb_boundary(acompletion_side_effect):
+    """Mock only the litellm + observability boundary; everything inside
+    create_chat_completion (slot, retry, RetryManager, tenacity) runs for
+    real. Returns the litellm mock so the test can assert call kwargs."""
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch(_OPTB_PATCHES[0], side_effect=lambda _m, **p: p),
+        patch(_OPTB_PATCHES[1], return_value=MagicMock()),
+        patch(_OPTB_PATCHES[2]),
+        patch(_OPTB_PATCHES[3]),
+        patch(_OPTB_PATCHES[4]),
+        patch(_OPTB_PATCHES[5], return_value={}),
+        patch(_OPTB_PATCHES[6], return_value=[]),
+        patch(_OPTB_PATCHES[7]),
+        patch(_OPTB_PATCHES[8]),
+    ):
+        # Real litellm exception types (the mock replaces the module, but the
+        # retry set is captured at import time from the real classes).
+        import litellm as _real_litellm
+
+        mock_litellm.exceptions = _real_litellm.exceptions
+        mock_litellm.acompletion = AsyncMock(side_effect=acompletion_side_effect)
+        yield mock_litellm
+
+
+def _rate_limit_error() -> Exception:
+    import litellm
+
+    return litellm.exceptions.RateLimitError("rate limited", model="openai/gpt-5.4", llm_provider="openai")
+
+
+def _context_window_error() -> Exception:
+    import litellm
+
+    return litellm.exceptions.ContextWindowExceededError(
+        "prompt too large", model="openai/gpt-5.4", llm_provider="openai"
+    )
+
+
+def _auth_error() -> Exception:
+    import litellm
+
+    return litellm.exceptions.AuthenticationError("bad api key", model="openai/gpt-5.4", llm_provider="openai")
+
+
+async def _empty_stream():
+    if False:
+        yield SimpleNamespace(choices=[])
+
+
+@pytest.mark.asyncio
+async def test_interactive_config_is_jittered_not_zero_delay_constant():
+    """Proof (1) backbone: the single interactive retry layer uses tenacity
+    ``wait_random_exponential`` (jitter), NOT the zero-delay constant retry
+    litellm would otherwise apply to generic APIErrors. Two evaluations at
+    the same attempt differ, and no wait is the degenerate 0.0."""
+    from tenacity import wait_random_exponential
+
+    from framework.llm.litellm_service import LiteLLMService
+
+    cfg = LiteLLMService._interactive_open_retry_config()
+
+    assert isinstance(cfg["wait"], wait_random_exponential)
+    wait_fn = cfg["wait"]
+    samples = {wait_fn(SimpleNamespace(attempt_number=2, outcome=None)) for _ in range(25)}
+    assert len(samples) > 1, "wait is constant — jitter not applied"
+    assert all(s > 0 for s in samples), "a 0.0 wait means zero-delay constant retry leaked in"
+    # The whole sequence is wall-clock bounded so jitter can't blow the budget.
+    assert cfg["max_total_retry_time"] is not None
+
+
+@pytest.mark.asyncio
+async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retries_disabled(service):
+    """Proofs (1)+(2): a transient RateLimitError on the interactive open is
+    retried by the jittered RetryManager layer (provider called more than
+    once, then succeeds), AND every provider call passes ``num_retries=0`` so
+    litellm's internal retry is a no-op — no double-retry stacking. The total
+    provider call count equals the single layer's attempt count, not the
+    product of two retry layers."""
+
+    calls = {"n": 0}
+
+    async def _side_effect(**_kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise _rate_limit_error()
+        return _empty_stream()
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        _optb_boundary(_side_effect) as mock_litellm,
+    ):
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+        await stream.aclose()
+
+    # Retried by the single layer: 2 transient failures + 1 success == 3.
+    assert calls["n"] == 3
+    assert mock_litellm.acompletion.await_count == 3
+
+    # Proof (2): EVERY provider call disabled litellm's internal retry. If
+    # litellm retried internally too, the same RateLimitError would be retried
+    # by both layers (the classic 3x4 stack); num_retries=0 forecloses that.
+    for call in mock_litellm.acompletion.await_args_list:
+        assert call.kwargs["num_retries"] == 0
+        assert call.kwargs["stream_timeout"] == 0.25
+
+    # Slot fully released after success path completes.
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_slot_released_before_backoff_sleep(service):
+    """Proof (3): the slot is NOT held across the jittered backoff sleep.
+
+    The retry wraps the open *around* ``_llm_stream_slot``, so on a transient
+    failure the slot's ``finally`` releases it before tenacity sleeps. With a
+    pool of exactly 1, the first attempt acquires the only slot then fails
+    transiently. While the retry layer is sleeping in its (generous) backoff
+    before attempt 2, a concurrent task tries to grab the slot. It can only
+    succeed if the failed attempt already released it — i.e. the slot is not
+    pinned across the sleep. The slot-handoff also lets us pinpoint the
+    backoff window: the provider side-effect is called once (attempt 1, which
+    raises); the gap before the second call *is* the backoff."""
+
+    service._llm_semaphore = asyncio.BoundedSemaphore(1)
+    first_attempt_failed = asyncio.Event()
+    acquired_during_backoff = asyncio.Event()
+
+    async def _side_effect(**_kwargs):
+        if first_attempt_failed.is_set():
+            # Attempt 2: only reached after the backoff sleep elapsed.
+            return _empty_stream()
+        first_attempt_failed.set()
+        raise _rate_limit_error()
+
+    async def _probe_slot_during_backoff():
+        # Once attempt 1 has raised, the layer is about to (or already did)
+        # release the slot and enter the jittered backoff sleep. The slot
+        # must be acquirable within that generous window.
+        await first_attempt_failed.wait()
+        await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=1.0)
+        acquired_during_backoff.set()
+        service._llm_semaphore.release()
+
+    # Backoff window (~0.4s) >> the probe's acquire, so the probe lands
+    # squarely inside the sleep rather than racing attempt 2.
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.4),
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.4),
+        _optb_boundary(_side_effect),
+    ):
+        probe = asyncio.create_task(_probe_slot_during_backoff())
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+        await probe
+        await stream.aclose()
+
+    assert first_attempt_failed.is_set(), "first attempt never ran"
+    assert acquired_during_backoff.is_set(), (
+        "slot was held across the jittered backoff sleep — Option B contract violated"
+    )
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_total_retry_time_bounded_by_turn_budget(service):
+    """Proof (4): with the provider failing transiently forever, the WHOLE
+    retry sequence (all opens + jittered backoffs) is bounded by
+    ``stop_after_delay`` and finishes far inside the agent's 300s turn
+    budget — jittered retries can never blow the budget."""
+    import time
+
+    async def _always_rate_limited(**_kwargs):
+        raise _rate_limit_error()
+
+    total_cap = 1.5  # stand-in for the production LLM_STREAM_RETRY_MAX_TOTAL
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
+        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
+        _optb_boundary(_always_rate_limited),
+    ):
+        t0 = time.perf_counter()
+        with pytest.raises(Exception) as exc_info:  # noqa: PT011 - type asserted below
+            await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+        elapsed = time.perf_counter() - t0
+
+    # stop_after_delay ended it; well under the 300s DEFAULT_LLM_TIMEOUT even
+    # with the attempt cap raised to 50 (so it's the *time* bound that fired).
+    assert elapsed < total_cap + 2.0, f"retry sequence ran {elapsed:.2f}s, total cap {total_cap}s not enforced"
+    assert elapsed < 300, "retry envelope must stay inside the agent turn budget"
+    # The original typed transient propagates (reraise=True), not RetryError.
+    import litellm
+
+    assert isinstance(exc_info.value, litellm.exceptions.RateLimitError)
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make_error", "exc_name"),
+    [
+        (_context_window_error, "ContextWindowExceededError"),
+        (_auth_error, "AuthenticationError"),
+    ],
+)
+async def test_non_transient_errors_not_retried_and_typed(service, make_error, exc_name):
+    """Proof (5): non-transient errors (ContextWindowExceeded / Auth — both
+    APIError subclasses, deliberately excluded from the retry set) are NOT
+    retried. The provider is called exactly once and the original typed
+    exception propagates so the #42 public-contract / agent recovery paths
+    keep working."""
+
+    calls = {"n": 0}
+
+    async def _side_effect(**_kwargs):
+        calls["n"] += 1
+        raise make_error()
+
+    with (
+        _optb_boundary(_side_effect) as mock_litellm,
+        pytest.raises(Exception) as exc_info,  # noqa: PT011 - type asserted below
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+
+    assert calls["n"] == 1, f"{exc_name} was retried — non-transient must propagate immediately"
+    assert mock_litellm.acompletion.await_count == 1
+    assert type(exc_info.value).__name__ == exc_name
+    await _assert_semaphore_permits(service._llm_semaphore, 1)

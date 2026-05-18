@@ -55,6 +55,7 @@ from tenacity import (
     retry as tenacity_retry,
     retry_if_exception_type,
     stop_after_attempt,
+    stop_after_delay,
     wait_fixed,
     wait_random_exponential,
 )
@@ -82,6 +83,7 @@ class RetryManager:
         backoff_factor: float = 2.0,
         retry_on_exceptions: list[type[Exception]] = None,
         max_retry_time: float | None = None,
+        max_total_retry_time: float | None = None,
     ) -> dict[str, Any]:
         """
         Create a standardized retry configuration dictionary.
@@ -92,7 +94,14 @@ class RetryManager:
             retry_delay: Delay between retries in seconds
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: List of exception types to retry on
-            max_retry_time: Maximum time to spend on retries
+            max_retry_time: Per-wait cap (ceiling on any single backoff sleep)
+            max_total_retry_time: Wall-clock ceiling on the *entire* retry
+                sequence (sum of all attempts + backoffs). When set, the stop
+                condition becomes ``stop_after_attempt | stop_after_delay`` so
+                whichever bound trips first ends retrying. Used by the
+                interactive LLM path to keep jittered retries inside the
+                agent's total turn budget; ``None`` (default) preserves the
+                attempt-only stop for tool/enrichment callers.
 
         Returns:
             Dictionary with retry configuration including tenacity decorator
@@ -108,6 +117,15 @@ class RetryManager:
 
         max_attempts = max_retries + 1 if retry_enabled else 1
 
+        # Default stop: cap attempt count. When a total-time budget is given,
+        # OR it with stop_after_delay so the sequence also ends once the
+        # wall-clock ceiling is hit (whichever trips first). This keeps the
+        # interactive LLM path's jittered retries inside the agent turn
+        # budget without changing the attempt-only stop for other callers.
+        stop_condition = stop_after_attempt(max_attempts)
+        if max_total_retry_time is not None:
+            stop_condition = stop_condition | stop_after_delay(max_total_retry_time)
+
         retry_config = {
             "retry_enabled": retry_enabled,
             "max_attempts": max_attempts,
@@ -115,7 +133,8 @@ class RetryManager:
             "retry_delay": retry_delay,
             "backoff_factor": backoff_factor,
             "max_retry_time": max_retry_time,
-            "stop": stop_after_attempt(max_attempts),
+            "max_total_retry_time": max_total_retry_time,
+            "stop": stop_condition,
         }
 
         # Configure retry conditions only if retries are enabled
