@@ -177,6 +177,7 @@ class SecureExecutor:
                         args,
                         kwargs,
                         support_awaitable=True,
+                        emit_result_print=True,
                     )
                     result = self._executor.exec(execution_code)
                     execution_time = time.monotonic() - start_time
@@ -204,7 +205,14 @@ class SecureExecutor:
                     error="Async function_code requires the WASM sandbox",
                     execution_time=time.monotonic() - start_time,
                 )
-            execution_code = self._prepare_execution_code(code, function_name, args, kwargs, support_awaitable=False)
+            execution_code = self._prepare_execution_code(
+                code,
+                function_name,
+                args,
+                kwargs,
+                support_awaitable=False,
+                emit_result_print=False,
+            )
             return self._execute_with_restricted_python(execution_code, start_time)
 
         except (ImportError, ValueError, TypeError, RuntimeError) as e:
@@ -249,6 +257,7 @@ class SecureExecutor:
         kwargs: dict,
         *,
         support_awaitable: bool,
+        emit_result_print: bool,
     ) -> str:
         """Prepare code for secure execution."""
         # Convert arguments to JSON-serializable format
@@ -282,7 +291,8 @@ class SecureExecutor:
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
         if support_awaitable:
             execution_code += "result = resolve_awaitable(result)\n"
-        execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
+        if emit_result_print:
+            execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
 
         return execution_code
 

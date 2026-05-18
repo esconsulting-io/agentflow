@@ -180,3 +180,40 @@ def test_async_detection_uses_ast_not_substring():
 
     assert SecureExecutor._code_defines_async_function(sync_with_mention) is False
     assert SecureExecutor._code_defines_async_function(real_async) is True
+
+
+def test_restricted_executor_emits_result_json_once_in_output():
+    """The RestrictedPython path appends one canonical JSON tail of the
+    result to ``output``. The generated code must NOT also ``print`` the
+    result: that double-emits the result JSON into captured stdout, so
+    ``output`` ends with the serialized result twice and corrupts any
+    upstream consumer that parses the tail."""
+    executor = SecureExecutor(mode="restricted")
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def make() -> dict:",
+                "    return {'value': 7}",
+            ]
+        ),
+        "make",
+        (),
+        {},
+    )
+
+    assert result.success is True
+    assert result.result == {"value": 7}
+    assert result.output.count('{"value": 7}') == 1
+
+
+def test_prepare_execution_code_omits_result_print_when_not_requested():
+    executor = SecureExecutor(mode="restricted")
+    code = "def make() -> dict:\n    return {'value': 7}\n"
+
+    with_print = executor._prepare_execution_code(code, "make", (), {}, support_awaitable=False, emit_result_print=True)
+    without_print = executor._prepare_execution_code(
+        code, "make", (), {}, support_awaitable=False, emit_result_print=False
+    )
+
+    assert "print(json.dumps(result" in with_print
+    assert "print(json.dumps(result" not in without_print

@@ -623,6 +623,7 @@ async def get_slack_thread_replies(
 
 @depends_on_client("graphql")
 @tool(
+    agent=MAIN_AGENT_NAME,
     name="post_meeting_notes_to_slack",
     label="Post Meeting Notes",
     description=(
@@ -633,6 +634,7 @@ async def get_slack_thread_replies(
     group="Slack",
     icon="slack",
     source_type="slack",
+    require_approval=True,
 )
 async def post_meeting_notes_to_slack(
     note_uuid: str,
@@ -780,6 +782,7 @@ async def _send_slack_message_via_graphql(
     group="Slack",
     icon="slack",
     source_type="slack",
+    require_approval=True,
 )
 async def send_slack_message(
     channel: str,

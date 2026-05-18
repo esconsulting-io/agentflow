@@ -269,6 +269,7 @@ query TasksQuery($query: QueryPayload) {
     tags=["tasks", "create", "graphql"],
     group="Tasks",
     icon="plus",
+    require_approval=True,
 )
 async def create_task(
     name: str,
@@ -375,6 +376,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="wrench_screwdriver",
+    require_approval=True,
 )
 async def update_task(
     uuid: str,
@@ -465,6 +467,7 @@ async def update_task(
     tags=["tasks", "delete", "graphql"],
     group="Tasks",
     icon="trash",
+    require_approval=True,
 )
 async def delete_task(uuid: str) -> dict[str, Any]:
     """
@@ -490,6 +493,7 @@ async def delete_task(uuid: str) -> dict[str, Any]:
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="check_circle",
+    require_approval=True,
 )
 async def toggle_task(uuid: str) -> dict[str, Any]:
     """

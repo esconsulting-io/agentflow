@@ -487,6 +487,7 @@ async def email_threads(
     group="Emails",
     icon="gmail",
     source_type="emails",
+    require_approval=True,
 )
 async def manage_email(
     action: EmailAction,
@@ -580,6 +581,7 @@ async def manage_email(
     tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
     icon="gmail",
+    require_approval=True,
 )
 async def send_email(
     to: str,

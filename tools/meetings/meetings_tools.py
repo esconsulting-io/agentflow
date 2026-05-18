@@ -742,6 +742,7 @@ async def check_availability(
     tags=["meetings", "calendar", "create", "graphql"],
     group="Meetings",
     icon="calendar_days",
+    require_approval=True,
 )
 async def create_meeting(
     name: str,
@@ -839,6 +840,7 @@ async def create_meeting(
     tags=["meetings", "calendar", "update", "graphql"],
     group="Meetings",
     icon="calendar_days",
+    require_approval=True,
 )
 async def update_meeting(
     meetingUuid: str,
@@ -932,6 +934,7 @@ async def update_meeting(
     tags=["meetings", "calendar", "delete", "graphql"],
     group="Meetings",
     icon="calendar_days",
+    require_approval=True,
 )
 async def delete_meeting(
     meetingUuid: str,
@@ -1051,6 +1054,7 @@ async def get_transcript(meetingId: str) -> dict[str, Any]:
     tags=["meetings", "recall", "bot", "graphql"],
     group="Meetings",
     icon="calendar_days",
+    require_approval=True,
 )
 async def manage_recording_bot(
     meetingUuid: str,
@@ -1117,6 +1121,7 @@ async def meeting_purposes() -> dict[str, Any]:
     tags=["meetings", "purpose", "graphql"],
     group="Meetings",
     icon="calendar_days",
+    require_approval=True,
 )
 async def edit_meeting_purpose(
     uuid: str,

@@ -16,6 +16,61 @@ pytestmark = [
 ]
 
 
+def test_side_effecting_product_tools_require_approval():
+    from tools.emails import emails_tools
+    from tools.meetings import meetings_tools
+    from tools.slack import slack_tools
+    from tools.tasks import tasks_tools
+
+    modules = [emails_tools, meetings_tools, slack_tools, tasks_tools]
+    tool_approval_by_name = {
+        tool.name: tool.requires_approval()
+        for module in modules
+        for obj in vars(module).values()
+        if (tool := getattr(obj, "_tool", None)) is not None
+    }
+
+    approval_required = {
+        "create_meeting",
+        "create_task",
+        "delete_meeting",
+        "delete_task",
+        "edit_meeting_purpose",
+        "manage_email",
+        "manage_recording_bot",
+        "post_meeting_notes_to_slack",
+        "send_email",
+        "send_slack_message",
+        "toggle_task",
+        "update_meeting",
+        "update_task",
+    }
+    approval_not_required = {
+        "check_availability",
+        "email_threads",
+        "emails",
+        "find_slack_users",
+        "get_email",
+        "get_meeting_note",
+        "get_slack_channel_history",
+        "get_slack_thread_replies",
+        "get_task",
+        "get_thread_participants",
+        "get_transcript",
+        "get_transcript_summary",
+        "list_slack_channels",
+        "list_tasks",
+        "meeting_purposes",
+        "search_meetings",
+        "search_slack_messages",
+        "search_transcripts",
+    }
+
+    assert approval_required.isdisjoint(approval_not_required)
+    assert set(tool_approval_by_name) == approval_required | approval_not_required
+    assert {name for name, requires in tool_approval_by_name.items() if requires} == approval_required
+
+
 def _approval_calc_tool() -> Tool:
     async def approval_calc(a: int, b: int) -> int:
         return a + b
