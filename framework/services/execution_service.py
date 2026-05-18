@@ -363,6 +363,19 @@ class ExecutionService:
         return await db.update_conversation_part(part_id, updates, touch_conversation=True)
 
     @staticmethod
+    async def supersede_assistant_message_state(part_id: str) -> ConversationPartData | None:
+        """Soft-replace a durable assistant-message row via ``replaced_at``.
+
+        Reflection buffers a draft and discards it on rejection; with durable
+        streaming on, that draft already wrote a row. Setting ``replaced_at``
+        drops it from the single ``active_parts_filter()`` chokepoint both the
+        active-view read and the parts-stats read funnel through, so the
+        rejected text never reaches the timeline join, cursor, or recovery.
+        """
+        db = await get_database()
+        return await db.update_conversation_part(part_id, {"replaced_at": utc_now_naive()}, touch_conversation=True)
+
+    @staticmethod
     async def record_interaction_event(
         conversation_id: str,
         call_id: str,

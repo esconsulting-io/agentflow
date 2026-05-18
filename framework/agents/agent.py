@@ -2158,17 +2158,16 @@ class Agent(PromptMixin, Executable):
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
             turn_kwargs = {**run_state.chat_kwargs, "tools": []} if ts.force_final_turn else run_state.chat_kwargs
-            # Durable checkpointing stays off while reflection may reject:
-            # the reject path (``_run_reflection`` -> CONTINUE) loops the
-            # turn without finalizing the durable row, so a streamed row
-            # would be stranded in ``streaming`` state and a crash-recovery
-            # reload would resurrect the *rejected* draft. The approved path
-            # persists the row in ``_persist_final_assistant_turn``. Crash
-            # durability of an unverified first answer is intentionally not
-            # traded for that resurrection hazard.
+            # Durable checkpointing stays on even while reflection may reject,
+            # so a crash mid-draft recovers the partial answer instead of
+            # losing it. A reject (``_run_reflection`` -> CONTINUE) supersedes
+            # that draft's durable row (``replaced_at``) at the shared cleanup
+            # seam below, so the rejected text never resurfaces in the active
+            # view, stats, or timeline join. The approved path finalizes the
+            # row in ``_persist_final_assistant_turn``.
             async for event, result in self._process_chat_turn(
                 context,
-                durable_stream=not will_reflect,
+                durable_stream=True,
                 **turn_kwargs,
             ):
                 if event is not None:
@@ -2206,13 +2205,24 @@ class Agent(PromptMixin, Executable):
                     if refinement is not None:
                         reflection_request = refinement
             if reflection_request == "refine":
-                # The buffered draft is discarded below; any artifact rows it
-                # persisted while streaming were never delivered to the user,
-                # so drive them terminal before retrying. Without this they
-                # survive as records the user never saw (an actionable draft
-                # for content that was rejected).
+                # The buffered draft is discarded below and the turn loops.
+                # Nothing it persisted was delivered to the user, so clean up
+                # both rows it left behind before retrying:
+                #   * artifact rows the stream wrote -> driven terminal so the
+                #     review gate never surfaces them as actionable drafts;
+                #   * the durable assistant-message row (durable streaming is
+                #     on so a crash recovers a partial answer) -> soft-replaced
+                #     so the rejected text never reaches the active view, stats,
+                #     or the unfiltered timeline join.
+                # Both are best-effort: a cleanup failure must not abort the
+                # refine turn, only surface as a recorded context error.
                 if turn_result.streamed_artifact_ids:
                     await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
+                if turn_result.durable_text_part_id:
+                    try:
+                        await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
+                    except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
+                        _record_context_error(context, "Agent.supersede rejected draft row", exc)
                 yield None, TurnOutcome.CONTINUE
                 return
 

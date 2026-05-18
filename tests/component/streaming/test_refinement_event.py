@@ -14,6 +14,7 @@ event must NOT fire, otherwise the hint would flash on every turn.
 """
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -552,6 +553,27 @@ async def test_refinement_event_payload_shape():
         ]
     )
 
+    # Faithful recorder for the three durable entry points: the agent
+    # generates its own ``part_id`` and passes it to ``begin``, so the
+    # recorder keys on that id to track which row the reject path supersedes
+    # vs. which the accept path finalizes.
+    durable_rows: dict[str, dict[str, Any]] = {}
+
+    async def _begin(*, part_id: str, content: str = "", **_k: Any) -> SimpleNamespace:
+        durable_rows[part_id] = {"content": content, "stream_state": "streaming", "replaced": False}
+        return SimpleNamespace(id=part_id)
+
+    async def _checkpoint(
+        *, part_id: str, content: str, stream_state: str = "streaming", extra_metadata: Any = None, **_k: Any
+    ) -> SimpleNamespace:
+        row = durable_rows[part_id]
+        row.update({"content": content, "stream_state": stream_state, "extra_metadata": extra_metadata})
+        return SimpleNamespace(id=part_id)
+
+    async def _supersede(part_id: str) -> SimpleNamespace:
+        durable_rows[part_id]["replaced"] = True
+        return SimpleNamespace(id=part_id)
+
     events: list[Event] = []
     with (
         patch(
@@ -559,6 +581,9 @@ async def test_refinement_event_payload_shape():
             new_callable=AsyncMock,
             return_value=None,
         ) as record_agent_text_segment,
+        patch("framework.agents.agent.ExecutionService.begin_assistant_message_state", new=_begin),
+        patch("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", new=_checkpoint),
+        patch("framework.agents.agent.ExecutionService.supersede_assistant_message_state", new=_supersede),
         patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
             new_callable=AsyncMock,
@@ -604,12 +629,39 @@ async def test_refinement_event_payload_shape():
         "reflection_reason": "needs revision",
     }
 
-    final_part = next(call for call in persisted_calls if call["content"] == "Refined draft — should be kept.")
-    assert final_part["extra_metadata"]["reflection_adequate"] is True
-    assert final_part["extra_metadata"]["reflection_attempts"] == 2
-    assert final_part["extra_metadata"]["reflection_max_attempts"] == 2
-    assert final_part["extra_metadata"]["reflection_forced_final"] is False
-    assert final_part["extra_metadata"]["reflection_history"] == [
+    # The refinement-event part is the ONLY ``record_agent_text_segment``
+    # write under reflection: durable streaming stays on across the reject,
+    # so both the rejected draft and the accepted answer ride durable rows —
+    # neither falls through to the segment writer.
+    assert all(call["content"] == "" for call in persisted_calls), (
+        f"only the refinement-event part may use record_agent_text_segment, got {persisted_calls}"
+    )
+
+    # Two turns under reflection -> two durable rows: the rejected draft and
+    # the accepted refinement. Exactly the rejected draft's row is superseded
+    # (``replaced_at`` set at the shared reject-cleanup seam); the accepted
+    # answer's row is finalized ``completed`` and never replaced.
+    assert len(durable_rows) == 2, f"reject+accept must create two durable rows, got {durable_rows}"
+    replaced = [r for r in durable_rows.values() if r["replaced"]]
+    kept = [r for r in durable_rows.values() if not r["replaced"]]
+    assert len(replaced) == 1 and replaced[0]["content"] == "First draft — likely rejected.", (
+        f"only the rejected draft's durable row may be superseded, got {durable_rows}"
+    )
+    assert len(kept) == 1
+    final_row = kept[0]
+    assert final_row["stream_state"] == "completed"
+    assert final_row["content"] == "Refined draft — should be kept."
+
+    # The full reflection-attempt history rides the accepted row's terminal
+    # checkpoint ``extra_metadata`` (the single source of truth now that the
+    # answer is durable; same payload the segment fallback used to carry).
+    final_meta = final_row["extra_metadata"]
+    assert final_meta["reflection_adequate"] is True
+    assert final_meta["reflection_attempts"] == 2
+    assert final_meta["reflection_max_attempts"] == 2
+    assert final_meta["reflection_forced_final"] is False
+    assert final_meta["final_response"] is True
+    assert final_meta["reflection_history"] == [
         {
             "attempt": 1,
             "max_attempts": 2,
