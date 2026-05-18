@@ -572,8 +572,16 @@ class Tool(Executable):
         }
 
     def get_tool_definition(self) -> dict[str, Any]:
-        """Return a defensive copy of the OpenAI function-calling definition."""
-        return copy.deepcopy(self._tool_definition)
+        """Return the cached OpenAI function-calling definition.
+
+        The definition is built once from immutable inputs (name, description,
+        parameter schema) and is read-only for every consumer: the LLM request
+        path passes it through unchanged and the identity-keyed caches in
+        ``litellm_service`` rely on stable object identity. The only mutating
+        consumer, ``ToolManager._tool_definition_for_cache``, rebuilds a fresh
+        container before rewriting the model-facing name.
+        """
+        return self._tool_definition
 
     @cached_property
     def input_schema_openai(self) -> dict[str, Any]:

@@ -53,7 +53,7 @@ class TestToolSelectionWorkflow:
             mock_tool.group = "test_group"
             mock_tool.icon = None
             mock_tool.args_schema = None  # Fix missing attribute
-            mock_tool.get_tool_definition.return_value = {
+            tool_definition = {
                 "type": "function",
                 "function": {
                     "name": tool_info["name"],
@@ -61,6 +61,8 @@ class TestToolSelectionWorkflow:
                     "parameters": {"type": "object", "properties": {}},
                 },
             }
+            mock_tool._tool_definition = tool_definition
+            mock_tool.get_tool_definition.return_value = tool_definition
             self.mock_tools.append(mock_tool)
             self.agent.tool_manager.register_tool(mock_tool)
 
@@ -358,7 +360,7 @@ class TestRealToolSelectionScenarios:
             mock_tool.group = "test_group"
             mock_tool.icon = None
             mock_tool.input_schema_openai = {"type": "object", "properties": {}}
-            mock_tool.get_tool_definition.return_value = {
+            tool_definition = {
                 "type": "function",
                 "function": {
                     "name": tool_name,
@@ -366,6 +368,8 @@ class TestRealToolSelectionScenarios:
                     "parameters": {"type": "object", "properties": {}},
                 },
             }
+            mock_tool._tool_definition = tool_definition
+            mock_tool.get_tool_definition.return_value = tool_definition
             all_tools.append(mock_tool)
             agent.tool_manager.register_tool(mock_tool)
 

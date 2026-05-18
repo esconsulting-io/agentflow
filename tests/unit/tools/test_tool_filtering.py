@@ -42,7 +42,7 @@ class TestToolManagerFiltering:
             mock_tool.icon_variant = None
             mock_tool.icon_color = None
             mock_tool.animation_type = None
-            mock_tool.get_tool_definition.return_value = {
+            tool_definition = {
                 "type": "function",
                 "function": {
                     "name": f"tool_{i}",
@@ -50,6 +50,10 @@ class TestToolManagerFiltering:
                     "parameters": {"type": "object", "properties": {}},
                 },
             }
+            # Mirror the fast-path cached-schema surface used by ToolManager
+            # for built-in Tool/SubAgent entries.
+            mock_tool._tool_definition = tool_definition
+            mock_tool.get_tool_definition.return_value = tool_definition
             self.mock_tools.append(mock_tool)
             self.tool_manager.register_tool(mock_tool)
 

@@ -254,13 +254,35 @@ class ToolManager:
         return f"{safe_base[:max_base_length].strip('_') or 'tool'}_{suffix}"
 
     def _tool_definition_for_cache(self, tool: Executable) -> dict[str, Any]:
-        """Return the tool's canonical definition; callers deepcopy before exposing it."""
+        """Build the LLM-facing definition with the model-safe alias name.
+
+        ``Tool``/``SubAgent`` expose ``_tool_definition`` as a cached dict
+        built from immutable inputs. Public Executable-like implementations
+        may only expose ``get_tool_definition()``, so preserve that fallback.
+        This rebuilds only the two container levels it rewrites — the outer
+        dict and the ``function`` sub-dict — and shares the immutable
+        ``parameters`` schema by reference, so the tool's shared cached
+        definition is never mutated. No deepcopy: the parameter schema is
+        by-construction immutable and treated read-only by every downstream
+        consumer (the LLM request path and the identity-keyed caches in
+        ``litellm_service``).
+        """
         definition = getattr(tool, "_tool_definition", None)
-        definition_copy = copy.deepcopy(definition) if isinstance(definition, dict) else tool.get_tool_definition()
-        function = definition_copy.get("function")
-        if isinstance(function, dict):
-            function["name"] = self._llm_tool_alias_for_tool(tool)
-        return definition_copy
+        if not isinstance(definition, dict):
+            get_definition = getattr(tool, "get_tool_definition", None)
+            if callable(get_definition):
+                definition = get_definition()
+        if not isinstance(definition, dict):
+            raise TypeError(
+                f"Tool '{getattr(tool, 'name', tool)}' has no dict tool definition (got {type(definition).__name__})"
+            )
+        function = definition.get("function")
+        if not isinstance(function, dict):
+            return dict(definition)
+        return {
+            **definition,
+            "function": {**function, "name": self._llm_tool_alias_for_tool(tool)},
+        }
 
     def _build_llm_tool_name_map(self) -> dict[str, str]:
         """Build model-facing alias -> runtime tool-name mapping."""
@@ -303,14 +325,23 @@ class ToolManager:
         return self._build_llm_tool_name_map().get(tool_name, tool_name)
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
-        """Returns the list of tools formatted for OpenAI API (cached)."""
+        """Return the cached OpenAI-format tool definitions (by reference).
+
+        The cached list and its nested schema dicts are read-only for every
+        consumer (the LLM request path passes them through unchanged). Returning
+        a stable object identity across calls also lets the identity-keyed tool
+        caches in ``litellm_service`` (``_tools_to_responses_format`` and
+        ``_apply_anthropic_tool_cache``, both keyed on ``id(tools)``) hit
+        instead of rebuilding the multi-KB tools array every turn. The cache is
+        invalidated on register/remove.
+        """
         if self._tools_cache is not None:
-            return copy.deepcopy(self._tools_cache)
+            return self._tools_cache
         logger.debug(f"get_openai_tools called for '{self.agent_name}': {len(self._tools_by_id)} tools available")
         self._tools_cache = [
             self._tool_definition_for_cache(tool) for tool in self._sorted_tool_list(list(self._tools_by_id.values()))
         ]
-        return copy.deepcopy(self._tools_cache)
+        return self._tools_cache
 
     def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
         """

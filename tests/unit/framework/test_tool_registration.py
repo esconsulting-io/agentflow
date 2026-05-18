@@ -6,6 +6,7 @@ testing patterns from the unified utilities and correct Tool/Registry APIs.
 """
 
 import asyncio
+import copy
 
 import pytest
 
@@ -14,7 +15,8 @@ from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
-from framework.models.enums import RetryStrategy
+from framework.models.enums import ExecutionType, RetryStrategy
+from framework.models.executable import Executable
 from framework.registry import tool_registry  # Fix: Import instance, not class
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
@@ -293,18 +295,97 @@ class TestGlobalToolRegistry:
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
 
-    def test_tool_definition_calls_return_defensive_copies(self):
+    def test_get_openai_tools_returns_stable_cached_identity_without_deepcopy(self):
+        """Repeated calls return the same cached object (no per-turn deepcopy).
+
+        The LLM request path treats the tool definitions read-only and the
+        identity-keyed caches in ``litellm_service`` rely on stable object
+        identity, so ``get_openai_tools`` must not rebuild or copy on the hot
+        read path.
+        """
         manager = ToolManager(agent_name="CopyAgent")
-        instance = Tool(name="copy_tool", description="copy", func=lambda x: x)
+
+        def schema_tool(query: str, limit: int = 10) -> str:
+            return f"{query}:{limit}"
+
+        instance = Tool(name="schema_tool", description="schema", func=schema_tool)
         manager.register_tool(instance)
 
-        first = manager.get_openai_tools()
-        first[0]["function"]["parameters"]["properties"]["mutated"] = {"type": "string"}
-        first.append({"type": "function", "function": {"name": "poisoned"}})
+        original_definition = copy.deepcopy(instance._tool_definition)
 
+        first = manager.get_openai_tools()
         second = manager.get_openai_tools()
-        assert len(second) == 1
-        assert "mutated" not in second[0]["function"]["parameters"]["properties"]
+
+        # Same list object and same nested dicts across calls — no deepcopy.
+        assert first is second
+        assert first[0] is second[0]
+        assert first[0]["function"]["parameters"] is second[0]["function"]["parameters"]
+
+        # Building the cached definition never mutates the tool's shared
+        # ``_tool_definition`` (only a fresh outer/function container is built).
+        assert instance._tool_definition == original_definition
+        assert first[0] is not instance._tool_definition
+
+        # The schema content the model sees is unchanged: the parameter schema
+        # is shared by reference with the tool's immutable cached schema.
+        assert first[0]["type"] == "function"
+        assert first[0]["function"]["description"] == "schema"
+        assert first[0]["function"]["parameters"] is instance._openai_parameters_schema
+        assert set(first[0]["function"]["parameters"]["properties"]) == {"query", "limit", "blocking"}
+
+    def test_get_openai_tools_cache_invalidates_on_registration_change(self):
+        manager = ToolManager(agent_name="CopyAgent")
+        first_tool = Tool(name="first_tool", description="first", func=lambda x: x)
+        manager.register_tool(first_tool)
+
+        cached = manager.get_openai_tools()
+        assert {d["function"]["name"] for d in cached} == {"first_tool"}
+
+        manager.register_tool(Tool(name="second_tool", description="second", func=lambda x: x))
+        rebuilt = manager.get_openai_tools()
+
+        assert rebuilt is not cached
+        assert {d["function"]["name"] for d in rebuilt} == {"first_tool", "second_tool"}
+
+    def test_openai_tools_preserve_public_get_tool_definition_fallback(self):
+        class PublicDefinitionExecutable(Executable):
+            def __init__(self):
+                super().__init__(name="public_definition_tool", description="public definition")
+                self._id = "public-definition-tool-id"
+
+            @property
+            def id(self):
+                return self._id
+
+            @property
+            def role(self):
+                return ExecutionType.TOOL
+
+            @property
+            def input_schema_openai(self):
+                return {"type": "object", "properties": {}}
+
+            def get_tool_definition(self):
+                return {
+                    "type": "function",
+                    "function": {
+                        "name": self.name,
+                        "description": self.description,
+                        "parameters": self.input_schema_openai,
+                    },
+                }
+
+            async def _do(self, _input, _context, **_kwargs):
+                if False:
+                    yield None
+
+        manager = ToolManager(agent_name="PublicDefinitionAgent")
+        manager.register_tool(PublicDefinitionExecutable())
+
+        [definition] = manager.get_openai_tools()
+
+        assert definition["function"]["name"] == "public_definition_tool"
+        assert definition["function"]["parameters"] == {"type": "object", "properties": {}}
 
     def test_openai_tool_definitions_use_safe_aliases_for_display_names(self):
         manager = ToolManager(agent_name="AliasAgent")
