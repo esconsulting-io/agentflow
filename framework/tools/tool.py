@@ -9,6 +9,7 @@ import ast
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
 import contextlib
+import contextvars
 import copy
 from dataclasses import replace
 from functools import cached_property
@@ -61,6 +62,7 @@ from framework.tools.progress import (
 )
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.secure_executor import SecureExecutor
+from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -794,9 +796,6 @@ class Tool(Executable):
         if accepts_credentials or (self.credentials is not None and accepts_var_kwargs):
             kwargs["credentials"] = self._credentials_for_injection()
 
-        # Execute in thread pool to avoid blocking
-        asyncio.get_running_loop()
-
         def execute_sync():
             # Type assertion - we've already checked these are not None above
             assert self._secure_executor is not None
@@ -810,6 +809,7 @@ class Tool(Executable):
                 timeout=float(self.execution_timeout),
                 timeout_type="general",
                 wrap_errors=False,
+                _executor=get_sandbox_tool_executor(),
             )
 
             if not result.success:
@@ -891,9 +891,16 @@ class Tool(Executable):
 
         # Intentional: blocking sync tools must not pin the event loop, or
         # cancellation/SSE heartbeats cannot complete until the function returns.
-        # asyncio.to_thread copies request ContextVars into the worker; tools
-        # should return state explicitly rather than mutating ContextVars.
-        return await asyncio.to_thread(_call_sync_tool)
+        # Dispatched on the dedicated, app-owned tool threadpool — NOT the
+        # asyncio default executor, which is shared with run_with_timeout and
+        # every other run_in_executor(None, …); a burst of blocking sync tools
+        # there would starve all other loop-offloaded work process-wide.
+        # contextvars.copy_context().run mirrors asyncio.to_thread exactly so
+        # request ContextVars (tenant, etc.) are still readable in the worker;
+        # tools return state explicitly rather than mutating ContextVars.
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()
+        return await loop.run_in_executor(get_tool_executor(), ctx.run, _call_sync_tool)
 
     def _extract_function_name(self, code: str) -> str:
         """Extract function name from code."""

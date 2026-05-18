@@ -7,6 +7,7 @@ that use threadpools, ensuring production resilience.
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import Executor
 import functools
 from typing import TypeVar
 
@@ -31,6 +32,7 @@ async def run_with_timeout(
     timeout: float | None = None,
     timeout_type: str = "general",
     wrap_errors: bool = True,
+    _executor: Executor | None = None,
     **kwargs,
 ) -> T:
     """
@@ -40,6 +42,11 @@ async def run_with_timeout(
         func: Function to execute
         timeout: Custom timeout in seconds (overrides timeout_type)
         timeout_type: Type of operation for default timeout
+        _executor: Executor for the sync branch. ``None`` uses the asyncio
+            default executor (the historical behavior for I/O callers). The
+            secure-tool path passes its own dedicated, bounded executor so a
+            sandbox storm can't starve the shared default pool — and the
+            default pool can't starve sandboxed tools.
         *args, **kwargs: Arguments for func
 
     Returns:
@@ -62,7 +69,7 @@ async def run_with_timeout(
             # Sync function - use run_in_executor
             loop = asyncio.get_running_loop()
             result = await asyncio.wait_for(
-                loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
+                loop.run_in_executor(_executor, functools.partial(func, *args, **kwargs)),
                 timeout=timeout,
             )
         return result

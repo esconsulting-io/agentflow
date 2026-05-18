@@ -51,6 +51,14 @@ async def lifespan(app: FastAPI):
     logger.info("Starting application initialization...")
     _enable_llmobs()
 
+    # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.
+    # Created before any request or background worker can dispatch a tool so
+    # they never fall back to the asyncio default executor (which is shared
+    # process-wide with run_with_timeout and every other run_in_executor).
+    from framework.tools.tool_pool import init_tool_pools
+
+    init_tool_pools()
+
     # Initialize with new database-driven architecture
     from framework.bootstrap.startup import get_application
 
@@ -125,6 +133,19 @@ async def lifespan(app: FastAPI):
             prewarm_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                 await asyncio.wait_for(prewarm_task, timeout=SHUTDOWN_TASK_TIMEOUT)
+
+        # Stop accepting queued tool work before service/database teardown.
+        # Blocking sync tools cannot be force-cancelled, so give running work
+        # a bounded drain window without pinning the event loop forever.
+        try:
+            from framework.tools.tool_pool import shutdown_tool_pools
+
+            await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
+        except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
+            logger.error(
+                f"Error shutting down tool threadpools: {tool_pool_error}",
+                exc_info=True,
+            )
 
         # Drain any in-flight fire_and_forget background tasks before we
         # tear down database/service registries — otherwise a rolling

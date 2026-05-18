@@ -95,6 +95,22 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.mod
 # ============ CONCURRENCY DEFAULTS ============
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
 
+# ============ TOOL THREADPOOL SIZING ============
+# Blocking sync tools run on threads so they don't pin the event loop. They
+# must NOT share the asyncio default ThreadPoolExecutor (min(32, cpu+4) ≈ 8–12
+# threads on prod), which is also used by run_with_timeout and every other
+# run_in_executor(None, …): ~12 concurrent blocking sync tools (any tenant)
+# would starve all other offloaded work, causing unrelated requests to spend
+# timeout budget while queued behind tools. These pools are app-owned,
+# generously sized, and shut down with the application. Two separate pools so
+# a sandbox storm can't starve native tools and vice versa. Bounding them is
+# also the err#3 mitigation: sync tools run on uncancellable threads, so a
+# finite pool caps how many leaked/abandoned tool threads can accumulate
+# across cancel/timeout (a best-effort bound — threads are never forcibly
+# killed).
+TOOL_THREADPOOL_MAX_WORKERS = int(os.getenv("TOOL_THREADPOOL_MAX_WORKERS", "96"))
+SANDBOX_TOOL_THREADPOOL_MAX_WORKERS = int(os.getenv("SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", "32"))
+
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
@@ -403,6 +419,8 @@ __all__ = [
     "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
+    "TOOL_THREADPOOL_MAX_WORKERS",
+    "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
