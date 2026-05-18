@@ -6,6 +6,13 @@ history up to turn N-1, not just the system+tools prefix. Enabled by
 default; set ``ANTHROPIC_PRIOR_TURN_CACHE=0`` to disable for workloads
 where single-turn traffic dominates and the extra write cost outweighs
 cache hits.
+
+The breakpoint slides forward one turn per request (each new position is
+a billed cache write), so it is additionally gated on a minimum
+completed-user-turn count (``ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS``,
+default 4). The marking-mechanics tests below pin that threshold to 1 via
+``_enable_prior_turn`` so they exercise the walk-back logic in isolation;
+the gating behavior has its own dedicated tests.
 """
 
 from __future__ import annotations
@@ -16,8 +23,10 @@ from framework.llm.litellm_service import (
     _apply_anthropic_prior_turn_cache,
     _apply_anthropic_prompt_cache,
     _content_already_cache_marked,
+    _count_user_turns,
     _is_message_user_role,
     _prior_turn_cache_enabled,
+    _prior_turn_cache_min_turns,
 )
 
 pytestmark = pytest.mark.unit
@@ -37,6 +46,10 @@ def _short_ttl(monkeypatch):
 @pytest.fixture()
 def _enable_prior_turn(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    # The walk-back / shallow-copy tests assert marking mechanics, not the
+    # turn-count gate. Pin the threshold to 1 so a 2-turn fixture still
+    # reaches the marking code; the gate has its own tests below.
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "1")
     yield
 
 
@@ -64,8 +77,116 @@ def test_prior_turn_cache_enabled_for_non_off_values(monkeypatch, value):
     assert _prior_turn_cache_enabled() is True
 
 
-def test_prior_turn_cache_enabled_when_env_unset(_enable_prior_turn):
+def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
     assert _prior_turn_cache_enabled() is True
+
+
+# ---------------------------------------------------------------------------
+# Min-turn gate — short chats must NOT place the sliding prior-turn write
+# ---------------------------------------------------------------------------
+
+
+def test_prior_turn_cache_min_turns_default_when_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    assert _prior_turn_cache_min_turns() == 4
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("2", 2), ("  6  ", 6), ("10", 10)])
+def test_prior_turn_cache_min_turns_parses_env(monkeypatch, raw, expected):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    assert _prior_turn_cache_min_turns() == expected
+
+
+@pytest.mark.parametrize("raw", ["abc", "1.5", "", " "])
+def test_prior_turn_cache_min_turns_malformed_fails_loud(monkeypatch, raw):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    if raw.strip() == "":
+        # Empty/whitespace is "unset" → documented default, not an error.
+        assert _prior_turn_cache_min_turns() == 4
+    else:
+        with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS"):
+            _prior_turn_cache_min_turns()
+
+
+@pytest.mark.parametrize("raw", ["0", "-1"])
+def test_prior_turn_cache_min_turns_below_one_fails_loud(monkeypatch, raw):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    with pytest.raises(ValueError, match=">= 1"):
+        _prior_turn_cache_min_turns()
+
+
+def test_count_user_turns_counts_only_user_role():
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"type": "function_call", "call_id": "t1"},
+        {"role": "tool", "tool_call_id": "t1", "content": "r"},
+        {"role": "user", "content": "u2"},
+    ]
+    assert _count_user_turns(messages) == 2
+
+
+def test_prior_turn_cache_noop_below_min_turns(monkeypatch):
+    """Default threshold (4): a 2-user-turn chat must NOT get the sliding
+    prior-turn breakpoint — that write would never be reused and would
+    just eat the 1.25x cache-write premium on top of the system prefix.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},  # active turn — only 2 user turns
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    assert result is messages
+
+
+def test_prior_turn_cache_applies_at_min_turn_threshold(monkeypatch):
+    """Once the conversation reaches the threshold (4 user turns by
+    default) the breakpoint is placed on the last non-user message before
+    the active turn.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+        {"role": "assistant", "content": "a3"},
+        {"role": "user", "content": "u4"},  # active turn — 4 user turns
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    assert result is not messages
+    cached = result[6]  # last assistant before the trailing user turn
+    assert cached["content"][0]["text"] == "a3"
+    assert cached["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_prior_turn_cache_threshold_is_tunable(monkeypatch):
+    """Lowering ``ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS`` re-enables the
+    breakpoint for shorter chats (workloads with long-lived sessions).
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "2")
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},  # 2 user turns — meets lowered threshold
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    assert result is not messages
+    assert result[2]["content"][0]["text"] == "a1"
+    assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 # ---------------------------------------------------------------------------

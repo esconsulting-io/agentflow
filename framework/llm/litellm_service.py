@@ -369,6 +369,32 @@ _BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
 _RATE_LIMIT_WINDOW_SECONDS = 60
 
 
+def _alert_inmemory_budget_fallback(*, operation: str, reason: str) -> None:
+    """Emit a metric every time a budget/RPM check resolves against the
+    per-process in-memory map instead of shared Redis.
+
+    The in-memory path is fail-open by design (a Redis outage must not
+    take down LLM traffic), but it makes spend caps and RPM limits
+    diverge per replica: every process counts only its own requests, so
+    the effective ceiling is roughly ``limit x replica_count`` and a
+    tenant can overshoot its monthly cap by up to ``per_call_cost x
+    concurrent_replicas`` before any single process notices. A log line
+    alone is invisible on dashboards; this counter lets ops alert on
+    ``reason:redis_error`` (real divergence — Redis was expected but
+    failed) separately from ``reason:no_redis`` (single-process
+    deployments where in-memory is the intended mode).
+
+    Fire-and-forget: never raises, so it is safe in the hot path and
+    cannot itself break the fail-open guarantee.
+    """
+    from framework.observability.metrics import safe_increment
+
+    safe_increment(
+        "llm_budget.inmemory_fallback",
+        tags=[f"operation:{operation}", f"reason:{reason}"],
+    )
+
+
 def _get_budget_redis() -> Any:
     global _budget_redis, _budget_redis_checked
     if _budget_redis_checked:
@@ -384,6 +410,11 @@ def _get_budget_redis() -> Any:
     except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
         logger.warning(f"Budget enforcement: Redis unavailable ({e}), using in-memory")
     return _budget_redis
+
+
+def _budget_no_client_fallback_reason() -> str:
+    """Reason tag for in-memory fallback when no Redis client is available."""
+    return "redis_error" if REDIS_URL else "no_redis"
 
 
 def _budget_key(tenant_id: str) -> str:
@@ -675,12 +706,15 @@ async def get_user_spends(tenant_id: str | None, user_ids: list[str]) -> dict[st
 
     key_items = [(user_id, _user_budget_key(tenant_id, user_id)) for user_id in normalized_user_ids]
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         try:
             values = await r.mget([key for _, key in key_items])
             return {user_id: float(value or 0.0) for (user_id, _), value in zip(key_items, values, strict=False)}
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis user budget read failed, using in-memory fallback: {e}")
+            reason = "redis_error"
+    _alert_inmemory_budget_fallback(operation="get_user_spends", reason=reason)
     return {user_id: _tenant_spend.get(key, 0.0) for user_id, key in key_items}
 
 
@@ -711,6 +745,7 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
     current_time = time.time() if now is None else now
     retry_after = max(1, _RATE_LIMIT_WINDOW_SECONDS - int(current_time % _RATE_LIMIT_WINDOW_SECONDS))
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         # The increment and the TTL refresh are tracked separately. If
         # `incr` succeeds, the counter is committed in Redis — falling
@@ -722,6 +757,7 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
             count = int(await r.incr(key))
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis LLM rate-limit incr failed, using in-memory fallback: {e}")
+            reason = "redis_error"
         else:
             try:
                 if count == 1:
@@ -733,6 +769,7 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
                 logger.warning(f"Redis LLM rate-limit ttl/expire failed (counter still committed): {e}")
             return count, retry_after
 
+    _alert_inmemory_budget_fallback(operation="rate_limit_incr", reason=reason)
     for stale_key, (_, expires_at) in list(_rate_limit_counts.items()):
         if expires_at <= current_time:
             _rate_limit_counts.pop(stale_key, None)
@@ -748,6 +785,7 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
 async def _decrement_rate_limit_counter(key: str, *, now: float | None = None) -> None:
     current_time = time.time() if now is None else now
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         try:
             count = int(await r.decr(key))
@@ -756,7 +794,9 @@ async def _decrement_rate_limit_counter(key: str, *, now: float | None = None) -
             return
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis LLM rate-limit rollback failed, using in-memory fallback: {e}")
+            reason = "redis_error"
 
+    _alert_inmemory_budget_fallback(operation="rate_limit_decr", reason=reason)
     value = _rate_limit_counts.get(key)
     if value is None:
         return
@@ -894,6 +934,21 @@ async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any 
     # Budget checks (read-only) run BEFORE the rate-limit reservation
     # (counter-mutating), so a budget-exceeded request never consumes the
     # shared RPM allocation that other in-budget users depend on.
+    #
+    # Concurrency overshoot bound. The preflight reads month-to-date spend
+    # and rejects once it crosses the cap, but spend is only recorded
+    # AFTER the provider returns. So up to ``R`` requests already in
+    # flight when the cap is crossed (``R`` = concurrent in-flight LLM
+    # calls for the tenant, ceiled by the LLM concurrency semaphore and
+    # the shared RPM limit) can each complete before any of their costs
+    # are recorded — worst-case overshoot is ``R x max_single_call_cost``.
+    # When Redis is down the counter is per-process instead of shared, so
+    # this multiplies by replica count: each of ``N`` replicas enforces
+    # the full cap independently, making the effective ceiling
+    # ``~cap x N`` and the overshoot ``~R x N x max_single_call_cost``.
+    # That divergence is surfaced as the ``llm_budget.inmemory_fallback``
+    # metric (``reason:redis_error``) so ops can alert on it; the
+    # fail-open behavior is intentional and unchanged.
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
@@ -903,8 +958,13 @@ async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any 
             current = float(await r.get(key) or 0.0)
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
+            _alert_inmemory_budget_fallback(operation="check_tenant_capacity", reason="redis_error")
             current = _tenant_spend.get(key, 0.0)
     else:
+        _alert_inmemory_budget_fallback(
+            operation="check_tenant_capacity",
+            reason=_budget_no_client_fallback_reason(),
+        )
         current = _tenant_spend.get(key, 0.0)
     cap = await _effective_budget_cap(tenant_id)
     if current >= cap:
@@ -922,6 +982,7 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
         return
     key = _budget_key(tenant_id)
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         try:
             pipe = r.pipeline()
@@ -931,6 +992,8 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
             return
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis budget write failed, using in-memory fallback: {e}")
+            reason = "redis_error"
+    _alert_inmemory_budget_fallback(operation="record_tenant_spend", reason=reason)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
@@ -939,6 +1002,7 @@ async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: fl
         return
     key = _user_budget_key(tenant_id, user_id)
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         try:
             pipe = r.pipeline()
@@ -948,6 +1012,8 @@ async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: fl
             return
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis user budget write failed, using in-memory fallback: {e}")
+            reason = "redis_error"
+    _alert_inmemory_budget_fallback(operation="record_user_spend", reason=reason)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
@@ -970,11 +1036,14 @@ async def get_tenant_spend(tenant_id: str | None) -> float:
         return 0.0
     key = _budget_key(tenant_id)
     r = _get_budget_redis()
+    reason = _budget_no_client_fallback_reason()
     if r is not None:
         try:
             return float(await r.get(key) or 0.0)
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
+            reason = "redis_error"
+    _alert_inmemory_budget_fallback(operation="get_tenant_spend", reason=reason)
     return _tenant_spend.get(key, 0.0)
 
 
@@ -1435,8 +1504,19 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     """Extract ``(cache_read_tokens, cache_creation_tokens)`` from a provider
     usage payload, handling both Anthropic and OpenAI naming conventions.
 
-    Anthropic exposes flat counters on the usage object or dict:
-    ``cache_read_input_tokens`` and ``cache_creation_input_tokens``.
+    Anthropic (via the chat-completions bridge — the common Anthropic path)
+    surfaces cache counters in two places on litellm's ``Usage`` object:
+    the flat ``cache_read_input_tokens`` / ``cache_creation_input_tokens``
+    attributes, AND nested on ``prompt_tokens_details`` as
+    ``cached_tokens`` (read) and ``cache_creation_tokens`` (write). litellm
+    populates the nested ``PromptTokensDetailsWrapper`` fields
+    unconditionally in ``AnthropicConfig.calculate_usage`` (both streaming
+    and non-streaming), whereas the flat top-level attributes only survive
+    when litellm's pass-through ``params`` loop keeps them — a path the
+    litellm source itself flags as unstable. So the nested
+    ``cache_creation_tokens`` is the reliable read for cache-write tokens;
+    missing it bills cache writes at the full input rate and corrupts the
+    hit/partial/miss classification.
 
     OpenAI (both chat-completions and Responses API) nests the cache counter
     under ``prompt_tokens_details.cached_tokens`` or
@@ -1452,10 +1532,13 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     cache_read = _get_usage_field(usage, "cache_read_input_tokens")
     cache_create = _get_usage_field(usage, "cache_creation_input_tokens")
 
-    if cache_read is None:
+    if cache_read is None or cache_create is None:
         details = _get_usage_field(usage, "prompt_tokens_details") or _get_usage_field(usage, "input_tokens_details")
         if details is not None:
-            cache_read = _get_usage_field(details, "cached_tokens")
+            if cache_read is None:
+                cache_read = _get_usage_field(details, "cached_tokens")
+            if cache_create is None:
+                cache_create = _get_usage_field(details, "cache_creation_tokens")
 
     try:
         return int(cache_read or 0), int(cache_create or 0)
@@ -1539,6 +1622,52 @@ def _prior_turn_cache_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+_DEFAULT_PRIOR_TURN_CACHE_MIN_TURNS = 4
+
+
+def _prior_turn_cache_min_turns() -> int:
+    """Minimum number of completed user turns before the sliding prior-turn
+    cache breakpoint is placed.
+
+    The prior-turn breakpoint marks the last non-user message before the
+    active turn, so its position slides forward by one turn on every
+    request. Each new position is a cache *write* (Anthropic bills cache
+    writes at the 1.25x premium), and that write only pays back if a
+    *later* turn reuses the prefix. For short chats that stop after one or
+    two exchanges the write is never reused, so the breakpoint is pure
+    loss on top of the already-cached system/tools prefix.
+
+    Gating on a minimum prior-turn count defers the first sliding write
+    until the session is long enough that continued reuse is statistically
+    likely. The system-prompt and tool-definition breakpoints are
+    unaffected — they cover the large stable prefix on turn 2+ regardless.
+
+    Tunable via ``ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS`` (default 4). A
+    malformed value fails loud rather than silently reverting so an ops
+    typo can't quietly disable the gate.
+    """
+    raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "").strip()
+    if not raw:
+        return _DEFAULT_PRIOR_TURN_CACHE_MIN_TURNS
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS must be an integer, got {raw!r}") from exc
+    if value < 1:
+        raise ValueError(f"ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS must be >= 1, got {value}")
+    return value
+
+
+def _count_user_turns(messages: list[dict[str, Any]]) -> int:
+    """Count user-role messages — one per completed user turn.
+
+    The trailing user message(s) are the active turn; every earlier user
+    message represents a prior round-trip whose response is now stable
+    history eligible for the prior-turn breakpoint.
+    """
+    return sum(1 for msg in messages if _is_message_user_role(msg))
+
+
 def _content_already_cache_marked(content: Any) -> bool:
     """Return True when *content* already carries a ``cache_control`` marker
     on any text-like part.
@@ -1594,17 +1723,28 @@ def _apply_anthropic_prior_turn_cache(
     single-turn traffic dominates and the per-turn cache-write cost
     outweighs the hit rate.
 
+    The breakpoint position slides forward one turn per request, so each
+    turn pays the Anthropic cache-write premium for that turn's history
+    delta and only recoups it if a later turn reuses the prefix. Short
+    chats that stop after a turn or two never reuse the write, so the
+    breakpoint is gated on a minimum completed-user-turn count
+    (``_prior_turn_cache_min_turns``, default 4) — below that, only the
+    stable system/tool breakpoints apply.
+
     Coexists with ``_apply_anthropic_prompt_cache`` and
     ``_apply_anthropic_tool_cache`` — Anthropic supports up to 4 cache
     breakpoints per request. Safe to chain all three helpers.
 
     Returns the input unchanged for non-Anthropic models, conversations
-    shorter than 3 messages, when the feature flag is off, and when no
-    markable non-user content exists distinct from the system breakpoint.
+    shorter than 3 messages, conversations below the minimum user-turn
+    threshold, when the feature flag is off, and when no markable
+    non-user content exists distinct from the system breakpoint.
     """
     if not _is_anthropic_model(model_name) or len(messages) < 3:
         return messages
     if not _prior_turn_cache_enabled():
+        return messages
+    if _count_user_turns(messages) < _prior_turn_cache_min_turns():
         return messages
 
     # Walk back past trailing user messages; the LAST non-user message is
@@ -1681,10 +1821,18 @@ class LiteLLMService:
         self.default_model = default_model
         self.request_timeout = request_timeout
 
-        # Configure LiteLLM settings
+        # Configure LiteLLM settings. modify_params is left at LiteLLM's
+        # safe default (off): with it on, LiteLLM silently rewrites the
+        # message list (placeholder user/tool/assistant turns, empty-text
+        # substitution, tool_result dedupe) and clamps max_tokens. That
+        # masks malformed-request bugs and can shift the Anthropic cache
+        # prefix our breakpoint helpers depend on. AgentFlow already
+        # guarantees a well-formed transcript at construction time —
+        # tool_calls are always paired with a matching tool result in
+        # framework.agents.history_rebuilder — so any message LiteLLM
+        # would have "fixed" is a real bug we want to fail loud on.
         _litellm_any.num_retries = retry_attempts
         _litellm_any.request_timeout = request_timeout
-        _litellm_any.modify_params = True
         _litellm_any.suppress_debug_info = True
 
         # Install shared HTTP/2-enabled client on LiteLLM so all provider

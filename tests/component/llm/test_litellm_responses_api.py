@@ -695,7 +695,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
@@ -732,7 +731,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[
@@ -813,7 +811,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[
@@ -874,7 +871,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[
@@ -915,7 +911,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             with pytest.raises(InvalidPreviousResponseIdError) as exc_info:
                 await service.create_response(
@@ -1076,7 +1071,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "What is the weather in Paris?"}],
@@ -1121,7 +1115,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
@@ -1153,7 +1146,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "think about this"}],
@@ -1186,7 +1178,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             with patch("framework.llm.litellm_service.map_reasoning_effort_for_model", return_value="none"):
                 stream = await service.create_response(
@@ -1224,7 +1215,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
@@ -1258,7 +1248,6 @@ class TestCreateResponse:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
@@ -1389,7 +1378,6 @@ class TestCreateResponseLLMObs:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             stream = await service.create_response(
                 messages=[
@@ -1524,7 +1512,6 @@ class TestCreateResponseLLMObs:
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
-            mock_litellm.modify_params = True
 
             with pytest.raises(RuntimeError):
                 await service.create_response(

@@ -234,6 +234,72 @@ def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():
     assert _extract_cache_tokens(usage) == (900, 100)
 
 
+def test_extract_cache_tokens_anthropic_chat_completions_real_litellm_usage():
+    """Parse the genuine litellm ``Usage`` object that the Anthropic
+    chat-completions bridge produces for a cached request (the common
+    Anthropic path).
+
+    Built via the installed litellm's ``AnthropicConfig.calculate_usage``
+    — the exact transform used for both streaming and non-streaming
+    Anthropic chat-completions — so this fails if litellm relocates the
+    cache-write counter. Missing ``cache_creation_tokens`` here would bill
+    cache writes at the full input rate and corrupt the cache
+    hit/partial/miss classification.
+    """
+    from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+
+    usage = AnthropicConfig().calculate_usage(
+        usage_object={
+            "input_tokens": 50,
+            "output_tokens": 200,
+            "cache_creation_input_tokens": 1024,
+            "cache_read_input_tokens": 512,
+        },
+        reasoning_content=None,
+        speed=None,
+    )
+
+    cache_read, cache_creation = _extract_cache_tokens(usage)
+    assert cache_read == 512
+    assert cache_creation == 1024
+
+
+def test_extract_cache_tokens_anthropic_nested_creation_when_flat_attr_absent():
+    """The exact mis-billing scenario M8 fixes: the flat
+    ``cache_creation_input_tokens`` attribute is gone (litellm's
+    pass-through ``params`` loop is documented as unstable) but the nested
+    ``prompt_tokens_details.cache_creation_tokens`` — which litellm
+    populates unconditionally — still carries the cache-write count.
+
+    Pre-fix this returned ``(N, 0)`` and billed every cached write as a
+    full-rate input token.
+    """
+    usage = SimpleNamespace(
+        prompt_tokens=1586,
+        completion_tokens=200,
+        prompt_tokens_details=SimpleNamespace(
+            cached_tokens=512,
+            cache_creation_tokens=1024,
+        ),
+    )
+    assert _extract_cache_tokens(usage) == (512, 1024)
+
+
+def test_extract_cache_tokens_anthropic_responses_nested_creation():
+    """Responses-API shape carries the nested creation counter under
+    ``input_tokens_details`` — same fallback, different container key.
+    """
+    usage = SimpleNamespace(
+        input_tokens=900,
+        output_tokens=200,
+        input_tokens_details=SimpleNamespace(
+            cached_tokens=300,
+            cache_creation_tokens=600,
+        ),
+    )
+    assert _extract_cache_tokens(usage) == (300, 600)
+
+
 # ---------------------------------------------------------------------------
 # Integration: create_chat_completion forwards tool caching + metrics
 # ---------------------------------------------------------------------------
