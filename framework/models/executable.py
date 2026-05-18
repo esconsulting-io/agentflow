@@ -1060,13 +1060,22 @@ class Executable(ABC):
             return full_result[0]
         if all(isinstance(c, str) and c for c in full_result):
             joined = "".join(full_result)
-            parsed = safe_json_loads(joined)
-            # Don't treat valid JSON "null"/"true"/"false"/numbers/strings as a failed parse.
-            if parsed is not None:
-                return parsed
-            stripped = joined.strip()
-            if stripped in {"null", "true", "false"}:
-                return parsed
+            # Agents and sub-agents stream a markdown answer (content_type
+            # defaults to markdown for these roles in ``run()``), so the
+            # joined string is the answer itself — never a serialized
+            # object. Running ``safe_json_loads`` (a full-string strip +
+            # fenced-block regex + ``json.loads`` over the entire answer)
+            # on every root run is wasted work that gates final-result
+            # assembly. Tools/sub-tools legitimately stream JSON results,
+            # so the reparse stays for them, unchanged.
+            if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+                parsed = safe_json_loads(joined)
+                # Don't treat valid JSON "null"/"true"/"false"/numbers/strings as a failed parse.
+                if parsed is not None:
+                    return parsed
+                stripped = joined.strip()
+                if stripped in {"null", "true", "false"}:
+                    return parsed
             return joined
         return next((r for r in reversed(full_result) if not isinstance(r, str)), full_result[-1])
 

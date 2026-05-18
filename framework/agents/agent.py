@@ -91,6 +91,7 @@ from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
@@ -1688,10 +1689,26 @@ class Agent(PromptMixin, Executable):
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
-            # Drain final metrics + LLMObs annotation on every exit
-            # (success including planning short-circuit, exception,
-            # generator close) so observability stays consistent.
-            await self._log_final_metrics(context=context, run_state=run_state)
+            # Final metrics persistence is a best-effort DB write; awaiting
+            # it here would gate the async generator's completion (and thus
+            # the SSE connection close / worker release) on a DB round-trip
+            # the user is no longer waiting on. Fire-and-forget it so the
+            # generator finishes the moment the last content event is
+            # yielded. The module-level drain in the shutdown lifespan
+            # awaits this task so a rolling deploy doesn't lose the row.
+            # The LLMObs span close stays synchronous — it's a local
+            # in-process annotation/close with no I/O and must run on
+            # every exit (success including planning short-circuit,
+            # exception, generator close) so the trace tree is consistent.
+            final_duration_seconds = time.perf_counter() - run_state.execution_start
+            fire_and_forget(
+                self._log_final_metrics(
+                    context=context,
+                    run_state=run_state,
+                    duration_seconds=final_duration_seconds,
+                ),
+                description="agent final execution metrics",
+            )
             self._close_llmobs_span(context=context, run_state=run_state)
 
     async def _prepare_run(
@@ -2684,6 +2701,7 @@ class Agent(PromptMixin, Executable):
         *,
         context: ExecutionContext,
         run_state: _RunState,
+        duration_seconds: float,
     ) -> None:
         """Emit the per-call ExecutionMetrics row. Best-effort — never raises."""
         if not context.conversation_id:
@@ -2700,7 +2718,7 @@ class Agent(PromptMixin, Executable):
                 conversation_id=context.conversation_id,
                 execution_type=ExecutionType.AGENT,
                 metrics=ExecutionMetrics(
-                    duration=time.perf_counter() - run_state.execution_start,
+                    duration=duration_seconds,
                     success=run_state.turn_state.completed,
                     total_tokens=llm["total_tokens"],
                     input_tokens=llm["input_tokens"],
@@ -2714,6 +2732,7 @@ class Agent(PromptMixin, Executable):
                 ),
             )
         except Exception as e:  # noqa: BLE001 — metrics are best-effort
+            _record_context_error(context, "Agent._log_final_metrics", e)
             logger.error(
                 f"log_execution_metrics failed for agent call: {e} | "
                 f"call={context.call_id} conversation={context.conversation_id}",

@@ -1,0 +1,199 @@
+"""M3: ``Agent._do``'s ``finally`` must not block generator completion on
+the final-metrics DB write.
+
+The user has the full answer once the last content event is yielded; the
+async generator (and thus the SSE connection / worker slot) must finish
+without waiting for the best-effort ``ExecutionMetrics`` row to persist.
+The metrics write is fired-and-forgotten and drained by the shutdown
+lifespan, so it must still complete — just not on the response path.
+"""
+
+import asyncio
+import time
+
+import pytest
+
+from framework.agents._models import TurnState, _RunState
+from framework.agents.agent import Agent
+from framework.models.executable import Event, ExecutionContext
+from framework.utils.async_tasks import drain_background_tasks
+
+pytestmark = pytest.mark.unit
+
+
+def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
+    """The only ``run_state`` fields ``_do``'s success path + ``finally``
+    touch when the turn loop is stubbed: capabilities (planning gate +
+    the ``not completed`` guard that lets the turn loop run),
+    ``turn_state``, ``llmobs_handle`` (None → span close is a no-op), and
+    ``execution_start`` (duration math). ``completed`` starts False so
+    ``_do`` actually enters the (stubbed) turn loop."""
+    return _RunState(
+        request_context={},
+        response_chain=None,
+        executor=None,
+        chat_kwargs={},
+        max_turns=1,
+        max_reflection_attempts=0,
+        effective_capabilities={"planning": False, "reflection": False},
+        normalized_user_input="hi",
+        reflection_history=[],
+        turn_state=TurnState(turn=0, completed=False),
+        llmobs_handle=None,
+        execution_start=execution_start,
+    )
+
+
+@pytest.mark.asyncio
+async def test_slow_final_metrics_does_not_delay_generator_completion(monkeypatch):
+    agent = Agent(name="MetricsAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    metrics_started = asyncio.Event()
+    metrics_finished = asyncio.Event()
+    release_metrics = asyncio.Event()
+
+    async def slow_log_execution_metrics(**_kwargs):
+        metrics_started.set()
+        await release_metrics.wait()
+        metrics_finished.set()
+
+    async def fake_prepare_run(**_kwargs):
+        return _minimal_run_state(execution_start=time.perf_counter() - 0.25)
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        yield Event.delta(call_id="call_1", content="final answer", root_call_id="call_1", seq=1)
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        slow_log_execution_metrics,
+    )
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    # Satisfy ``_do``'s early ``self.llm_service`` access without a real
+    # service registry so the run reaches the turn loop + ``finally``.
+    agent._llm_service = object()
+
+    events: list[Event] = []
+    gen = agent._do("hi", context)
+    async for event in gen:
+        events.append(event)
+    # Generator is fully exhausted here (StopAsyncIteration delivered),
+    # meaning ``_do``'s ``finally`` ran to completion.
+
+    # The answer was delivered...
+    assert any(e.content == "final answer" for e in events)
+    # ...and the generator finished even though the metrics DB write is
+    # still blocked mid-flight. If ``finally`` had awaited it, we would
+    # have deadlocked above (release_metrics is never set before this).
+    assert not metrics_finished.is_set()
+
+    # The write was scheduled (fired-and-forgotten), not skipped.
+    await asyncio.wait_for(metrics_started.wait(), timeout=1.0)
+
+    # And the existing shutdown drain completes it — the task is tracked,
+    # not leaked.
+    release_metrics.set()
+    await drain_background_tasks(timeout=2.0)
+    assert metrics_finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_final_metrics_duration_is_captured_before_background_delay(monkeypatch):
+    agent = Agent(name="MetricsAgentDelay")
+    context = ExecutionContext(
+        call_id="call_delay",
+        root_call_id="call_delay",
+        conversation_id="conv_delay",
+        message_id="message_delay",
+    )
+    stored_coro = None
+    durations: list[float] = []
+    execution_start = time.perf_counter() - 0.1
+
+    def hold_background_task(coro, **_kwargs):
+        nonlocal stored_coro
+        stored_coro = coro
+
+    async def capture_log_execution_metrics(**kwargs):
+        durations.append(kwargs["metrics"].duration)
+
+    async def fake_prepare_run(**_kwargs):
+        return _minimal_run_state(execution_start=execution_start)
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        yield Event.delta(call_id="call_delay", content="answer", root_call_id="call_delay", seq=1)
+
+    monkeypatch.setattr("framework.agents.agent.fire_and_forget", hold_background_task)
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        capture_log_execution_metrics,
+    )
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    agent._llm_service = object()
+
+    async for _ in agent._do("hi", context):
+        pass
+    await asyncio.sleep(0.2)
+    assert stored_coro is not None
+
+    await stored_coro
+
+    assert durations
+    elapsed_after_delayed_background_await = time.perf_counter() - execution_start
+    assert durations[0] < elapsed_after_delayed_background_await - 0.05
+
+
+@pytest.mark.asyncio
+async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
+    """A failing background metrics write must not surface out of ``_do``;
+    ``_log_final_metrics`` catches the exception and records it on context
+    custom metrics (``persistence_errors``) instead."""
+    agent = Agent(name="MetricsAgent2")
+    context = ExecutionContext(
+        call_id="call_2",
+        root_call_id="call_2",
+        conversation_id="conv_2",
+        message_id="message_2",
+    )
+
+    async def boom_log_execution_metrics(**_kwargs):
+        raise RuntimeError("db unavailable")
+
+    async def fake_prepare_run(**_kwargs):
+        return _minimal_run_state()
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        yield Event.delta(call_id="call_2", content="answer", root_call_id="call_2", seq=1)
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        boom_log_execution_metrics,
+    )
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    agent._llm_service = object()
+
+    # _do must not raise even though the metrics write blows up.
+    async for _ in agent._do("hi", context):
+        pass
+
+    await drain_background_tasks(timeout=2.0)
+
+    errors = context.get_custom_metrics().get("persistence_errors")
+    assert errors == [
+        {
+            "op": "Agent._log_final_metrics",
+            "error_type": "RuntimeError",
+            "error_message": "db unavailable",
+        }
+    ]
