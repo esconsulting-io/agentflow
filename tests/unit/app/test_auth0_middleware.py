@@ -28,40 +28,34 @@ def _auth0_user(*, user_id: str = "auth0|user-1", tenant: str = "tenant-good") -
     )
 
 
-def test_get_jwks_client_reuses_cached_client_for_same_issuer(monkeypatch):
+def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeypatch):
     class DummyClient:
         def __init__(self, url: str, **kwargs: object) -> None:
             self.url = url
             self.kwargs = kwargs
 
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_ISSUER", "https://issuer-a.example.com/")
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ISSUER", None)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_DOMAIN", None)
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
     monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
 
-    first = auth0_middleware._get_jwks_client()
-    second = auth0_middleware._get_jwks_client()
+    first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
+    second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com")
 
     assert first is second
     assert first.url == "https://issuer-a.example.com/.well-known/jwks.json"
+    assert first.kwargs == {"cache_keys": True}
 
 
-def test_get_jwks_client_caches_by_issuer(monkeypatch):
+def test_get_jwks_client_for_issuer_caches_by_issuer(monkeypatch):
     class DummyClient:
         def __init__(self, url: str, **kwargs: object) -> None:
             self.url = url
             self.kwargs = kwargs
 
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_ISSUER", "https://issuer-a.example.com/")
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ISSUER", None)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_DOMAIN", None)
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
     monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
 
-    first = auth0_middleware._get_jwks_client()
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_ISSUER", "https://issuer-b.example.com/")
-    second = auth0_middleware._get_jwks_client()
+    first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
+    second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-b.example.com/")
 
     assert first is not second
     assert first.url == "https://issuer-a.example.com/.well-known/jwks.json"

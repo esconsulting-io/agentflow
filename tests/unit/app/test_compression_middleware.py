@@ -23,13 +23,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 _LARGE_PAYLOAD = {"items": [{"id": i, "name": f"item-{i}" * 20} for i in range(200)]}
 
 
-_STREAMING_JSON_CHUNKS = [
-    b'{"chunk": 1, "payload": "' + (b"a" * 2000) + b'"}\n',
-    b'{"chunk": 2, "payload": "' + (b"b" * 2000) + b'"}\n',
-    b'{"chunk": 3, "payload": "' + (b"c" * 2000) + b'"}\n',
-]
-
-
 def _build_app() -> Starlette:
     async def large_json(_request):
         return JSONResponse(_LARGE_PAYLOAD)
@@ -44,12 +37,13 @@ def _build_app() -> Starlette:
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
-    async def streaming_json(_request):
+    async def json_stream(_request):
         async def _gen():
-            for chunk in _STREAMING_JSON_CHUNKS:
-                yield chunk
+            yield b'{"items":['
+            yield b'{"id":1}'
+            yield b"]}"
 
-        return StreamingResponse(_gen(), media_type="application/x-ndjson")
+        return StreamingResponse(_gen(), media_type="application/json")
 
     async def preencoded(_request):
         body = gzip.compress(b"already compressed body " * 200)
@@ -70,7 +64,7 @@ def _build_app() -> Starlette:
             Route("/large", large_json),
             Route("/tiny", tiny_json),
             Route("/sse", sse_stream),
-            Route("/ndjson", streaming_json),
+            Route("/json-stream", json_stream),
             Route("/preencoded", preencoded),
             Route("/binary", binary_large),
         ]
@@ -116,6 +110,13 @@ def test_sse_is_never_compressed(client: TestClient):
     assert b"event: ping" in response.content
 
 
+def test_multi_chunk_compressible_response_passes_through(client: TestClient):
+    response = client.get("/json-stream", headers={"Accept-Encoding": "gzip"})
+    assert response.status_code == 200
+    assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}
+    assert response.content == b'{"items":[{"id":1}]}'
+
+
 def test_already_encoded_response_is_not_recompressed(client: TestClient):
     response = client.get("/preencoded", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
@@ -131,29 +132,6 @@ def test_non_compressible_content_type_passes_through(client: TestClient):
     assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}
 
 
-def test_streaming_json_is_compressed_and_intermediate_chunks_flush(client: TestClient):
-    """Streaming compressible content must actually emit bytes per chunk.
-
-    Without ``gzip_file.flush()``, intermediate ``BytesIO.getvalue()``
-    calls return empty/incomplete data because gzip's deflate buffer
-    holds on to it until flush-or-close. The client-side decoder would
-    then either see an error or drop chunks.
-
-    This test runs a 3-chunk streaming NDJSON response through the
-    middleware and verifies the decoded body matches the concatenation
-    of the original chunks — which only works if each intermediate
-    chunk actually landed on the wire.
-    """
-    response = client.get("/ndjson", headers={"Accept-Encoding": "gzip"})
-    assert response.status_code == 200
-    assert response.headers.get("content-encoding") == "gzip"
-    # The test client transparently decodes gzip. If our flush was
-    # missing, intermediate chunks would be empty and the decoded body
-    # would be truncated — so this assertion is doing double duty.
-    expected = b"".join(_STREAMING_JSON_CHUNKS)
-    assert response.content == expected
-
-
 @pytest.mark.parametrize(
     "content_type,expected",
     [
@@ -163,6 +141,7 @@ def test_streaming_json_is_compressed_and_intermediate_chunks_flush(client: Test
         ("text/html", True),
         ("application/javascript", True),
         ("application/x-ndjson", True),
+        ("text/event-stream", False),
         ("application/octet-stream", False),
         ("image/png", False),
         ("video/mp4", False),

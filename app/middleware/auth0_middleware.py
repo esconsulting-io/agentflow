@@ -227,15 +227,6 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
     return cached
 
 
-def _get_jwks_client() -> jwt.PyJWKClient:
-    entries = _parse_trusted_issuer_audiences(
-        settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
-        setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
-    )
-    issuer = entries[0].issuer if entries else _get_required_m2m_issuer()
-    return _get_jwks_client_for_issuer(issuer)
-
-
 def _is_machine_token_payload(payload: dict) -> bool:
     grant_type = str(payload.get("gty") or "").strip().lower()
     subject = str(payload.get("sub") or "").strip().lower()

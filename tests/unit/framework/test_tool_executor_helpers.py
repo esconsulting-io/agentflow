@@ -457,7 +457,6 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         tool_response_part_seqs={},
         completed_count=0,
         expected_tools=3,
-        sibling_failure_event=None,
     )
 
     # Mutation of one batch's dicts must not leak through to a fresh instance.
@@ -472,30 +471,9 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         tool_response_part_seqs={},
         completed_count=0,
         expected_tools=3,
-        sibling_failure_event=None,
     )
     assert fresh.tool_results == {}
     assert fresh.completed_count == 0
-
-
-def test_tool_call_batch_sibling_failure_event_toggles():
-    ctx = _make_context()
-    ev = asyncio.Event()
-    batch = _ToolCallBatch(
-        context=ctx,
-        event_queue=asyncio.Queue(),
-        tool_results={},
-        tool_request_part_seqs={},
-        tool_response_part_seqs={},
-        completed_count=0,
-        expected_tools=2,
-        sibling_failure_event=ev,
-    )
-
-    assert batch.sibling_failure_event is ev
-    assert not ev.is_set()
-    ev.set()
-    assert batch.sibling_failure_event.is_set()
 
 
 # ---------------------------------------------------------------------------

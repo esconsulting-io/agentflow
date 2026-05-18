@@ -220,9 +220,7 @@ set of tool calls the LLM emits each turn.
   visible container before emission.
 - **Cancellation.** `context.cancellation_token` is threaded into
   each tool and sub-agent invocation. Polling tools check it; the
-  executor also gates task scheduling on it between siblings. The
-  `cancel_on_first_failure` mode cancels unfinished siblings when one
-  tool raises.
+  executor also gates task scheduling on it between siblings.
 
 ## 6. Streaming durability
 

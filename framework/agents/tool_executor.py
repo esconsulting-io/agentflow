@@ -124,7 +124,6 @@ class _ToolCallBatch:
     tool_response_part_seqs: dict[str, int]
     completed_count: int
     expected_tools: int
-    sibling_failure_event: asyncio.Event | None
 
 
 # --- Pure helpers extracted from ToolExecutor.execute() for testability ---
@@ -323,7 +322,6 @@ class ToolExecutor:
         presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
         request_context: dict[str, Any] | None = None,
-        cancel_on_first_failure: bool = False,
     ) -> "AsyncIterator[Event]":
         """Execute tool calls concurrently and yield events."""
         if not tool_calls:
@@ -413,7 +411,6 @@ class ToolExecutor:
             tool_response_part_seqs={},
             completed_count=0,
             expected_tools=len(tool_calls),
-            sibling_failure_event=asyncio.Event() if cancel_on_first_failure else None,
         )
 
         from framework.observability.tracing import start_span as _te_start_span
@@ -903,10 +900,6 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
 
-            # Check if a sibling tool already failed (cancel_on_first_failure mode)
-            if batch.sibling_failure_event and batch.sibling_failure_event.is_set():
-                raise RuntimeError("Cancelled: a sibling tool failed")
-
             # Sub-agents are first-class tool_manager entries; dispatch
             # through their own .run() so lifecycle emission is single-sourced.
             if is_sub_agent:
@@ -1291,10 +1284,6 @@ class ToolExecutor:
             if (retryable := getattr(e, "is_retryable", None)) is not None:
                 error_result["retryable"] = retryable
             terminal_error_result = error_result
-
-            # Signal sibling tasks to cancel if opt-in mode is enabled
-            if batch.sibling_failure_event and not batch.sibling_failure_event.is_set():
-                batch.sibling_failure_event.set()
 
             if tool_call_id:
                 batch.tool_results[tool_call_id] = {
