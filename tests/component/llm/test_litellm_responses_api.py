@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from litellm.exceptions import ContextWindowExceededError, RateLimitError
 import pytest
 
 from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
@@ -924,6 +925,106 @@ class TestCreateResponse:
 
         assert exc_info.value.previous_response_id == "resp_prev"
         assert exc_info.value.model == "xai/grok-4-1-fast-non-reasoning"
+
+    @pytest.mark.asyncio
+    async def test_stream_open_rate_limit_surfaces_typed_litellm_error(self):
+        """A provider rate-limit on the stream-open path (the default path for
+        OpenAI/xAI) must propagate as the typed litellm ``RateLimitError`` so
+        ``retry_manager`` backoff and the ``app/asgi.py`` 429 mapping engage --
+        not a flattened ``RuntimeError`` that matches no handler.
+        """
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(
+                side_effect=RateLimitError(
+                    message="rate limit exceeded",
+                    model="openai/gpt-5.4",
+                    llm_provider="openai",
+                )
+            )
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            with pytest.raises(RateLimitError):
+                await service.create_response(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="openai/gpt-5.4",
+                    temperature=0.7,
+                    stream=True,
+                )
+
+    @pytest.mark.asyncio
+    async def test_stream_open_context_window_surfaces_typed_litellm_error(self):
+        """A provider context-window error on the stream-open path must
+        propagate as the typed litellm ``ContextWindowExceededError`` so the
+        agent's reactive history-trimming recovery (which catches that exact
+        type) can engage instead of a hard failure.
+        """
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(
+                side_effect=ContextWindowExceededError(
+                    message="context length exceeded",
+                    model="openai/gpt-5.4",
+                    llm_provider="openai",
+                )
+            )
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            with pytest.raises(ContextWindowExceededError):
+                await service.create_response(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="openai/gpt-5.4",
+                    temperature=0.7,
+                    stream=True,
+                )
+
+    @pytest.mark.asyncio
+    async def test_mid_stream_rate_limit_surfaces_typed_litellm_error(self):
+        """A provider rate-limit raised *while iterating* the response stream
+        must also propagate as the typed litellm ``RateLimitError`` -- the
+        stream metrics wrapper must not flatten it to ``RuntimeError``.
+        """
+        service = LiteLLMService()
+
+        async def failing_stream():
+            yield SimpleNamespace(
+                type="response.created",
+                response=SimpleNamespace(id="resp_mid", output=[]),
+            )
+            raise RateLimitError(
+                message="rate limit exceeded mid-stream",
+                model="openai/gpt-5.4",
+                llm_provider="openai",
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=failing_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+            mock_litellm.modify_params = True
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+
+            with pytest.raises(RateLimitError):
+                async for _ in stream:
+                    pass
 
     @pytest.mark.asyncio
     async def test_tools_converted_to_responses_api_format(self):

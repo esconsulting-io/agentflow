@@ -1763,7 +1763,7 @@ class LiteLLMService:
         except Exception as stream_error:
             stream_error_type = type(stream_error).__name__
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
-            raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
+            raise
         finally:
             # Extract usage from the response.completed event (set by _adapt_responses_stream).
             provider_usage = (response_metadata or {}).get("_usage")
@@ -3464,7 +3464,7 @@ class LiteLLMService:
                         },
                     )
                     logger.error(f"Responses API non-stream request failed for '{target_model}': {e}")
-                    raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+                    raise
 
         try:
             _resp_span_cm = start_span(
@@ -3542,7 +3542,7 @@ class LiteLLMService:
                 },
             )
             logger.error(f"Responses API request failed for '{target_model}': {e}")
-            raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
+            raise
 
         request_duration = time.perf_counter() - request_start
         logger.info(
