@@ -34,6 +34,7 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 import copy
 from datetime import datetime, timezone
@@ -55,6 +56,9 @@ from config.settings import (
     LLM_BUDGET_PER_USER,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
+    LLM_STREAM_FIRST_CHUNK_TIMEOUT,
+    LLM_STREAM_IDLE_TIMEOUT,
+    LLM_STREAM_NUM_RETRIES,
     REDIS_URL,
 )
 from framework.billing.pricing import PRICING_VERSION, compute_cost
@@ -120,7 +124,7 @@ async def _close_async_resource(resource: Any) -> None:
 class _LLMSlotStream:
     """Async iterator that releases the LLM slot even if closed before iteration."""
 
-    def __init__(self, stream: Any, semaphore: asyncio.Semaphore) -> None:
+    def __init__(self, stream: Any, semaphore: asyncio.BoundedSemaphore) -> None:
         self._stream = stream
         self._semaphore = semaphore
         self._iterator: Any | None = None
@@ -187,6 +191,22 @@ class _ManagedStream:
             await _close_async_resource(self._stream)
         finally:
             await _close_async_resource(self._cleanup)
+
+
+class _StreamSlotHandle:
+    """Carries the wrapped slot stream out of ``_llm_stream_slot``.
+
+    The caller assigns ``slot_stream`` once it has wrapped the raw provider
+    stream with ``_LLMSlotStream``; from that point slot ownership belongs to
+    that stream (released on its ``aclose``). The context manager reads this
+    back to decide, on failure, whether to close the wrapped stream or
+    release the raw semaphore — exactly one runs.
+    """
+
+    __slots__ = ("slot_stream",)
+
+    def __init__(self) -> None:
+        self.slot_stream: _LLMSlotStream | None = None
 
 
 # ============================================================================
@@ -466,6 +486,30 @@ class ModelPricingMissingError(RuntimeError):
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
         super().__init__(f"Model {model_name!r} is missing pricing in the AgentFlow model registry")
+
+
+class StreamIdleTimeout(TimeoutError):
+    """Raised when a streaming LLM response times out waiting for a chunk.
+
+    The ``asyncio.wait_for`` around ``create_response`` only bounds stream
+    *opening*; this fires when the provider opened the stream but then went
+    silent. The pre-first-chunk wait is bounded by the larger
+    ``LLM_STREAM_FIRST_CHUNK_TIMEOUT`` (server-side reasoning is legitimately
+    silent); every gap after the first chunk is bounded by the tighter
+    ``LLM_STREAM_IDLE_TIMEOUT``. Subclasses ``TimeoutError`` so existing
+    timeout handling treats it as one, while the distinct type lets callers
+    tell a provider stall apart from an open timeout.
+    """
+
+    def __init__(self, model_name: str, timeout_seconds: float, stage: str) -> None:
+        self.model_name = model_name
+        self.timeout_seconds = timeout_seconds
+        self.stage = stage
+        if stage == "first_chunk":
+            message = f"Streaming response for model {model_name!r} timed out waiting for first chunk"
+        else:
+            message = f"Streaming response for model {model_name!r} stalled between chunks"
+        super().__init__(f"{message}: no chunk for {timeout_seconds:g}s")
 
 
 async def _effective_budget_cap(tenant_id: str) -> float:
@@ -1626,7 +1670,12 @@ class LiteLLMService:
         # limits. Sourced from config.settings so ops can tune via
         # LLM_CONCURRENCY_LIMIT env var and see the effective value at
         # init time (logged below) without digging into the service code.
-        self._llm_semaphore = asyncio.Semaphore(DEFAULT_LLM_CONCURRENCY_LIMIT)
+        # ``BoundedSemaphore`` (not plain ``Semaphore``): slot ownership is
+        # transferred between the open guard and ``_LLMSlotStream``, so a
+        # logic error that releases twice would silently inflate concurrency
+        # past the provider rate limit. The bounded variant raises instead,
+        # surfacing any future over-release loudly.
+        self._llm_semaphore = asyncio.BoundedSemaphore(DEFAULT_LLM_CONCURRENCY_LIMIT)
         logger.info(f"LiteLLM concurrency limit: {DEFAULT_LLM_CONCURRENCY_LIMIT} (tune via LLM_CONCURRENCY_LIMIT)")
 
         # Only enable verbose logging if explicitly requested
@@ -1687,6 +1736,36 @@ class LiteLLMService:
     def _managed_stream_response(stream, cleanup):
         return _ManagedStream(stream, cleanup)
 
+    @contextlib.asynccontextmanager
+    async def _llm_stream_slot(self) -> AsyncIterator[_StreamSlotHandle]:
+        """Acquire an LLM concurrency slot for a streaming open, releasing it
+        exactly once.
+
+        The streaming chat-completion and responses paths both: acquire a
+        slot, open the provider stream, wrap it with ``_LLMSlotStream``, and
+        return a managed stream that owns the slot. Until that wrapped stream
+        exists the slot is "raw"; the moment it exists, ownership transfers to
+        it (released on its ``aclose``). The caller assigns the wrapped stream
+        to ``handle.slot_stream`` as soon as it is built.
+
+        On the success path the caller ``return``s inside the ``async with``
+        (no exception → no release here; the returned stream owns the slot).
+        On any failure before/after the wrap, exactly one release runs:
+        ``aclose`` the wrapped stream if it exists, else release the raw
+        semaphore. This is the single source of truth for the precise
+        slot-ownership handoff (previously duplicated verbatim in both paths).
+        """
+        await self._llm_semaphore.acquire()
+        handle = _StreamSlotHandle()
+        try:
+            yield handle
+        except (asyncio.CancelledError, Exception):
+            if handle.slot_stream is not None:
+                await handle.slot_stream.aclose()
+            else:
+                self._llm_semaphore.release()
+            raise
+
     async def _wrap_stream_with_metrics(
         self,
         stream_generator,
@@ -1721,8 +1800,37 @@ class LiteLLMService:
         completed = False
         stream_error_type: str | None = None
 
+        # ``asyncio.wait_for`` around ``create_response`` only bounds stream
+        # *opening*. Once the provider starts streaming, a wedged connection
+        # that never sends another chunk would hang the turn for the full
+        # ``DEFAULT_LLM_TIMEOUT`` budget (or forever, for paths without one)
+        # while pinning a global LLM slot. Bound the gap between chunks so a
+        # stalled stream fails fast; the raised ``StreamIdleTimeout`` unwinds
+        # through the ``finally`` below, which closes the slot stream.
+        #
+        # The first chunk gets a separate, larger budget: the pre-first-chunk
+        # gap is the provider doing server-side work that emits nothing
+        # (o-series high reasoning, large Anthropic thinking, long tool
+        # preambles). Holding it to the tight inter-chunk bound would abort
+        # legitimate long reasoning, so only chunks *after* the first are
+        # held to ``LLM_STREAM_IDLE_TIMEOUT``.
+        stream_iter = stream_generator.__aiter__()
+        seen_first_chunk = False
         try:
-            async for chunk in stream_generator:
+            while True:
+                chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
+                try:
+                    chunk = await asyncio.wait_for(
+                        stream_iter.__anext__(),
+                        timeout=chunk_timeout,
+                    )
+                except StopAsyncIteration:
+                    break
+                except TimeoutError as exc:
+                    stage = "inter_chunk" if seen_first_chunk else "first_chunk"
+                    raise StreamIdleTimeout(model, chunk_timeout, stage) from exc
+                seen_first_chunk = True
+
                 # Check cancellation on each chunk for responsive cancellation
                 if (
                     context is not None
@@ -1760,11 +1868,20 @@ class LiteLLMService:
         except OperationCancelled as exc:
             stream_error_type = type(exc).__name__
             raise
+        except StreamIdleTimeout as exc:
+            # Preserve the typed timeout (don't mask it as a generic
+            # RuntimeError) so callers can tell a provider stall apart from
+            # other stream failures. Cleanup still runs in ``finally``.
+            stream_error_type = type(exc).__name__
+            logger.error(f"Streaming stalled for model '{model}': {exc}")
+            raise
         except Exception as stream_error:
             stream_error_type = type(stream_error).__name__
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
             raise
         finally:
+            await _close_async_resource(stream_iter)
+
             # Extract usage from the response.completed event (set by _adapt_responses_stream).
             provider_usage = (response_metadata or {}).get("_usage")
             cache_read_tokens = 0
@@ -2113,7 +2230,6 @@ class LiteLLMService:
             "temperature": temperature,
             "stream": stream,
             "timeout": self.request_timeout,
-            "stream_timeout": 60 if stream else None,
         }
 
         # Add optional parameters. Tool definitions get Anthropic cache_control
@@ -2248,39 +2364,37 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    await self._llm_semaphore.acquire()
-                    try:
-                        result = await litellm.acompletion(**litellm_params)
-                    except (asyncio.CancelledError, Exception):
-                        self._llm_semaphore.release()
-                        raise
+                    async with self._llm_stream_slot() as _slot:
+                        result = await litellm.acompletion(
+                            **litellm_params,
+                            num_retries=LLM_STREAM_NUM_RETRIES,
+                        )
 
-                request_duration = time.perf_counter() - request_start
-
-                _llm_span.set_tag("llm.ttft_seconds", request_duration)
-                _emit_llm_histograms_async(
-                    model=target_model,
-                    histograms={"llm.ttft_seconds": request_duration},
-                    counters={"llm.calls": 1},
-                )
-                slot_stream = self._wrap_stream_with_llm_slot(result)
-                metrics_stream = self._wrap_stream_with_metrics(
-                    slot_stream,
-                    messages,
-                    target_model,
-                    context,
-                    stream,
-                    request_start,
-                    reasoning_effort=litellm_params.get("reasoning_effort"),
-                    span=_llm_span,
-                    span_cm=_llm_span_cm,
-                    llmobs_span=_cc_llmobs_span_handle,
-                    llmobs_input_data=_cc_llmobs_input_data,
-                    llmobs_model_provider=_cc_model_provider,
-                    llmobs_operation="chat_completion",
-                    tenant_id=tenant_id,
-                )
-                return self._managed_stream_response(metrics_stream, slot_stream)
+                        request_duration = time.perf_counter() - request_start
+                        _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                        _emit_llm_histograms_async(
+                            model=target_model,
+                            histograms={"llm.ttft_seconds": request_duration},
+                            counters={"llm.calls": 1},
+                        )
+                        _slot.slot_stream = self._wrap_stream_with_llm_slot(result)
+                        metrics_stream = self._wrap_stream_with_metrics(
+                            _slot.slot_stream,
+                            messages,
+                            target_model,
+                            context,
+                            stream,
+                            request_start,
+                            reasoning_effort=litellm_params.get("reasoning_effort"),
+                            span=_llm_span,
+                            span_cm=_llm_span_cm,
+                            llmobs_span=_cc_llmobs_span_handle,
+                            llmobs_input_data=_cc_llmobs_input_data,
+                            llmobs_model_provider=_cc_model_provider,
+                            llmobs_operation="chat_completion",
+                            tenant_id=tenant_id,
+                        )
+                        return self._managed_stream_response(metrics_stream, _slot.slot_stream)
             except Exception as e:
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*sys.exc_info())
@@ -3270,11 +3384,11 @@ class LiteLLMService:
                             tags=llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            result = await _litellm_any.aresponses(
-                                **params,
-                                num_retries=3,
-                                retry_strategy="exponential_backoff_retry",
-                            )
+                            # Non-streaming: inherit ``litellm.num_retries``
+                            # like the non-stream chat path. The slot is
+                            # scoped to this single await, so retries/backoff
+                            # don't pin it beyond this call.
+                            result = await _litellm_any.aresponses(**params)
 
                     request_duration = time.perf_counter() - request_start
                     response_id = getattr(result, "id", None)
@@ -3499,16 +3613,44 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                await self._llm_semaphore.acquire()
-                try:
+                async with self._llm_stream_slot() as _slot:
                     raw_stream = await _litellm_any.aresponses(
                         **params,
-                        num_retries=3,
-                        retry_strategy="exponential_backoff_retry",
+                        num_retries=LLM_STREAM_NUM_RETRIES,
                     )
-                except (asyncio.CancelledError, Exception):
-                    self._llm_semaphore.release()
-                    raise
+
+                    request_duration = time.perf_counter() - request_start
+                    logger.info(
+                        f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
+                    )
+
+                    _resp_span.set_tag("llm.ttft_seconds", request_duration)
+                    _emit_llm_histograms_async(
+                        model=target_model,
+                        histograms={"llm.ttft_seconds": request_duration},
+                        counters={"llm.calls": 1},
+                    )
+
+                    _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
+                    adapted = self._adapt_responses_stream(_slot.slot_stream, response_metadata)
+                    metrics_stream = self._wrap_stream_with_metrics(
+                        adapted,
+                        messages,
+                        target_model,
+                        context,
+                        stream,
+                        request_start,
+                        reasoning_effort=reasoning_effort,
+                        response_metadata=response_metadata,
+                        span=_resp_span,
+                        span_cm=_resp_span_cm,
+                        llmobs_span=llmobs_span_handle,
+                        llmobs_input_data=llmobs_input_data,
+                        llmobs_model_provider=llmobs_model_provider,
+                        llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
+                        tenant_id=tenant_id,
+                    )
+                    return self._managed_stream_response(metrics_stream, _slot.slot_stream)
         except Exception as e:
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):
@@ -3543,39 +3685,6 @@ class LiteLLMService:
             )
             logger.error(f"Responses API request failed for '{target_model}': {e}")
             raise
-
-        request_duration = time.perf_counter() - request_start
-        logger.info(
-            f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
-        )
-
-        _resp_span.set_tag("llm.ttft_seconds", request_duration)
-        _emit_llm_histograms_async(
-            model=target_model,
-            histograms={"llm.ttft_seconds": request_duration},
-            counters={"llm.calls": 1},
-        )
-
-        slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
-        adapted = self._adapt_responses_stream(slot_stream, response_metadata)
-        metrics_stream = self._wrap_stream_with_metrics(
-            adapted,
-            messages,
-            target_model,
-            context,
-            stream,
-            request_start,
-            reasoning_effort=reasoning_effort,
-            response_metadata=response_metadata,
-            span=_resp_span,
-            span_cm=_resp_span_cm,
-            llmobs_span=llmobs_span_handle,
-            llmobs_input_data=llmobs_input_data,
-            llmobs_model_provider=llmobs_model_provider,
-            llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
-            tenant_id=tenant_id,
-        )
-        return self._managed_stream_response(metrics_stream, slot_stream)
 
     async def create_batch_completion(
         self,

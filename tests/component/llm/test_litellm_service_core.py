@@ -40,8 +40,22 @@ def service():
         svc.enable_cost_tracking = True
         svc.enable_overhead_monitoring = False
         svc._tenant_llm_service = None
-        svc._llm_semaphore = asyncio.Semaphore(1)
+        svc._llm_semaphore = asyncio.BoundedSemaphore(1)
         return svc
+
+
+async def _assert_semaphore_permits(semaphore: asyncio.Semaphore, expected: int) -> None:
+    """Assert public acquire/release behavior without inspecting private state."""
+    acquired = 0
+    try:
+        for _ in range(expected):
+            await asyncio.wait_for(semaphore.acquire(), timeout=0.05)
+            acquired += 1
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(semaphore.acquire(), timeout=0.01)
+    finally:
+        for _ in range(acquired):
+            semaphore.release()
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +109,47 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
             await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=0.01)
         await stream.aclose()
         await _acquire_available_slot()
+
+
+@pytest.mark.asyncio
+async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service):
+    """Closing the wrapper before exhaustion must close the provider iterator."""
+
+    class CloseAwareStream:
+        def __init__(self) -> None:
+            self.closed = False
+            self._sent = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._sent:
+                raise StopAsyncIteration
+            self._sent = True
+            return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    upstream = CloseAwareStream()
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=upstream,
+        messages=[],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+    )
+
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+    ):
+        chunk = await anext(wrapped)
+        assert chunk.choices[0].delta.content == "hi"
+        await wrapped.aclose()
+
+    assert upstream.closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +225,7 @@ async def test_normalization_converts_enum_roles():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -228,7 +283,7 @@ async def test_normalization_strips_name_from_non_user_roles():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -312,7 +367,7 @@ async def test_json_response_format_prepends_guardrail():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
@@ -366,7 +421,7 @@ async def test_temperature_normalization_applied():
     svc.enable_cost_tracking = True
     svc.enable_overhead_monitoring = False
     svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.Semaphore(1)
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -633,3 +688,320 @@ def test_token_counter_fallback_returns_zero():
         result = _litellm_token_counter(model="openai/gpt-5.4", text="hello world")
 
     assert result == 0
+
+
+# ---------------------------------------------------------------------------
+# Streaming LLM slot leak / idle timeout (audit findings err#1, C3)
+#
+# Only the litellm + observability boundary is mocked; the real semaphore,
+# _LLMSlotStream, _ManagedStream and _wrap_stream_with_metrics run.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_streaming_slot_not_leaked_when_stream_never_iterated(service):
+    """err#1: a stream that is opened but never iterated (the agent's
+    ``asyncio.wait_for`` timing out, or anything between create_response
+    returning and the first iteration raising) must not leak the slot. The
+    slot is freed by ``aclose()`` — which the agent now always calls in a
+    ``finally`` — and a double ``aclose()`` stays balanced."""
+
+    async def _fake_stream():
+        if False:
+            yield SimpleNamespace(choices=[])
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=_fake_stream())
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+
+        # Slot is held while the (un-iterated) stream is outstanding.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=0.01)
+
+        # The agent's finally always closes the stream even though it was
+        # never iterated; that must release the slot.
+        await stream.aclose()
+        await asyncio.wait_for(service._llm_semaphore.acquire(), timeout=0.05)
+        service._llm_semaphore.release()
+
+        # Closing again (full-drain path + finally) stays balanced — no
+        # double-release inflating the semaphore past its bound.
+        await stream.aclose()
+        await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_streaming_slot_released_when_provider_open_raises(service):
+    """err#1/H12: a failure after acquiring the slot but before the stream is
+    handed off (provider open error) must release the slot, not pin it."""
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(side_effect=RuntimeError("provider exploded"))
+        with pytest.raises(RuntimeError, match="provider exploded"):
+            await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_streaming_slot_released_when_open_cancelled(service):
+    """err#1: a CancelledError while opening the stream (the agent's wait_for
+    timing out cancels create_response) must release the slot — the guard
+    catches CancelledError, not only Exception."""
+
+    async def _cancelled_open(**_kwargs):
+        raise asyncio.CancelledError()
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(side_effect=_cancelled_open)
+        with pytest.raises(asyncio.CancelledError):
+            await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_many_never_iterated_streams_do_not_exhaust_pool(service):
+    """err#1 regression: the original bug exhausted the global pool after 30
+    leaked slots, hanging every chat. With symmetric ownership, opening then
+    closing many streams without iterating keeps the pool fully available."""
+
+    service._llm_semaphore = asyncio.BoundedSemaphore(30)
+
+    async def _fake_stream():
+        if False:
+            yield SimpleNamespace(choices=[])
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(side_effect=lambda **_k: _fake_stream())
+        for _ in range(30):
+            stream = await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+            await stream.aclose()  # the agent's finally
+
+    await _assert_semaphore_permits(service._llm_semaphore, 30)
+
+
+@pytest.mark.asyncio
+async def test_wrap_stream_with_metrics_raises_stream_idle_timeout(service):
+    """C3: once the stream is open, a provider that stalls between chunks
+    must raise StreamIdleTimeout instead of hanging for the whole budget."""
+    from framework.llm.litellm_service import StreamIdleTimeout
+
+    started = asyncio.Event()
+
+    async def _stalling_stream():
+        started.set()
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
+        await asyncio.sleep(60)  # stall forever between chunks
+        yield SimpleNamespace(choices=[])  # never reached
+
+    with patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=_stalling_stream(),
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+        )
+        with pytest.raises(StreamIdleTimeout) as exc_info:
+            async for _ in wrapped:
+                pass
+
+    assert started.is_set()
+    assert exc_info.value.model_name == "openai/gpt-5.4"
+    assert exc_info.value.timeout_seconds == 0.05
+    assert exc_info.value.stage == "inter_chunk"
+
+
+@pytest.mark.asyncio
+async def test_idle_stall_releases_slot_through_managed_stream(service):
+    """C3 + err#1 together: a stall mid-stream raises StreamIdleTimeout and,
+    because the agent always closes the managed stream in its finally, the
+    slot is released rather than pinned forever."""
+    from framework.llm.litellm_service import StreamIdleTimeout
+
+    async def _stalling_stream():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
+        await asyncio.sleep(60)
+        yield SimpleNamespace(choices=[])
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=_stalling_stream())
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+
+        with pytest.raises(StreamIdleTimeout):
+            async for _ in stream:
+                pass
+
+        # The agent's finally still runs aclose() after the error.
+        await stream.aclose()
+
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort(service):
+    """ADV-2 P1: server-side reasoning before the first chunk (o-series high
+    effort, large Anthropic thinking) emits nothing on the wire. The pre-first
+    -chunk wait is bounded by the larger LLM_STREAM_FIRST_CHUNK_TIMEOUT, not
+    the tight inter-chunk LLM_STREAM_IDLE_TIMEOUT, so a long-but-legitimate
+    silent open must NOT raise StreamIdleTimeout."""
+    from framework.llm.litellm_service import StreamIdleTimeout
+
+    first_chunk_delay = 0.15  # longer than the idle bound, shorter than first-chunk bound
+
+    async def _slow_to_open_stream():
+        await asyncio.sleep(first_chunk_delay)  # silent server-side work, no chunk yet
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hello"))])
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=" world"))])
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 5.0),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=_slow_to_open_stream(),
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+        )
+        seen = []
+        try:
+            async for chunk in wrapped:
+                seen.append(chunk.choices[0].delta.content)
+        except StreamIdleTimeout as exc:  # pragma: no cover - assertion makes the failure explicit
+            raise AssertionError(
+                f"pre-first-chunk gap ({first_chunk_delay}s) wrongly aborted under the inter-chunk idle bound: {exc}"
+            ) from exc
+
+    assert seen == ["hello", " world"]
+
+
+@pytest.mark.asyncio
+async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(service):
+    """ADV-2 P1 (other half): the first-chunk exemption must not weaken the
+    inter-chunk guard. With the first-chunk budget generous, a stall *after*
+    the first chunk still raises StreamIdleTimeout bound by the tight
+    LLM_STREAM_IDLE_TIMEOUT, and the slot is released via the managed stream."""
+    from framework.llm.litellm_service import StreamIdleTimeout
+
+    async def _stall_after_first_chunk():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
+        await asyncio.sleep(60)  # stall between chunks, well past the idle bound
+        yield SimpleNamespace(choices=[])  # never reached
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 30.0),
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=_stall_after_first_chunk())
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
+
+        with pytest.raises(StreamIdleTimeout) as exc_info:
+            async for _ in stream:
+                pass
+
+        # The agent's finally still runs aclose() after the error.
+        await stream.aclose()
+
+    # The tight inter-chunk bound fired, not the generous first-chunk one.
+    assert exc_info.value.timeout_seconds == 0.05
+    assert exc_info.value.stage == "inter_chunk"
+    await _assert_semaphore_permits(service._llm_semaphore, 1)

@@ -98,7 +98,34 @@ DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
-DEFAULT_LLM_TIMEOUT = 300  # 5 minutes
+DEFAULT_LLM_TIMEOUT = 300  # 5 minutes — total budget for an LLM turn
+
+# Idle timeout applied to the gap *between* streamed chunks, after the first
+# chunk has arrived. ``DEFAULT_LLM_TIMEOUT`` only bounds stream *opening* (the
+# ``asyncio.wait_for`` around ``create_response``); once the provider starts
+# streaming, a stalled connection that never sends another chunk would
+# otherwise hang the chat forever. This bounds the inter-chunk gap so a wedged
+# provider fails fast instead of pinning a global LLM concurrency slot.
+# Distinct from (and much smaller than) the 300s total budget, but large
+# enough to absorb the bursty token cadence of tool-heavy generations.
+LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))
+
+# Separate, larger budget for the gap *before the first chunk* — the window
+# where the provider is doing server-side work that emits nothing on the wire
+# (o-series high reasoning effort, large Anthropic extended-thinking blocks,
+# long tool-planning preambles). Applying the tight inter-chunk
+# ``LLM_STREAM_IDLE_TIMEOUT`` here would abort legitimate long reasoning, so
+# the pre-first-chunk wait gets its own, more generous bound. Still finite so
+# a provider that never responds at all can't pin a slot indefinitely.
+LLM_STREAM_FIRST_CHUNK_TIMEOUT = float(os.getenv("LLM_STREAM_FIRST_CHUNK_TIMEOUT", "300"))
+
+# Retry attempts for the interactive streaming open phase (pre-first-chunk).
+# The streaming path holds a global LLM concurrency slot for the entire
+# request, so retries + provider backoff multiply slot-hold time across the
+# whole pool. Keep this low on the latency-sensitive chat path; mid-stream
+# failures are not retried (the slot is released before any backoff).
+LLM_STREAM_NUM_RETRIES = int(os.getenv("LLM_STREAM_NUM_RETRIES", "1"))
+
 DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0

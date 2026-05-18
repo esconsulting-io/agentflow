@@ -8,6 +8,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+import contextlib
 from datetime import datetime
 from functools import cached_property
 import json
@@ -992,6 +993,15 @@ class Agent(PromptMixin, Executable):
             "model_use_case": "sub_agent" if context.depth > 0 else "agent",
             "allow_model_policy_fallback": model is None,
         }
+        # ``create_response`` returns a stream that owns an LLM concurrency
+        # slot, released only when the stream is ``aclose()``d
+        # (``_LLMSlotStream.aclose``). The ``asyncio.wait_for`` below bounds
+        # only stream *opening*; if it times out, or anything between the
+        # stream being handed back and the iteration loop raises/cancels, the
+        # stream would never be iterated and the slot would leak forever.
+        # ``aclosing`` guarantees the stream is closed exactly once on every
+        # exit (``aclose`` is idempotent), making slot ownership symmetric
+        # with the service-side guard.
         try:
             stream_generator = await asyncio.wait_for(
                 self.llm_service.create_response(**create_response_kwargs),
@@ -1040,193 +1050,194 @@ class Agent(PromptMixin, Executable):
                 )
                 raise
 
-        content_buffer = ""  # raw LLM output (logging/debugging)
-        processed_buffer = ""  # visible output after artifact marker extraction
-        artifact_passthrough_markers: list[str] = []
-        tool_calls_buffer = {}
-        reasoning_content_buffer = ""
-        # Anthropic thinking blocks: replay verbatim next turn to keep
-        # extended thinking enabled. LiteLLM streams them as text-deltas
-        # then a signature-only delta — accumulate text, flush on signature
-        # (mirrors LiteLLM's ChunkProcessor.get_combined_thinking_content).
-        thinking_blocks_buffer: list[dict[str, Any]] = []
-        pending_thinking_text: list[str] = []
+        async with contextlib.aclosing(stream_generator):
+            content_buffer = ""  # raw LLM output (logging/debugging)
+            processed_buffer = ""  # visible output after artifact marker extraction
+            artifact_passthrough_markers: list[str] = []
+            tool_calls_buffer = {}
+            reasoning_content_buffer = ""
+            # Anthropic thinking blocks: replay verbatim next turn to keep
+            # extended thinking enabled. LiteLLM streams them as text-deltas
+            # then a signature-only delta — accumulate text, flush on signature
+            # (mirrors LiteLLM's ChunkProcessor.get_combined_thinking_content).
+            thinking_blocks_buffer: list[dict[str, Any]] = []
+            pending_thinking_text: list[str] = []
 
-        # Artifact middleware rewrites artifact XML in the stream into
-        # structured markers; clients see markers, not raw XML.
-        artifact_middleware = None
-        if context.conversation_id:
-            msg_id_for_artifacts = f"msg_asst_{context.call_id}"
-            artifact_middleware = ArtifactMiddleware(
-                context.conversation_id,
-                msg_id_for_artifacts,
-                expand_cache_refs=(context.depth == 0),
-            )
-
-        def _drain_artifact_live_stream_events() -> list[Event]:
-            if artifact_middleware is None:
-                return []
-            events: list[Event] = []
-            for payload in artifact_middleware.drain_live_stream_payloads():
-                content_type = get_live_stream_content_type(payload)
-                if not content_type:
-                    continue
-                events.append(
-                    Event.delta(
-                        call_id=context.call_id,
-                        content=payload,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=(context.metadata or EventMetadata()).with_live_output(content_type),
-                        seq=context.next_seq(),
-                    )
+            # Artifact middleware rewrites artifact XML in the stream into
+            # structured markers; clients see markers, not raw XML.
+            artifact_middleware = None
+            if context.conversation_id:
+                msg_id_for_artifacts = f"msg_asst_{context.call_id}"
+                artifact_middleware = ArtifactMiddleware(
+                    context.conversation_id,
+                    msg_id_for_artifacts,
+                    expand_cache_refs=(context.depth == 0),
                 )
-            return events
 
-        # Drain the full stream — no early break on finish_reason — so
-        # LiteLLM can finalise primary_* custom metrics.
-        async for chunk in stream_generator:
-            if context.cancellation_token and context.cancellation_token.is_set():
-                raise OperationCancelled(context.call_id)
-
-            if not getattr(chunk, "choices", None):
-                continue
-            choice = chunk.choices[0]
-            delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
-
-            if getattr(delta, "content", None):
-                content_buffer += delta.content
-
-                # Process through artifact middleware if available
-                if artifact_middleware:
-                    try:
-                        processed_content = await artifact_middleware.process_chunk(delta.content)
-                    except (ValueError, TypeError, RuntimeError) as middleware_exc:
-                        logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
-                        # Three rescue outcomes — each path keeps the user from losing visible tokens:
-                        #   rescue raises  → emit raw chunk
-                        #   rescue → text  → already includes this chunk inside the synthesised close tag;
-                        #                    appending raw would double-emit and break downstream parsers
-                        #   rescue → ""    → middleware drained earlier; current chunk is legit raw content
-                        try:
-                            rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
-                        except (ValueError, TypeError, RuntimeError):
-                            logger.warning("Artifact middleware rescue failed", exc_info=True)
-                            rescue_output = delta.content
-                        artifact_middleware = None
-                        processed_content = rescue_output if rescue_output else delta.content
-                    if processed_content:  # may be empty while middleware buffers a tag
-                        events, visible_content, artifact_markers = self._processed_content_events(
-                            context,
-                            processed_content,
+            def _drain_artifact_live_stream_events() -> list[Event]:
+                if artifact_middleware is None:
+                    return []
+                events: list[Event] = []
+                for payload in artifact_middleware.drain_live_stream_payloads():
+                    content_type = get_live_stream_content_type(payload)
+                    if not content_type:
+                        continue
+                    events.append(
+                        Event.delta(
+                            call_id=context.call_id,
+                            content=payload,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=(context.metadata or EventMetadata()).with_live_output(content_type),
+                            seq=context.next_seq(),
                         )
-                        processed_buffer += visible_content
-                        artifact_passthrough_markers.extend(artifact_markers)
-                        for processed_event in events:
-                            yield processed_event
-                    for live_event in _drain_artifact_live_stream_events():
-                        yield live_event
-                else:
-                    processed_buffer += delta.content
+                    )
+                return events
+
+            # Drain the full stream — no early break on finish_reason — so
+            # LiteLLM can finalise primary_* custom metrics.
+            async for chunk in stream_generator:
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    raise OperationCancelled(context.call_id)
+
+                if not getattr(chunk, "choices", None):
+                    continue
+                choice = chunk.choices[0]
+                delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
+
+                if getattr(delta, "content", None):
+                    content_buffer += delta.content
+
+                    # Process through artifact middleware if available
+                    if artifact_middleware:
+                        try:
+                            processed_content = await artifact_middleware.process_chunk(delta.content)
+                        except (ValueError, TypeError, RuntimeError) as middleware_exc:
+                            logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
+                            # Three rescue outcomes — each path keeps the user from losing visible tokens:
+                            #   rescue raises  → emit raw chunk
+                            #   rescue → text  → already includes this chunk inside the synthesised close tag;
+                            #                    appending raw would double-emit and break downstream parsers
+                            #   rescue → ""    → middleware drained earlier; current chunk is legit raw content
+                            try:
+                                rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
+                            except (ValueError, TypeError, RuntimeError):
+                                logger.warning("Artifact middleware rescue failed", exc_info=True)
+                                rescue_output = delta.content
+                            artifact_middleware = None
+                            processed_content = rescue_output if rescue_output else delta.content
+                        if processed_content:  # may be empty while middleware buffers a tag
+                            events, visible_content, artifact_markers = self._processed_content_events(
+                                context,
+                                processed_content,
+                            )
+                            processed_buffer += visible_content
+                            artifact_passthrough_markers.extend(artifact_markers)
+                            for processed_event in events:
+                                yield processed_event
+                        for live_event in _drain_artifact_live_stream_events():
+                            yield live_event
+                    else:
+                        processed_buffer += delta.content
+                        yield Event.delta(
+                            call_id=context.call_id,
+                            content=delta.content,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=context.next_seq(),
+                        )
+
+                if getattr(delta, "reasoning_content", None):
+                    reasoning_metadata: dict[str, Any] = {}
+                    if getattr(delta, "reasoning_summary_index", None) is not None:
+                        reasoning_metadata["reasoning_summary_index"] = delta.reasoning_summary_index
+                    if getattr(delta, "reasoning_item_id", None):
+                        reasoning_metadata["reasoning_item_id"] = delta.reasoning_item_id
+                    reasoning_content_buffer += delta.reasoning_content
                     yield Event.delta(
                         call_id=context.call_id,
-                        content=delta.content,
+                        content=delta.reasoning_content,
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
-                        metadata=context.metadata,
+                        metadata=EventMetadata(
+                            content_type="reasoning",
+                            show_in_timeline=bool(context.parent_call_id),
+                            additional_data=reasoning_metadata,
+                        ),
                         seq=context.next_seq(),
                     )
 
-            if getattr(delta, "reasoning_content", None):
-                reasoning_metadata: dict[str, Any] = {}
-                if getattr(delta, "reasoning_summary_index", None) is not None:
-                    reasoning_metadata["reasoning_summary_index"] = delta.reasoning_summary_index
-                if getattr(delta, "reasoning_item_id", None):
-                    reasoning_metadata["reasoning_item_id"] = delta.reasoning_item_id
-                reasoning_content_buffer += delta.reasoning_content
+                if getattr(delta, "tool_calls", None):
+                    self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+
+                fold_thinking_delta(
+                    getattr(delta, "thinking_blocks", None),
+                    pending_text=pending_thinking_text,
+                    buffer=thinking_blocks_buffer,
+                )
+
+            # ``flush()`` handles incomplete tags via _rescue_partial_artifact;
+            # any exception escaping here points at a persistence/rescue bug —
+            # let it propagate instead of silently discarding the artifact.
+            if artifact_middleware:
+                final_content = await artifact_middleware.flush()
+                if final_content:
+                    events, visible_content, artifact_markers = self._processed_content_events(context, final_content)
+                    processed_buffer += visible_content
+                    artifact_passthrough_markers.extend(artifact_markers)
+                    for processed_event in events:
+                        yield processed_event
+                for live_event in _drain_artifact_live_stream_events():
+                    yield live_event
+
+            # Drop incomplete tool calls (fragments without a resolved name).
+            tool_calls_list = [
+                tc for tc in tool_calls_buffer.values() if tc.get("id") and tc.get("function", {}).get("name")
+            ]
+
+            # Bridge providers may surface the reasoning summary only on the
+            # completed event; emit it if reasoning deltas didn't already.
+            completed_summary = response_metadata.get("reasoning_summary")
+            if completed_summary and not reasoning_content_buffer:
                 yield Event.delta(
                     call_id=context.call_id,
-                    content=delta.reasoning_content,
+                    content=completed_summary,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=EventMetadata(
                         content_type="reasoning",
                         show_in_timeline=bool(context.parent_call_id),
-                        additional_data=reasoning_metadata,
                     ),
                     seq=context.next_seq(),
                 )
 
-            if getattr(delta, "tool_calls", None):
-                self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+            reasoning_summary = completed_summary or reasoning_content_buffer or None
 
-            fold_thinking_delta(
-                getattr(delta, "thinking_blocks", None),
-                pending_text=pending_thinking_text,
-                buffer=thinking_blocks_buffer,
-            )
+            await chain.record(response_metadata)
 
-        # ``flush()`` handles incomplete tags via _rescue_partial_artifact;
-        # any exception escaping here points at a persistence/rescue bug —
-        # let it propagate instead of silently discarding the artifact.
-        if artifact_middleware:
-            final_content = await artifact_middleware.flush()
-            if final_content:
-                events, visible_content, artifact_markers = self._processed_content_events(context, final_content)
-                processed_buffer += visible_content
-                artifact_passthrough_markers.extend(artifact_markers)
-                for processed_event in events:
-                    yield processed_event
-            for live_event in _drain_artifact_live_stream_events():
-                yield live_event
+            # Final response uses the visible processed buffer. Artifact lifecycle
+            # markers also stay in the text stream because the current SPA renders
+            # inline artifacts from RichContent markers, including after timeline
+            # refreshes from durable conversation parts. The structured artifact
+            # events are still emitted for future first-class event rendering.
+            final_payload: dict[str, Any] = {
+                "final_response": processed_buffer,
+                "tool_calls": tool_calls_list,
+                "reasoning_summary": reasoning_summary,
+                "thinking_blocks": thinking_blocks_buffer or None,
+            }
+            if context.parent_call_id is not None and artifact_passthrough_markers:
+                final_payload["artifact_markers"] = artifact_passthrough_markers
 
-        # Drop incomplete tool calls (fragments without a resolved name).
-        tool_calls_list = [
-            tc for tc in tool_calls_buffer.values() if tc.get("id") and tc.get("function", {}).get("name")
-        ]
-
-        # Bridge providers may surface the reasoning summary only on the
-        # completed event; emit it if reasoning deltas didn't already.
-        completed_summary = response_metadata.get("reasoning_summary")
-        if completed_summary and not reasoning_content_buffer:
             yield Event.delta(
                 call_id=context.call_id,
-                content=completed_summary,
+                content=final_payload,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=EventMetadata(
-                    content_type="reasoning",
-                    show_in_timeline=bool(context.parent_call_id),
-                ),
+                metadata=context.metadata,
                 seq=context.next_seq(),
             )
-
-        reasoning_summary = completed_summary or reasoning_content_buffer or None
-
-        await chain.record(response_metadata)
-
-        # Final response uses the visible processed buffer. Artifact lifecycle
-        # markers also stay in the text stream because the current SPA renders
-        # inline artifacts from RichContent markers, including after timeline
-        # refreshes from durable conversation parts. The structured artifact
-        # events are still emitted for future first-class event rendering.
-        final_payload: dict[str, Any] = {
-            "final_response": processed_buffer,
-            "tool_calls": tool_calls_list,
-            "reasoning_summary": reasoning_summary,
-            "thinking_blocks": thinking_blocks_buffer or None,
-        }
-        if context.parent_call_id is not None and artifact_passthrough_markers:
-            final_payload["artifact_markers"] = artifact_passthrough_markers
-
-        yield Event.delta(
-            call_id=context.call_id,
-            content=final_payload,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
 
     def _processed_content_events(
         self,
