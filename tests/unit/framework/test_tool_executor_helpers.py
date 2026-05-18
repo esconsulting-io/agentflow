@@ -15,6 +15,7 @@ from framework.agents.tool_executor import (
     ToolExecutor,
     _build_non_blocking_result,
     _emit_non_blocking_start,
+    _is_well_formed_tool_call,
     _llm_facing_result,
     _normalize_background_status,
     _read_max_concurrent_tools_from_env,
@@ -135,6 +136,41 @@ def test_build_non_blocking_result_preserves_each_status():
         result = _build_non_blocking_result(status=status, job_id="j", tool_call_id="c")
         assert result["status"] == status
         assert result["mode"] == "non_blocking"
+
+
+# ---------------------------------------------------------------------------
+# _is_well_formed_tool_call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tool_call",
+    [
+        {"id": "call_1", "function": {"name": "search_web", "arguments": "{}"}},
+        {"id": "call_1", "function": {"name": "search_web"}},
+    ],
+)
+def test_is_well_formed_tool_call_accepts_complete_calls(tool_call):
+    assert _is_well_formed_tool_call(tool_call) is True
+
+
+@pytest.mark.parametrize(
+    "tool_call",
+    [
+        {"id": "", "function": {"name": "search_web"}},
+        {"id": "   ", "function": {"name": "search_web"}},
+        {"id": None, "function": {"name": "search_web"}},
+        {"function": {"name": "search_web"}},
+        {"id": "call_1", "function": {"name": ""}},
+        {"id": "call_1", "function": {"name": "   "}},
+        {"id": "call_1", "function": {"name": None}},
+        {"id": "call_1", "function": {}},
+        {"id": "call_1", "function": None},
+        {"id": "call_1"},
+    ],
+)
+def test_is_well_formed_tool_call_rejects_malformed_calls(tool_call):
+    assert _is_well_formed_tool_call(tool_call) is False
 
 
 # ---------------------------------------------------------------------------

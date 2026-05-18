@@ -43,6 +43,9 @@ class _ProbeTool(_FakeTool):
 
 
 class _FakeToolManager:
+    def resolve_tool_name(self, name):
+        return name
+
     def get_tool(self, name):
         if name == "search_web":
             return _FakeTool()
@@ -252,9 +255,13 @@ async def test_tool_completion_persistence_failure_replaces_llm_visible_result()
     assert "could not be durably recorded" in tool_payload["error_message"]
 
 
-@pytest.mark.parametrize("tool_call_id", ["", "   "])
+@pytest.mark.parametrize("tool_call_id", ["", "   ", None])
 @pytest.mark.asyncio
-async def test_tool_executor_rejects_blank_tool_call_ids(tool_call_id):
+async def test_malformed_tool_call_dropped_before_assistant_message(tool_call_id):
+    """A malformed tool call (blank/None id) must not be advertised in the
+    assistant message — otherwise the next LLM request 400s with an orphaned
+    ``tool_calls`` entry. The drop is recorded on the context-error channel.
+    """
     tool = _ProbeTool()
     executor = ToolExecutor(
         tool_manager=_ProbeToolManager(tool),
@@ -275,14 +282,77 @@ async def test_tool_executor_rejects_blank_tool_call_ids(tool_call_id):
 
     events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
+    # The single call was malformed and dropped: nothing ran, no assistant
+    # tool_calls message was appended (so no orphan is sent to the next turn).
     assert tool.ran is False
-    assert any(
-        event.type == EventType.ERROR
-        and event.call_id == "agent_root_1"
-        and "Malformed tool call" in str(event.content)
-        for event in events
+    assert events == []
+    assert context.conversation_history == []
+
+    persistence_errors = context.get_custom_metrics().get("persistence_errors") or []
+    assert len(persistence_errors) == 1
+    assert persistence_errors[0]["op"] == "ToolExecutor.malformed_tool_call"
+    assert persistence_errors[0]["error_type"] == "ValueError"
+    assert "Dropped malformed tool call" in persistence_errors[0]["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_malformed_and_valid_tool_calls_stay_consistent():
+    """When the model emits one malformed and one well-formed tool call, the
+    assistant ``tool_calls`` and the appended ``tool`` result rows must be the
+    SAME set: only the well-formed call appears in both, and the malformed one
+    is recorded as a context error.
+    """
+    tool = _ProbeTool()
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
     )
-    assert all(message.get("tool_call_id") != tool_call_id for message in context.conversation_history)
+    context = ExecutionContext(
+        call_id="agent_root_mixed",
+        root_call_id="agent_root_mixed",
+        conversation_id="conv_mixed",
+        message_id="msg_mixed",
+    )
+    tool_calls = [
+        {
+            "id": "",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"bad"}'},
+        },
+        {
+            "id": "tool_call_good",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"good"}'},
+        },
+    ]
+
+    with (
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox_row_mixed"),
+        ),
+    ):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+            pass
+
+    assert tool.ran is True
+
+    assistant_messages = [m for m in context.conversation_history if m.get("role") == MessageRole.ASSISTANT]
+    assert len(assistant_messages) == 1
+    advertised_ids = [tc["id"] for tc in assistant_messages[0]["tool_calls"]]
+    assert advertised_ids == ["tool_call_good"]
+
+    tool_messages = [m for m in context.conversation_history if m.get("role") == MessageRole.TOOL]
+    result_ids = [m["tool_call_id"] for m in tool_messages]
+    # Every advertised tool_call has exactly one matching tool result row and
+    # vice versa — no orphaned tool_call is sent to the next LLM request.
+    assert sorted(result_ids) == sorted(advertised_ids)
+
+    persistence_errors = context.get_custom_metrics().get("persistence_errors") or []
+    assert len(persistence_errors) == 1
+    assert persistence_errors[0]["op"] == "ToolExecutor.malformed_tool_call"
 
 
 @pytest.mark.asyncio

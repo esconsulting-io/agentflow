@@ -172,6 +172,19 @@ def _tool_call_function_name(tool_call: dict[str, Any]) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
+    """A tool call the executor can run: non-empty string ``id`` AND ``function.name``.
+
+    Mirrors the normalization in ``_run_single_tool`` (whitespace-only counts as
+    missing) so the assistant message, the dispatch loop, and the appended tool
+    result rows are all derived from the SAME set — a malformed call must never
+    be advertised in the assistant message without a matching ``tool`` result.
+    """
+    raw_id = tool_call.get("id")
+    name = (tool_call.get("function") or {}).get("name")
+    return isinstance(raw_id, str) and bool(raw_id.strip()) and isinstance(name, str) and bool(name.strip())
+
+
 def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     raw_timeout = getattr(tool_obj, "timeout", None)
     if raw_timeout is None:
@@ -307,6 +320,37 @@ class ToolExecutor:
             return
 
         ensure_request_cache()
+
+        # Drop malformed tool calls (empty/None id or missing function.name)
+        # BEFORE anything derives from ``tool_calls``. The assistant message,
+        # dispatch loop, abort fallback, and post-loop result-row
+        # reconstruction must all see the SAME well-formed set — otherwise a
+        # malformed entry gets advertised in the assistant message with no
+        # matching ``tool`` result, and the next LLM request 400s
+        # ("tool_calls must be followed by tool results"). Record each drop on
+        # the context-error channel so it surfaces on END metrics rather than
+        # being silently swallowed.
+        well_formed: list[dict[str, Any]] = []
+        for tool_call in tool_calls:
+            if _is_well_formed_tool_call(tool_call):
+                well_formed.append(tool_call)
+                continue
+            malformed = ValueError(
+                f"Dropped malformed tool call (id={tool_call.get('id')!r}, "
+                f"name={(tool_call.get('function') or {}).get('name')!r})"
+            )
+            logger.warning(
+                str(malformed),
+                data={
+                    "agent.name": self.agent_name,
+                    "tool_call_id": tool_call.get("id"),
+                    "function_name": (tool_call.get("function") or {}).get("name"),
+                },
+            )
+            _record_context_error(context, "ToolExecutor.malformed_tool_call", malformed)
+        tool_calls = well_formed
+        if not tool_calls:
+            return
 
         # Store per-execute LLM overrides on self (ToolExecutor is single-use per _do()).
         self._model_override = (
@@ -451,9 +495,9 @@ class ToolExecutor:
                     }
                 )
                 for tool_call in tool_calls:
-                    tool_call_id = tool_call.get("id")
-                    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-                        continue
+                    # ``tool_calls`` is the filtered well-formed set, so every
+                    # ``id`` is a non-empty string.
+                    tool_call_id = tool_call["id"]
                     if tool_call_id in batch.tool_results:
                         continue
                     batch.tool_results[tool_call_id] = {
@@ -482,14 +526,15 @@ class ToolExecutor:
             return batch.tool_request_part_seqs.get(tool_call_id)
 
         def _sort_key(call: dict[str, Any]) -> tuple[int, str]:
-            cid = str(call.get("id") or "")
-            seq = _tool_history_seq(cid) if cid else None
+            cid = call["id"]
+            seq = _tool_history_seq(cid)
             return (seq if seq is not None else 0, cid)
 
+        # ``tool_calls`` is the filtered well-formed set: every entry has a
+        # non-empty string ``id``, so each appended ``tool`` result row matches
+        # a ``tool_calls`` entry on the assistant message built above.
         for tool_call in sorted(tool_calls, key=_sort_key):
-            tool_call_id = tool_call.get("id")
-            if not tool_call_id:
-                continue
+            tool_call_id = tool_call["id"]
             result = batch.tool_results.get(tool_call_id)
             if result:
                 llm_result = result["result"]
@@ -714,8 +759,12 @@ class ToolExecutor:
         execution_part_started = False
 
         try:
-            if tool_name is None or tool_call_id is None:
+            # Defense-in-depth: ``execute()`` already filters malformed calls
+            # via the same predicate before dispatch, so this only fires if a
+            # future caller bypasses that filter.
+            if not _is_well_formed_tool_call(tool_call):
                 raise ValueError("Malformed tool call (missing id or function.name)")
+            assert tool_name is not None and tool_call_id is not None
             tool_name = self.tool_manager.resolve_tool_name(tool_name)
             if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
                 raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
