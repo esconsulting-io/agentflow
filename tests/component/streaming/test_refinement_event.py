@@ -111,6 +111,23 @@ class _ReflectionAgent(Agent):
         )
 
 
+def _reject_refinement_events(events: list[Event]) -> list[Event]:
+    """REFINEMENT events that signal a rejected draft.
+
+    The reflection layer emits two REFINEMENT-typed signals on a turn: a
+    transient ``reflection_verifying`` status before the round-trip, and
+    the reject event (``reflection_adequate: False``) after a rejection.
+    These assertions concern the reject event only.
+    """
+    return [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_adequate") is False
+    ]
+
+
 @pytest.fixture(autouse=True)
 def _reset_services():
     ServiceRegistry.clear()
@@ -157,7 +174,7 @@ async def test_refinement_event_emitted_when_preamble_rejected():
         ):
             events.append(event)
 
-    refining_events = [e for e in events if e.type == EventType.REFINEMENT]
+    refining_events = _reject_refinement_events(events)
     assert len(refining_events) == 1, (
         f"Expected exactly one refinement event, got {len(refining_events)} "
         f"(full types: {[e.type.value for e in events]})"
@@ -196,10 +213,127 @@ async def test_refinement_event_emitted_when_preamble_rejected():
 
 
 @pytest.mark.asyncio
-async def test_refinement_event_not_emitted_when_preamble_accepted():
-    """When reflection accepts the first draft, no refinement
-    event is emitted — otherwise the UI would flash a spurious hint every
-    turn that reflection happens to run.
+async def test_verifying_status_streams_before_reflection_round_trip():
+    """A reflection-enabled turn must stream a "verifying" status event
+    before the reflection LLM round-trip — not withhold ALL output until
+    reflection clears (which the user reads as a frozen UI for
+    ``T(answer) + T(reflection)``).
+
+    The status must precede reflection's START event and must arrive
+    before any first-draft text reaches the client (the draft is buffered
+    until approval), and the reflection outcome must still be applied:
+    the rejected draft is discarded and the refined draft is kept.
+    """
+    agent = _ReflectionAgent(
+        reflect_outcomes=[
+            (False, "first draft missed the point"),
+            (True, ""),
+        ]
+    )
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_id="conv_verify",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    # The verifying marker is a REFINEMENT-typed event whose content flags
+    # ``reflection_verifying`` — distinct from the reject event (which
+    # carries ``reflection_adequate: False``).
+    verifying_events = [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_verifying") is True
+    ]
+    # One per reflection attempt: the rejected first attempt and the
+    # accepted second attempt.
+    assert len(verifying_events) == 2, (
+        f"Expected one verifying status per reflection attempt, got "
+        f"{len(verifying_events)} (types: {[e.type.value for e in events]})"
+    )
+
+    first_verifying = verifying_events[0]
+    assert first_verifying.call_id == "root_call"
+    assert first_verifying.parent_call_id is None
+    assert first_verifying.root_call_id == "root_call"
+    assert first_verifying.seq is not None
+    assert first_verifying.metadata is not None
+    assert first_verifying.metadata.show_in_timeline is False
+    assert first_verifying.content == {
+        "reflection_verifying": True,
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 2,
+        "conversation_id": "conv_verify",
+    }
+
+    # The verifying status must arrive before reflection's START event
+    # (the round-trip the user would otherwise wait on with no feedback).
+    first_verifying_idx = events.index(first_verifying)
+    first_reflection_start_idx = next(
+        i
+        for i, e in enumerate(events)
+        if e.type == EventType.START and isinstance(e.content, dict) and e.content.get("name") == "reflection"
+    )
+    assert first_verifying_idx < first_reflection_start_idx, (
+        "verifying status must precede the reflection round-trip so the UI is live, not frozen"
+    )
+
+    # No first-draft text leaked to the client before the verifying status
+    # (the draft is buffered until reflection approves it) — i.e. the
+    # status is the first thing the user sees for this turn, not dead air.
+    root_deltas_before_status = [
+        e
+        for e in events[:first_verifying_idx]
+        if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
+    ]
+    assert root_deltas_before_status == [], "first-draft text must not reach the client before the verifying status"
+
+    # Reflection outcome is still applied: rejected draft discarded,
+    # refined draft kept.
+    root_delta_contents = [
+        e.content
+        for e in events
+        if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
+    ]
+    assert "Refined draft — should be kept." in root_delta_contents
+    assert "First draft — likely rejected." not in root_delta_contents
+
+    # The refinement (reject) event is unchanged and still fires once.
+    reject_events = [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_adequate") is False
+    ]
+    assert len(reject_events) == 1
+
+
+@pytest.mark.asyncio
+async def test_verifying_status_streams_even_when_reflection_approves():
+    """The verifying status fires before reflection regardless of outcome
+    — including when reflection approves on the first attempt. Otherwise
+    the single-attempt happy path (the common case) still shows dead air
+    for the whole reflection round-trip.
     """
     agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
 
@@ -225,9 +359,136 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
         ):
             events.append(event)
 
-    refining_events = [e for e in events if e.type == EventType.REFINEMENT]
+    verifying_events = [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_verifying") is True
+    ]
+    assert len(verifying_events) == 1
+
+    # conversation_id omitted from the run → key absent (frontend treats
+    # key-absence as "no conversation"; a stray null would break that).
+    assert verifying_events[0].content == {
+        "reflection_verifying": True,
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 1,
+    }
+
+    verifying_idx = events.index(verifying_events[0])
+    reflection_start_idx = next(
+        i
+        for i, e in enumerate(events)
+        if e.type == EventType.START and isinstance(e.content, dict) and e.content.get("name") == "reflection"
+    )
+    assert verifying_idx < reflection_start_idx
+
+    # Reflection approved → the (only) draft is released to the client and
+    # no reject event fires.
+    root_delta_contents = [
+        e.content
+        for e in events
+        if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
+    ]
+    assert "First draft — likely rejected." in root_delta_contents
+    assert [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_adequate") is False
+    ] == []
+
+
+@pytest.mark.asyncio
+async def test_verifying_status_absent_when_reflection_disabled():
+    """No reflection round-trip means no verifying status — guards against
+    the marker leaking onto turns that never buffer or reflect.
+    """
+
+    class _NoReflectAgent(Agent):
+        def __init__(self):
+            super().__init__(
+                name="NoReflectAgent",
+                enable_planning=False,
+                enable_reflection=False,
+                max_turns=2,
+            )
+
+        async def chat(self, messages, context, **_kwargs) -> AsyncIterator[Event]:  # noqa: ARG002
+            yield Event.delta(
+                call_id=context.call_id,
+                content="Only draft — no reflection.",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            )
+
+    agent = _NoReflectAgent()
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="hi",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    assert [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT and isinstance(e.content, dict) and e.content.get("reflection_verifying")
+    ] == []
+
+
+@pytest.mark.asyncio
+async def test_refinement_event_not_emitted_when_preamble_accepted():
+    """When reflection accepts the first draft, no rejection/refinement
+    event is emitted. The stream may still include a transient verifying
+    marker before reflection starts.
+    """
+    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    refining_events = _reject_refinement_events(events)
     assert refining_events == [], (
-        f"Expected zero refinement events on accepted reflection, got {len(refining_events)} "
+        f"Expected zero rejection refinement events on accepted reflection, got {len(refining_events)} "
         f"(full types: {[e.type.value for e in events]})"
     )
 
@@ -238,6 +499,41 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
     ]
     delta_contents = [e.content for e in root_deltas]
     assert "First draft — likely rejected." in delta_contents
+
+
+@pytest.mark.asyncio
+async def test_verifying_status_not_collected_for_non_stream_runs():
+    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=False,
+            verbose=True,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    assert [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_verifying") is True
+    ] == []
 
 
 @pytest.mark.asyncio
@@ -279,7 +575,7 @@ async def test_refinement_event_payload_shape():
         ):
             events.append(event)
 
-    refining_event = next(e for e in events if e.type == EventType.REFINEMENT)
+    refining_event = _reject_refinement_events(events)[0]
 
     assert isinstance(refining_event.content, dict)
     assert refining_event.content == {
@@ -365,7 +661,7 @@ async def test_refinement_event_omits_conversation_id_when_absent():
         ):
             events.append(event)
 
-    refinement_event = next(e for e in events if e.type == EventType.REFINEMENT)
+    refinement_event = _reject_refinement_events(events)[0]
     assert refinement_event.content == {
         "reflection_attempt": 1,
         "reflection_max_attempts": 2,

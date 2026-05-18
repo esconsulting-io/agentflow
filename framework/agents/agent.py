@@ -2091,8 +2091,10 @@ class Agent(PromptMixin, Executable):
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
                 )
 
-        # If reflection might reject this turn, buffer deltas so the
-        # client never sees text that gets discarded.
+        # If reflection might reject this turn, buffer client deltas so the
+        # user never sees text that gets discarded. The "verifying" status
+        # event in ``_run_reflection`` keeps the UI live during the
+        # reflection round-trip so this buffering is not dead air.
         will_reflect = (
             run_state.effective_capabilities["reflection"]
             and ts.reflection_attempts < run_state.max_reflection_attempts
@@ -2107,6 +2109,14 @@ class Agent(PromptMixin, Executable):
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
             turn_kwargs = {**run_state.chat_kwargs, "tools": []} if ts.force_final_turn else run_state.chat_kwargs
+            # Durable checkpointing stays off while reflection may reject:
+            # the reject path (``_run_reflection`` -> CONTINUE) loops the
+            # turn without finalizing the durable row, so a streamed row
+            # would be stranded in ``streaming`` state and a crash-recovery
+            # reload would resurrect the *rejected* draft. The approved path
+            # persists the row in ``_persist_final_assistant_turn``. Crash
+            # durability of an unverified first answer is intentionally not
+            # traded for that resurrection hazard.
             async for event, result in self._process_chat_turn(
                 context,
                 durable_stream=not will_reflect,
@@ -2344,6 +2354,40 @@ class Agent(PromptMixin, Executable):
         """
         ts = run_state.turn_state
         ts.reflection_attempts += 1
+
+        # The first draft is buffered (never streamed) until reflection
+        # clears it, and the reflection call is a full LLM round-trip.
+        # Without a signal here the user stares at a frozen UI for
+        # ``T(answer) + T(reflection)``. Emit a transient "verifying"
+        # marker before the round-trip so the client can render a
+        # "verifying" hint instead of dead air. This is a UX-only signal:
+        # it is not persisted and does not influence what reflection
+        # decides — the reject/approve events remain the source of truth.
+        if context.stream:
+            verifying_content: dict[str, Any] = {
+                "reflection_verifying": True,
+                "reflection_attempt": ts.reflection_attempts,
+                "reflection_max_attempts": run_state.max_reflection_attempts,
+            }
+            if context.conversation_id is not None:
+                verifying_content["conversation_id"] = context.conversation_id
+            yield (
+                Event(
+                    type=EventType.REFINEMENT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content=verifying_content,
+                    metadata=EventMetadata(
+                        content_type="json",
+                        show_in_timeline=False,
+                        additional_data=verifying_content,
+                    ),
+                    seq=context.next_seq(),
+                ),
+                None,
+            )
+
         reflection_call_id = None
         reflection_result = None
         async for event in self.reflect(
