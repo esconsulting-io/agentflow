@@ -1,3 +1,4 @@
+import json
 import types
 
 import pytest
@@ -17,18 +18,19 @@ class FakeChoice:
 
 
 class FakeCompletion:
-    def __init__(self, text: str):
-        self.choices = [FakeChoice(text)]
+    def __init__(self, content: str):
+        self.choices = [FakeChoice(content)]
 
 
 class FakeLLMService:
-    async def create_chat_completion(self, _messages, _model, _temperature, _max_tokens=None, _stream=False, **_):
-        # Return three newline-separated variants
-        return FakeCompletion("Alt one\nAlt two\nAlt three")
+    async def create_chat_completion(self, messages, model, temperature, **kwargs):
+        # MultiQueryProcessor constrains the model with a strict JSON-schema
+        # response_format; the parser expects {"queries": [...]}.
+        return FakeCompletion(json.dumps({"queries": ["Alt one", "Alt two", "Alt three"]}))
 
 
 @pytest.mark.asyncio
-async def test_multi_query_processor_generates_queries(_monkeypatch):
+async def test_multi_query_processor_generates_queries():
     from framework.knowledge.query_processors.base import QueryProcessorConfig
     from framework.knowledge.query_processors.multi_query import MultiQueryProcessor
 

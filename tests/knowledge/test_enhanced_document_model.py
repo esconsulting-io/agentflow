@@ -15,7 +15,6 @@ from framework.knowledge.base import (
     ContentElement,
     ContentType,
     Document,
-    DocumentMetadata,
     ExtractionQuality,
     ExtractionResult,
     LayoutElement,
@@ -48,7 +47,7 @@ class TestDocumentModel:
 
         assert doc.content == "Test content"
         assert len(doc.id) > 0
-        assert isinstance(doc.metadata, DocumentMetadata)
+        assert isinstance(doc.metadata, dict)
         assert isinstance(doc.processing_info, ProcessingInfo)
         assert doc.layout_elements == []
 
@@ -78,20 +77,20 @@ class TestDocumentModel:
 
     def test_document_metadata(self):
         """Test rich document metadata."""
-        metadata = DocumentMetadata(
-            source_file="test.pdf",
-            title="Test Document",
-            author="Test Author",
-            page_count=5,
-            document_type="academic_paper",
-        )
+        metadata = {
+            "source_file": "test.pdf",
+            "title": "Test Document",
+            "author": "Test Author",
+            "page_count": 5,
+            "document_type": "academic_paper",
+        }
 
         doc = Document(content="Test content", metadata=metadata)
 
-        assert doc.metadata.source_file == "test.pdf"
-        assert doc.metadata.title == "Test Document"
-        assert doc.metadata.page_count == 5
-        assert doc.metadata.document_type == "academic_paper"
+        assert doc.metadata["source_file"] == "test.pdf"
+        assert doc.metadata["title"] == "Test Document"
+        assert doc.metadata["page_count"] == 5
+        assert doc.metadata["document_type"] == "academic_paper"
 
     def test_document_like_conversion(self):
         """Test conversion from document-like input."""
@@ -257,14 +256,11 @@ class MockChunker(BaseChunker):
         end_time = time.perf_counter()
         processing_time = (end_time - start_time) * 1000
 
-        coherence_score = self.calculate_semantic_coherence(chunks)
-
         return ChunkingResult(
             chunks=chunks,
             original_length=len(document.content),
             total_chunks=len(chunks),
             avg_chunk_size=sum(len(c.content) for c in chunks) / max(len(chunks), 1),
-            semantic_coherence_score=coherence_score,
             strategy_used=self.strategy,
             processing_time_ms=processing_time,
         )

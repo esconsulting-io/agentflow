@@ -1,11 +1,29 @@
+import os
+
 import pytest
 
+from framework.database.connection import set_current_tenant
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import create_search_params
 from framework.knowledge.search_orchestrator import QueryProcessor
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
+# kb.initialize() persists to a real tenant Postgres, so this is a DB-gated
+# integration test (mirrors tests/integration/test_outbox_llm_usage.py).
+pytestmark = [
+    pytest.mark.knowledge,
+    pytest.mark.slow,
+    pytest.mark.integration,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    set_current_tenant(os.getenv("TENANT", "syncly"))
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
 
 
 @pytest.mark.asyncio
@@ -18,7 +36,6 @@ async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
         name="proc_kb",
         description="",
         source_paths=[str(f)],
-        search_type="semantic",
     )
     await kb.initialize()
 
