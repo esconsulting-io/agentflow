@@ -474,8 +474,8 @@ class SearchExecutor:
                 rrf_k=request.rrf_k,
                 freshness_boost=request.freshness_boost,
                 freshness_half_life_days=request.freshness_half_life_days,
-                title_alpha=request.title_alpha or self.kb.default_title_alpha,
-                field_alphas=request.field_alphas or self.kb.default_field_alphas,
+                title_alpha=request.title_alpha if request.title_alpha is not None else self.kb.default_title_alpha,
+                field_alphas=request.field_alphas if request.field_alphas is not None else self.kb.default_field_alphas,
             ),
             timeout=per_query_timeout,
         )

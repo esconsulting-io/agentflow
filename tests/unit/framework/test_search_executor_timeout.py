@@ -177,3 +177,63 @@ def test_inner_and_outer_layers_share_kb_search_timeout_yaml_key():
         "multi_kb_search._get_kb_search_timeout must read kb_search_timeout from the YAML helper"
     )
     assert "30.0" not in inner_src or "120" in inner_src, "_execute_single_search must not hardcode 30.0 anymore"
+
+
+async def _run_single_search(executor, request: SearchParams) -> dict[str, Any]:
+    """Drive _execute_single_search once and return the kwargs passed to vector_db.search."""
+    await executor._execute_single_search(
+        query="hello",
+        query_embedding=[0.1, 0.2, 0.3],
+        search_type=SearchType.HYBRID,
+        top_k=5,
+        request=request,
+    )
+    return executor.kb.vector_db.search.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_explicit_zero_title_alpha_is_honored_not_overridden_by_kb_default():
+    """An explicit ``request.title_alpha = 0.0`` must reach pgvector, not be replaced by the KB default.
+
+    ``0.0`` is falsy, so the old ``request.title_alpha or self.kb.default_title_alpha``
+    silently dropped a caller's explicit "disable title vector blending" to the
+    KB default (0.1). That is an or-default on a required value.
+    """
+    executor, _ = _build_executor()
+    executor.kb.default_title_alpha = 0.1
+    executor.kb.default_field_alphas = {"summary": 0.05}
+
+    kwargs = await _run_single_search(executor, SearchParams(query="hello", top_k=5, title_alpha=0.0))
+
+    assert kwargs["title_alpha"] == 0.0, (
+        f"Explicit title_alpha=0.0 must be passed through, got {kwargs['title_alpha']} "
+        f"(the KB default 0.1 means the or-default override regressed)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_explicit_empty_field_alphas_is_honored_not_overridden_by_kb_default():
+    """An explicit ``request.field_alphas = {}`` (disable all field weighting) must reach pgvector."""
+    executor, _ = _build_executor()
+    executor.kb.default_title_alpha = 0.1
+    executor.kb.default_field_alphas = {"summary": 0.05}
+
+    kwargs = await _run_single_search(executor, SearchParams(query="hello", top_k=5, field_alphas={}))
+
+    assert kwargs["field_alphas"] == {}, (
+        f"Explicit field_alphas={{}} must be passed through, got {kwargs['field_alphas']} "
+        f"(the KB default means the or-default override regressed)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_none_alpha_params_still_fall_back_to_kb_defaults():
+    """No regression: when the request leaves the alphas unset, the KB defaults are used."""
+    executor, _ = _build_executor()
+    executor.kb.default_title_alpha = 0.1
+    executor.kb.default_field_alphas = {"summary": 0.05}
+
+    kwargs = await _run_single_search(executor, SearchParams(query="hello", top_k=5))
+
+    assert kwargs["title_alpha"] == 0.1
+    assert kwargs["field_alphas"] == {"summary": 0.05}
