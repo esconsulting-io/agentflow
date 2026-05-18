@@ -40,6 +40,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.tracing import tag_span
 from framework.scheduling.store import (
     SCHEDULED_WAKEUP_STATUS_CANCELLED,
     SCHEDULED_WAKEUP_STATUS_COMPLETED,
@@ -1280,6 +1281,7 @@ async def add_conversation_message(
     """Append a manual user message to a conversation."""
     try:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        tag_span("conversation_id", conversation_id)
         seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
         part = await ConversationService.add_user_message_part(
             conversation_id=conversation_id,

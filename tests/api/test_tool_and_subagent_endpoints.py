@@ -737,7 +737,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     )
 
     transport = ASGITransport(app=app)
-    with pytest.raises(RuntimeError, match="No response returned"):
+    with pytest.raises(asyncio.CancelledError):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             await ac.post(
                 f"/api/v1/agent/{agent_id}/subagents/Mini/run",

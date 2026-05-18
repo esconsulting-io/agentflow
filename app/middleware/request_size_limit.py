@@ -52,11 +52,25 @@ class RequestSizeLimitMiddleware:
         self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or self.max_body_bytes <= 0:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        request_id = _request_id(scope)
+        # This is the outermost of {size-limit, tracing}, so it is the single
+        # source that creates/sets request_id_var. TracingMiddleware adopts
+        # this value, which is also what a 413 from this guard reports.
+        request_id = request_id_from_headers(scope) or str(uuid.uuid4())
+        token = request_id_var.set(request_id)
+        try:
+            await self._guard(scope, receive, send, request_id=request_id)
+        finally:
+            request_id_var.reset(token)
+
+    async def _guard(self, scope: Scope, receive: Receive, send: Send, *, request_id: str) -> None:
+        if self.max_body_bytes <= 0:
+            await self.app(scope, receive, send)
+            return
+
         content_length = _content_length(scope)
         if content_length is not None and content_length > self.max_body_bytes:
             await _send_oversized_response(send, request_id=request_id, max_body_bytes=self.max_body_bytes)
@@ -89,16 +103,18 @@ class RequestSizeLimitMiddleware:
             await _send_oversized_response(send, request_id=request_id, max_body_bytes=self.max_body_bytes)
 
 
-def _request_id(scope: Scope) -> str:
-    current = request_id_var.get(None)
-    if current:
-        return current
+def request_id_from_headers(scope: Scope) -> str | None:
+    """Return the ``X-Request-ID`` request header value, or ``None``.
+
+    Shared with ``TracingMiddleware``: this module owns request-id creation,
+    so the header lookup that seeds it lives here as the single source.
+    """
     for name, value in scope.get("headers", []):
         if name.lower() == b"x-request-id":
             decoded = value.decode("latin-1").strip()
             if decoded:
                 return decoded
-    return str(uuid.uuid4())
+    return None
 
 
 def _content_length(scope: Scope) -> int | None:

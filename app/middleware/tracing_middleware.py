@@ -1,75 +1,58 @@
-"""Starlette middleware for request tracing and request_id propagation."""
+"""Pure-ASGI middleware that correlates each request with a request id.
+
+``RequestSizeLimitMiddleware`` runs outside this middleware and owns
+creating/setting ``request_id_var`` (so a 413 from the size guard carries
+the same id the trace uses). This middleware adopts that value, tags the
+active Datadog span with it, and injects the ``X-Request-ID`` response
+header. ``conversation_id`` span-tagging lives in the chat/execute route
+handlers, which already hold the validated request model — keeping this
+middleware off the per-keystroke request-body path.
+"""
 
 from __future__ import annotations
 
-import json
-from typing import Any
 import uuid
 
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.requests import Request
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.middleware.request_size_limit import request_id_from_headers
+from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import request_id_var
 from framework.observability.tracing import get_current_span
 
 
-class TracingMiddleware(BaseHTTPMiddleware):
-    """Populates ``request_id_var``, tags the active DD span, and extracts
-    ``conversation_id`` from chat endpoint POST bodies on a best-effort basis.
-    """
+class TracingMiddleware:
+    """ASGI middleware that propagates ``request_id`` and tags the DD span."""
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # 1. Generate or read request_id
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # RequestSizeLimitMiddleware (outermost) already set request_id_var;
+        # adopt it. The header/uuid fallbacks only matter if this middleware
+        # is mounted without that guard (e.g. isolated tests).
+        request_id = request_id_var.get(None) or request_id_from_headers(scope) or str(uuid.uuid4())
         token = request_id_var.set(request_id)
 
         try:
-            # 2. Tag the active ddtrace span (if present)
             span = get_current_span()
             if span is not None:
                 span.set_tag("request_id", request_id)
+                tenant = get_current_tenant()
+                if tenant:
+                    span.set_tag("tenant", tenant)
 
-                # Read tenant from DB context
-                try:
-                    from framework.database.connection import get_current_tenant
+            async def send_wrapper(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    headers = list(message.get("headers", []))
+                    headers.append((b"x-request-id", request_id.encode("latin-1", errors="ignore")))
+                    message = {**message, "headers": headers}
+                await send(message)
 
-                    tenant = get_current_tenant()
-                    if tenant:
-                        span.set_tag("tenant", tenant)
-                except (ConnectionError, TimeoutError, ValueError):
-                    pass
-
-            # 3. Best-effort conversation_id extraction for agent chat POSTs
-            if request.method == "POST" and _is_chat_endpoint(request.url.path):
-                conversation_id = await _extract_conversation_id(request)
-                if conversation_id and span is not None:
-                    span.set_tag("conversation_id", conversation_id)
-
-            response = await call_next(request)
-            response.headers["X-Request-ID"] = request_id
-            return response
+            await self.app(scope, receive, send_wrapper)
         finally:
             request_id_var.reset(token)
-
-
-def _is_chat_endpoint(path: str) -> bool:
-    """Return True for paths that likely carry a conversation payload."""
-    chat_segments = ("/execute", "/chat", "/completions")
-    return any(seg in path for seg in chat_segments)
-
-
-async def _extract_conversation_id(request: Request) -> str | None:
-    """Try to read ``conversation_id`` from a JSON body without consuming it.
-
-    Returns None on any failure — this is strictly best-effort.
-    """
-    try:
-        body = await request.body()
-        if body:
-            data: Any = json.loads(body)
-            if isinstance(data, dict):
-                return data.get("conversation_id")
-    except (json.JSONDecodeError, KeyError, TypeError):
-        pass
-    return None

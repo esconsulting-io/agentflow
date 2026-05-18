@@ -99,6 +99,7 @@ from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.enums import FileType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
+from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
@@ -1500,6 +1501,7 @@ async def chat_with_agent(
             source_metadata=source_metadata,
         )
         conversation_id = conversation.id
+        tag_span("conversation_id", conversation_id)
 
         async def _rebuild_history():
             """Rebuild history; handle regenerate-replaced-at cascades.
