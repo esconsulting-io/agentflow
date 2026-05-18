@@ -9,7 +9,7 @@ the chat-based flow produces identical context to the account details page.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
 
@@ -70,6 +70,9 @@ _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
 )
 
 logger = get_logger()
+
+ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS = 7
+_FIELD_IO_ERRORS = (ToolError, RuntimeError, ValueError, KeyError, TypeError, ConnectionError, TimeoutError)
 
 SUMMARY_PROMPT_QUERY = """\
 query AccountSummaryPrompt($accountId: ID!) {
@@ -156,6 +159,14 @@ async def _account_summary_stream(
     account_id: str,
     force_refresh: bool,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    if not force_refresh:
+        yield ToolProgress(phase="checking_cache", status="Checking for an existing account summary")
+        cached_payload = await _read_cached_account_summary(account_id)
+        if cached_payload is not None:
+            yield ToolProgress(phase="cached", status="Using the cached account summary")
+            yield cached_payload
+            return
+
     yield ToolProgress(phase="loading_context", status="Loading account activity and CRM context")
     gql_data = await execute_graphql(
         "AccountSummaryPrompt",
@@ -195,27 +206,9 @@ async def _account_summary_stream(
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
-
-    if not force_refresh:
-        yield ToolProgress(phase="checking_cache", status="Checking for an existing account summary")
-        cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
-        if cached:
-            parsed = safe_json_loads(cached, fallback=None)
-            if isinstance(parsed, dict) and "summary" in parsed and "recommendations" in parsed:
-                generated_at = await read_account_field(
-                    account_id, "account_summary_generated_at", tool_name="account_summary"
-                )
-                yield ToolProgress(phase="cached", status="Using the cached account summary")
-                yield {
-                    "account_id": account_id,
-                    "account_name": account_name,
-                    "summary": parsed["summary"],
-                    "recommendations": parsed["recommendations"],
-                    "generated_at": generated_at or "",
-                    "cached_at": generated_at or "",
-                    "cached": True,
-                }
-                return
+    # accountSummaryPrompt resolves accountId/uuid to the canonical accountId; use it
+    # for the stored payload so a uuid-keyed call still records the canonical id.
+    canonical_account_id = prompt_data.get("accountId") or account_id
 
     try:
         yield ToolProgress(phase="synthesizing", status="Synthesizing the account summary")
@@ -244,6 +237,14 @@ async def _account_summary_stream(
                 tool_name="account_summary",
                 error_type="PARSE_ERROR",
             )
+        summary = parsed.get("summary")
+        recommendations = parsed.get("recommendations")
+        if not isinstance(summary, str) or not summary.strip() or not isinstance(recommendations, list):
+            raise ToolError(
+                f"LLM returned an incomplete account summary for account {account_id}.",
+                tool_name="account_summary",
+                error_type="PARSE_ERROR",
+            )
 
     except ToolError:
         raise
@@ -260,26 +261,94 @@ async def _account_summary_stream(
         yield ToolProgress(phase="saving", status="Saving the generated account summary")
         payload = json.dumps(
             {
-                "summary": parsed["summary"],
-                "recommendations": parsed["recommendations"],
+                "account_id": canonical_account_id,
+                "account_name": account_name,
+                "summary": summary,
+                "recommendations": recommendations,
+                "generated_at": generated_at,
             }
         )
-        await write_account_field(account_id, "account_summary", payload, tool_name="account_summary")
+        await write_account_field(canonical_account_id, "account_summary", payload, tool_name="account_summary")
         await write_account_field(
-            account_id,
+            canonical_account_id,
             "account_summary_generated_at",
             generated_at,
             tool_name="account_summary",
         )
-    except (RuntimeError, ValueError, KeyError) as e:
+    except _FIELD_IO_ERRORS as e:
         logger.warning(f"Failed to persist account summary fields: {e}")
 
     yield ToolProgress(phase="complete", status="Account summary ready")
     yield {
-        "account_id": account_id,
+        "account_id": canonical_account_id,
         "account_name": account_name,
-        "summary": parsed["summary"],
-        "recommendations": parsed["recommendations"],
+        "summary": summary,
+        "recommendations": recommendations,
         "generated_at": generated_at,
         "cached_at": generated_at,
     }
+
+
+async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None:
+    try:
+        cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
+    except _FIELD_IO_ERRORS as e:
+        logger.warning(f"Failed to read cached account summary for {account_id}: {e}")
+        return None
+    if not cached:
+        return None
+    parsed = safe_json_loads(cached, fallback=None)
+    if not isinstance(parsed, dict):
+        return None
+
+    summary = parsed.get("summary")
+    recommendations = parsed.get("recommendations")
+    if not isinstance(summary, str) or not summary.strip() or not isinstance(recommendations, list):
+        return None
+
+    try:
+        generated_at = await read_account_field(
+            account_id,
+            "account_summary_generated_at",
+            tool_name="account_summary",
+        )
+    except _FIELD_IO_ERRORS as e:
+        logger.warning(f"Failed to read cached account summary timestamp for {account_id}: {e}")
+        return None
+    generated_at = generated_at or parsed.get("generated_at")
+    if not _is_cache_fresh(generated_at, max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS):
+        return None
+
+    return {
+        "account_id": parsed.get("account_id") or account_id,
+        "account_name": parsed.get("account_name") or account_id,
+        "summary": summary,
+        "recommendations": recommendations,
+        "generated_at": generated_at or "",
+        "cached_at": generated_at or "",
+        "cached": True,
+    }
+
+
+def _is_cache_fresh(generated_at: Any, *, max_age_days: int) -> bool:
+    generated_at_dt = _parse_cache_timestamp(generated_at)
+    if generated_at_dt is None:
+        return False
+    return datetime.now(timezone.utc) - generated_at_dt <= timedelta(days=max_age_days)
+
+
+def _parse_cache_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate:
+        return None
+    if candidate.upper().endswith("Z"):
+        candidate = f"{candidate[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)

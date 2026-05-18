@@ -3,14 +3,24 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.exceptions import ToolError
 from tools.records.records_tools import (
+    _field_options_from_mapping,
+    _normalize_limit,
+    _normalize_offset,
+    _validate_temporal_value,
+    create_contact,
     get_record,
     get_record_fields,
     get_view,
+    list_custom_object_schemas,
     list_records,
     list_views,
     record_metric_drilldown,
+    search_custom_objects,
     search_records,
+    update_account_owner,
+    update_contact_account,
     update_record_field,
 )
 
@@ -74,6 +84,65 @@ async def test_get_record_fields_accepts_singular_object_type_alias():
 
 def test_search_records_schema_requires_objects():
     assert "objects" in _tool_required_fields(search_records)
+
+
+def test_records_pagination_helpers_reject_bool_values():
+    with pytest.raises(ToolError, match="limit must be an integer"):
+        _normalize_limit(True, tool_name="list_records")
+
+    with pytest.raises(ToolError, match="offset must be an integer"):
+        _normalize_offset(False, tool_name="list_records")
+
+
+def test_records_pagination_helpers_clamp_bounds():
+    assert _normalize_limit(500, tool_name="list_records", max_limit=100) == 100
+    assert _normalize_limit(0, tool_name="list_records", max_limit=100) == 1
+    assert _normalize_offset(-5, tool_name="list_records") == 0
+
+
+def test_records_temporal_validation_normalizes_only_utc_suffix():
+    assert (
+        _validate_temporal_value(
+            "2026-01-01T10:00:00z",
+            "Renewal Date",
+            field_type="datetime",
+            tool_name="update_record_field",
+        )
+        == "2026-01-01T10:00:00z"
+    )
+
+    with pytest.raises(ToolError, match="must be an ISO datetime"):
+        _validate_temporal_value(
+            "2026-01-01T10:00:00zjunk",
+            "Renewal Date",
+            field_type="datetime",
+            tool_name="update_record_field",
+        )
+
+
+def test_only_records_crm_write_tools_require_approval():
+    write_tools = [
+        update_record_field,
+        update_account_owner,
+        update_contact_account,
+        create_contact,
+    ]
+    for tool_func in write_tools:
+        assert tool_func._tool.requires_approval()
+
+    read_tools = [
+        search_records,
+        list_records,
+        get_record_fields,
+        get_record,
+        list_views,
+        get_view,
+        record_metric_drilldown,
+        list_custom_object_schemas,
+        search_custom_objects,
+    ]
+    for tool_func in read_tools:
+        assert not tool_func._tool.requires_approval()
 
 
 @pytest.mark.asyncio
@@ -255,6 +324,8 @@ async def test_list_records_passes_rep_ids_and_translated_filters():
     assert result["object_type"] == "accounts"
     assert result["records"] == []
     assert result["count"] == 0
+    assert result["total"] == 0
+    assert result["hasMore"] is False
 
     variables = mock_execute.await_args_list[1].args[2]
     assert variables["input"]["query"] == "Acme"
@@ -385,11 +456,59 @@ async def test_update_record_field_resolves_field_name_and_calls_upsert():
 
 
 @pytest.mark.asyncio
-async def test_update_record_field_accepts_builtin_field_name_without_mapping():
+async def test_update_record_field_rejects_builtin_field_name_without_mapping():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [
+                {
+                    "name": "healthFlag",
+                    "label": "Health Flag",
+                    "type": "text",
+                    "mysqlColumnName": "healthFlag",
+                    "snowflakeColumnName": "health_flag",
+                }
+            ],
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="Builtin field `healthFlag` is not writable"),
+    ):
+        await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_name="healthFlag",
+            value="green",
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_picklist_label():
     mock_execute = AsyncMock(
         side_effect=[
             {
-                "getFieldMappings": [],
+                "getFieldMappings": [
+                    {
+                        "id": "48",
+                        "name": "healthFlag",
+                        "label": "Health Flag",
+                        "type": "picklist",
+                        "readonly": False,
+                        "systemLocked": True,
+                        "crmApiFieldName": "Rating",
+                        "sourceFieldPath": "Rating",
+                        "metadata": {
+                            "options": [
+                                {"value": "green", "label": "Green"},
+                                {"value": "yellow", "label": "Yellow"},
+                            ]
+                        },
+                    }
+                ],
                 "getSynclyObjectDefinition": [
                     {
                         "name": "healthFlag",
@@ -399,6 +518,114 @@ async def test_update_record_field_accepts_builtin_field_name_without_mapping():
                         "snowflakeColumnName": "health_flag",
                     }
                 ],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_name="healthFlag",
+            value="Green",
+        )
+
+    assert result["value"] == "green"
+    mutation_variables = mock_execute.await_args_list[1].args[2]
+    assert mutation_variables["input"]["fieldUuid"] == "48"
+    assert mutation_variables["input"]["value"] == "green"
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_rejects_field_id_that_is_a_field_name():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "48",
+                    "name": "healthFlag",
+                    "label": "Health Flag",
+                    "type": "text",
+                    "readonly": False,
+                    "systemLocked": True,
+                    "metadata": {},
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="use field_name for field names"),
+    ):
+        await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_id="healthFlag",
+            value="green",
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_enforces_readonly_metadata():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "17",
+                    "name": "renewal_status",
+                    "label": "Renewal Status",
+                    "type": "text",
+                    "readonly": True,
+                    "systemLocked": False,
+                    "metadata": {},
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="readonly"),
+    ):
+        await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_name="renewal_status",
+            value="At Risk",
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_supports_explicit_clear_with_none():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "17",
+                        "name": "renewal_status",
+                        "label": "Renewal Status",
+                        "type": "text",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
             },
             {
                 "upsertFieldObjectValue": {
@@ -414,24 +641,13 @@ async def test_update_record_field_accepts_builtin_field_name_without_mapping():
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="healthFlag",
-            value="green",
+            field_name="renewal_status",
+            value=None,
         )
 
-    assert result["success"] is True
-    assert result["field"] == {
-        "id": "healthFlag",
-        "name": "healthFlag",
-        "label": "Health Flag",
-    }
-
+    assert result["value"] is None
     mutation_variables = mock_execute.await_args_list[1].args[2]
-    assert mutation_variables["input"] == {
-        "fieldUuid": "healthFlag",
-        "objectType": "accounts",
-        "objectUuid": "001xx000003DHP0",
-        "value": "green",
-    }
+    assert mutation_variables["input"]["value"] is None
 
 
 @pytest.mark.asyncio
@@ -684,3 +900,301 @@ async def test_get_view_returns_best_effort_list_records_input():
             "unsupported_filters": ["Customer Start Date past last_30_days"],
         }
     }
+
+
+@pytest.mark.asyncio
+async def test_get_view_preserves_grouped_or_filters_without_flattening_to_list_records_input():
+    mock_execute = AsyncMock(
+        return_value={
+            "view": {
+                "uuid": "view-1",
+                "name": "Strategic Accounts",
+                "type": "accounts",
+                "filters": {
+                    "filters": [
+                        {
+                            "joinMethod": "or",
+                            "filters": [
+                                {
+                                    "uuid": "filter-1",
+                                    "field": {"id": "industry", "name": "industry", "label": "Industry"},
+                                    "comparison": "is",
+                                    "value": "Healthcare",
+                                },
+                                {
+                                    "uuid": "filter-2",
+                                    "field": {"id": "industry", "name": "industry", "label": "Industry"},
+                                    "comparison": "is",
+                                    "value": "Finance",
+                                },
+                            ],
+                        },
+                        {
+                            "uuid": "filter-3",
+                            "field": {"id": "renewalDate", "name": "renewalDate", "label": "Renewal Date"},
+                            "comparison": "gte",
+                            "value": "2026-01-01",
+                        },
+                    ],
+                    "sorting": {"field": "renewalDate", "order": "desc"},
+                },
+                "locked": False,
+                "accessType": "private",
+                "createdAt": "2026-03-01T00:00:00Z",
+                "updatedAt": "2026-03-08T00:00:00Z",
+            }
+        }
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await get_view(view_uuid="view-1")
+
+    view = result["view"]
+    assert view["list_records_input"] == {
+        "object_type": "accounts",
+        "sort_field": "renewalDate",
+        "sort_order": "desc",
+    }
+    assert view["filter_logic"] == {
+        "join": "and",
+        "filters": [
+            {
+                "join": "or",
+                "filters": [
+                    {
+                        "field": {"id": "industry", "name": "industry", "label": "Industry"},
+                        "comparison": "is",
+                        "value": "Healthcare",
+                        "summary": "Industry is Healthcare",
+                    },
+                    {
+                        "field": {"id": "industry", "name": "industry", "label": "Industry"},
+                        "comparison": "is",
+                        "value": "Finance",
+                        "summary": "Industry is Finance",
+                    },
+                ],
+            },
+            {
+                "field": {"id": "renewalDate", "name": "renewalDate", "label": "Renewal Date"},
+                "comparison": "gte",
+                "value": "2026-01-01",
+                "summary": "Renewal Date gte 2026-01-01",
+            },
+        ],
+    }
+    assert view["unsupported_filters"] == [
+        "Saved view contains grouped or OR filters; list_records_input omits filters to avoid changing semantics."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_custom_object_schemas_returns_queryable_fields():
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchemas": [
+                {
+                    "uuid": "schema-1",
+                    "name": "Intercom Conversations",
+                    "slug": "intercom-conversations",
+                    "uploadType": "zero-copy",
+                    "parentSchema": None,
+                    "hidden": False,
+                    "settings": {
+                        "fields": [
+                            {"id": "subject", "name": "Subject", "columnSchema": {"value": "text"}},
+                            {"id": "status", "name": "Status", "columnSchema": {"value": "select"}},
+                        ]
+                    },
+                    "childSchemas": [],
+                }
+            ]
+        }
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await list_custom_object_schemas()
+
+    assert result == {
+        "schemas": [
+            {
+                "uuid": "schema-1",
+                "name": "Intercom Conversations",
+                "slug": "intercom-conversations",
+                "upload_type": "zero-copy",
+                "parent_schema": None,
+                "hidden": False,
+                "field_count": 2,
+                "fields": [
+                    {"id": "subject", "label": "Subject", "type": "text", "original_name": None},
+                    {"id": "status", "label": "Status", "type": "select", "original_name": None},
+                ],
+            }
+        ],
+        "count": 1,
+    }
+    assert mock_execute.await_args.args[2] == {"input": {}}
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_resolves_schema_slug_validates_and_projects_fields():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {
+            "fields": [
+                {"id": "subject", "name": "Subject", "columnSchema": {"value": "text"}},
+                {"id": "status", "name": "Status", "columnSchema": {"value": "select"}},
+            ]
+        },
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"entitySchemas": [schema_payload]},
+            {
+                "entityUploads": {
+                    "status": "success",
+                    "data": [
+                        {
+                            "uuid": "row-1",
+                            "schemaUuid": "schema-1",
+                            "primaryId": "conv-1",
+                            "parentId": None,
+                            "data": {
+                                "subject": "Renewal question",
+                                "status": "open",
+                                "extra": "hidden by projection",
+                            },
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 5, "total": 1},
+                }
+            },
+        ]
+    )
+
+    filters = {"join": "and", "filters": [{"field": "status", "operator": "equals", "value": "open"}]}
+    sorting = {"field": "subject", "order": "asc"}
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await search_custom_objects(
+            schema_slug="intercom-conversations",
+            filters=filters,
+            sorting=sorting,
+            fields=["subject"],
+            limit=5,
+        )
+
+    assert result == {
+        "schema": {
+            "uuid": "schema-1",
+            "name": "Intercom Conversations",
+            "slug": "intercom-conversations",
+            "upload_type": "zero-copy",
+        },
+        "records": [
+            {
+                "uuid": "row-1",
+                "schemaUuid": "schema-1",
+                "primaryId": "conv-1",
+                "data": {"subject": "Renewal question"},
+            }
+        ],
+        "total": 1,
+        "offset": 0,
+        "limit": 5,
+        "status": "success",
+        "clamped": False,
+        "fields": ["subject"],
+    }
+    search_variables = mock_execute.await_args_list[1].args[2]
+    assert search_variables["input"] == {
+        "entityUuid": "schema-1",
+        "offset": 0,
+        "limit": 5,
+        "filters": filters,
+        "sorting": {"subject": "asc"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_include_schema_returns_full_compact_schema():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {"fields": [{"id": "subject", "name": "Subject", "columnSchema": {"value": "text"}}]},
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"entitySchema": schema_payload},
+            {"entityUploads": {"status": "success", "data": [], "pagination": {"offset": 0, "limit": 25, "total": 0}}},
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await search_custom_objects(entity_uuid="schema-1", include_schema=True)
+
+    assert result["schema"]["field_count"] == 1
+    assert result["schema"]["fields"] == [{"id": "subject", "label": "Subject", "type": "text", "original_name": None}]
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_unknown_projection_field():
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchema": {
+                "uuid": "schema-1",
+                "name": "Intercom Conversations",
+                "slug": "intercom-conversations",
+                "uploadType": "zero-copy",
+                "parentSchema": None,
+                "hidden": False,
+                "settings": {"fields": [{"id": "subject", "name": "Subject"}]},
+                "childSchemas": [],
+            }
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="Unknown custom object projection field"),
+    ):
+        await search_custom_objects(entity_uuid="schema-1", fields=["missing"])
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.parametrize("field_source", ["salesforce", ["a", "b"], 7])
+def test_field_options_from_mapping_tolerates_non_dict_field_source(field_source):
+    """Regression: a non-dict ``options.fieldSource`` (string/list/scalar) must not
+    raise ``AttributeError`` when drilling into ``customFieldData``."""
+    mapping = {"options": {"fieldSource": field_source}}
+
+    assert _field_options_from_mapping(mapping) is None
+
+
+def test_field_options_from_mapping_reads_custom_field_data_options():
+    mapping = {
+        "options": {
+            "fieldSource": {
+                "customFieldData": [
+                    {"value": "open", "label": "Open"},
+                    {"value": "closed", "label": "Closed"},
+                ]
+            }
+        }
+    }
+
+    assert _field_options_from_mapping(mapping) == [
+        {"value": "open", "label": "Open"},
+        {"value": "closed", "label": "Closed"},
+    ]

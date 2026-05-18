@@ -68,6 +68,129 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
     assert chunks[-1]["search_metadata"]["num_results"] == 2
 
 
+async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    provider_url = "https://example.com/docs/Foo_(bar)"
+    assert deep_research_module._extract_result_urls("", {"source_url": provider_url}) == [provider_url]
+    assert deep_research_module._extract_result_urls(f"See {provider_url}.") == [provider_url]
+    assert deep_research_module._extract_result_urls("See (https://example.com/docs).") == ["https://example.com/docs"]
+
+
+async def test_search_web_text_degrades_malformed_optional_provider_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_web_module = importlib.import_module("tools.research.search_web")
+
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"choices": "bad", "search_results": "bad", "citations": "bad"}
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, *args: Any, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse()
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+    monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    result = await search_web_module.search_web_text("agentflow", num_results=2, include_metadata=True)
+
+    assert result == {"results": ["No results found for the given query."]}
+
+
+async def test_search_web_text_skips_malformed_individual_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    search_web_module = importlib.import_module("tools.research.search_web")
+
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [{"message": {"content": 123}}],
+                "search_results": [
+                    "bad",
+                    {},
+                    {
+                        "title": "AgentFlow progress",
+                        "url": "https://example.com/progress",
+                        "snippet": "Progress updates are streamed as tool output.",
+                        "date": "2026-05-02",
+                    },
+                ],
+                "citations": ["https://example.com/progress", 123],
+            }
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, *args: Any, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse()
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+    monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    result = await search_web_module.search_web_text("agentflow", num_results=1, include_metadata=True)
+
+    assert result["results"][0]["content"].startswith("**AgentFlow progress**")
+    assert result["results"][0]["metadata"]["source_url"] == "https://example.com/progress"
+    assert result["search_metadata"]["citations"] == ["https://example.com/progress"]
+
+
+async def test_search_web_text_labels_split_synthesis_sections_as_ai(monkeypatch: pytest.MonkeyPatch) -> None:
+    search_web_module = importlib.import_module("tools.research.search_web")
+    long_one = "First section " + ("covers launch timing and customer impact. " * 8)
+    long_two = "Second section " + ("covers rollout details and operational risk. " * 8)
+
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [{"message": {"content": f"{long_one}\n\n{long_two}"}}],
+                "search_results": [],
+                "citations": ["https://example.com/source"],
+            }
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, *args: Any, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse()
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+    monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    result = await search_web_module.search_web_text("agentflow", num_results=2, include_metadata=True)
+
+    assert [item["metadata"]["source_type"] for item in result["results"]] == ["ai_synthesis", "ai_synthesis"]
+    assert result["results"][1]["metadata"]["source_title"].endswith("Section 2")
+
+
 async def test_deep_research_streams_structured_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
@@ -93,7 +216,8 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
                     {
                         "content": "AgentFlow streams tool progress.",
                         "metadata": {
-                            "source_urls": ["https://example.com/progress"],
+                            "source_url": "https://example.com/progress",
+                            "source_title": "Progress docs",
                             "word_count": 4,
                             "result_rank": 1,
                         },
@@ -143,3 +267,5 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
     assert "synthesizing" in [chunk.get("phase") for chunk in chunks]
     assert chunks[-1]["type"] == "deep_research_result"
     assert chunks[-1]["summary"] == "AgentFlow now supports live tool progress."
+    assert chunks[-1]["sources"][0]["source_url"] == "https://example.com/progress"
+    assert chunks[-1]["citations"][0] == "Source 1: Progress docs - https://example.com/progress (Rank: 1)"

@@ -42,10 +42,33 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
 )
 
+# Secrets embedded in free-text diagnostics (exception messages, error
+# strings, URLs) as ``key=value`` / ``key: value`` pairs or short/loose
+# ``Bearer`` tokens. ``SENSITIVE_KEY_RE`` only redacts structured dict
+# *keys*; ``SENSITIVE_VALUE_PATTERNS`` only matches well-formed token
+# shapes, so a flattened ``?api_key=plaintext`` or
+# ``authorization: Token x`` would otherwise leak. The key alternation is
+# anchored and scoped to the same secret vocabulary so observability
+# fields like ``total_tokens=1801`` are not redacted. Bearer is stripped
+# first, then the Authorization header value (whitespace-permissive so a
+# scheme-prefixed value is fully covered), then generic secret pairs. The
+# capture groups preserve the key and separator (``api_key=[REDACTED]``).
+_INLINE_BEARER_RE = re.compile(r"\bBearer\s+[^,\s;&]+", re.IGNORECASE)
+_INLINE_AUTHORIZATION_RE = re.compile(r"\b(authorization)(\s*[:=]\s*)([^,;&]+)", re.IGNORECASE)
+_INLINE_SECRET_PAIR_RE = re.compile(
+    r"\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"id[_-]?token|bearer[_-]?token|token|secret|password|passwd)"
+    r"(\s*[:=]\s*)([^,\s;&]+)",
+    re.IGNORECASE,
+)
+
 
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
     """Redact obvious secret values and bound string size."""
     text = value
+    text = _INLINE_BEARER_RE.sub("Bearer [REDACTED]", text)
+    text = _INLINE_AUTHORIZATION_RE.sub(r"\1\2[REDACTED]", text)
+    text = _INLINE_SECRET_PAIR_RE.sub(r"\1\2[REDACTED]", text)
     for pattern in SENSITIVE_VALUE_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     if len(text) > max_chars:

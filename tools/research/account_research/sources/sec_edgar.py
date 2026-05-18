@@ -7,17 +7,33 @@ Completely free, no API key required.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
 SEC_USER_AGENT = "Syncly AgentFlow Research Tool admin@syncly.com"
 SEC_BASE_URL = "https://data.sec.gov"
+_SEC_COMPANY_SUFFIXES = {
+    "co",
+    "com",
+    "company",
+    "corp",
+    "corporation",
+    "inc",
+    "incorporated",
+    "ltd",
+    "limited",
+    "llc",
+    "plc",
+}
+_SEC_NAME_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 @tool(
@@ -31,6 +47,7 @@ async def fetch_company_filings_sec(
     company_name: str | None = None,
     stock_ticker: str | None = None,
     cik: str | None = None,
+    company_domain: str | None = None,
     lookback_days: int = 365,
     filing_types: list[str] | None = None,
     timeout: float = 30.0,
@@ -42,6 +59,7 @@ async def fetch_company_filings_sec(
         company_name: Company name to search for
         stock_ticker: Stock ticker symbol (preferred)
         cik: Central Index Key - SEC's unique identifier
+        company_domain: Company website domain, used only as a confidence hint for diagnostics
         lookback_days: How many days back to search for filings
         filing_types: List of filing types (e.g., ['10-K', '10-Q', '8-K'])
         timeout: Request timeout in seconds
@@ -71,9 +89,10 @@ async def fetch_company_filings_sec(
                 }
 
         if not cik:
+            domain_hint = f", domain={company_domain}" if company_domain else ""
             return {
                 "success": False,
-                "error": f"Could not find CIK for company={company_name}, ticker={stock_ticker}",
+                "error": f"Could not find CIK for company={company_name}, ticker={stock_ticker}{domain_hint}",
                 "source": "SEC EDGAR",
             }
 
@@ -109,7 +128,7 @@ async def fetch_company_filings_sec(
         }
 
     except httpx.HTTPStatusError as e:
-        error_msg = f"HTTP {e.response.status_code}: {str(e)}"
+        error_msg = _redact_sec_diagnostic(f"HTTP {e.response.status_code}: {e}")
         logger.warning(f"SEC EDGAR HTTP error: {error_msg}")
         return {
             "success": False,
@@ -119,10 +138,11 @@ async def fetch_company_filings_sec(
         }
 
     except Exception as e:
-        logger.error(f"SEC EDGAR fetch failed: {str(e)}", exc_info=True)
+        error_msg = _redact_sec_diagnostic(e)
+        logger.error(f"SEC EDGAR fetch failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(e),
+            "error": error_msg,
             "source": "SEC EDGAR",
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
@@ -149,7 +169,7 @@ async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
         return None
 
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        logger.error(f"Failed to search CIK by ticker: {str(e)}")
+        logger.error(f"Failed to search CIK by ticker: {_redact_sec_diagnostic(e)}")
         return None
 
 
@@ -165,19 +185,67 @@ async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
             response.raise_for_status()
             tickers = response.json()
 
-        company_lower = company_name.lower()
+        company_norm = _normalize_sec_company_name(company_name)
+        if not company_norm:
+            return None
+
+        candidates: list[dict[str, Any]] = []
         for entry in tickers.values():
-            entry_title = entry.get("title", "").lower()
-            if company_lower in entry_title or entry_title in company_lower:
+            entry_title = entry.get("title", "")
+            if _is_strong_sec_name_match(company_norm, entry_title):
+                candidates.append(entry)
+
+        if len(candidates) == 1:
+            entry = candidates[0]
+            logger.info(f"Found CIK match: {entry.get('title')} (CIK: {entry.get('cik_str')})")
+            return str(entry.get("cik_str"))
+
+        if len(candidates) > 1:
+            exact_candidates = [
+                entry
+                for entry in candidates
+                if _normalize_sec_company_name(str(entry.get("title") or "")) == company_norm
+            ]
+            if len(exact_candidates) == 1:
+                entry = exact_candidates[0]
                 logger.info(f"Found CIK match: {entry.get('title')} (CIK: {entry.get('cik_str')})")
                 return str(entry.get("cik_str"))
+            logger.warning(f"Ambiguous CIK matches for company: {company_name}")
+            return None
 
         logger.warning(f"Could not find CIK for company: {company_name}")
         return None
 
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        logger.error(f"Failed to search CIK by name: {str(e)}")
+        logger.error(f"Failed to search CIK by name: {_redact_sec_diagnostic(e)}")
         return None
+
+
+def _normalize_sec_company_name(value: str) -> str:
+    tokens = _SEC_NAME_TOKEN_RE.findall(value.lower().replace("&", " and "))
+    while tokens and tokens[0] == "the":
+        tokens.pop(0)
+    while tokens and tokens[-1] in _SEC_COMPANY_SUFFIXES:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def _is_strong_sec_name_match(company_norm: str, entry_title: str) -> bool:
+    entry_norm = _normalize_sec_company_name(entry_title)
+    if not company_norm or not entry_norm:
+        return False
+    if entry_norm == company_norm:
+        return True
+
+    company_tokens = company_norm.split()
+    entry_tokens = entry_norm.split()
+    if len(company_tokens) < 2:
+        return False
+    return entry_tokens[: len(company_tokens)] == company_tokens
+
+
+def _redact_sec_diagnostic(value: Any) -> str:
+    return redact_text(str(value), max_chars=500)
 
 
 def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_days: int) -> list[dict[str, Any]]:

@@ -9,17 +9,25 @@ Get API key at: https://newsapi.org/register
 """
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
+from tools.research.account_research.sources._utils import clamp_int, redacted_http_error
 
 logger = get_logger()
 
 NEWSAPI_BASE_URL = "https://newsapi.org/v2"
+_NEWSAPI_KEY_RE = re.compile(r"(apiKey=)[^&\s'\"}]+", re.IGNORECASE)
+
+
+def _redact_newsapi_text(value: str) -> str:
+    return redact_text(_NEWSAPI_KEY_RE.sub(r"\1[REDACTED]", value), max_chars=500)
 
 
 @tool(
@@ -52,6 +60,8 @@ async def fetch_company_news_newsapi(
         dict with news articles and metadata
     """
     start_time = datetime.now(timezone.utc)
+    lookback_days = clamp_int(lookback_days, minimum=1, maximum=30, default=30)
+    max_results = clamp_int(max_results, minimum=1, maximum=100, default=10)
 
     try:
         api_key = await resolve_external_api_key("newsapi")
@@ -75,7 +85,7 @@ async def fetch_company_news_newsapi(
             "to": to_date.strftime("%Y-%m-%d"),
             "language": language,
             "sortBy": sort_by,
-            "pageSize": min(max_results, 100),  # NewsAPI max is 100
+            "pageSize": max_results,  # NewsAPI max is 100
             "apiKey": api_key,
         }
 
@@ -83,6 +93,13 @@ async def fetch_company_news_newsapi(
             response = await client.get(f"{NEWSAPI_BASE_URL}/everything", params=params)
             response.raise_for_status()
             data = response.json()
+        if not isinstance(data, dict):
+            return {
+                "success": False,
+                "error": "NewsAPI returned an invalid response",
+                "source": "NewsAPI",
+                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
+            }
 
         # Check API response status
         if data.get("status") != "ok":
@@ -96,8 +113,11 @@ async def fetch_company_news_newsapi(
         # Parse articles
         articles = []
         for article in data.get("articles", []):
+            if not isinstance(article, dict):
+                continue
             if not article.get("title") and not article.get("description"):
                 continue
+            source = article.get("source") if isinstance(article.get("source"), dict) else {}
 
             articles.append(
                 {
@@ -108,8 +128,8 @@ async def fetch_company_news_newsapi(
                     "image_url": article.get("urlToImage"),
                     "published_at": article.get("publishedAt"),
                     "source": {
-                        "id": article.get("source", {}).get("id"),
-                        "name": article.get("source", {}).get("name"),
+                        "id": source.get("id"),
+                        "name": source.get("name"),
                     },
                     "author": article.get("author"),
                 }
@@ -127,7 +147,7 @@ async def fetch_company_news_newsapi(
         }
 
     except httpx.HTTPStatusError as e:
-        error_msg = f"HTTP {e.response.status_code}: {str(e)}"
+        error_msg = redacted_http_error(e.response, _redact_newsapi_text)
         if e.response.status_code == 401:
             error_msg = "Invalid NewsAPI key or unauthorized"
         elif e.response.status_code == 429:
@@ -142,10 +162,11 @@ async def fetch_company_news_newsapi(
         }
 
     except Exception as e:
-        logger.error(f"NewsAPI fetch failed: {str(e)}", exc_info=True)
+        error_msg = _redact_newsapi_text(str(e))
+        logger.error(f"NewsAPI fetch failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(e),
+            "error": error_msg,
             "source": "NewsAPI",
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }

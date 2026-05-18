@@ -1,3 +1,8 @@
+import asyncio
+import json
+
+import pytest
+
 from tools.research.account_research import company_news
 
 
@@ -108,6 +113,49 @@ def test_extract_public_signals_keeps_source_errors_out_of_signal_lists() -> Non
     ]
 
 
+def test_extract_public_signals_redacts_provider_diagnostics() -> None:
+    signals = company_news._extract_public_signals(
+        web_result=ValueError("provider failed api_key=secret-value"),
+        newsapi_result={"success": False, "error": "authorization: Bearer secret-token"},
+        x_result={"success": True, "posts": []},
+        reddit_result={"success": True, "posts": []},
+        jobs_result={"success": True, "jobs": []},
+        tech_result={"success": True, "active_technologies": []},
+    )
+
+    serialized = json.dumps(signals)
+    assert "secret-value" not in serialized
+    assert "secret-token" not in serialized
+    assert "api_key=[REDACTED]" in serialized
+    assert "authorization: [REDACTED]" in serialized
+
+
+def test_extract_public_signals_treats_malformed_success_lists_as_empty() -> None:
+    signals = company_news._extract_public_signals(
+        web_result={"results": []},
+        newsapi_result={"success": True, "articles": None},
+        x_result={"success": True, "posts": "not-a-list"},
+        reddit_result={"success": True, "posts": {"bad": "shape"}, "sentiment_indicators": []},
+        jobs_result={"success": True, "jobs": None, "hiring_signals": []},
+        tech_result={
+            "success": True,
+            "active_technologies": "not-a-list",
+            "historical_technologies": None,
+            "categories": {"bad": "shape"},
+        },
+    )
+
+    assert signals["newsapi_articles"] == []
+    assert signals["x_posts"] == []
+    assert signals["reddit_posts"] == []
+    assert signals["reddit_summary"] == {}
+    assert signals["job_postings"] == []
+    assert signals["job_posting_summary"] == {}
+    assert signals["technology_stack"]["active_technologies"] == []
+    assert signals["technology_stack"]["historical_technologies"] == []
+    assert signals["technology_stack"]["categories"] == []
+
+
 def test_build_synthesis_input_includes_public_signal_sections() -> None:
     text = company_news._build_synthesis_input(
         "Acme",
@@ -188,3 +236,104 @@ def test_build_synthesis_input_caps_verbose_source_text() -> None:
     assert len(text) <= company_news.SYNTHESIS_INPUT_MAX_CHARS
     assert "Research data for Acme" in text
     assert "Research data truncated" in text
+
+
+def test_collect_fresh_sources_sorts_by_published_date() -> None:
+    fresh_sources = company_news._collect_fresh_sources(
+        web_result={
+            "results": [
+                {
+                    "content": "Older web result.",
+                    "metadata": {
+                        "source_url": "https://example.com/older",
+                        "source_title": "Older source",
+                        "source_date": "2026-04-01",
+                    },
+                }
+            ]
+        },
+        sec_filings=[],
+        public_signals={
+            "newsapi_articles": [
+                {
+                    "title": "Fresh announcement",
+                    "description": "Acme announced something today.",
+                    "url": "https://example.com/fresh",
+                    "published_at": "2026-05-01T10:00:00Z",
+                }
+            ]
+        },
+    )
+
+    assert fresh_sources[0]["url"] == "https://example.com/fresh"
+    text = company_news._build_synthesis_input(
+        "Acme",
+        web_result={"results": []},
+        sec_filings=[],
+        public_signals={},
+        fresh_sources=fresh_sources,
+    )
+    assert "## Source Freshness Priority" in text
+    assert "Fresh announcement" in text
+
+
+def test_normalize_sources_with_freshness_uses_fresh_source_limit() -> None:
+    fresh_sources = [
+        {
+            "title": f"Source {index}",
+            "url": f"https://example.com/{index}",
+            "snippet": "Fresh source",
+            "published_date": "2026-05-01T10:00:00z",
+        }
+        for index in range(company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT + 5)
+    ]
+
+    normalized = company_news._normalize_sources_with_freshness([], fresh_sources)
+
+    assert len(normalized) == company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT
+    assert normalized[-1]["url"] == f"https://example.com/{company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT - 1}"
+
+
+@pytest.mark.asyncio
+async def test_fetch_company_news_sources_returns_when_one_provider_is_slow(monkeypatch) -> None:
+    async def fast_web(*_args, **_kwargs):
+        return {"results": []}
+
+    async def fast_success(*_args, **_kwargs):
+        return {"success": True, "items_count": 0}
+
+    async def slow_reddit(*_args, **_kwargs):
+        await asyncio.sleep(1.0)
+        return {"success": True, "posts": []}
+
+    monkeypatch.setattr(company_news, "search_web_text", fast_web)
+    monkeypatch.setattr(company_news, "fetch_company_news_newsapi", fast_success)
+    monkeypatch.setattr(company_news, "fetch_company_filings_sec", fast_success)
+    monkeypatch.setattr(company_news, "search_company_x_mentions", fast_success)
+    monkeypatch.setattr(company_news, "search_company_reddit", slow_reddit)
+    monkeypatch.setattr(company_news, "search_company_job_postings", fast_success)
+    monkeypatch.setattr(company_news, "_fetch_technology_signals", fast_success)
+    monkeypatch.setattr(company_news, "COMPANY_NEWS_SOURCE_TOTAL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        company_news,
+        "COMPANY_NEWS_SOURCE_TIMEOUTS_SECONDS",
+        {
+            "web_search": 0.05,
+            "newsapi": 0.05,
+            "sec": 0.05,
+            "x": 0.05,
+            "reddit": 0.01,
+            "job_postings": 0.05,
+            "technology_stack": 0.05,
+        },
+    )
+
+    results = await company_news._fetch_company_news_sources(
+        company_name="Acme",
+        domain="acme.example",
+        search_query="Acme news",
+    )
+
+    assert results["web_search"] == {"results": []}
+    assert isinstance(results["reddit"], TimeoutError)
+    assert "reddit timed out" in str(results["reddit"])

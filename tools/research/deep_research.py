@@ -42,6 +42,9 @@ ANALYSIS_LIMIT = 150
 BRIEF_LIMIT = 100
 MAX_RECENT_FINDINGS = 10
 MAX_RECENT_QUERIES = 5
+MAX_DEEP_RESEARCH_ITERATIONS = 5  # Intentional latency/cost cap; inputs above this are clamped.
+MAX_SOURCES_PER_ITERATION = 5
+_URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
 
 
 # Strict JSON schemas for each research-phase LLM call. Using structured
@@ -163,6 +166,90 @@ def _tool_progress(phase: str, status: str, state: ResearchState, **extra: Any) 
     )
 
 
+def _clamp_int(value: Any, *, minimum: int, maximum: int, default: int) -> int:
+    """Coerce an LLM-supplied bounded knob into an inclusive range.
+
+    A non-coercible or boolean argument falls back to ``default`` rather
+    than erroring (the LLM should keep researching, not abort); an integer
+    outside the range is clamped to the nearest bound.
+    """
+    if isinstance(value, bool):
+        parsed = default
+    else:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = default
+    return max(minimum, min(parsed, maximum))
+
+
+def _ordered_source_urls(values: Any, *, strip_trailing_punctuation: bool = False) -> list[str]:
+    raw_values = values if isinstance(values, (list, tuple, set)) else [values]
+    urls: list[str] = []
+    seen: set[str] = set()
+    for value in raw_values:
+        if not isinstance(value, str):
+            continue
+        candidate = value.strip()
+        if strip_trailing_punctuation:
+            candidate = candidate.rstrip(".,;]")
+            while candidate.endswith(")") and candidate.count("(") < candidate.count(")"):
+                candidate = candidate[:-1]
+        if not candidate.startswith(("http://", "https://")) or candidate in seen:
+            continue
+        seen.add(candidate)
+        urls.append(candidate)
+    return urls
+
+
+def _extract_result_urls(content: Any, metadata: dict[str, Any] | None = None) -> list[str]:
+    """Extract real source URLs from search_web metadata before scanning text."""
+    metadata = metadata or {}
+    urls: list[str] = []
+    urls.extend(_ordered_source_urls(metadata.get("source_urls")))
+    urls.extend(_ordered_source_urls(metadata.get("source_url")))
+    urls.extend(_ordered_source_urls(metadata.get("citations")))
+
+    search_result = metadata.get("search_result")
+    if isinstance(search_result, dict):
+        urls.extend(_ordered_source_urls(search_result.get("url")))
+
+    if isinstance(content, str):
+        urls.extend(_ordered_source_urls(_URL_PATTERN.findall(content), strip_trailing_punctuation=True))
+
+    return _ordered_source_urls(urls)
+
+
+def _source_urls_for_finding(finding: dict[str, Any]) -> list[str]:
+    metadata = finding.get("metadata") if isinstance(finding.get("metadata"), dict) else {}
+    return _extract_result_urls(finding.get("content", ""), metadata)
+
+
+def _first_source_url(finding: dict[str, Any]) -> str:
+    urls = _source_urls_for_finding(finding)
+    return urls[0] if urls else ""
+
+
+def _source_title_for_finding(finding: dict[str, Any]) -> str:
+    metadata = finding.get("metadata") if isinstance(finding.get("metadata"), dict) else {}
+    if isinstance(metadata.get("source_title"), str):
+        return metadata["source_title"]
+    search_result = metadata.get("search_result")
+    if isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
+        return search_result["title"]
+    return ""
+
+
+def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
+    url = _first_source_url(finding)
+    title = _source_title_for_finding(finding)
+    label = title or url or f"Search for '{finding.get('search_query', 'query')}'"
+    rank = finding.get("result_rank", 0)
+    if url:
+        return f"Source {index + 1}: {label} - {url} (Rank: {rank})"
+    return f"Source {index + 1}: {label} (Rank: {rank})"
+
+
 @tool(
     agent="ResearchAgent",
     label="Run Deep Research",
@@ -204,7 +291,8 @@ async def deep_research(
 
     Args:
         query (str): The research question or topic to investigate thoroughly
-        max_iterations (int, optional): Maximum research cycles (1-5). Defaults to 3.
+        max_iterations (int, optional): Maximum research cycles (1-5). Values above 5 are clamped to 5
+            to keep chat responses timely. Defaults to 3.
         quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0). Defaults to 0.8.
         sources_per_iteration (int, optional): Number of sources to gather per iteration. Defaults to 3.
 
@@ -241,15 +329,25 @@ async def deep_research(
 
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
-    # Validate parameters
+    # Validate and clamp parameters
     if not query or not query.strip():
         raise ValueError("Query cannot be empty")
-    if not 1 <= max_iterations <= 10:
-        raise ValueError("max_iterations must be between 1 and 10")
-    if not 0.0 <= quality_threshold <= 1.0:
-        raise ValueError("quality_threshold must be between 0.0 and 1.0")
-    if not 1 <= sources_per_iteration <= 10:
-        raise ValueError("sources_per_iteration must be between 1 and 10")
+    max_iterations = _clamp_int(
+        max_iterations,
+        minimum=1,
+        maximum=MAX_DEEP_RESEARCH_ITERATIONS,
+        default=DEFAULT_RESEARCH_MAX_ITERATIONS,
+    )
+    sources_per_iteration = _clamp_int(
+        sources_per_iteration,
+        minimum=1,
+        maximum=MAX_SOURCES_PER_ITERATION,
+        default=DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
+    )
+    try:
+        quality_threshold = max(0.0, min(float(quality_threshold), 1.0))
+    except (TypeError, ValueError):
+        quality_threshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
     # Initialize research state
     state = ResearchState(
@@ -362,8 +460,7 @@ async def deep_research(
             existing_urls = set()
             for existing_finding in state.all_findings:
                 existing_metadata = existing_finding.get("metadata", {})
-                if "source_urls" in existing_metadata:
-                    existing_urls.update(existing_metadata["source_urls"])
+                existing_urls.update(_extract_result_urls(existing_finding.get("content", ""), existing_metadata))
 
             # Process all search results together
             iteration_results_count = 0
@@ -392,15 +489,15 @@ async def deep_research(
                     for rank, result in enumerate(search_results["results"]):
                         # Handle both simple string results and metadata-enhanced results
                         if isinstance(result, dict):
-                            content = result.get("content", str(result))
+                            raw_content = result.get("content")
+                            content = "" if raw_content is None else str(raw_content)
                             metadata = result.get("metadata", {})
+                            if not isinstance(metadata, dict):
+                                metadata = {}
                             result_rank = metadata.get("result_rank", rank + 1)
 
-                            # Extract URLs and other metadata
-                            current_urls = []
-                            if "source_urls" in metadata:
-                                current_urls = metadata["source_urls"]
-                                query_source_urls.extend(current_urls)
+                            current_urls = _extract_result_urls(content, metadata)
+                            query_source_urls.extend(current_urls)
                             word_count = metadata.get("word_count", len(content.split()))
                             query_total_word_count += word_count
                         else:
@@ -408,9 +505,7 @@ async def deep_research(
                             metadata = {}
                             result_rank = rank + 1
 
-                            # Extract URLs from text content using regex
-                            url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-                            current_urls = re.findall(url_pattern, content)
+                            current_urls = _extract_result_urls(content, metadata)
                             query_source_urls.extend(current_urls)
                             query_total_word_count += len(content.split())
 
@@ -434,6 +529,10 @@ async def deep_research(
                                     break
 
                         if not is_duplicate:
+                            finding_metadata = dict(metadata)
+                            if current_urls:
+                                finding_metadata["source_urls"] = current_urls
+                                finding_metadata.setdefault("source_url", current_urls[0])
                             finding = {
                                 "content": content,
                                 "summary": (
@@ -442,7 +541,7 @@ async def deep_research(
                                 "search_query": search_query,
                                 "iteration": state.iterations_completed,
                                 "result_rank": result_rank,  # Use Perplexity's AI ranking
-                                "metadata": metadata,
+                                "metadata": finding_metadata,
                             }
                             state.all_findings.append(finding)
                             query_results_count += 1
@@ -625,18 +724,16 @@ async def deep_research(
                     "query_used": f.get("search_query", ""),
                     "result_rank": f.get("result_rank", 0),
                     "iteration": f.get("iteration", 0),
+                    "source_url": _first_source_url(f),
+                    "source_urls": _source_urls_for_finding(f),
+                    "source_title": _source_title_for_finding(f),
                 }
                 for f in state.all_findings
             ],
             citations=(
                 []
                 if not include_citations
-                else [
-                    f"Source {i + 1}: Search for "
-                    f"'{f.get('search_query', 'query')}' "
-                    f"(Rank: {f.get('result_rank', 0) + 1})"
-                    for i, f in enumerate(state.all_findings)
-                ]
+                else [_format_finding_citation(i, f) for i, f in enumerate(state.all_findings)]
             ),
             confidence_score=state.current_quality_score,
             iterations_used=state.iterations_completed,

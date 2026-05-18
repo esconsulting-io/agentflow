@@ -18,6 +18,10 @@ from framework.exceptions import ToolError
 from framework.services.activity_timeline_service import ActivityTimelineError, fetch_activity_timeline
 from framework.services.graphql_client import get_graphql_client
 
+_ALLOWED_ACTIVITY_TYPES = {"email", "meeting"}
+_DEFAULT_DAYS = 60
+_DEFAULT_LIMIT = 20
+
 
 async def _fetch_timeline(
     *,
@@ -27,6 +31,7 @@ async def _fetch_timeline(
     days: int = 60,
     limit: int = 20,
 ) -> dict[str, Any]:
+    types, days, limit = _normalize_timeline_inputs(types=types, days=days, limit=limit)
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="activity_timeline")
@@ -51,6 +56,71 @@ async def _fetch_timeline(
         ) from exc
 
     return result.model_dump(mode="json", exclude_none=True)
+
+
+def _normalize_timeline_inputs(
+    *,
+    types: list[str] | None,
+    days: int,
+    limit: int,
+) -> tuple[list[str] | None, int, int]:
+    return (
+        _normalize_activity_types(types),
+        _clamp_int(days, default=_DEFAULT_DAYS, minimum=1, maximum=365, field_name="days"),
+        _clamp_int(limit, default=_DEFAULT_LIMIT, minimum=1, maximum=100, field_name="limit"),
+    )
+
+
+def _normalize_activity_types(types: list[str] | None) -> list[str] | None:
+    if types is None:
+        return None
+    if isinstance(types, str) or not isinstance(types, list | tuple | set):
+        raise ToolError(
+            "Activity timeline types must be a list containing only 'email' and/or 'meeting'.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+
+    normalized: list[str] = []
+    invalid: list[str] = []
+    for raw_type in types:
+        activity_type = str(raw_type or "").strip().lower()
+        if not activity_type:
+            continue
+        if activity_type not in _ALLOWED_ACTIVITY_TYPES:
+            invalid.append(activity_type)
+            continue
+        if activity_type not in normalized:
+            normalized.append(activity_type)
+
+    if invalid:
+        allowed = ", ".join(sorted(_ALLOWED_ACTIVITY_TYPES))
+        raise ToolError(
+            f"Unsupported activity timeline type(s): {', '.join(invalid)}. Allowed types: {allowed}.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+    return normalized or None
+
+
+def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int, field_name: str) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise ToolError(
+            f"Activity timeline {field_name} must be an integer.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ToolError(
+            f"Activity timeline {field_name} must be an integer.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        ) from exc
+    return max(minimum, min(maximum, parsed))
 
 
 @depends_on_client("graphql")

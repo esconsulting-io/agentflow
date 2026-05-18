@@ -80,3 +80,37 @@ def test_redact_value_still_redacts_secret_keys():
 
     for key, value in redacted.items():
         assert value == "[REDACTED]", f"{key!r} should have been redacted, got {value!r}"
+
+
+def test_redact_text_redacts_inline_secret_pairs_in_diagnostics():
+    """Regression: provider diagnostics flatten secrets into free text as
+    ``key=value`` / ``key: value`` pairs or short ``Bearer`` tokens.
+    ``SENSITIVE_VALUE_PATTERNS`` only matched well-formed token shapes, so
+    these leaked. Shared ``redact_text`` must now cover them so the tool-side
+    fork is unnecessary."""
+    from framework.security.redaction import redact_text
+
+    # raw diagnostic -> (expected redacted fragment, secret that must be gone)
+    cases = {
+        "provider failed api_key=secret-value": ("api_key=[REDACTED]", "secret-value"),
+        "connect https://api.x.com/v2?api-key=plainshortkey&q=acme": ("api-key=[REDACTED]", "plainshortkey"),
+        "authorization: Bearer secret-token": ("authorization: [REDACTED]", "secret-token"),
+        "auth header authorization=Token sshhh": ("authorization=[REDACTED]", "sshhh"),
+        "Bearer abcdEFGH short": ("Bearer [REDACTED]", "abcdEFGH"),
+        "token=plainsessionvalue leaked": ("token=[REDACTED]", "plainsessionvalue"),
+    }
+
+    for raw, (expected_fragment, secret) in cases.items():
+        redacted = redact_text(raw)
+        assert expected_fragment in redacted, f"{raw!r} -> {redacted!r}"
+        assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
+
+
+def test_redact_text_keeps_observability_counters():
+    """The inline secret-pair patterns must not eat LLM token counters that
+    appear as ``key=value`` in free-text diagnostics."""
+    from framework.security.redaction import redact_text
+
+    text = "usage total_tokens=1801 input_tokens=1234 output_tokens=567 cost=0.5 retries=3"
+
+    assert redact_text(text) == text

@@ -1,4 +1,43 @@
-from tools.research.account_research.sources import _utils, technology_checker, theirstack, x_api
+import httpx
+import pytest
+
+from tools.research.account_research.sources import (
+    _utils,
+    news_api,
+    opencorporates,
+    sec_edgar,
+    technology_checker,
+    theirstack,
+    x_api,
+)
+
+
+class _FakeResponse:
+    status_code = 200
+
+    def __init__(self, payload, *, headers=None):  # noqa: ANN001
+        self._payload = payload
+        self.headers = headers or {}
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self):  # noqa: ANN201
+        return self._payload
+
+
+class _FakeAsyncClient:
+    def __init__(self, response, *_args, **_kwargs):  # noqa: ANN001
+        self._response = response
+
+    async def __aenter__(self) -> "_FakeAsyncClient":
+        return self
+
+    async def __aexit__(self, *_args) -> None:  # noqa: ANN002
+        return None
+
+    async def get(self, *_args, **_kwargs) -> _FakeResponse:  # noqa: ANN002
+        return self._response
 
 
 def test_x_normalizes_handles_and_urls() -> None:
@@ -17,6 +56,117 @@ def test_x_builds_default_recent_search_query() -> None:
     assert x_api._build_recent_search_query("", username="acme") == "from:acme -is:retweet lang:en"
     assert x_api._build_recent_search_query('"') == ""
     assert x_api._build_recent_search_query("Acme Corp", query="from:acme product launch") == "from:acme product launch"
+
+
+def test_opencorporates_redacts_http_error_body() -> None:
+    response = httpx.Response(
+        401,
+        json={"error": "bad token api_token=secret-value", "api_token": "secret-value"},
+    )
+
+    message = _utils.redacted_http_error(response, opencorporates._redact_opencorporates_text)
+
+    assert "secret-value" not in message
+    assert "[REDACTED]" in message
+
+
+def test_newsapi_redacts_http_error_body() -> None:
+    response = httpx.Response(
+        500,
+        json={"message": "upstream echoed apiKey=secret-value"},
+    )
+
+    message = _utils.redacted_http_error(response, news_api._redact_newsapi_text)
+
+    assert "secret-value" not in message
+    assert "[REDACTED]" in message
+
+
+def test_sec_name_matching_requires_strong_company_match() -> None:
+    assert sec_edgar._is_strong_sec_name_match("apple", "Apple Inc.")
+    assert not sec_edgar._is_strong_sec_name_match("apple", "Apple Hospitality REIT, Inc.")
+    assert sec_edgar._is_strong_sec_name_match("acme holdings", "Acme Holdings Corp")
+    assert not sec_edgar._is_strong_sec_name_match("acme holdings", "Acme Corp")
+    assert sec_edgar._normalize_sec_company_name("Salesforce.com Inc.") == "salesforce"
+
+
+@pytest.mark.asyncio
+async def test_newsapi_ignores_malformed_articles_and_sources(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return "news-key"
+
+    response = _FakeResponse(
+        {
+            "status": "ok",
+            "totalResults": 2,
+            "articles": [
+                "bad-article",
+                {
+                    "title": "Acme launches",
+                    "description": "Acme announced a launch.",
+                    "source": None,
+                },
+            ],
+        }
+    )
+
+    monkeypatch.setattr(news_api, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(
+        news_api.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: _FakeAsyncClient(response, *args, **kwargs),
+    )
+
+    result = await news_api.fetch_company_news_newsapi("Acme")
+
+    assert result["success"] is True
+    assert len(result["articles"]) == 1
+    assert result["articles"][0]["source"] == {"id": None, "name": None}
+
+
+@pytest.mark.asyncio
+async def test_opencorporates_ignores_malformed_rows_and_rate_limit_header(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return "oc-key"
+
+    response = _FakeResponse(
+        {
+            "results": {
+                "total_count": 2,
+                "companies": [
+                    "bad-company",
+                    {"company": {"name": "Acme Inc", "jurisdiction_code": "us_de"}},
+                ],
+            }
+        },
+        headers={"X-RateLimit-Remaining": "unknown"},
+    )
+
+    monkeypatch.setattr(opencorporates, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(
+        opencorporates.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: _FakeAsyncClient(response, *args, **kwargs),
+    )
+
+    result = await opencorporates.search_company_opencorporates("Acme")
+
+    assert result["success"] is True
+    assert result["total_results"] == 2
+    assert result["companies"] == [
+        {
+            "name": "Acme Inc",
+            "company_number": None,
+            "jurisdiction": "us_de",
+            "incorporation_date": None,
+            "company_type": None,
+            "status": None,
+            "registered_address": None,
+            "opencorporates_url": None,
+            "registry_url": None,
+        }
+    ]
+    assert result["rate_limit_remaining"] is None
 
 
 def test_theirstack_normalizes_domains() -> None:

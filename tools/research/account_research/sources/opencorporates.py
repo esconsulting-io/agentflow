@@ -14,17 +14,26 @@ Jurisdiction Codes:
 """
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
+from tools.research.account_research.sources._utils import clamp_int, redacted_http_error
 
 logger = get_logger()
 
 OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
+OPENCORPORATES_MAX_RESULTS = 100
+_OPENCORPORATES_TOKEN_RE = re.compile(r"(api[_-]?token=)[^&\s'\"}]+", re.IGNORECASE)
+
+
+def _redact_opencorporates_text(value: str) -> str:
+    return redact_text(_OPENCORPORATES_TOKEN_RE.sub(r"\1[REDACTED]", value), max_chars=500)
 
 
 @tool(
@@ -56,12 +65,13 @@ async def search_company_opencorporates(
 
     try:
         api_key = await resolve_external_api_key("opencorporates")  # Optional
+        result_limit = clamp_int(max_results, minimum=1, maximum=OPENCORPORATES_MAX_RESULTS, default=10)
 
         logger.info(f"Searching OpenCorporates for: {company_name}")
 
         params: dict[str, Any] = {
             "q": company_name,
-            "per_page": max_results,
+            "per_page": result_limit,
         }
 
         if jurisdiction:
@@ -72,16 +82,29 @@ async def search_company_opencorporates(
 
         headers = {"User-Agent": "AccountResearch/1.0"}
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        request_timeout = max(1.0, min(float(timeout), 60.0))
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(request_timeout, connect=min(request_timeout, 10.0))
+        ) as client:
             url = f"{OPENCORPORATES_BASE_URL}/companies/search"
             response = await client.get(url, params=params, headers=headers)
             response.raise_for_status()
             data = response.json()
+        if not isinstance(data, dict):
+            return {
+                "success": False,
+                "error": "OpenCorporates returned an invalid response",
+                "source": "OpenCorporates",
+                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
+            }
 
         # Parse results
         companies = []
-        for item in data.get("results", {}).get("companies", []):
-            company = item.get("company", {})
+        results = data.get("results") if isinstance(data.get("results"), dict) else {}
+        for item in results.get("companies", []):
+            if not isinstance(item, dict):
+                continue
+            company = item.get("company") if isinstance(item.get("company"), dict) else {}
             companies.append(
                 {
                     "name": company.get("name"),
@@ -99,22 +122,26 @@ async def search_company_opencorporates(
         # Get rate limit info from headers
         rate_limit_remaining = None
         if hasattr(response, "headers"):
-            rate_limit_remaining = response.headers.get("X-RateLimit-Remaining")
+            raw_rate_limit_remaining = response.headers.get("X-RateLimit-Remaining")
+            try:
+                rate_limit_remaining = int(raw_rate_limit_remaining) if raw_rate_limit_remaining else None
+            except (TypeError, ValueError):
+                rate_limit_remaining = None
 
         return {
             "success": True,
             "source": "OpenCorporates",
             "query": company_name,
             "jurisdiction": jurisdiction,
-            "total_results": data.get("results", {}).get("total_count", 0),
+            "total_results": results.get("total_count", 0),
             "companies": companies,
             "items_count": len(companies),
-            "rate_limit_remaining": int(rate_limit_remaining) if rate_limit_remaining else None,
+            "rate_limit_remaining": rate_limit_remaining,
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
 
     except httpx.HTTPStatusError as e:
-        error_msg = f"HTTP {e.response.status_code}: {str(e)}"
+        error_msg = redacted_http_error(e.response, _redact_opencorporates_text)
         if e.response.status_code == 403:
             error_msg = "OpenCorporates rate limit exceeded (500/month free tier)"
         elif e.response.status_code == 401:
@@ -129,10 +156,11 @@ async def search_company_opencorporates(
         }
 
     except Exception as e:
-        logger.error(f"OpenCorporates search failed: {str(e)}", exc_info=True)
+        error_msg = _redact_opencorporates_text(str(e))
+        logger.error(f"OpenCorporates search failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(e),
+            "error": error_msg,
             "source": "OpenCorporates",
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
