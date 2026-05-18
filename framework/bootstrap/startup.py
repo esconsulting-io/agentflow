@@ -125,7 +125,7 @@ class Application:
             logger.warning(f"Content validation failed: {e}")
 
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
-        self.registry = DatabaseBackedRegistry(cache_ttl=300, llm_service=self.llm_service)
+        self.registry = DatabaseBackedRegistry(llm_service=self.llm_service)
 
         # ===== Phase 2: Tenant-specific pre-warming (optional) =====
         # Pre-warming happens when PREWARM_TENANTS or TENANT is explicitly set.

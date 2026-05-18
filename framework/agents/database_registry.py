@@ -10,8 +10,8 @@ to prevent cross-tenant data leakage.
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime
 import logging
-import time
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
@@ -30,26 +30,35 @@ class DatabaseBackedRegistry:
     Key differences from old registry:
     1. No in-memory storage of agents (except cache)
     2. All lookups go to database
-    3. Lazy loading with TTL-based cache
+    3. Change-driven cache: a cached agent is reused until its row's
+       ``updated_at`` changes, not until a wall-clock timer expires
     4. No registration method (agents are created via migrations/API)
     5. Caches are tenant-scoped to prevent cross-tenant leakage
 
-    The cache is optional and can be disabled by setting cache_ttl to 0.
+    Caching can be disabled entirely with ``cache_enabled=False``.
+
+    A cache hit costs a single primary-key ``get_agent`` row read to
+    compare ``updated_at``; only a real config change pays the recursive
+    ``create_from_db`` rebuild (sub-agent + KB + approval queries). A
+    blind time-TTL instead forced that full rebuild on the request hot
+    path every TTL window even when nothing had changed.
     """
 
-    def __init__(self, cache_ttl: int = 300, llm_service: Any = None):
+    def __init__(self, cache_enabled: bool = True, llm_service: Any = None):
         """
         Initialize registry.
 
         Args:
-            cache_ttl: Cache time-to-live in seconds (default 5 minutes)
-                      Set to 0 to disable caching
+            cache_enabled: Whether to cache constructed agents (default True).
+                Set to False to rebuild every agent on every request.
             llm_service: Optional LLM service to inject into created agents
         """
-        # Tenant-keyed LRU caches: {tenant_key: {agent_id: (Agent, timestamp)}}
-        self._cache: dict[str, OrderedDict[str, tuple[Agent, float]]] = {}
+        # Tenant-keyed LRU caches: {tenant_key: {agent_id: (Agent, updated_at)}}
+        # ``updated_at`` is the agent row's value at build time; the cached
+        # agent is reused until the live row's ``updated_at`` differs.
+        self._cache: dict[str, OrderedDict[str, tuple[Agent, datetime | None]]] = {}
         self._cache_max_per_tenant = 100
-        self._cache_ttl = cache_ttl
+        self._cache_enabled = cache_enabled
         # Tenant-keyed name-to-id mappings: {tenant_key: {name: agent_id}}
         self._name_to_id_cache: dict[str, dict[str, str]] = {}
         self._db = None
@@ -148,20 +157,40 @@ class DatabaseBackedRegistry:
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
 
-        if use_cache and self._cache_ttl > 0 and agent_id in tenant_cache:
-            agent, timestamp = tenant_cache[agent_id]
-            if time.monotonic() - timestamp < self._cache_ttl:
-                tenant_cache.move_to_end(agent_id)
-                return agent
-            del tenant_cache[agent_id]
-
         try:
+            db = await get_database()
+            if not db:
+                raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+
+            if use_cache and self._cache_enabled and agent_id in tenant_cache:
+                # One PK row read decides freshness. The expensive recursive
+                # rebuild only runs on a real config change. Sub-agent/KB
+                # composition changes are still caught because the API write
+                # paths call ``invalidate_cache`` for the affected parent and
+                # child — this only replaces the blind wall-clock TTL.
+                cached_agent, cached_updated_at = tenant_cache[agent_id]
+                current = await db.get_agent(agent_id)
+                if current is None:
+                    del tenant_cache[agent_id]
+                    logger.warning(f"Agent {agent_id} not found: row no longer exists")
+                    return None
+                # Legacy/test rows can have ``updated_at`` unset. ``None ==
+                # None`` is still a valid cache hit until a later write
+                # populates the column and invalidates this entry.
+                if current.updated_at == cached_updated_at:
+                    tenant_cache.move_to_end(agent_id)
+                    return cached_agent
+                del tenant_cache[agent_id]
+
             agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
 
-            if self._cache_ttl > 0:
+            if self._cache_enabled:
                 if len(tenant_cache) >= self._cache_max_per_tenant:
                     tenant_cache.popitem(last=False)
-                tenant_cache[agent_id] = (agent, time.monotonic())
+                # ``agent.config.updated_at`` is the row value the factory
+                # just built from (carried through AgentConfig.merge), so no
+                # extra round-trip is needed to record the build version.
+                tenant_cache[agent_id] = (agent, agent.config.updated_at)
 
             return agent
 
@@ -348,51 +377,13 @@ class DatabaseBackedRegistry:
         tenant_cache = self._cache.get(tenant_key, {})
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
 
-        total_cached = len(tenant_cache)
-        expired_count = 0
-        current_time = time.monotonic()
-
-        for _agent_id, (_agent, timestamp) in tenant_cache.items():
-            if current_time - timestamp >= self._cache_ttl:
-                expired_count += 1
-
         return {
             "tenant": tenant_key,
-            "total_cached": total_cached,
-            "active_cached": total_cached - expired_count,
-            "expired_cached": expired_count,
-            "cache_ttl": self._cache_ttl,
-            "cache_enabled": self._cache_ttl > 0,
+            "total_cached": len(tenant_cache),
+            "cache_enabled": self._cache_enabled,
             "name_cache_size": len(tenant_name_cache),
             "total_tenants_cached": len(self._cache),
         }
-
-    async def clear_expired_cache(self) -> int:
-        """
-        Clear expired entries from cache for the current tenant.
-
-        Returns:
-            Number of expired entries removed
-        """
-        if self._cache_ttl == 0:
-            return 0
-
-        tenant_key = self._tenant_key()
-        tenant_cache = self._cache.get(tenant_key, {})
-        current_time = time.monotonic()
-        expired = []
-
-        for agent_id, (_agent, timestamp) in tenant_cache.items():
-            if current_time - timestamp >= self._cache_ttl:
-                expired.append(agent_id)
-
-        for agent_id in expired:
-            del tenant_cache[agent_id]
-
-        if expired:
-            logger.debug(f"Cleared {len(expired)} expired cache entries for tenant '{tenant_key}'")
-
-        return len(expired)
 
     def set_llm_service(self, llm_service: Any) -> None:
         """

@@ -7,7 +7,6 @@ registries are properly scoped per-tenant and never leak across tenants.
 No database required — all dependencies are mocked.
 """
 
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -61,7 +60,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     def registry(self):
         from framework.agents.database_registry import DatabaseBackedRegistry
 
-        return DatabaseBackedRegistry(cache_ttl=300)
+        return DatabaseBackedRegistry()
 
     @pytest.fixture
     def mock_db(self):
@@ -120,8 +119,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
         """invalidate_cache() without global flag only clears current tenant."""
 
         agent_mock = _make_mock_agent("X", "x-id")
-        registry._cache["tenant_a"] = {"x-id": (agent_mock, time.time())}
-        registry._cache["tenant_b"] = {"y-id": (agent_mock, time.time())}
+        registry._cache["tenant_a"] = {"x-id": (agent_mock, None)}
+        registry._cache["tenant_b"] = {"y-id": (agent_mock, None)}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
@@ -138,8 +137,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
         """invalidate_cache(global_invalidation=True) clears ALL tenants."""
 
         agent_mock = _make_mock_agent("X", "x-id")
-        registry._cache["tenant_a"] = {"x-id": (agent_mock, time.time())}
-        registry._cache["tenant_b"] = {"y-id": (agent_mock, time.time())}
+        registry._cache["tenant_a"] = {"x-id": (agent_mock, None)}
+        registry._cache["tenant_b"] = {"y-id": (agent_mock, None)}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
@@ -557,8 +556,8 @@ class TestBackwardCompatibility:
         reg = DatabaseBackedRegistry()
         agent_mock = _make_mock_agent("X", "x-id")
         reg._cache["_default"] = {
-            "x-id": (agent_mock, time.time()),
-            "y-id": (agent_mock, time.time()),
+            "x-id": (agent_mock, None),
+            "y-id": (agent_mock, None),
         }
 
         with patch("framework.agents.database_registry.get_current_tenant", return_value=None):

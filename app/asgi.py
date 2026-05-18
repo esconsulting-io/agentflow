@@ -545,9 +545,28 @@ async def health_check():
 
 @app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")
 async def readiness_check():
-    """200 when the replica can serve traffic (DB reachable). ALB target
-    health uses this; /health stays as the liveness probe.
+    """200 only when the replica can actually serve chat traffic.
+
+    A replica is ready when BOTH hold:
+
+    1. The application has finished its lazy bootstrap
+       (``app.state.application.is_initialized()``). Without this gate the
+       ALB routes the first chat request to a replica whose lifespan has
+       only just started, making that user pay the full agent-graph
+       bootstrap on the request hot path.
+    2. The database is reachable (``health_check_database``).
+
+    ``/health`` stays the cheap liveness probe and is intentionally
+    unchanged.
     """
+    application = getattr(app.state, "application", None)
+    # ``is_initialized`` is called unguarded: ``app.state.application`` is
+    # always an ``Application`` (set in the lifespan). A missing method means
+    # the wrong object was assigned — that must surface as a 500, not be
+    # masked into a "not ready" response.
+    if application is None or not application.is_initialized():
+        return JSONResponse(content={"ready": False, "reason": "application not initialized"}, status_code=503)
+
     from framework.database.connection import health_check_database
 
     try:

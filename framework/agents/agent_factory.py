@@ -77,6 +77,7 @@ class AgentFactory:
         agent_id: str,
         llm_service: Any = None,
         _loading_path: tuple[str, ...] | None = None,
+        _build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
     ) -> Agent:
         """
         Create an agent instance from a database record.
@@ -90,6 +91,14 @@ class AgentFactory:
         Args:
             agent_id: UUID of the agent in database
             llm_service: Optional LLM service to inject
+            _loading_path: Internal — ancestor chain for cycle detection.
+            _build_cache: Internal — shared ``{agent_id: build_task}`` map for
+                one build tree so a sub-agent referenced by multiple parents
+                is constructed exactly once even though siblings are built
+                concurrently (``_load_sub_agents`` gathers them). The first
+                caller for an id schedules the build task; any concurrent or
+                later caller awaits that same task. Created fresh per
+                top-level call; never a cross-request cache.
 
         Returns:
             Configured agent instance
@@ -104,6 +113,62 @@ class AgentFactory:
             raise ValueError(f"Cycle detected while loading sub-agents: {cycle_path}")
         loading_path = (*loading_path, agent_id)
 
+        if _build_cache is None:
+            _build_cache = {}
+
+        existing = _build_cache.get(agent_id)
+        if existing is not None:
+            # Same id already being built (or built) in this tree — await the
+            # one shared build instead of constructing a duplicate. Awaiting a
+            # done task just returns its result. Shield it so cancellation of
+            # one waiter does not cancel the shared build for sibling waiters.
+            return await cls._await_shared_build(agent_id, existing, _build_cache)
+
+        build_task = asyncio.ensure_future(
+            cls._build_from_db(
+                agent_id,
+                llm_service=llm_service,
+                loading_path=loading_path,
+                build_cache=_build_cache,
+            )
+        )
+        _build_cache[agent_id] = build_task
+        return await cls._await_shared_build(agent_id, build_task, _build_cache)
+
+    @staticmethod
+    async def _await_shared_build(
+        agent_id: str,
+        build_task: "asyncio.Future[Agent]",
+        build_cache: dict[str, "asyncio.Future[Agent]"],
+    ) -> Agent:
+        """Await a per-tree build task without letting caller cancellation cancel it."""
+        try:
+            return await asyncio.shield(build_task)
+        except asyncio.CancelledError:
+            if build_task.cancelled() and build_cache.get(agent_id) is build_task:
+                del build_cache[agent_id]
+            raise
+        except BaseException:
+            # Drop the slot so a later independent attempt can retry. Other
+            # waiters on this task observe the same failure (the task already
+            # retrieves its own exception via this await).
+            if build_cache.get(agent_id) is build_task:
+                del build_cache[agent_id]
+            raise
+
+    @classmethod
+    async def _build_from_db(
+        cls,
+        agent_id: str,
+        llm_service: Any,
+        loading_path: tuple[str, ...],
+        build_cache: dict[str, "asyncio.Future[Agent]"],
+    ) -> Agent:
+        """Construct one agent (and recurse into its sub-agents).
+
+        Cycle detection and the per-tree de-duplication live in
+        ``create_from_db``; this method does the actual building.
+        """
         db = await get_database()
         if not db:
             raise ValueError("Database not configured. Cannot create agent from database.")
@@ -150,7 +215,7 @@ class AgentFactory:
 
             await cls._load_approval_overrides(db, agent, agent_id)
             await cls._load_agent_knowledge_bases(db, agent, agent_id)
-            await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path)
+            await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
 
             logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
             return agent
@@ -204,7 +269,7 @@ class AgentFactory:
         await cls._load_approval_overrides(db, agent, agent_id)
 
         await cls._load_agent_knowledge_bases(db, agent, agent_id)
-        await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path)
+        await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
@@ -256,12 +321,18 @@ class AgentFactory:
         parent_agent: Agent,
         parent_id: str,
         loading_path: tuple[str, ...] | None = None,
+        build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
     ) -> None:
         """
         Load sub-agent relationships from database and register them as tools.
 
         Sub-agents must be registered as TOOLS with the parent agent
         so the LLM can call them. Simply storing IDs is not enough.
+
+        ``build_cache`` is the per-tree future map threaded straight through
+        to ``create_from_db``; that method owns the "build a shared
+        sub-agent exactly once" guarantee, so this method only skips
+        children already attached to *this* parent.
         """
         try:
             async with db.async_session_factory() as session:
@@ -301,7 +372,12 @@ class AgentFactory:
 
             results = await asyncio.gather(
                 *(
-                    cls.create_from_db(cid, llm_service=parent_agent._llm_service, _loading_path=path)
+                    cls.create_from_db(
+                        cid,
+                        llm_service=parent_agent._llm_service,
+                        _loading_path=path,
+                        _build_cache=build_cache,
+                    )
                     for cid in to_load
                 ),
                 return_exceptions=True,

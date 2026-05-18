@@ -284,7 +284,7 @@ async def asgi_client_as():
     if not registry_was_set:
         from framework.agents.database_registry import DatabaseBackedRegistry
 
-        set_agent_registry(DatabaseBackedRegistry(cache_ttl=0))
+        set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
 
     clients: list[AsyncClient] = []
     previous = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -142,3 +143,89 @@ async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
     assert parent.tool_manager.get_tool_by_id("good_child") is not None
     assert parent.tool_manager.get_tool_by_id("bad_child") is None
     assert "good_child" in parent.list_sub_agent_ids()
+
+
+async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
+    """A sub-agent reachable through multiple parents in one build tree
+    (a diamond: P -> A -> C and P -> B -> C) is constructed once, not once
+    per parent — the per-tree build cache deduplicates it.
+    """
+    db = _FakeDB()
+    for agent_id, name in (("a", "A"), ("b", "B"), ("c", "C")):
+        db.agents[agent_id] = AgentConfig(
+            id=agent_id,
+            name=name,
+            implementation_type="user",
+            metadata={},
+        )
+    db.session = _FakeSession(
+        relationships={
+            "parent": ["a", "b"],
+            "a": ["c"],
+            "b": ["c"],
+            "c": [],
+        }
+    )
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    original_build_from_db = AgentFactory._build_from_db
+    build_counts: dict[str, int] = {}
+
+    async def _counting_build_from_db(agent_id: str, *args, **kwargs):
+        # ``_build_from_db`` is the real construction path; ``create_from_db``
+        # is the de-dup wrapper that may be *called* many times but must only
+        # let one construction through per id per tree.
+        build_counts[agent_id] = build_counts.get(agent_id, 0) + 1
+        return await original_build_from_db(agent_id, *args, **kwargs)
+
+    monkeypatch.setattr(AgentFactory, "_build_from_db", staticmethod(_counting_build_from_db))
+
+    parent = await AgentFactory.create_from_db("parent")
+
+    # C is shared by A and B but must only be constructed a single time.
+    assert build_counts["c"] == 1, f"shared sub-agent rebuilt {build_counts['c']}x (expected 1)"
+
+    sub_a = parent.tool_manager.get_tool_by_id("a")
+    sub_b = parent.tool_manager.get_tool_by_id("b")
+    assert sub_a is not None and sub_b is not None
+    # Both parents reference the very same C instance.
+    c_via_a = await sub_a.get_sub_agent("c")
+    c_via_b = await sub_b.get_sub_agent("c")
+    assert c_via_a is c_via_b
+
+
+async def test_cancelled_waiter_does_not_cancel_shared_build_task(monkeypatch):
+    """Cancelling one waiter must not cancel the per-tree task shared by others."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    build_counts: dict[str, int] = {}
+    built_agent = object()
+
+    async def _slow_build_from_db(agent_id: str, *args, **kwargs):
+        build_counts[agent_id] = build_counts.get(agent_id, 0) + 1
+        started.set()
+        await release.wait()
+        return built_agent
+
+    monkeypatch.setattr(AgentFactory, "_build_from_db", staticmethod(_slow_build_from_db))
+
+    build_cache = {}
+    first = asyncio.create_task(AgentFactory.create_from_db("shared", _build_cache=build_cache))
+    await started.wait()
+
+    shared_task = build_cache["shared"]
+    second = asyncio.create_task(AgentFactory.create_from_db("shared", _build_cache=build_cache))
+    await asyncio.sleep(0)
+
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    assert not shared_task.cancelled()
+    release.set()
+    assert await second is built_agent
+    assert build_counts == {"shared": 1}
