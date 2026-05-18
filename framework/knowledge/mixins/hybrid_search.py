@@ -19,9 +19,7 @@ from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.mixins.scoring import (
     apply_freshness_boost,
-    blend_field_scores,
     enrich_with_source_metadata,
-    normalize_field_alphas,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,7 +52,9 @@ class HybridSearchMixin(MetadataFilterMixin):
         metadata_filters: dict | None = None,
         filters_sql: str | None = None,
         title_alpha: float | None = None,
+        field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
+        query_field_embeddings: dict[str, list[float]] | None = None,
     ) -> list[tuple[Document, float]]:
         """Perform semantic search using vector similarity."""
         pass
@@ -121,7 +121,9 @@ class HybridSearchMixin(MetadataFilterMixin):
                 metadata_filters,
                 filters_sql=filters_sql,
                 title_alpha=title_alpha,
+                field_alphas=field_alphas,
                 query_title_embedding=query_title_embedding,
+                query_field_embeddings=query_field_embeddings,
             )
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
@@ -178,7 +180,9 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_field_embeddings: dict[str, list[float]] | None,
     ) -> list[tuple[Document, float]]:
         """Execute hybrid search with both semantic and keyword."""
-        # Run both searches in parallel
+        # Run both searches in parallel. Per-field embedding blending is folded
+        # into the single index-eligible semantic candidate pass (no extra
+        # full-scan field queries).
         semantic_task = self._semantic_search(
             query_embedding,
             top_k,
@@ -186,22 +190,12 @@ class HybridSearchMixin(MetadataFilterMixin):
             metadata_filters,
             filters_sql=filters_sql,
             title_alpha=title_alpha,
+            field_alphas=field_alphas,
             query_title_embedding=query_title_embedding,
+            query_field_embeddings=query_field_embeddings,
         )
         keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
-
-        # Apply per-field embedding blending if configured
-        if field_alphas:
-            semantic_results = await self._apply_field_blending(
-                semantic_results,
-                query_embedding,
-                field_alphas,
-                query_field_embeddings,
-                top_k,
-                metadata_filters,
-                filters_sql,
-            )
 
         # Fuse results with RRF
         results = self.fusion_strategy.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
@@ -219,56 +213,3 @@ class HybridSearchMixin(MetadataFilterMixin):
             raise
 
         return results
-
-    async def _apply_field_blending(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        query_embedding: list[float],
-        field_alphas: dict[str, float],
-        query_field_embeddings: dict[str, list[float]] | None,
-        top_k: int,
-        metadata_filters: dict | None,
-        filters_sql: str | None,
-    ) -> list[tuple[Document, float]]:
-        """Apply per-field embedding blending to semantic results."""
-        # Normalize alphas
-        field_alphas = normalize_field_alphas(field_alphas)
-
-        # PGVector field scores path — optional enrichment; DB errors (missing
-        # field column, connection failure) should not crash the core search.
-        if hasattr(self, "get_field_scores") and callable(self.get_field_scores):
-            try:
-                return await self._apply_pgvector_field_blending(
-                    semantic_results,
-                    query_embedding,
-                    field_alphas,
-                    query_field_embeddings,
-                    top_k,
-                    metadata_filters,
-                    filters_sql,
-                )
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"PGVector field blending failed, skipping: {e}")
-
-        return semantic_results
-
-    async def _apply_pgvector_field_blending(
-        self,
-        semantic_results: list[tuple[Document, float]],
-        query_embedding: list[float],
-        field_alphas: dict[str, float],
-        query_field_embeddings: dict[str, list[float]] | None,
-        top_k: int,
-        metadata_filters: dict | None,
-        filters_sql: str | None,
-    ) -> list[tuple[Document, float]]:
-        """Apply field blending using PGVector field columns."""
-        for field, alpha_field in field_alphas.items():
-            q_emb = query_embedding
-            if query_field_embeddings and field in query_field_embeddings:
-                q_emb = query_field_embeddings[field]
-
-            field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
-            semantic_results = blend_field_scores(semantic_results, field_scores, alpha_field)
-
-        return semantic_results

@@ -1,8 +1,7 @@
 """
 Scoring utilities for search result boosting and blending.
 
-Functions for freshness/time-decay boosting, multi-vector field score
-blending, score normalization, and source metadata enrichment.
+Functions for freshness/time-decay boosting and source metadata enrichment.
 """
 
 from datetime import datetime, timezone
@@ -39,39 +38,6 @@ def apply_freshness_boost(
         boosted.append((doc, score))
 
     return boosted
-
-
-def blend_field_scores(
-    results: list[tuple[Document, float]],
-    field_scores: dict[str, float],
-    field_alpha: float,
-) -> list[tuple[Document, float]]:
-    """
-    Blend per-field embedding scores into search results.
-
-    final_score = (1 - alpha) * original_score + alpha * field_score
-    """
-    af = max(0.0, min(1.0, float(field_alpha)))
-    return [(doc, (1.0 - af) * s + af * field_scores.get(doc.id, 0.0)) for doc, s in results]
-
-
-def normalize_field_alphas(
-    field_alphas: dict[str, float],
-    title_alpha: float | None = None,
-) -> dict[str, float]:
-    """
-    Normalize field alphas so total contribution <= 1 when combined with title_alpha.
-    """
-    local_field_alphas = dict(field_alphas or {})
-    ta = float(title_alpha) if title_alpha is not None else 0.0
-    total = sum(float(v) for v in local_field_alphas.values()) + max(0.0, ta)
-
-    if total > 1.0 and total > 0.0:
-        scale = (1.0 - max(0.0, ta)) / max(1e-6, (total - max(0.0, ta)))
-        for k in list(local_field_alphas.keys()):
-            local_field_alphas[k] = max(0.0, float(local_field_alphas[k]) * scale)
-
-    return local_field_alphas
 
 
 def enrich_with_source_metadata(

@@ -38,6 +38,14 @@ _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
 _shared_pool_lock = asyncio.Lock()
 _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
+# HNSW query-time candidate-list size. Higher = better recall, slower scan.
+# Applied via ``SET LOCAL hnsw.ef_search`` so the index ANN scan honours it.
+_HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
+# Candidates fetched by the index-eligible inner query are ``top_k * overfetch``.
+# The blended (title/field/body) re-rank + threshold runs over this superset, so
+# overfetch must stay generous enough that re-ranking doesn't lose good hits.
+_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "8"))
+
 
 def _vec_to_literal(vec: list[float] | Any) -> str:
     """Convert an embedding vector to a pgvector-compatible string literal."""
@@ -1019,14 +1027,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
-        _ef_search: int = 200,  # HNSW query-time tuning parameter
+        ef_search: int = _HNSW_EF_SEARCH,
     ) -> list[tuple[Document, float]]:
         await self._ensure_pool()
 
         # Push every filter into the DB so selectivity is applied BEFORE the
-        # ``LIMIT top_k`` cut — otherwise a selective metadata filter against
-        # the top vector matches can silently return zero rows even when
-        # matching documents exist further down the ranking.
+        # ``LIMIT`` cut — otherwise a selective metadata filter against the top
+        # vector matches can silently return zero rows even when matching
+        # documents exist further down the ranking.
         params: list[Any] = []
         where_parts: list[str] = []
         if self.kb_id:
@@ -1041,88 +1049,107 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             where_parts.append(f"({fs})")
         where_clause = " AND ".join(where_parts)
 
-        # Build fully in-SQL blended similarity with optional additional vector fields
-        # weights: body_w + title_alpha + sum(field_alphas) = 1 (normalize if needed)
+        # Blend weights: body + title_alpha + sum(field_alphas) == 1.
+        # Cosine distance is normalized to similarity as ``1 - distance``.
         local_title_alpha = float(title_alpha) if title_alpha is not None else 0.0
-        local_field_alphas = dict(field_alphas) if field_alphas else {}
-        total_extra = local_title_alpha + sum(v for v in local_field_alphas.values())
+        local_field_alphas = {
+            f: float(a) for f, a in (field_alphas or {}).items() if f in self.additional_vector_fields
+        }
+        has_title = local_title_alpha > 0.0 and (
+            "title" in self.additional_vector_fields or "section_title" in self.additional_vector_fields
+        )
+        total_extra = (local_title_alpha if has_title else 0.0) + sum(local_field_alphas.values())
         body_weight = max(0.0, 1.0 - total_extra)
 
-        # Compose SELECT with dynamic similarity blend
-        # Normalize cosine distance [0,2] to similarity [0,1]
-        select_parts = ["(1 - (embedding <=> $${emb_body}$$::vector)) * $${w_body}$$"]
-        bind_vectors: list[tuple[str, list[float]]] = [("emb_body", query_embedding)]
-        bind_weights: list[tuple[str, float]] = [("w_body", body_weight)]
+        def _field_col(field: str) -> str:
+            if field in ("title", "section_title"):
+                return "title_embedding" if field == "title" else "section_title_embedding"
+            return f"{field}_embedding"
 
-        if local_title_alpha > 0.0 and (
-            "title" in self.additional_vector_fields or "section_title" in self.additional_vector_fields
-        ):
+        # asyncpg can't bind a vector param directly; pass pgvector literals.
+        # Weights are bound too (never f-string-interpolated) so the plan stays
+        # cache-friendly and float repr can't malform the SQL.
+        bind_params: list[Any] = list(params)
+
+        def _bind_vec(vec: list[float]) -> str:
+            bind_params.append(_vec_to_literal(vec))
+            return f"${len(bind_params)}::vector"
+
+        def _bind_weight(w: float) -> str:
+            bind_params.append(w)
+            return f"${len(bind_params)}"
+
+        body_vec_ph = _bind_vec(query_embedding)
+
+        # Candidate set comes from an INDEX-ELIGIBLE inner query: the ORDER BY is
+        # the bare ``embedding <=> $vec`` distance operator, which the HNSW
+        # ``vector_cosine_ops`` index (idx_<table>_emb_hnsw) can satisfy. The
+        # blended re-rank + threshold run in the outer query over only the
+        # k*overfetch candidates, so the planner never degrades to a full scan
+        # + in-memory sort. Per-field blending reuses the field embedding
+        # columns carried out of this single pass (no extra full scans).
+        inner_sql = (
+            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, embedding, "
+            f"embedding <=> {body_vec_ph} AS dist"
+        )
+        blend_terms = [f"(1 - cand.dist) * {_bind_weight(body_weight)}"]
+        carried_cols: set[str] = set()
+
+        if has_title:
             title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
-            select_parts.append(f"COALESCE((1 - ({title_col} <=> $${{emb_title}}$$::vector)), 0) * $${{w_title}}$$")
-            bind_vectors.append(("emb_title", query_title_embedding or query_embedding))
-            bind_weights.append(("w_title", local_title_alpha))
+            carried_cols.add(title_col)
+            title_ph = _bind_vec(query_title_embedding or query_embedding)
+            title_w = _bind_weight(local_title_alpha)
+            blend_terms.append(f"COALESCE((1 - (cand.{title_col} <=> {title_ph})), 0) * {title_w}")
 
         for field, alpha in local_field_alphas.items():
-            if field not in self.additional_vector_fields:
-                continue
-            col = (
-                f"{field}_embedding"
-                if field not in ("title", "section_title")
-                else ("title_embedding" if field == "title" else "section_title_embedding")
-            )
-            key_vec = f"emb_{field}"
-            key_w = f"w_{field}"
-            select_parts.append(f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector)), 0) * $${{{key_w}}}$$")
-            qv = (query_field_embeddings or {}).get(field) or query_embedding
-            bind_vectors.append((key_vec, qv))
-            bind_weights.append((key_w, float(alpha)))
+            col = _field_col(field)
+            carried_cols.add(col)
+            field_ph = _bind_vec((query_field_embeddings or {}).get(field) or query_embedding)
+            field_w = _bind_weight(alpha)
+            blend_terms.append(f"COALESCE((1 - (cand.{col} <=> {field_ph})), 0) * {field_w}")
 
-        blended_expr = " + ".join(select_parts)
-        sql = (
-            f"SELECT id, content, chunk_metadata, document_id, chunk_index, "
-            f"source_file, embedding, ({blended_expr}) AS similarity "
-            f"FROM {self.table_name} "
-        )
+        for col in sorted(carried_cols):
+            inner_sql += f", {col}"
+        inner_sql += f" FROM {self.table_name} "
         if where_clause:
-            sql += f"WHERE {where_clause} "
-        # Order by descending blended similarity with deterministic tie-breaker
-        sql += "ORDER BY similarity DESC NULLS LAST, id ASC LIMIT $${limit}$$"
+            inner_sql += f"WHERE {where_clause} "
+        inner_sql += f"ORDER BY embedding <=> {body_vec_ph} "
+        candidate_limit = top_k * _SEMANTIC_OVERFETCH
+        effective_ef_search = int(ef_search)
+        if candidate_limit > effective_ef_search:
+            logger.debug(
+                "PGVector semantic ANN candidate limit exceeds hnsw.ef_search",
+                event="pgvector_semantic_overfetch_exceeds_ef_search",
+                data={
+                    "candidate_limit": candidate_limit,
+                    "ef_search": effective_ef_search,
+                    "overfetch": _SEMANTIC_OVERFETCH,
+                    "top_k": top_k,
+                },
+            )
+        bind_params.append(candidate_limit)
+        inner_sql += f"LIMIT ${len(bind_params)}"
 
-        # asyncpg does not natively support vector param; we pass as list and rely on pgvector codec
+        blended_expr = " + ".join(blend_terms)
+        bind_params.append(top_k)
+        outer_limit_ph = f"${len(bind_params)}"
+        sql_final = (
+            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, embedding, "
+            f"({blended_expr}) AS similarity "
+            f"FROM ({inner_sql}) AS cand "
+            f"ORDER BY similarity DESC NULLS LAST, id ASC LIMIT {outer_limit_ph}"
+        )
+
         results: list[tuple[Document, float]] = []
         async with self._pool.acquire() as conn:
             try:
-                # Build dynamic query with proper bind positions in the order: existing params, vectors, weights, limit
-                bind_params: list[Any] = list(params)
-
-                # Track positions for replacements
-                placeholder_positions: dict[str, int] = {}
-
-                # Append vectors as pgvector literal strings to avoid codec issues
-                for name, vec in bind_vectors:
-                    vec_literal = _vec_to_literal(vec)
-                    bind_params.append(vec_literal)
-                    placeholder_positions[name] = len(bind_params)
-
-                # Append weights
-                for name, w in bind_weights:
-                    bind_params.append(w)
-                    placeholder_positions[name] = len(bind_params)
-
-                # Append limit
-                bind_params.append(top_k)
-                placeholder_positions["limit"] = len(bind_params)
-
-                # Replace all placeholders with numbered params
-                sql_final = sql
-                for name, pos in placeholder_positions.items():
-                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
-
-                # Use explicit transaction so SET LOCAL scopes correctly.
-                # SET LOCAL only persists for the duration of the current transaction;
-                # without this, asyncpg autocommit mode discards it before the fetch.
+                # SET LOCAL only survives inside an explicit transaction;
+                # asyncpg autocommit would discard it before the fetch. With the
+                # index-eligible inner query above, hnsw.ef_search now actually
+                # governs the ANN candidate-list size.
                 async with conn.transaction():
-                    await conn.execute(f"SET LOCAL hnsw.ef_search = {int(_ef_search)}")
+                    await conn.execute(f"SET LOCAL hnsw.ef_search = {effective_ef_search}")
                     rows = await conn.fetch(sql_final, *bind_params)
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
@@ -1256,57 +1283,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
 
         return [(doc, _FLOOR + (1.0 - _FLOOR) * (s - min_score) / score_range) for doc, s in results]
-
-    async def get_field_scores(
-        self,
-        field: str,
-        query_embedding: list[float],
-        top_k: int,
-        metadata_filters: dict | None = None,
-        filters_sql: str | None = None,
-    ) -> dict[str, float]:
-        """Return per-doc similarity scores for a specific field's embedding column if present."""
-        await self._ensure_pool()
-        col = (
-            f"{field}_embedding"
-            if field not in ("title", "section_title")
-            else ("title_embedding" if field == "title" else "section_title_embedding")
-        )
-        where_clause, params = self._compile_filters(metadata_filters)
-        fs = self._sanitize_filters_sql(filters_sql)
-        if fs:
-            where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
-        if self.kb_id:
-            kb_pos = len(params) + 1
-            where_clause = f"(kb_id = ${kb_pos}) AND ({where_clause})" if where_clause else f"kb_id = ${kb_pos}"
-            params = params + [self.kb_id]
-
-        sql = f"SELECT id, (1 - ({col} <=> $${{emb}}$$::vector)) AS similarity FROM {self.table_name} "
-        if where_clause:
-            sql += f"WHERE {where_clause} "
-        sql += f"ORDER BY {col} <=> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
-        results: dict[str, float] = {}
-        async with self._pool.acquire() as conn:
-            try:
-                bind_params: list[Any] = list(params)
-                # Bind vector and limit
-                # Pass vector as pgvector literal to avoid codec issues
-                vec_literal = _vec_to_literal(query_embedding)
-                bind_params.append(vec_literal)
-                emb_pos = len(bind_params)
-                bind_params.append(top_k)
-                limit_pos = len(bind_params)
-
-                # Replace placeholders
-                sql_final = sql.replace("$${emb}$$", f"${emb_pos}").replace("$${limit}$$", f"${limit_pos}")
-                rows = await conn.fetch(sql_final, *bind_params)
-                for row in rows:
-                    sim = float(row["similarity"]) if row["similarity"] is not None else 0.0
-                    if sim > 0.0:
-                        results[row["id"]] = sim
-            except Exception as e:  # noqa: BLE001 — supplementary field scores; return empty on DB failure
-                logger.warning(f"PG get_field_scores failed for field={field}: {e}")
-        return results
 
     async def document_count(self) -> int:
         """Return number of documents for current kb_id."""
