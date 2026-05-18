@@ -301,3 +301,30 @@ class TestRescueOnBufferOverflow:
         error_states = [u for u in captured["state_updates"] if u["state"].get("stream_status") == "error"]
         assert error_states
         assert error_states[-1]["state"].get("failure_reason") == "buffer_overflow"
+
+    @pytest.mark.asyncio
+    async def test_large_buffer_warning_logs_once_per_threshold_crossing(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        _install_artifact_fakes(monkeypatch, artifact_id="art_warning_once_001")
+        warnings: list[str] = []
+
+        def record_warning(message: str) -> None:
+            warnings.append(str(message))
+
+        monkeypatch.setattr("framework.streaming.artifact_middleware.BUFFER_WARNING_SIZE", 20)
+        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 1024)
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.logger.warning",
+            record_warning,
+        )
+
+        await middleware.process_chunk("Before <draft_email>")
+        await middleware.process_chunk("xxxx")
+        await middleware.process_chunk("xxxxx")
+        await middleware.process_chunk("xxxxx")
+
+        assert len(warnings) == 1
+        assert "Stream buffer is large" in warnings[0]

@@ -280,6 +280,11 @@ class ArtifactMiddleware:
         self.current_artifact_stream_status: str | None = None
         self._queued_live_stream_payloads: list[dict[str, Any]] = []
         self._artifact_progress_index = -1
+        # Lowest buffer index a closing tag could still start at. While inside a
+        # tag the close tag can only appear straddling freshly-appended bytes, so
+        # each delta rescans from here instead of from 0 — O(total) total work
+        # over the stream instead of O(total^2) per large artifact.
+        self._close_scan_start = 0
         # Track markdown code context so literal tag references like
         # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
@@ -308,12 +313,49 @@ class ArtifactMiddleware:
             Processed chunk to emit to frontend. May return empty string
             while buffering tag content.
         """
+        previous_buffer_size = len(self.buffer)
         self.buffer += chunk
+
+        if previous_buffer_size <= BUFFER_WARNING_SIZE < len(self.buffer):
+            logger.warning(
+                f"Stream buffer is large: {len(self.buffer)} bytes "
+                f"(in_tag={self.in_tag}, tag={self.tag_type}). "
+                f"Possible unclosed tag or very large content."
+            )
+
+        # In-tag overflow is enforced before parsing: a tag that has already
+        # blown the cap without a close tag will never close, so rescuing it
+        # now is equivalent to rescuing it after another _process_tag_buffer
+        # pass — and avoids one more O(buffer) close scan on every subsequent
+        # delta of a runaway tag.
+        if self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
+            logger.error(
+                f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
+                f"Flushing incomplete tag as raw content."
+            )
+            return await self._resolve_magazine_payload(await self._rescue_partial_artifact("buffer_overflow"))
 
         if self.in_tag:
             output = await self._process_tag_buffer()
         else:
             output = await self._process_normal_buffer()
+
+        # Non-tag overflow is enforced *after* normal processing so a single
+        # chunk carrying a fully-formed but >MAX_BUFFER_SIZE artifact is parsed
+        # into its artifact (open-tag detection runs in _process_normal_buffer)
+        # instead of being flushed raw. Anything still buffered here while not
+        # in_tag is a malformed partial-tag opener (`<draft_email ...` with no
+        # `>`/`<`) that _should_buffer_partial_tag kept growing without ever
+        # resolving; emitting it as visible content would leak half-formed
+        # markup to the client, so it is dropped with an error log instead.
+        if not self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
+            logger.error(
+                f"Stream buffer exceeded max size ({MAX_BUFFER_SIZE} bytes) on an unresolved "
+                f"partial tag outside any tag. Dropping the malformed partial-tag prefix."
+            )
+            self.buffer = ""
+            self._close_scan_start = 0
+            return await self._resolve_magazine_payload(output)
 
         output = await self._resolve_magazine_payload(output)
         return output
@@ -756,7 +798,10 @@ class ArtifactMiddleware:
             before = self.buffer[: self_close_match.start()]
             tag = self_close_match.group(0)
             self.buffer = self.buffer[self_close_match.end() :]
-            self._advance_markdown_code_context(before + tag)
+            # Fence parity advances only from visible prose, never from tag
+            # text: a backtick inside a tag/attribute is XML payload, not a
+            # markdown fence, and counting it would desync every later tag.
+            self._advance_markdown_code_context(before)
             accumulated.append(before + tag)
 
         prefix = "".join(accumulated)
@@ -902,31 +947,35 @@ class ArtifactMiddleware:
             return True
         return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
 
+    def _find_closing_tag(self, closing_tag: str) -> int:
+        """Locate ``closing_tag`` in the buffer without rescanning from 0.
+
+        While inside a tag the buffer only grows by appended deltas, so a
+        complete closing tag can only first appear straddling the bytes added
+        since the last scan. ``_close_scan_start`` is the lowest index a close
+        tag could still begin at; everything before it has already been proven
+        close-tag-free. On a miss it advances to just before the trailing
+        ``len(closing_tag) - 1`` bytes (the only region a future delta could
+        complete a split close tag in), keeping total scan work O(total
+        buffer) over the stream instead of O(total^2).
+
+        Returns the buffer index of the close tag, or -1 if not present.
+        """
+        start = min(self._close_scan_start, len(self.buffer))
+        idx = self.buffer.find(closing_tag, start)
+        if idx == -1:
+            self._close_scan_start = max(start, len(self.buffer) - len(closing_tag) + 1)
+        return idx
+
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
 
-        Includes safeguards for malformed XML that never closes.
+        The in-tag buffer-size cap (malformed never-closing tag) is enforced in
+        ``process_chunk`` before this runs.
         """
-        buffer_size = len(self.buffer)
-
-        # Safeguard: Warn if buffer is getting large
-        if buffer_size > BUFFER_WARNING_SIZE:
-            logger.warning(
-                f"Tag buffer for <{self.tag_type}> is large: {buffer_size} bytes. "
-                f"Possible unclosed tag or very large content."
-            )
-
-        # Safeguard: Flush if buffer exceeds max size (malformed XML protection)
-        if buffer_size > MAX_BUFFER_SIZE:
-            logger.error(
-                f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
-                f"Flushing incomplete tag as raw content."
-            )
-            return await self._rescue_partial_artifact("buffer_overflow")
-
         # Look for closing tag
         closing_tag = f"</{self.tag_type}>"
-        closing_idx = self.buffer.find(closing_tag)
+        closing_idx = self._find_closing_tag(closing_tag)
         if closing_idx == -1:
             progress_marker = await self._emit_streaming_progress_marker_if_needed()
             if progress_marker:
@@ -958,9 +1007,12 @@ class ArtifactMiddleware:
                 # Frontend will parse and render the component
                 output = tag_xml
 
-            # Reset state
+            # Reset state. An emitted artifact marker / component XML block is
+            # an opaque unit, not visible prose — backticks inside a <code> /
+            # <json> payload (or raw artifact XML) must not flip the global
+            # markdown-fence parity, or every later real artifact in this
+            # response would be treated as "inside a code fence" and dropped.
             self.buffer = remaining
-            self._advance_markdown_code_context(output)
             self._reset_current_tag_state()
 
             # Return output + any remaining content processed
@@ -1381,7 +1433,7 @@ class ArtifactMiddleware:
         artifact_type = self.tag_type
         if not artifact_type:
             return ""
-        if f"</{artifact_type}>" in self.buffer:
+        if self._find_closing_tag(f"</{artifact_type}>") != -1:
             return ""
 
         progress_marker = await self._emit_artifact_progress_marker_if_needed()
@@ -1642,7 +1694,10 @@ class ArtifactMiddleware:
         synthetic_close = self._synthesize_close_tag()
         output = error_marker + self.buffer + synthetic_close
         self.buffer = ""
-        self._advance_markdown_code_context(output)
+        # The rescued buffer is a partial tag/artifact payload wrapped in an
+        # error marker + synthetic close — an opaque block, not visible prose.
+        # Advancing fence parity from its body would corrupt parsing of every
+        # later artifact (same failure mode as the normal tag-close path).
         self._reset_current_tag_state()
         return output
 
@@ -1704,6 +1759,7 @@ class ArtifactMiddleware:
         self.last_partial_content_signature = None
         self.current_artifact_stream_status = None
         self._artifact_progress_index = -1
+        self._close_scan_start = 0
 
     async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
         if not self._is_streaming_artifact():

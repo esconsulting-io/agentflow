@@ -1,9 +1,13 @@
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
+from framework.cancellation import OperationCancelled
+from framework.llm.litellm_service import StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from tests.utils.mock_services import MockLLMService
 
@@ -598,3 +602,260 @@ async def test_streamed_reasoning_overridden_by_dict_event_summary(monkeypatch):
 
     assert result is not None
     assert result.reasoning == "Polished summary."
+
+
+def _content_chunk(text: str):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=None)])
+
+
+class _InterruptingStream:
+    def __init__(self, exc: BaseException):
+        self._exc = exc
+        self._chunks = [
+            _content_chunk("Here is your magazine: "),
+            _content_chunk("<magazine><section>Partial body that never "),
+            _content_chunk("finishes because the provider "),
+        ]
+        self._index = 0
+        self.aclose_called = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._index < len(self._chunks):
+            chunk = self._chunks[self._index]
+            self._index += 1
+            return chunk
+        # Stream stalls / is cancelled before </magazine> arrives.
+        raise self._exc
+
+    async def aclose(self):
+        self.aclose_called = True
+
+
+class _MidArtifactInterruptLLMService:
+    """LLM service whose stream dies mid-``<magazine>``.
+
+    Returns a stream that yields the opening artifact tag + partial body, then
+    raises ``exc`` (an idle-timeout or a cancel) before the closing tag.
+    Records explicit ``aclose()`` calls so the test can prove PR #44's
+    ``aclosing`` slot teardown still runs.
+    """
+
+    def __init__(self, exc: BaseException):
+        self.stream = _InterruptingStream(exc)
+        self.llm_config = {"model": "gpt-5.4", "temperature": 0.0}
+
+    async def create_response(self, **_kwargs):
+        return self.stream
+
+    @property
+    def aclosed(self) -> bool:
+        return self.stream.aclose_called
+
+
+def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
+    captured: dict = {"states": [], "content": None}
+
+    async def fake_create_artifact(
+        *,
+        conversation_id: str,
+        artifact_type: str,
+        content: dict,
+        created_by_part_id: str,
+        artifact_id: str | None = None,
+        state: dict | None = None,
+    ):
+        return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
+
+    async def fake_update_artifact_content(*, artifact_id: str, content: dict, updated_by_part_id: str):
+        captured["content"] = content
+        return SimpleNamespace(id=artifact_id, content=content, state={})
+
+    async def fake_update_artifact_state(artifact_id: str, state: dict):
+        captured["states"].append(state)
+        return SimpleNamespace(id=artifact_id, state=state)
+
+    captured["artifact_id"] = artifact_id
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+        fake_create_artifact,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        fake_update_artifact_content,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        fake_update_artifact_state,
+    )
+    return captured
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk"),  # PR #44 idle-timeout (subclasses TimeoutError)
+        OperationCancelled("call_c4"),  # user cancel mid-artifact
+        asyncio.CancelledError(),  # task cancellation
+    ],
+    ids=["idle_timeout", "operation_cancelled", "cancelled_error"],
+)
+@pytest.mark.asyncio
+async def test_c4_stream_interrupt_mid_artifact_marks_terminal_error_and_acloses(
+    monkeypatch,
+    exc,
+):
+    """C4: an idle-timeout / cancel mid-``<magazine>`` must drive the streaming
+    artifact to a terminal ``error`` (no leaked ``in_progress``/``executing``),
+    clean middleware state, re-raise the original, and still aclose the stream
+    (compose with PR #44's ``contextlib.aclosing`` slot release)."""
+    captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4")
+    llm = _MidArtifactInterruptLLMService(exc)
+    agent = Agent(name="C4Agent", llm_service=llm)
+    context = ExecutionContext(
+        call_id="call_c4",
+        root_call_id="call_c4",
+        conversation_id="conv_c4",
+        message_id="message_c4",
+    )
+
+    events = []
+    with pytest.raises(type(exc)):
+        async for event in agent.chat(messages=[{"role": "user", "content": "make a magazine"}], context=context):
+            events.append(event)
+
+    # PR #44 composition: the stream was aclose()d on the cancel/timeout path.
+    assert llm.aclosed is True, "stream not aclose()d — PR #44 slot teardown regressed"
+
+    # The streaming artifact reached a terminal error state — not stuck in
+    # in_progress/executing (the spinner-never-clears leak C4 fixes).
+    assert captured["states"], "rescue_on_exception did not run on the cancel/timeout path"
+    final_state = captured["states"][-1]
+    assert final_state.get("stream_status") == "error"
+    assert "failure_reason" in final_state
+    assert all(s.get("stream_status") != "in_progress" for s in captured["states"][-1:])
+    assert final_state.get("stream_status") not in {"in_progress", "executing"}
+
+    emitted_text = "".join(
+        event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
+    )
+    assert 'stream_status="error"' in emitted_text
+    assert emitted_text.rfind('stream_status="error"') > emitted_text.rfind('stream_status="in_progress"')
+
+
+@pytest.mark.asyncio
+async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_interrupt(monkeypatch):
+    """The durable assistant row must also receive the rescue error marker.
+
+    Otherwise refresh/reload paths reconstruct the message from stale
+    ``in_progress`` marker text even though the artifact row itself is terminal.
+    """
+    captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_durable")
+    exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
+    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    context = ExecutionContext(
+        call_id="call_c4_durable",
+        root_call_id="call_c4_durable",
+        conversation_id="conv_c4_durable",
+        message_id="message_c4_durable",
+    )
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    emitted_text_parts = []
+    with pytest.raises(StreamIdleTimeout):
+        async for event, _result in agent._process_chat_turn(context):
+            if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
+                emitted_text_parts.append(event.content)
+
+    assert captured["states"][-1].get("stream_status") == "error"
+    emitted_text = "".join(emitted_text_parts)
+    assert 'stream_status="error"' in emitted_text
+
+    failed_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") == "failed_partial"]
+    assert failed_calls
+    failed_content = failed_calls[-1].kwargs["content"]
+    assert 'stream_status="error"' in failed_content
+    assert failed_content.rfind('stream_status="error"') > failed_content.rfind('stream_status="in_progress"')
+
+
+@pytest.mark.asyncio
+async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch):
+    """A best-effort rescue failure must not replace the stream exception.
+
+    ``_process_chat_turn`` classifies stream interrupts by the original
+    exception type; if rescue raises instead, a timeout/cancel can be recorded
+    as the wrong terminal state.
+    """
+    _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_rescue_failure")
+    exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
+    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    context = ExecutionContext(
+        call_id="call_c4_rescue_failure",
+        root_call_id="call_c4_rescue_failure",
+        conversation_id="conv_c4_rescue_failure",
+        message_id="message_c4_rescue_failure",
+    )
+
+    async def broken_rescue(_self, _exc):
+        raise AssertionError("rescue bug")
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        broken_rescue,
+    )
+
+    with pytest.raises(StreamIdleTimeout) as exc_info:
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    assert exc_info.value is exc
+
+
+@pytest.mark.parametrize(
+    "rescue_exc",
+    [
+        asyncio.CancelledError(),  # fresh task cancellation during best-effort rescue
+        GeneratorExit(),  # generator closed (aclose) while emitting rescue output
+    ],
+    ids=["cancelled_error", "generator_exit"],
+)
+@pytest.mark.asyncio
+async def test_c4_rescue_baseexception_preserves_original_stream_exception(monkeypatch, rescue_exc):
+    """A fresh ``BaseException`` from the rescue path must not replace ``stream_exc``.
+
+    ``rescue_on_exception``/the rescue ``yield`` run while a cancel/idle-timeout
+    is already pending, so they can raise ``CancelledError``/``GeneratorExit``
+    (``BaseException``, not ``Exception``). If that escaped, the bare ``raise``
+    would be skipped and the original ``StreamIdleTimeout`` identity that
+    ``_process_chat_turn`` branches on (``cancelled_partial`` vs
+    ``failed_partial``) would be lost — replaced by a bare ``CancelledError``.
+    """
+    _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_base_exc")
+    exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
+    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    context = ExecutionContext(
+        call_id="call_c4_base_exc",
+        root_call_id="call_c4_base_exc",
+        conversation_id="conv_c4_base_exc",
+        message_id="message_c4_base_exc",
+    )
+
+    async def base_exc_rescue(_self, _exc):
+        raise rescue_exc
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        base_exc_rescue,
+    )
+
+    with pytest.raises(StreamIdleTimeout) as exc_info:
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    assert exc_info.value is exc
+    assert not isinstance(exc_info.value, asyncio.CancelledError)

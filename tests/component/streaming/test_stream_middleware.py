@@ -12,6 +12,7 @@ Tests cover:
 4. Edge cases (partial tags, buffer limits, malformed XML)
 """
 
+import json
 import os
 import random
 import re
@@ -1718,3 +1719,364 @@ class TestAllUIComponentTags:
         content = f'<{tag} attr="value" />'
         result = await middleware.process_chunk(content)
         assert f'<{tag} attr="value" />' in result
+
+
+def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
+    """Install in-memory ``ArtifactService`` fakes for a streaming artifact.
+
+    Returns a capture dict with the persisted content and every state update
+    so tests can assert the artifact reaches a terminal state.
+    """
+    captured: dict = {"content_updates": [], "state_updates": [], "final_content": None}
+
+    async def fake_create_artifact(
+        *,
+        conversation_id: str,
+        artifact_type: str,
+        content: dict,
+        created_by_part_id: str,
+        artifact_id: str | None = None,
+        state: dict | None = None,
+    ):
+        return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
+
+    async def fake_update_artifact_content(*, artifact_id: str, content: dict, updated_by_part_id: str):
+        captured["content_updates"].append({"artifact_id": artifact_id, "content": content})
+        captured["final_content"] = content
+        return SimpleNamespace(id=artifact_id, content=content, state={})
+
+    async def fake_update_artifact_state(artifact_id: str, state: dict):
+        captured["state_updates"].append({"artifact_id": artifact_id, "state": state})
+        return SimpleNamespace(id=artifact_id, state=state)
+
+    captured["artifact_id"] = artifact_id
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+        fake_create_artifact,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        fake_update_artifact_content,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        fake_update_artifact_state,
+    )
+    return captured
+
+
+class TestArtifactHotPathFixes:
+    """Regression coverage for the audited chat-hot-path artifact bugs.
+
+    C1 — close-tag scan must be sub-quadratic over a token-streamed large
+         artifact (no O(n^2) per-delta whole-buffer rescan).
+    C3 — the non-tag (partial-tag hold-back) path must enforce the same
+         buffer-size cap as the in-tag path, flushing as raw visible text.
+    H1 — a backtick/fence inside a buffered component payload must not flip
+         global markdown-fence state and silently drop later artifacts.
+    """
+
+    @pytest.fixture
+    def middleware(self):
+        return ArtifactMiddleware(
+            conversation_id="conv_hotpath_123",
+            message_id="msg_hotpath_456",
+        )
+
+    def _instrument_close_scan(self, middleware) -> dict:
+        """Wrap ``_find_closing_tag`` to total the chars scanned per delta.
+
+        Each call scans ``len(buffer) - _close_scan_start`` chars. With the
+        offset fix this sums to O(total bytes); a from-zero rescan every delta
+        would sum to ~O(total^2 / 2).
+        """
+        stats = {"total_scanned": 0, "calls": 0}
+        original = middleware._find_closing_tag
+
+        def _wrapped(closing_tag: str) -> int:
+            start = min(middleware._close_scan_start, len(middleware.buffer))
+            stats["total_scanned"] += max(0, len(middleware.buffer) - start)
+            stats["calls"] += 1
+            return original(closing_tag)
+
+        middleware._find_closing_tag = _wrapped
+        return stats
+
+    @pytest.mark.asyncio
+    async def test_c1_large_magazine_streamed_token_by_token_is_subquadratic(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """A ~40KB <magazine> streamed in 1-6 char deltas is emitted intact
+        with sub-quadratic close-scan work."""
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_mag_c1")
+        stats = self._instrument_close_scan(middleware)
+
+        body = "<section>" + ("Magazine body content. " * 1800) + "</section>"
+        full = f"<magazine>{body}</magazine>"
+        assert len(full) > 40 * 1024, f"fixture too small: {len(full)} bytes"
+
+        outputs: list[str] = []
+        pos = 0
+        rng = random.Random(1234)
+        while pos < len(full):
+            step = rng.randint(1, 6)
+            outputs.append(await middleware.process_chunk(full[pos : pos + step]))
+            pos += step
+        outputs.append(await middleware.flush())
+        emitted = "".join(outputs)
+
+        # Artifact reached terminal complete with the full body persisted.
+        assert middleware.in_tag is False
+        assert captured["final_content"] is not None
+        persisted = json.dumps(captured["final_content"])
+        assert "Magazine body content." in persisted
+        complete_marker = artifact_marker(
+            artifact_type="magazine",
+            artifact_id="art_mag_c1",
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert complete_marker in emitted
+        # No raw XML leaks to the client — markers replace the tag.
+        assert "<magazine>" not in emitted
+        assert "</magazine>" not in emitted
+
+        # Sub-quadratic proof: from-zero rescan every delta would scan
+        # ~ len^2 / 2 chars. The offset scan stays within a small constant
+        # multiple of the buffer length.
+        n = len(full)
+        naive_quadratic = (n * n) // 2
+        assert stats["calls"] > 1000, "fixture should produce thousands of deltas"
+        assert stats["total_scanned"] < 8 * n, (
+            f"close-scan not sub-quadratic: scanned {stats['total_scanned']} chars "
+            f"for a {n}-char artifact across {stats['calls']} deltas "
+            f"(naive from-zero rescan would be ~{naive_quadratic})"
+        )
+
+    @pytest.mark.asyncio
+    async def test_c1_small_artifact_correctness(self, middleware, monkeypatch):
+        """Small streaming artifact still emits a terminal marker intact."""
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_mag_small")
+        full = "<magazine><section>Tiny</section></magazine>"
+        out = "".join([await middleware.process_chunk(c) for c in full]) + await middleware.flush()
+
+        assert middleware.in_tag is False
+        assert (
+            artifact_marker(
+                artifact_type="magazine",
+                artifact_id="art_mag_small",
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in out
+        )
+        assert "Tiny" in json.dumps(captured["final_content"])
+
+    @pytest.mark.asyncio
+    async def test_c1_close_tag_split_across_two_deltas(self, middleware, monkeypatch):
+        """The offset scan must still detect a close tag split across deltas."""
+        _streaming_artifact_fakes(monkeypatch, artifact_id="art_mag_split")
+        await middleware.process_chunk("<magazine><section>Body text here</section>")
+        # Close tag arrives split: '</maga' then 'zine>'.
+        await middleware.process_chunk("</maga")
+        assert middleware.in_tag is True
+        out = await middleware.process_chunk("zine>")
+
+        assert middleware.in_tag is False
+        assert (
+            artifact_marker(
+                artifact_type="magazine",
+                artifact_id="art_mag_split",
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in out
+        )
+
+    @pytest.mark.asyncio
+    async def test_c3_non_tag_path_overflow_flushes_as_visible_text(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """The partial-tag hold-back path must enforce MAX_BUFFER_SIZE and
+        flush as raw visible text instead of growing unbounded."""
+        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 256)
+
+        # A lone '<' is held back as a possible partial tag start. Without a
+        # cap on the non-tag path this buffer would grow without bound.
+        held = "<" + ("x" * 400)
+        result = await middleware.process_chunk(held)
+
+        assert middleware.in_tag is False
+        # Buffer is flushed as raw visible text (not silently retained).
+        assert result == held
+        assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
+    async def test_c3_oversized_single_chunk_complete_artifact_is_parsed_not_flushed_raw(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """A single chunk carrying a fully-formed but >MAX_BUFFER_SIZE artifact
+        must be parsed into the artifact, not flushed raw.
+
+        Buffer-cap enforcement runs before open-tag detection in the buggy
+        ordering, so an oversized one-shot ``<magazine>...</magazine>`` was
+        classified as a non-tag overflow and the raw XML leaked to the wire
+        instead of becoming a marker.
+        """
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_c3_oneshot")
+        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 256)
+
+        body = "Magazine body content. " * 40  # ~960 bytes > 256-byte cap
+        full = f"<magazine><section>{body}</section></magazine>"
+        assert len(full) > 256
+
+        out = await middleware.process_chunk(full)
+
+        assert middleware.in_tag is False
+        # Parsed into a terminal artifact marker — raw XML must not leak.
+        assert (
+            artifact_marker(
+                artifact_type="magazine",
+                artifact_id="art_c3_oneshot",
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in out
+        )
+        assert "<magazine>" not in out
+        assert "</magazine>" not in out
+        assert captured["final_content"] is not None
+        assert "Magazine body content." in json.dumps(captured["final_content"])
+
+    @pytest.mark.asyncio
+    async def test_c3_overflow_does_not_leak_held_back_partial_tag_prefix(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """A never-resolving partial-tag opener that blows the cap must be
+        dropped, not emitted as visible half-formed markup.
+
+        ``_should_buffer_partial_tag`` holds back ``<draft_email ...`` while the
+        ``>`` is awaited. If the attribute run grows past MAX_BUFFER_SIZE with
+        no ``>``/``<``, the buggy non-tag flush emitted the literal
+        ``<draft_email ...`` opener to the client as visible text.
+        """
+        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 256)
+
+        prose = "Here is your email: "
+        # Plausible buffered-tag opener (`draft_email` is a real buffered tag)
+        # whose attribute run never terminates — no '>' and no '<'.
+        partial_open = '<draft_email foo="' + ("a" * 400)
+        out = await middleware.process_chunk(prose + partial_open)
+
+        assert middleware.in_tag is False
+        # Genuine prose before the opener is still delivered…
+        assert prose in out
+        # …but the half-formed component opener must NOT leak as visible text.
+        assert "<draft_email" not in out
+        assert 'foo="' not in out
+        assert "a" * 400 not in out
+        # Buffer is bounded (not silently retained, not unbounded).
+        assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
+    async def test_c3_cap_enforced_on_both_paths(self, middleware, monkeypatch):
+        """MAX_BUFFER_SIZE is enforced for the tag path (rescue) and the
+        non-tag path (raw flush) from one source of truth."""
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_overflow_both")
+        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 64)
+
+        # Non-tag path: prose past the cap flushes raw.
+        prose = "y" * 200
+        assert await middleware.process_chunk(prose) == prose
+        assert middleware.in_tag is False
+
+        # Tag path: an unclosed streaming artifact past the cap is rescued to
+        # a terminal error (existing in-tag safeguard, now shared).
+        await middleware.process_chunk("<draft_email>")
+        overflow = await middleware.process_chunk("z" * 200)
+        assert middleware.in_tag is False
+        assert (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_overflow_both",
+                stream_status="error",
+                has_renderable_payload=False,
+            )
+            in overflow
+        )
+        assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
+
+    @pytest.mark.asyncio
+    async def test_h1_backtick_in_code_component_does_not_drop_later_artifact(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """A <code> payload containing a ``` fence must not flip global
+        markdown-fence parity and silently drop a later real <draft_email>."""
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_after_code")
+
+        # A buffered <code> component whose body contains a triple-backtick
+        # fence and an odd number of backtick runs. Pre-fix this flipped
+        # ``in_fenced_code_block`` so everything after looked "inside code".
+        code_block = '<code language="md">Use ```bash\\nls\\n``` and a stray ` tick</code>'
+        out_code = await middleware.process_chunk(code_block)
+        assert "<code" in out_code and "</code>" in out_code
+        # Component payload must NOT have advanced global fence state.
+        assert middleware.in_fenced_code_block is False
+        assert middleware.in_inline_code_span is False
+
+        # A real streaming artifact later in the SAME response must still be
+        # detected, parsed, and driven to a terminal marker.
+        prose = " Here is the email you asked for: "
+        email = "<draft_email><subject>Status</subject><body>All good.</body></draft_email>"
+        out_email = "".join([await middleware.process_chunk(c) for c in (prose + email)]) + await middleware.flush()
+
+        assert prose in out_email
+        assert (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_after_code",
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in out_email
+        )
+        assert captured["final_content"] is not None
+        assert captured["final_content"].get("subject") == "Status"
+        assert "<draft_email>" not in out_email  # replaced by the marker, not dropped
+
+    @pytest.mark.asyncio
+    async def test_h1_unbalanced_backticks_in_payload_do_not_corrupt_following_prose(
+        self,
+        middleware,
+        monkeypatch,
+    ):
+        """An odd backtick count inside a buffered component must leave a real
+        following artifact reachable (the corruption symptom is a drop)."""
+        captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_h1_json")
+
+        # <json> component carrying a single stray backtick (odd run count).
+        await middleware.process_chunk('<json>{"note": "value with one ` backtick"}</json>')
+        assert middleware.in_fenced_code_block is False
+        assert middleware.in_inline_code_span is False
+
+        out = await middleware.process_chunk("<draft_email><subject>Hi</subject><body>Body.</body></draft_email>")
+        assert (
+            artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_h1_json",
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in out
+        )
+        assert captured["final_content"].get("subject") == "Hi"

@@ -137,6 +137,10 @@ class _LLMSlotStream:
         self._released = False
 
     def __aiter__(self):
+        # The wrapped provider iterator is lazy so closing an unconsumed
+        # stream can still release the slot without touching provider state;
+        # ``aclose`` is idempotent through ``_released`` for that pre-iteration
+        # case and for normal stream completion/error paths.
         if self._iterator is None:
             self._iterator = self._stream.__aiter__()
         return self
@@ -2037,8 +2041,11 @@ class LiteLLMService:
         # that never sends another chunk would hang the turn for the full
         # ``DEFAULT_LLM_TIMEOUT`` budget (or forever, for paths without one)
         # while pinning a global LLM slot. Bound the gap between chunks so a
-        # stalled stream fails fast; the raised ``StreamIdleTimeout`` unwinds
-        # through the ``finally`` below, which closes the slot stream.
+        # stalled stream fails fast. Timeout values are read from the
+        # module-level ``LLM_STREAM_FIRST_CHUNK_TIMEOUT`` and
+        # ``LLM_STREAM_IDLE_TIMEOUT`` constants inside the loop and feed the
+        # raised ``StreamIdleTimeout``, which unwinds through the ``finally``
+        # below and closes the slot stream.
         #
         # The first chunk gets a separate, larger budget: the pre-first-chunk
         # gap is the provider doing server-side work that emits nothing
