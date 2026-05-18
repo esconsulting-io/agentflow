@@ -28,6 +28,7 @@ import litellm
 from framework.billing.pricing import PRICING_VERSION
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
+from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
@@ -335,7 +336,16 @@ class LiteLLMEmbedder(BaseEmbedder):
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:
+            # Preserve the original exception type so downstream
+            # classification + retry can act: typed litellm provider errors
+            # (RateLimitError / ServiceUnavailableError / AuthenticationError /
+            # Timeout) and framework budget errors (TenantBudgetExceeded etc.,
+            # which subclass RuntimeError) must reach the caller unchanged.
+            # Flattening to a bare RuntimeError makes retry_manager's
+            # retry_if_exception_type miss the transient-error types.
             logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
+            if is_litellm_exception(e):
+                raise
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
 
     async def _embed_batch(
@@ -522,6 +532,8 @@ class LiteLLMEmbedder(BaseEmbedder):
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:
             logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
+            if is_litellm_exception(e):
+                raise
             raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
 
     async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
@@ -618,7 +630,10 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
-        except Exception as e:  # noqa: BLE001 — degrade to per-query on a batched-call failure
+        except Exception as e:  # noqa: BLE001 — degrade to per-query on ordinary batched-call failures
+            if is_litellm_exception(e):
+                logger.error(f"LiteLLM batched query embedding failed: {e}", exc_info=True)
+                raise
             logger.warning(f"Batched query embedding failed ({self.model}); falling back to per-query: {e}")
             fallback_results = await asyncio.gather(
                 *(
@@ -635,6 +650,9 @@ class LiteLLMEmbedder(BaseEmbedder):
             )
             for idx, result in zip(miss_indices, fallback_results, strict=True):
                 if isinstance(result, Exception):
+                    if is_litellm_exception(result):
+                        logger.error(f"Per-query embedding fallback failed for query index {idx}: {result}")
+                        raise result from e
                     logger.warning(f"Per-query embedding fallback failed for query index {idx}: {result}")
                     continue
                 embeddings[idx] = result

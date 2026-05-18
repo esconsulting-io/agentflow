@@ -19,6 +19,7 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.parsers import get_parser
 from framework.context.tool_context import get_tenant_id
+from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
@@ -115,6 +116,8 @@ async def count_attachment_tokens(text: str, model: str = "gpt-5.4") -> int:
     try:
         return await asyncio.to_thread(litellm.token_counter, model=target_model, text=text)
     except Exception as e:
+        if is_litellm_exception(e):
+            raise
         raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
 
 

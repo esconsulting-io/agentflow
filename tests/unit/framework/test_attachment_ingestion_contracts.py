@@ -9,6 +9,28 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 @pytest.mark.asyncio
+async def test_count_attachment_tokens_preserves_litellm_exception(monkeypatch):
+    class ProviderTokenError(Exception):
+        pass
+
+    original = ProviderTokenError("provider unavailable")
+
+    def raise_provider_error(**_kwargs):
+        raise original
+
+    class _FakeLiteLLM:
+        token_counter = staticmethod(raise_provider_error)
+
+    monkeypatch.setattr(ingestion_module, "litellm", _FakeLiteLLM)
+    monkeypatch.setattr(ingestion_module, "is_litellm_exception", lambda exc: exc is original)
+
+    with pytest.raises(ProviderTokenError) as excinfo:
+        await ingestion_module.count_attachment_tokens("hello", model="openai/gpt-5.4")
+
+    assert excinfo.value is original
+
+
+@pytest.mark.asyncio
 async def test_ingest_file_requires_tenant():
     with pytest.raises(ValueError, match="tenant is required for attachment ingestion"):
         await ingestion_module.ingest_file(

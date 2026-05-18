@@ -75,6 +75,13 @@ class SystemKBSpec:
 SYSTEM_KB_SPECS: dict[str, SystemKBSpec] = {}
 
 
+def _best_effort_auto_ingest_exception_types() -> tuple[type[BaseException], ...]:
+    """Errors that should not block tenant bootstrap during optional KB ingestion."""
+    from framework.llm.litellm_errors import litellm_exception_types
+
+    return (RuntimeError, OSError, ValueError, *litellm_exception_types())
+
+
 def system_kb(
     *,
     id: str,
@@ -422,7 +429,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     logger.info(
                         f"Auto-ingested '{spec.source_path}' into '{spec.name}' ({result.get('chunk_count', 0)} chunks)"
                     )
-            except (RuntimeError, OSError, ValueError) as e:
+            except _best_effort_auto_ingest_exception_types() as e:
                 logger.warning(f"Failed to auto-ingest '{spec.source_path}' for '{spec.name}': {e}")
 
         if docs_ingested:
