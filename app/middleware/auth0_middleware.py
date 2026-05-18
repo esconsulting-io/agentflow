@@ -217,7 +217,12 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
     with _jwks_clients_lock:
         cached = _jwks_clients.get(issuer)
         if cached is None:
-            cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json")
+            # cache_keys=True wraps get_signing_key in an LRU cache so the
+            # cryptography RSA public-key object is materialized once per kid
+            # (until rotation) instead of being rebuilt from the full JWK set
+            # on every authenticated request. PyJWT auto-refreshes the JWK set
+            # on an unknown kid, so key rotation stays correct.
+            cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
             _jwks_clients[issuer] = cached
     return cached
 

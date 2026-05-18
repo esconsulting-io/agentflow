@@ -30,8 +30,9 @@ def _auth0_user(*, user_id: str = "auth0|user-1", tenant: str = "tenant-good") -
 
 def test_get_jwks_client_reuses_cached_client_for_same_issuer(monkeypatch):
     class DummyClient:
-        def __init__(self, url: str) -> None:
+        def __init__(self, url: str, **kwargs: object) -> None:
             self.url = url
+            self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_ISSUER", "https://issuer-a.example.com/")
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ISSUER", None)
@@ -48,8 +49,9 @@ def test_get_jwks_client_reuses_cached_client_for_same_issuer(monkeypatch):
 
 def test_get_jwks_client_caches_by_issuer(monkeypatch):
     class DummyClient:
-        def __init__(self, url: str) -> None:
+        def __init__(self, url: str, **kwargs: object) -> None:
             self.url = url
+            self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_ISSUER", "https://issuer-a.example.com/")
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ISSUER", None)
@@ -64,6 +66,42 @@ def test_get_jwks_client_caches_by_issuer(monkeypatch):
     assert first is not second
     assert first.url == "https://issuer-a.example.com/.well-known/jwks.json"
     assert second.url == "https://issuer-b.example.com/.well-known/jwks.json"
+
+
+def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch):
+    import json
+
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import jwt as pyjwt
+    from jwt.algorithms import RSAAlgorithm
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    kid = "test-kid-1"
+    public_jwk = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    public_jwk.update({"kid": kid, "use": "sig", "alg": "RS256"})
+    jwks = {"keys": [public_jwk]}
+
+    fetch_calls = {"count": 0}
+
+    def fake_fetch_data(_self):
+        fetch_calls["count"] += 1
+        return jwks
+
+    monkeypatch.setattr(pyjwt.PyJWKClient, "fetch_data", fake_fetch_data)
+    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+
+    client = auth0_middleware._get_jwks_client_for_issuer("https://issuer.example.com/")
+
+    token = pyjwt.encode({"sub": "user-1"}, private_key, algorithm="RS256", headers={"kid": kid})
+
+    first_key = client.get_signing_key_from_jwt(token)
+    second_key = client.get_signing_key_from_jwt(token)
+
+    # cache_keys=True memoizes get_signing_key(kid): the same resolved PyJWK
+    # instance is returned, so the cryptography RSA object is built only once
+    # per kid rather than rebuilt from the full JWK set on every request.
+    assert first_key is second_key
+    assert fetch_calls["count"] == 1
 
 
 def test_parse_trusted_issuer_audiences_binds_audiences_to_issuers():
@@ -97,8 +135,9 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
     seen: dict[str, object] = {}
 
     class DummyClient:
-        def __init__(self, url: str) -> None:
+        def __init__(self, url: str, **kwargs: object) -> None:
             seen["jwks_url"] = url
+            seen["jwks_kwargs"] = kwargs
 
         def get_signing_key_from_jwt(self, token: str) -> SimpleNamespace:
             seen["signing_token"] = token
@@ -139,7 +178,7 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
 
 @pytest.mark.asyncio
 async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(monkeypatch):
-    def fail_jwks_client(_url: str):
+    def fail_jwks_client(_url: str, **_kwargs: object):
         raise AssertionError("untrusted issuers must not trigger JWKS fetch")
 
     def fake_decode(_token, **kwargs):
