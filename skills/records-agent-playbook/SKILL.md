@@ -51,6 +51,7 @@ Stay grounded in actual tool output. The caller owns the final user-facing actio
    - Use `rep_ids=["self"]` for the current user.
    - Use explicit rep IDs when the task is about a specific rep or book of business.
    - Use `field_filters` only after you know the correct field names.
+   - Built-in fields can be filtered or sorted directly. For opportunities, both `name` and `opportunityName` resolve to the search document's `name` field.
 6. `get_record_fields(object_type=...)` is the metadata authority.
    - Skip it for built-in fields already listed in the prompt.
    - Use it before filtering on custom columns.
@@ -134,7 +135,7 @@ Activity-reference metrics usually look like:
 Interpretation rules:
 - For counts and rollups, use `metrics[field_name].value`.
 - For activity references such as `lastMeeting`, `nextMeeting`, or `lastEmail`, use the structured `name`, `datetime`, and related IDs from `metrics`.
-- Use `record_metric_drilldown(...)` when the user asks for the evidence behind a metric.
+- Use `record_metric_drilldown(...)` when the user asks for the evidence behind a metric. Aggregate-child metrics automatically include the configured child-account scope.
 
 ### Field metadata from `get_record_fields(...)`
 
@@ -146,8 +147,14 @@ This tool returns three buckets:
 Important metadata:
 - `field_storage`: whether the field is backed by a mapped column or custom field storage
 - `readonly`: if true, do not write to it
-- `system_locked`: together with `readonly`, this is a strong signal the field is a metric/system field
+- `system_locked`, `category: "metric"`, and `aggregate_children`: together with `readonly`, these identify metric-backed fields
 - `metadata.options`: picklist options when present
+
+Some metric-backed fields are seeded from app metric configuration or scaled
+warehouse metrics and may not look like classic built-in metrics. If a field is
+listed under `metric_fields`, use it as `sort_field_kind="metric"` or as a metric
+filter; do not retry it as a custom field just because it is backed by app field
+metadata.
 
 For deeper response examples, load:
 `load_skill("records-agent-playbook", "references/warehouse-response-shapes.md")`
@@ -228,7 +235,7 @@ Preferred path:
 2. Find the exact field name, label, field ID, storage type, and readonly status.
 3. Use that field name in `list_records(field_filters=[...])` or use the field ID when writing.
 
-For built-in fields already listed in the prompt, skip metadata and go straight to `list_records(...)`, `get_record(...)`, or `update_record_field(...)`.
+For built-in fields already listed in the prompt, skip metadata for read-only lookup/listing and go straight to `list_records(...)` or `get_record(...)`. For writes, still confirm the field is mapped and writable unless you already resolved it from metadata in this conversation.
 
 ### 4) Work with metrics
 
@@ -257,7 +264,7 @@ Preferred path:
 
 Preferred path:
 1. Resolve the record.
-2. Skip metadata if the field is a known built-in prompt hint; otherwise load `get_record_fields(...)`.
+2. Use a dedicated write tool when one exists. For field writes, load `get_record_fields(...)` unless the target field has already been resolved from metadata in this conversation.
 3. Confirm the field is not readonly.
 4. Call `update_record_field(...)`.
 5. Report the exact field and record that changed.
@@ -318,8 +325,8 @@ Path:
 
 Path:
 1. Resolve the record.
-2. If it is a built-in prompt hint, go straight to `update_record_field(...)`; otherwise call `get_record_fields(...)`.
-3. Confirm the field is writable.
+2. Use a dedicated write tool when one exists; otherwise call `get_record_fields(...)` to resolve the writable field mapping.
+3. Confirm the field is writable and mapped. Built-in fields are not automatically writable unless the metadata exposes a writable field mapping.
 4. Call `update_record_field(...)`.
 
 ### "Show me my accounts the way I have them set up"

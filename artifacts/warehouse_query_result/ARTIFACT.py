@@ -29,7 +29,7 @@ _SAMPLE_ROW_COUNT = 5
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
     display_mode="canvas",
-    description="A tabular view of rows returned by a warehouse SQL query.",
+    description="SQL-aware table for cached warehouse query rows.",
     agent=["MainAgent", "SnowflakeAgent", "AtScaleAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
@@ -73,6 +73,7 @@ register_cached_tool(
     summarizer=summarize,
     ttl_seconds=TTL_CRM,
     cache_threshold=ALWAYS_CACHE,
+    items_key="records",
 )
 
 # `execute_atscale_query` (demos.atscale_bmw, env-gated) flows through the
@@ -87,4 +88,5 @@ register_cached_tool(
     summarizer=summarize,
     ttl_seconds=TTL_CRM,
     cache_threshold=ALWAYS_CACHE,
+    items_key="records",
 )

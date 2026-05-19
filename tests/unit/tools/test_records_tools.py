@@ -5,6 +5,7 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from tools.records.records_tools import (
+    _days_from_date_preset,
     _field_options_from_mapping,
     _normalize_limit,
     _normalize_offset,
@@ -118,6 +119,13 @@ def test_records_temporal_validation_normalizes_only_utc_suffix():
             field_type="datetime",
             tool_name="update_record_field",
         )
+
+
+def test_view_date_preset_dynamic_patterns_respect_prefix():
+    assert _days_from_date_preset("last_14_days", prefix="last") == 14
+    assert _days_from_date_preset("next_14_days", prefix="next") == 14
+    assert _days_from_date_preset("next_14_days", prefix="last") is None
+    assert _days_from_date_preset("last_14_days", prefix="next") is None
 
 
 def test_only_records_crm_write_tools_require_approval():
@@ -341,6 +349,315 @@ async def test_list_records_passes_rep_ids_and_translated_filters():
 
 
 @pytest.mark.asyncio
+async def test_list_records_rejects_empty_eq_list_with_operator_specific_message():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "17",
+                    "name": "industry",
+                    "label": "Industry",
+                    "type": "text",
+                    "readonly": False,
+                    "systemLocked": False,
+                    "metadata": {},
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="eq/is filters"),
+    ):
+        await list_records(
+            object_type="accounts",
+            field_filters=[{"field": "industry", "operator": "eq", "value": []}],
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_list_records_routes_category_metric_fields_to_metrics_paths():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "99",
+                        "name": "activeAgenticDeployments",
+                        "label": "Active Agentic Deployments",
+                        "type": "number",
+                        "category": "metric",
+                        "readonly": True,
+                        "systemLocked": False,
+                        "aggregateChildren": False,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [
+                    {
+                        "name": "accountName",
+                        "label": "Account Name",
+                        "type": "text",
+                    }
+                ],
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [
+                        {
+                            "accountId": "acct-1",
+                            "accountName": "Acme",
+                            "metrics": {
+                                "activeAgenticDeployments": {
+                                    "value": 3,
+                                }
+                            },
+                            "metricsAggregated": {
+                                "activeAgenticDeployments": {
+                                    "value": 3,
+                                }
+                            },
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 10, "total": 1},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await list_records(
+            object_type="accounts",
+            field_filters=[{"field": {"id": "99"}, "comparison": "gt", "value": 0}],
+            sort_field="activeAgenticDeployments",
+            sort_field_kind="metric",
+            sort_order="desc",
+            limit=10,
+            offset=0,
+        )
+
+    variables = mock_execute.await_args_list[1].args[2]
+    assert variables["input"]["filters"] == [
+        {"range": {"metrics.activeAgenticDeployments.value": {"gt": 0}}},
+    ]
+    assert variables["input"]["sorting"] == {
+        "field": "metrics.activeAgenticDeployments.value",
+        "order": "desc",
+    }
+    assert result["records"][0]["metrics"]["activeAgenticDeployments"]["value"] == 3
+    assert result["records"][0]["metrics_aggregated"]["activeAgenticDeployments"]["value"] == 3
+
+
+@pytest.mark.asyncio
+async def test_list_records_uses_type_aware_custom_sort_paths():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "100",
+                        "name": "ordersSalesSum30d",
+                        "label": "Order Sales 30d",
+                        "type": "number",
+                        "category": "metric",
+                        "readonly": True,
+                        "systemLocked": False,
+                        "aggregateChildren": True,
+                        "metadata": {},
+                    },
+                    {
+                        "id": "101",
+                        "name": "industry",
+                        "label": "Industry",
+                        "type": "text",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    },
+                    {
+                        "id": "102",
+                        "name": "deployment_count",
+                        "label": "Deployment Count",
+                        "type": "number",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    },
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        await get_record_fields(object_type="accounts")
+        await list_records(
+            object_type="accounts",
+            field_filters=[{"field": "ordersSalesSum30d", "operator": "gte", "value": 1}],
+            sort_field="ordersSalesSum30d",
+            sort_order="desc",
+        )
+        await list_records(
+            object_type="accounts",
+            sort_field="industry",
+            sort_field_kind="custom",
+            sort_order="asc",
+        )
+        await list_records(
+            object_type="accounts",
+            sort_field="deployment_count",
+            sort_field_kind="custom",
+            sort_order="desc",
+        )
+
+    aggregate_variables = mock_execute.await_args_list[1].args[2]
+    assert aggregate_variables["input"]["filters"] == [
+        {"range": {"metricsAggregated.ordersSalesSum30d.value": {"gte": 1}}},
+    ]
+    assert aggregate_variables["input"]["sorting"] == {
+        "field": "metricsAggregated.ordersSalesSum30d.value",
+        "fallbackField": "metrics.ordersSalesSum30d.value",
+        "order": "desc",
+    }
+
+    custom_sort_variables = mock_execute.await_args_list[2].args[2]
+    assert custom_sort_variables["input"]["sorting"] == {
+        "field": "customFields.industry.value.keyword",
+        "order": "asc",
+    }
+
+    numeric_custom_sort_variables = mock_execute.await_args_list[3].args[2]
+    assert numeric_custom_sort_variables["input"]["sorting"] == {
+        "field": "customFields.deployment_count.value",
+        "order": "desc",
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_records_uses_builtin_search_paths_and_opportunity_name_alias():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [
+                    {
+                        "name": "opportunityName",
+                        "label": "Opportunity Name",
+                        "type": "text",
+                        "mysqlColumnName": "name",
+                        "snowflakeColumnName": "opportunity_name",
+                    }
+                ],
+            },
+            {
+                "searchSynclyOpportunities": {
+                    "data": [
+                        {
+                            "opportunityId": "opp-1",
+                            "name": "Acme Renewal",
+                            "accountId": "acct-1",
+                            "accountName": "Acme",
+                        }
+                    ],
+                    "pagination": {"offset": 0, "limit": 25, "total": 1},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await list_records(
+            object_type="opportunities",
+            field_filters=[{"field": "opportunityName", "operator": "contains", "value": "renewal"}],
+            sort_field="name",
+            sort_order="desc",
+        )
+
+    variables = mock_execute.await_args_list[1].args[2]
+    assert variables["input"]["filters"] == [
+        {"wildcard": {"name": {"value": "*renewal*", "case_insensitive": True}}},
+    ]
+    assert variables["input"]["sorting"] == {
+        "field": "name.keyword",
+        "order": "desc",
+    }
+    assert result["records"][0]["display_name"] == "Acme Renewal"
+    assert result["records"][0]["account_name"] == "Acme"
+
+
+@pytest.mark.asyncio
+async def test_list_records_uses_builtin_keyword_paths_for_exact_text_filters():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [
+                    {
+                        "name": "accountName",
+                        "label": "Account Name",
+                        "type": "text",
+                        "mysqlColumnName": "accountName",
+                        "snowflakeColumnName": "account_name",
+                    },
+                    {
+                        "name": "website",
+                        "label": "Website",
+                        "type": "text",
+                        "mysqlColumnName": "website",
+                        "snowflakeColumnName": "website",
+                    },
+                ],
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        await list_records(
+            object_type="accounts",
+            field_filters=[
+                {"field": "accountName", "operator": "is", "value": "Acme"},
+                {"field": "website", "operator": "is", "value": "acme.example"},
+            ],
+            sort_field="website",
+        )
+
+    variables = mock_execute.await_args_list[1].args[2]
+    assert variables["input"]["filters"] == [
+        {"term": {"accountName.keyword": "Acme"}},
+        {"term": {"website": "acme.example"}},
+    ]
+    assert variables["input"]["sorting"] == {"field": "website", "order": "asc"}
+
+
+@pytest.mark.asyncio
 async def test_record_metric_drilldown_resolves_field_name_before_querying():
     mock_execute = AsyncMock(
         side_effect=[
@@ -408,6 +725,75 @@ async def test_record_metric_drilldown_resolves_field_name_before_querying():
 
 
 @pytest.mark.asyncio
+async def test_record_metric_drilldown_accepts_category_metric_and_passes_aggregate_children():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "100",
+                        "name": "ordersSalesSum30d",
+                        "label": "Order Sales 30d",
+                        "type": "number",
+                        "category": "metric",
+                        "readonly": True,
+                        "systemLocked": False,
+                        "aggregateChildren": True,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "metricDrilldown": {
+                    "config": {
+                        "uuid": "cfg-1",
+                        "fieldId": 100,
+                        "sourceDataType": "meetings",
+                        "targetEntityType": "accounts",
+                        "queryEngine": "es",
+                        "timeField": "startDateTime",
+                        "lookbackDays": 30,
+                        "aggregationMethod": "sum",
+                        "filters": None,
+                        "sidebarType": "meetings",
+                        "lastSyncedAt": None,
+                        "aggregateChildren": True,
+                    },
+                    "meetings": [],
+                    "emailThreads": None,
+                    "total": 0,
+                    "pagination": {
+                        "total": 0,
+                        "offset": 0,
+                        "limit": 20,
+                        "hasMore": False,
+                    },
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await record_metric_drilldown(
+            object_type="accounts",
+            record_id="acct-parent",
+            field_id="100",
+        )
+
+    assert result["field"]["name"] == "ordersSalesSum30d"
+    drilldown_variables = mock_execute.await_args_list[1].args[2]
+    assert drilldown_variables["input"] == {
+        "fieldId": 100,
+        "entityId": "acct-parent",
+        "entityType": "accounts",
+        "limit": 20,
+        "offset": 0,
+        "aggregateChildren": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_update_record_field_resolves_field_name_and_calls_upsert():
     mock_execute = AsyncMock(
         side_effect=[
@@ -419,6 +805,7 @@ async def test_update_record_field_resolves_field_name_and_calls_upsert():
                         "label": "Renewal Status",
                         "readonly": False,
                         "systemLocked": False,
+                        "aggregateChildren": False,
                         "metadata": {},
                     }
                 ],
@@ -848,8 +1235,17 @@ async def test_get_view_returns_best_effort_list_records_input():
                             "comparison": "past",
                             "value": "last_30_days",
                         },
+                        {
+                            "uuid": "filter-4",
+                            "field": {
+                                "id": "website",
+                                "name": "website",
+                                "label": "Website",
+                            },
+                            "comparison": "any",
+                        },
                     ],
-                    "sorting": {"field": "renewalDate", "order": "desc"},
+                    "sorting": {"renewalDate": "desc", "viewType": "accounts"},
                 },
                 "locked": False,
                 "accessType": "private",
@@ -873,13 +1269,14 @@ async def test_get_view_returns_best_effort_list_records_input():
             "updated_at": "2026-03-08T00:00:00Z",
             "columns": ["accountName", "renewalDate"],
             "column_count": 2,
-            "filter_count": 3,
+            "filter_count": 4,
             "filter_summaries": [
                 "Industry is Healthcare, Finance",
                 "Renewal Date gte 2026-01-01",
                 "Customer Start Date past last_30_days",
+                "Website any",
             ],
-            "sorting": {"field": "renewalDate", "order": "desc"},
+            "sorting": {"renewalDate": "desc", "viewType": "accounts"},
             "list_records_input": {
                 "object_type": "accounts",
                 "field_filters": [
@@ -893,11 +1290,24 @@ async def test_get_view_returns_best_effort_list_records_input():
                         "operator": "gte",
                         "value": "2026-01-01",
                     },
+                    {
+                        "field": "customerStartDate",
+                        "operator": "gte",
+                        "value": "now-30d/d",
+                    },
+                    {
+                        "field": "customerStartDate",
+                        "operator": "lte",
+                        "value": "now",
+                    },
+                    {
+                        "field": "website",
+                        "operator": "is_not_empty",
+                    },
                 ],
                 "sort_field": "renewalDate",
                 "sort_order": "desc",
             },
-            "unsupported_filters": ["Customer Start Date past last_30_days"],
         }
     }
 

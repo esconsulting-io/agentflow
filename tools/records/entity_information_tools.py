@@ -16,6 +16,7 @@ from typing import Any
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from tools.records.records_tools import (
     GET_ACCOUNT_QUERY,
@@ -68,6 +69,29 @@ async def _noop_dict() -> dict[str, Any]:
     return {}
 
 
+def _safe_error_message(error: Exception) -> str:
+    return redact_text(str(error), max_chars=500)
+
+
+def _warn_if_failed(
+    *,
+    tool_name: str,
+    entity_id: str,
+    label: str,
+    value: Any,
+    warnings: list[str],
+) -> Any:
+    if isinstance(value, BaseException) and not isinstance(value, Exception):
+        raise value
+    if not isinstance(value, Exception):
+        return value
+
+    message = _safe_error_message(value)
+    logger.warning(f"{tool_name}: {label} sub-query failed for {entity_id}: {message}")
+    warnings.append(f"{label} query failed: {message}")
+    return None
+
+
 def _date_range_filter(field: str, days: int = 30) -> list[dict[str, Any]]:
     now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
@@ -77,6 +101,35 @@ def _date_range_filter(field: str, days: int = 30) -> list[dict[str, Any]]:
     ]
 
 
+def _email_identity(email: dict[str, Any]) -> str:
+    for key in ("hashedEmailId", "messageId", "threadId"):
+        value = email.get(key)
+        if isinstance(value, str) and value:
+            return f"{key}:{value}"
+    return "|".join(str(email.get(key) or "") for key in ("subject", "messageTimestamp", "direction"))
+
+
+def _email_timestamp(email: dict[str, Any]) -> str:
+    return str(email.get("messageTimestamp") or "")
+
+
+def _merge_email_search_payloads(payloads: list[dict[str, Any]], *, limit: int) -> tuple[list[dict[str, Any]], int]:
+    total = 0
+    by_id: dict[str, dict[str, Any]] = {}
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        pagination = payload.get("pagination") or {}
+        data = payload.get("data") or []
+        total += pagination.get("total") if isinstance(pagination.get("total"), int) else len(data)
+        for email in data:
+            if isinstance(email, dict):
+                by_id.setdefault(_email_identity(email), email)
+
+    emails = sorted(by_id.values(), key=_email_timestamp, reverse=True)
+    return emails[:limit], total
+
+
 async def _fetch_engagement(
     *,
     account_id: str | None,
@@ -84,46 +137,48 @@ async def _fetch_engagement(
     tool_name: str,
 ) -> dict[str, Any]:
     """Fetch recent emails + meetings for an entity via searchSyncly* queries."""
-    email_input: dict[str, Any] = {
+    account_id = str(account_id).strip() if account_id is not None else None
+    contact_email = str(contact_email).strip().lower() if contact_email else None
+
+    email_base_input: dict[str, Any] = {
         "sorting": {"field": "messageTimestamp", "order": "desc"},
-        "limit": 5,
+        "limit": 10 if contact_email else 5,
         "offset": 0,
+        "days": 30,
     }
     if account_id:
-        email_input["accountId"] = account_id
-        email_input["filters"] = _date_range_filter("messageTimestamp")
-    elif contact_email:
-        contact_lower = contact_email.lower()
-        email_input["filters"] = [
-            *_date_range_filter("messageTimestamp"),
-            {
-                "bool": {
-                    "should": [
-                        {"term": {"from.email": contact_lower}},
-                        {"term": {"to.email": contact_lower}},
-                        {"term": {"cc.email": contact_lower}},
-                    ],
-                    "minimum_should_match": 1,
-                }
-            },
+        email_base_input["accountId"] = account_id
+
+    if not account_id and not contact_email:
+        return {"emails": [], "meetings": []}
+
+    if contact_email:
+        email_inputs = [
+            {**email_base_input, "senderEmails": [contact_email]},
+            {**email_base_input, "recipientEmails": [contact_email]},
         ]
     else:
-        return {"emails": [], "meetings": []}
+        email_inputs = [email_base_input]
 
     meeting_input: dict[str, Any] = {
         "sorting": {"field": "startDateTime", "order": "desc"},
-        "limit": 5,
+        "limit": 25 if contact_email else 5,
     }
     if account_id:
         meeting_input["accountId"] = account_id
         meeting_input["filters"] = _date_range_filter("startDateTime")
 
-    email_resp, meeting_resp = await asyncio.gather(
-        execute_graphql(
-            "SearchSynclyEmails",
-            ENGAGEMENT_EMAILS_QUERY,
-            {"input": email_input},
-            tool_name=tool_name,
+    email_responses, meeting_resp = await asyncio.gather(
+        asyncio.gather(
+            *[
+                execute_graphql(
+                    "SearchSynclyEmails",
+                    ENGAGEMENT_EMAILS_QUERY,
+                    {"input": email_input},
+                    tool_name=tool_name,
+                )
+                for email_input in email_inputs
+            ]
         ),
         execute_graphql(
             "SearchSynclyMeetings",
@@ -135,8 +190,11 @@ async def _fetch_engagement(
         else _noop_dict(),
     )
 
-    email_payload = (email_resp.get("searchSynclyEmails") or {}) if isinstance(email_resp, dict) else {}
+    email_payloads = [
+        response.get("searchSynclyEmails") or {} for response in email_responses if isinstance(response, dict)
+    ]
     meeting_payload = (meeting_resp.get("searchSynclyMeetings") or {}) if isinstance(meeting_resp, dict) else {}
+    emails, email_total = _merge_email_search_payloads(email_payloads, limit=5)
 
     meetings = meeting_payload.get("data") or []
     meeting_uuids = [m["uuid"] for m in meetings if isinstance(m, dict) and m.get("uuid")]
@@ -156,11 +214,24 @@ async def _fetch_engagement(
             if isinstance(m, dict) and m.get("uuid") in attendees_by_uuid:
                 m["attendees"] = attendees_by_uuid[m["uuid"]]
 
+    if contact_email:
+        meetings = [
+            meeting
+            for meeting in meetings
+            if any(
+                str(attendee.get("email") or "").lower() == contact_email
+                for attendee in meeting.get("attendees") or []
+                if isinstance(attendee, dict)
+            )
+        ][:5]
+
     return {
-        "emails": email_payload.get("data") or [],
-        "email_total_last_30d": (email_payload.get("pagination") or {}).get("total", 0),
+        "emails": emails,
+        "email_total_last_30d": email_total,
         "meetings": meetings,
-        "meeting_total_last_30d": (meeting_payload.get("pagination") or {}).get("total", 0),
+        "meeting_total_last_30d": (
+            len(meetings) if contact_email else (meeting_payload.get("pagination") or {}).get("total", 0)
+        ),
     }
 
 
@@ -219,14 +290,32 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
         tool_name=tool_name,
     )
 
-    account_resp, engagement = await asyncio.gather(account_task, engagement_task)
+    account_resp, engagement = await asyncio.gather(account_task, engagement_task, return_exceptions=True)
+    warnings: list[str] = []
+    account_resp = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="account",
+        value=account_resp,
+        warnings=warnings,
+    )
+    engagement = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="engagement",
+        value=engagement,
+        warnings=warnings,
+    )
     account = account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None
 
-    return {
+    result = {
         "contact": contact,
         "account": account,
         "engagement": engagement,
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 @depends_on_client("graphql")
@@ -302,29 +391,28 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     if account is None:
         raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)
 
-    # Gracefully degrade non-critical sub-queries.
-    # Use Exception (not BaseException) so CancelledError / KeyboardInterrupt
-    # propagate correctly during shutdown or timeout cancellation.
     warnings: list[str] = []
-
-    for _label, val in [("contacts", contacts_resp), ("opportunities", opps_resp), ("engagement", engagement)]:
-        if isinstance(val, BaseException) and not isinstance(val, Exception):
-            raise val  # CancelledError, KeyboardInterrupt — must propagate
-
-    if isinstance(contacts_resp, Exception):
-        logger.warning(f"get_account_information: contacts sub-query failed for {normalized}: {contacts_resp}")
-        warnings.append(f"contacts query failed: {contacts_resp}")
-        contacts_resp = None
-
-    if isinstance(opps_resp, Exception):
-        logger.warning(f"get_account_information: opportunities sub-query failed for {normalized}: {opps_resp}")
-        warnings.append(f"opportunities query failed: {opps_resp}")
-        opps_resp = None
-
-    if isinstance(engagement, Exception):
-        logger.warning(f"get_account_information: engagement sub-query failed for {normalized}: {engagement}")
-        warnings.append(f"engagement query failed: {engagement}")
-        engagement = None
+    contacts_resp = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="contacts",
+        value=contacts_resp,
+        warnings=warnings,
+    )
+    opps_resp = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="opportunities",
+        value=opps_resp,
+        warnings=warnings,
+    )
+    engagement = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="engagement",
+        value=engagement,
+        warnings=warnings,
+    )
 
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
     opps_payload = (opps_resp.get("searchSynclyOpportunities") or {}) if isinstance(opps_resp, dict) else {}
@@ -414,14 +502,40 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
         account_task,
         contacts_task,
         engagement_task,
+        return_exceptions=True,
+    )
+    warnings: list[str] = []
+    account_resp = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="account",
+        value=account_resp,
+        warnings=warnings,
+    )
+    contacts_resp = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="contacts",
+        value=contacts_resp,
+        warnings=warnings,
+    )
+    engagement = _warn_if_failed(
+        tool_name=tool_name,
+        entity_id=normalized,
+        label="engagement",
+        value=engagement,
+        warnings=warnings,
     )
 
     account = account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
 
-    return {
+    result = {
         "opportunity": opp,
         "account": account,
         "contacts": contacts_payload.get("data") or [],
         "engagement": engagement,
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result

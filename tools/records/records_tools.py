@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import date, datetime
 import json
+import re
 from typing import Any, Literal
 
 from config.settings import MAIN_AGENT_NAME
@@ -42,6 +43,115 @@ logger = get_logger()
 
 RECORD_OFFSET_MAX = 10_000
 
+SEARCH_BUILTIN_FIELD_METADATA: dict[RecordObjectType, list[dict[str, Any]]] = {
+    "accounts": [
+        {
+            "name": "accountName",
+            "label": "Account Name",
+            "type": "text",
+            "keywordPath": "accountName.keyword",
+            "searchPath": "accountName",
+            "sortPath": "accountName.keyword",
+        },
+        {"name": "website", "label": "Website", "type": "keyword", "searchPath": "website"},
+        {"name": "revenue", "label": "Revenue", "type": "currency"},
+        {"name": "healthFlag", "label": "Health Flag", "type": "keyword", "searchPath": "healthFlag"},
+        {"name": "customerStartDate", "label": "Customer Start Date", "type": "date"},
+        {"name": "renewalDate", "label": "Renewal Date", "type": "date"},
+        {"name": "ownerUserIds", "label": "Owner User IDs", "type": "keyword"},
+        {"name": "parentAccountId", "label": "Parent Account ID", "type": "keyword"},
+        {"name": "childAccountIds", "label": "Child Account IDs", "type": "keyword"},
+        {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
+    ],
+    "contacts": [
+        {"name": "contactId", "label": "Contact ID", "type": "keyword"},
+        {
+            "name": "firstName",
+            "label": "First Name",
+            "type": "text",
+            "keywordPath": "firstName.keyword",
+            "searchPath": "firstName",
+            "sortPath": "firstName.keyword",
+        },
+        {
+            "name": "lastName",
+            "label": "Last Name",
+            "type": "text",
+            "keywordPath": "lastName.keyword",
+            "searchPath": "lastName",
+            "sortPath": "lastName.keyword",
+        },
+        {"name": "email", "label": "Email", "type": "keyword", "searchPath": "email"},
+        {"name": "title", "label": "Title", "type": "keyword", "searchPath": "title"},
+        {"name": "phone", "label": "Phone", "type": "keyword"},
+        {"name": "accountId", "label": "Account ID", "type": "keyword"},
+        {
+            "name": "accountName",
+            "label": "Account Name",
+            "type": "text",
+            "keywordPath": "accountName.keyword",
+            "searchPath": "accountName",
+            "sortPath": "accountName.keyword",
+        },
+        {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
+    ],
+    "opportunities": [
+        {"name": "opportunityId", "label": "Opportunity ID", "type": "keyword"},
+        {
+            "name": "name",
+            "label": "Opportunity Name",
+            "type": "text",
+            "keywordPath": "name.keyword",
+            "searchPath": "name",
+            "sortPath": "name.keyword",
+        },
+        {
+            "name": "opportunityName",
+            "label": "Opportunity Name",
+            "type": "text",
+            "searchName": "name",
+            "keywordPath": "name.keyword",
+            "searchPath": "name",
+            "sortPath": "name.keyword",
+        },
+        {"name": "stageName", "label": "Stage Name", "type": "keyword", "searchPath": "stageName"},
+        {"name": "amount", "label": "Amount", "type": "currency"},
+        {"name": "closeDate", "label": "Close Date", "type": "date"},
+        {"name": "accountId", "label": "Account ID", "type": "keyword"},
+        {
+            "name": "accountName",
+            "label": "Account Name",
+            "type": "text",
+            "keywordPath": "accountName.keyword",
+            "searchPath": "accountName",
+            "sortPath": "accountName.keyword",
+        },
+        {"name": "isClosed", "label": "Is Closed", "type": "boolean"},
+        {"name": "isWon", "label": "Is Won", "type": "boolean"},
+        {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
+    ],
+}
+
+SEARCH_BUILTIN_ALIASES: dict[RecordObjectType, dict[str, dict[str, Any]]] = {
+    "accounts": {
+        "parentid": {
+            "searchName": "parentAccountId",
+            "keywordPath": "parentAccountId",
+            "searchPath": "parentAccountId",
+            "sortPath": "parentAccountId",
+        }
+    },
+    "opportunities": {
+        "opportunityname": {
+            "searchName": "name",
+            "keywordPath": "name.keyword",
+            "searchPath": "name",
+            "sortPath": "name.keyword",
+        }
+    },
+    "contacts": {},
+}
+
 SEARCH_SYNCLY_ACCOUNTS_QUERY = """
 query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
   searchSynclyAccounts(input: $input) {
@@ -57,6 +167,11 @@ query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
       externalIds
       customFields
       metrics
+      metricsAggregated
+      initiatives
+      engagementScores
+      parentAccountId
+      childAccountIds
       updatedAt
     }
     pagination {
@@ -78,6 +193,7 @@ query SearchSynclyOpportunities($input: SynclyOpportunitySearchInput!) {
       amount
       closeDate
       accountId
+      accountName
       isClosed
       isWon
       externalIds
@@ -105,6 +221,7 @@ query SearchSynclyContacts($input: SynclyContactSearchInput!) {
       title
       phone
       accountId
+      accountName
       externalIds
       customFields
       metrics
@@ -123,8 +240,11 @@ GET_RECORD_FIELDS_QUERY = """
 query GetRecordFields($targetTableName: String!, $objectType: String!) {
   getFieldMappings(targetTableName: $targetTableName) {
     id
+    viewType
     name
     label
+    category
+    objectType
     type
     targetTableName
     fieldStorage
@@ -132,6 +252,7 @@ query GetRecordFields($targetTableName: String!, $objectType: String!) {
     sourceFieldPath
     crmApiFieldName
     snowflakeColumnName
+    mysqlColumnName
     isActive
     systemLocked
     options
@@ -139,6 +260,7 @@ query GetRecordFields($targetTableName: String!, $objectType: String!) {
     sourceMetadata
     metadata
     readonly
+    aggregateChildren
   }
   getSynclyObjectDefinition(objectType: $objectType) {
     name
@@ -193,9 +315,12 @@ query GetSynclyAccount($accountId: String!) {
     sourceRecord
     customFields
     metrics
+    metricsAggregated
     initiatives
+    engagementScores
     externalIds
     parentAccountId
+    childAccountIds
     createdAt
     updatedAt
   }
@@ -605,27 +730,248 @@ def _normalize_optional_field_kind(
     return None
 
 
+def _lower_string(value: Any) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _mapping_type_name(mapping: dict[str, Any] | None) -> str:
+    if not isinstance(mapping, dict):
+        return ""
+    raw_type = mapping.get("type") or mapping.get("rawType")
+    return _lower_string(raw_type)
+
+
+def _mapping_name(mapping: dict[str, Any] | None) -> str:
+    if not isinstance(mapping, dict):
+        return ""
+    raw_name = mapping.get("name")
+    return raw_name.strip() if isinstance(raw_name, str) else ""
+
+
+def _is_initiative_mapping(mapping: dict[str, Any] | None) -> bool:
+    field_type = _mapping_type_name(mapping)
+    return field_type == "initiativecompliance"
+
+
+def _is_score_mapping(mapping: dict[str, Any] | None) -> bool:
+    field_type = _mapping_type_name(mapping)
+    field_name = _mapping_name(mapping)
+    return field_type in {"engagementscore", "engagementscorev2", "engagementscorev3"} or field_name.startswith(
+        "score_"
+    )
+
+
+def _is_churn_likelihood_mapping(mapping: dict[str, Any] | None) -> bool:
+    field_type = _mapping_type_name(mapping)
+    return field_type == "churnlikelihood" or _mapping_name(mapping) == "churn_likelihood_score"
+
+
+def _is_metric_mapping(mapping: dict[str, Any] | None) -> bool:
+    if not isinstance(mapping, dict):
+        return False
+    if _is_initiative_mapping(mapping) or _is_score_mapping(mapping) or _is_churn_likelihood_mapping(mapping):
+        return True
+    if mapping.get("readonly") is not True:
+        return False
+    return (
+        bool(mapping.get("systemLocked"))
+        or _lower_string(mapping.get("category")) == "metric"
+        or mapping.get("aggregateChildren") is True
+    )
+
+
+def _initiative_path(field_name: str, suffix: str) -> str:
+    return f"initiatives.{field_name.removeprefix('initiative_')}.{suffix}"
+
+
+def _score_path(field_name: str, suffix: str = "finalScore") -> str:
+    return f"engagementScores.{field_name.removeprefix('score_')}.{suffix}"
+
+
+def _metric_value_path(field_name: str, field_metadata: dict[str, Any] | None) -> str:
+    if isinstance(field_metadata, dict) and field_metadata.get("aggregateChildren") is True:
+        return f"metricsAggregated.{field_name}.value"
+    return f"metrics.{field_name}.value"
+
+
+def _metric_sorting_config(field_name: str, field_metadata: dict[str, Any] | None, order: SortOrder) -> dict[str, Any]:
+    if _is_initiative_mapping(field_metadata):
+        return {"field": _initiative_path(field_name, "meetsThreshold"), "order": order}
+    if _is_score_mapping(field_metadata):
+        return {"field": _score_path(field_name), "order": order}
+    if _is_churn_likelihood_mapping(field_metadata):
+        return {"field": "metrics.churnLikelihood.churn_score", "order": order}
+    if isinstance(field_metadata, dict) and field_metadata.get("aggregateChildren") is True:
+        return {
+            "field": f"metricsAggregated.{field_name}.value",
+            "fallbackField": f"metrics.{field_name}.value",
+            "order": order,
+        }
+    return {"field": f"metrics.{field_name}.value", "order": order}
+
+
+def _custom_field_type_name(field_metadata: dict[str, Any] | None) -> str:
+    return _mapping_type_name(field_metadata)
+
+
+def _custom_field_uses_keyword_value(field_metadata: dict[str, Any] | None) -> bool:
+    field_type = _custom_field_type_name(field_metadata)
+    non_keyword_types = {
+        "bool",
+        "boolean",
+        "checkbox",
+        "currency",
+        "date",
+        "datetime",
+        "decimal",
+        "double",
+        "float",
+        "int",
+        "integer",
+        "number",
+        "percent",
+        "timestamp",
+    }
+    if field_type in non_keyword_types:
+        return False
+    text_like_types = {
+        "dropdown",
+        "email",
+        "enum",
+        "keyword",
+        "long_text",
+        "picklist",
+        "phone",
+        "select",
+        "single_select",
+        "string",
+        "text",
+        "textarea",
+        "url",
+    }
+    return field_type in text_like_types
+
+
+def _custom_field_value_path(field_name: str, field_metadata: dict[str, Any] | None, *, exact: bool) -> str:
+    path = f"customFields.{field_name}.value"
+    if exact and _custom_field_uses_keyword_value(field_metadata):
+        return f"{path}.keyword"
+    return path
+
+
+def _field_name_from_filter(raw_filter: dict[str, Any], *, tool_name: str) -> str:
+    raw_field = raw_filter.get("field")
+    if raw_field is None:
+        raw_field = raw_filter.get("field_name", raw_filter.get("fieldName"))
+
+    if isinstance(raw_field, dict):
+        for key in ("name", "fieldName", "id", "field_id", "fieldId", "label"):
+            value = raw_field.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            if isinstance(value, int):
+                return str(value)
+        raise ToolError("field must include a name or id", tool_name=tool_name)
+
+    if isinstance(raw_field, int):
+        return str(raw_field)
+    return _require_non_empty_string(raw_field, field_name="field", tool_name=tool_name)
+
+
+def _field_kind_from_filter(raw_filter: dict[str, Any]) -> Any:
+    field_kind = raw_filter.get("field_kind", raw_filter.get("fieldKind"))
+    if field_kind is not None:
+        return field_kind
+
+    raw_field = raw_filter.get("field")
+    if isinstance(raw_field, dict):
+        for key in ("field_kind", "fieldKind", "kind"):
+            value = raw_field.get(key)
+            if value is not None:
+                return value
+    return None
+
+
+def _normalize_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
+    raw_operator = raw_filter.get("operator", raw_filter.get("comparison"))
+    if raw_operator is True:
+        return "eq"
+    if raw_operator is False:
+        return "eq"
+
+    normalized = _require_non_empty_string(raw_operator, field_name="operator", tool_name=tool_name).lower()
+    aliases = {
+        "equals": "eq",
+        "equal": "eq",
+        "not_equals": "neq",
+        "not_equal": "neq",
+        "isnot": "is_not",
+        "notcontain": "not_contains",
+        "notcontains": "not_contains",
+        "startswith": "starts_with",
+        "starts_with": "starts_with",
+        "endswith": "ends_with",
+        "ends_with": "ends_with",
+        "any": "is_not_empty",
+        "not_empty": "is_not_empty",
+        "is_not_blank": "is_not_empty",
+        "empty": "is_empty",
+        "is_blank": "is_empty",
+        "greater_than": "gt",
+        "greater_than_or_equal": "gte",
+        "less_than": "lt",
+        "less_than_or_equal": "lte",
+    }
+    return aliases.get(normalized, normalized)
+
+
 def _resolve_filter_path(
     field_name: str,
     field_kind: FieldKind,
     operator: str,
     *,
+    field_metadata: dict[str, Any] | None,
     tool_name: str,
 ) -> str:
     if field_kind == "metric":
-        if operator in {"contains", "not_contains"}:
+        if _is_initiative_mapping(field_metadata):
+            return _initiative_path(field_name, "metricValue")
+        if _is_score_mapping(field_metadata):
+            return _score_path(field_name)
+        if _is_churn_likelihood_mapping(field_metadata):
+            if operator in {"eq", "is", "neq", "is_not", "in", "not_in"}:
+                return "metrics.churnLikelihood.risk_band.keyword"
+            return "metrics.churnLikelihood.churn_score"
+        if operator in {"contains", "not_contains", "starts_with", "ends_with"}:
             raise ToolError(
-                "metric filters do not support contains or not_contains",
+                "metric filters do not support text matching operators",
                 tool_name=tool_name,
             )
-        return f"metrics.{field_name}.value"
+        return _metric_value_path(field_name, field_metadata)
 
     if field_kind == "custom":
-        if operator in {"contains", "not_contains"}:
+        if operator in {"contains", "not_contains", "starts_with", "ends_with"}:
             return f"customFields.{field_name}.searchable"
         if operator in {"eq", "is", "neq", "is_not", "in", "not_in"}:
-            return f"customFields.{field_name}.value.keyword"
-        return f"customFields.{field_name}.value"
+            return _custom_field_value_path(field_name, field_metadata, exact=True)
+        return _custom_field_value_path(field_name, field_metadata, exact=False)
+
+    if isinstance(field_metadata, dict):
+        if operator in {"contains", "not_contains", "starts_with", "ends_with"}:
+            search_path = field_metadata.get("searchPath")
+            if isinstance(search_path, str) and search_path.strip():
+                return search_path.strip()
+        if operator in {"eq", "is", "neq", "is_not", "in", "not_in"}:
+            keyword_path = field_metadata.get("keywordPath")
+            if isinstance(keyword_path, str) and keyword_path.strip():
+                return keyword_path.strip()
+        if operator in {"is_empty", "is_not_empty"}:
+            exists_path = field_metadata.get("existsPath") or field_metadata.get("rangePath")
+            if isinstance(exists_path, str) and exists_path.strip():
+                return exists_path.strip()
+        range_path = field_metadata.get("rangePath")
+        if isinstance(range_path, str) and range_path.strip():
+            return range_path.strip()
 
     return field_name
 
@@ -643,11 +989,11 @@ def _translate_field_filter(
             tool_name=tool_name,
         )
 
-    field_name = _require_non_empty_string(raw_filter.get("field"), field_name="field", tool_name=tool_name)
-    operator = _require_non_empty_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name).lower()
-    resolved_field_name, field_kind, _builtin_field = _resolve_search_field(
+    field_name = _field_name_from_filter(raw_filter, tool_name=tool_name)
+    operator = _normalize_filter_operator(raw_filter, tool_name=tool_name)
+    resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         field_name,
-        raw_filter.get("field_kind"),
+        _field_kind_from_filter(raw_filter),
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
@@ -656,19 +1002,33 @@ def _translate_field_filter(
         resolved_field_name,
         field_kind,
         operator,
+        field_metadata=field_metadata,
         tool_name=tool_name,
     )
     value = raw_filter.get("value")
-    second_value = raw_filter.get("value2")
+    if value is None and (raw_filter.get("comparison") is True or raw_filter.get("comparison") is False):
+        value = raw_filter.get("comparison")
+    second_value = raw_filter.get("value2", raw_filter.get("second_value"))
 
     if operator in {"eq", "is"}:
         if value is None:
             raise ToolError("value is required for eq filters", tool_name=tool_name)
+        if isinstance(value, list):
+            if len(value) == 0:
+                raise ToolError("value must be a non-empty scalar or list for eq/is filters", tool_name=tool_name)
+            return {"terms": {path: value}}
         return {"term": {path: value}}
 
     if operator in {"neq", "is_not"}:
         if value is None:
             raise ToolError("value is required for neq filters", tool_name=tool_name)
+        if isinstance(value, list):
+            if len(value) == 0:
+                raise ToolError(
+                    "value must be a non-empty scalar or list for neq/is_not filters",
+                    tool_name=tool_name,
+                )
+            return {"bool": {"must_not": [{"terms": {path: value}}]}}
         return {"bool": {"must_not": [{"term": {path: value}}]}}
 
     if operator == "in":
@@ -712,6 +1072,28 @@ def _translate_field_filter(
             }
         }
 
+    if operator == "starts_with":
+        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        return {
+            "wildcard": {
+                path: {
+                    "value": f"{text_value}*",
+                    "case_insensitive": True,
+                }
+            }
+        }
+
+    if operator == "ends_with":
+        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        return {
+            "wildcard": {
+                path: {
+                    "value": f"*{text_value}",
+                    "case_insensitive": True,
+                }
+            }
+        }
+
     if operator in {"gt", "gte", "lt", "lte"}:
         if value is None:
             raise ToolError(
@@ -748,18 +1130,20 @@ def _translate_field_filter(
     )
 
 
-def _resolve_sort_path(
+def _resolve_sorting_config(
     sort_field: str | None,
     sort_field_kind: str | None,
+    sort_order: str | None,
     *,
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
-) -> str | None:
+) -> dict[str, Any] | None:
     if sort_field is None:
         return None
 
-    resolved_field_name, field_kind, builtin_field = _resolve_search_field(
+    order = _normalize_sort_order(sort_order, tool_name=tool_name)
+    resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         sort_field,
         sort_field_kind,
         field_mappings=field_mappings,
@@ -768,14 +1152,21 @@ def _resolve_sort_path(
     )
 
     if field_kind == "metric":
-        return f"metrics.{resolved_field_name}.value"
-    if field_kind == "custom":
-        return f"customFields.{resolved_field_name}.value"
+        return _metric_sorting_config(resolved_field_name, field_metadata, order)
 
-    builtin_type = builtin_field.get("type") if isinstance(builtin_field, dict) else None
+    if isinstance(field_metadata, dict):
+        sort_path = field_metadata.get("sortPath")
+        if isinstance(sort_path, str) and sort_path.strip():
+            return {"field": sort_path.strip(), "order": order}
+    if field_kind == "custom":
+        return {
+            "field": _custom_field_value_path(resolved_field_name, field_metadata, exact=True),
+            "order": order,
+        }
+    builtin_type = field_metadata.get("type") if isinstance(field_metadata, dict) else None
     if isinstance(builtin_type, str) and builtin_type.lower() == "text":
-        return f"{resolved_field_name}.keyword"
-    return resolved_field_name
+        return {"field": f"{resolved_field_name}.keyword", "order": order}
+    return {"field": resolved_field_name, "order": order}
 
 
 def _normalize_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrder:
@@ -788,6 +1179,38 @@ def _normalize_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrde
             tool_name=tool_name,
         )
     return normalized
+
+
+def _augment_search_object_definition(
+    object_type: RecordObjectType,
+    object_definition: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    aliases = SEARCH_BUILTIN_ALIASES[object_type]
+    local_fields = SEARCH_BUILTIN_FIELD_METADATA[object_type]
+    local_by_name = {_lower_string(field.get("name")): field for field in local_fields}
+
+    augmented: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for raw_definition in object_definition:
+        if not isinstance(raw_definition, dict):
+            continue
+        definition = dict(raw_definition)
+        normalized_name = _lower_string(definition.get("name"))
+        if normalized_name in local_by_name:
+            definition.update(local_by_name[normalized_name])
+        if normalized_name in aliases:
+            definition.update(aliases[normalized_name])
+        if normalized_name:
+            seen_names.add(normalized_name)
+        augmented.append(definition)
+
+    for local_field in local_fields:
+        normalized_name = _lower_string(local_field.get("name"))
+        if normalized_name and normalized_name not in seen_names:
+            augmented.append(dict(local_field))
+            seen_names.add(normalized_name)
+
+    return augmented
 
 
 async def _build_search_input(
@@ -824,7 +1247,10 @@ async def _build_search_input(
             tool_name=tool_name,
         )
         field_mappings = [mapping for mapping in raw_field_mappings if isinstance(mapping, dict)]
-        object_definition = [definition for definition in raw_object_definition if isinstance(definition, dict)]
+        object_definition = _augment_search_object_definition(
+            object_type,
+            [definition for definition in raw_object_definition if isinstance(definition, dict)],
+        )
 
     if field_filters is not None:
         if not isinstance(field_filters, list):
@@ -843,18 +1269,16 @@ async def _build_search_input(
         ]
         search_input["filters"] = translated_filters
 
-    resolved_sort_path = _resolve_sort_path(
+    resolved_sorting = _resolve_sorting_config(
         sort_field,
         sort_field_kind,
+        sort_order,
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
     )
-    if resolved_sort_path is not None:
-        search_input["sorting"] = {
-            "field": resolved_sort_path,
-            "order": _normalize_sort_order(sort_order, tool_name=tool_name),
-        }
+    if resolved_sorting is not None:
+        search_input["sorting"] = resolved_sorting
 
     return search_input
 
@@ -888,6 +1312,8 @@ _SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
         ("customer_start_date", "customerStartDate"),
         ("renewal_date", "renewalDate"),
         ("owner_user_ids", "ownerUserIds"),
+        ("parent_account_id", "parentAccountId"),
+        ("child_account_ids", "childAccountIds"),
     ],
     "contacts": [
         ("id", "contactId"),
@@ -898,6 +1324,7 @@ _SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
         ("title", "title"),
         ("phone", "phone"),
         ("account_id", "accountId"),
+        ("account_name", "accountName"),
     ],
     "opportunities": [
         ("id", "opportunityId"),
@@ -907,6 +1334,7 @@ _SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
         ("amount", "amount"),
         ("close_date", "closeDate"),
         ("account_id", "accountId"),
+        ("account_name", "accountName"),
         ("is_closed", "isClosed"),
         ("is_won", "isWon"),
     ],
@@ -916,6 +1344,9 @@ _COMMON_TAIL = [
     ("external_ids", "externalIds"),
     ("custom_fields", "customFields"),
     ("metrics", "metrics"),
+    ("metrics_aggregated", "metricsAggregated"),
+    ("initiatives", "initiatives"),
+    ("engagement_scores", "engagementScores"),
     ("updated_at", "updatedAt"),
 ]
 
@@ -1097,13 +1528,18 @@ def _field_options_from_mapping(mapping: dict[str, Any]) -> list[dict[str, Any]]
 
 def _compact_field_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     readonly = mapping.get("readonly")
-    is_metric = bool(readonly) and bool(mapping.get("systemLocked"))
+    is_metric = _is_metric_mapping(mapping)
     field_data: dict[str, Any] = {
         "id": mapping.get("id"),
         "name": mapping.get("name"),
         "label": mapping.get("label"),
         "type": mapping.get("type"),
+        "category": mapping.get("category"),
         "readonly": readonly,
+        "system_locked": mapping.get("systemLocked"),
+        "field_storage": mapping.get("fieldStorage"),
+        "snowflake_column_name": mapping.get("snowflakeColumnName"),
+        "aggregate_children": mapping.get("aggregateChildren"),
         "is_metric": is_metric,
     }
     options = _field_options_from_mapping(mapping)
@@ -1183,7 +1619,17 @@ def _find_field_mapping_or_none(
     *,
     field_name: str,
 ) -> dict[str, Any] | None:
-    return _find_in_list_by_name(field_mappings, field_name)
+    result = _find_in_list_by_name(field_mappings, field_name)
+    if result is not None:
+        return result
+    normalized = field_name.lower()
+    for mapping in field_mappings:
+        if not isinstance(mapping, dict):
+            continue
+        mapping_id = mapping.get("id")
+        if mapping_id is not None and str(mapping_id).lower() == normalized:
+            return mapping
+    return None
 
 
 def _find_builtin_field_or_none(
@@ -1192,6 +1638,16 @@ def _find_builtin_field_or_none(
     field_name: str,
 ) -> dict[str, Any] | None:
     return _find_in_list_by_name(object_definition, field_name)
+
+
+def _builtin_search_name(field_definition: dict[str, Any] | None, fallback: str) -> str:
+    if not isinstance(field_definition, dict):
+        return fallback
+    for key in ("searchName", "name"):
+        value = field_definition.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return fallback
 
 
 def _resolve_search_field(
@@ -1209,7 +1665,7 @@ def _resolve_search_field(
     builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
 
     if explicit_kind == "metric":
-        if not mapping or not (mapping.get("readonly") and mapping.get("systemLocked")):
+        if not mapping or not _is_metric_mapping(mapping):
             raise ToolError(
                 f"Field `{normalized_field_name}` is not a metric field",
                 tool_name=tool_name,
@@ -1217,7 +1673,7 @@ def _resolve_search_field(
         return str(mapping.get("name") or normalized_field_name), "metric", mapping
 
     if explicit_kind == "custom":
-        if not mapping or (mapping.get("readonly") and mapping.get("systemLocked")):
+        if not mapping or _is_metric_mapping(mapping):
             raise ToolError(
                 f"Field `{normalized_field_name}` is not a custom field",
                 tool_name=tool_name,
@@ -1226,16 +1682,16 @@ def _resolve_search_field(
 
     if explicit_kind == "builtin":
         return (
-            str((builtin_field or {}).get("name") or normalized_field_name),
+            _builtin_search_name(builtin_field, normalized_field_name),
             "builtin",
             builtin_field,
         )
 
     if builtin_field:
-        return str(builtin_field.get("name") or normalized_field_name), "builtin", builtin_field
+        return _builtin_search_name(builtin_field, normalized_field_name), "builtin", builtin_field
 
     if mapping:
-        inferred_kind: FieldKind = "metric" if mapping.get("readonly") and mapping.get("systemLocked") else "custom"
+        inferred_kind: FieldKind = "metric" if _is_metric_mapping(mapping) else "custom"
         return str(mapping.get("name") or normalized_field_name), inferred_kind, mapping
 
     # Log diagnostic context so we can trace *why* resolution failed in Datadog.
@@ -1270,6 +1726,8 @@ _DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
         ("name", "accountName"),
         ("domain", "website"),
         ("owner_user_ids", "ownerUserIds"),
+        ("parent_account_id", "parentAccountId"),
+        ("child_account_ids", "childAccountIds"),
     ],
     "contacts": [
         ("id", "id"),
@@ -1296,6 +1754,9 @@ _COMMON_DETAIL_TAIL = [
     ("source_record", "sourceRecord"),
     ("custom_fields", "customFields"),
     ("metrics", "metrics"),
+    ("metrics_aggregated", "metricsAggregated"),
+    ("initiatives", "initiatives"),
+    ("engagement_scores", "engagementScores"),
     ("external_ids", "externalIds"),
     ("created_at", "createdAt"),
     ("updated_at", "updatedAt"),
@@ -1356,8 +1817,10 @@ def _build_mapping_field_reference(mapping: dict[str, Any]) -> dict[str, Any]:
         "name": mapping.get("name"),
         "label": mapping.get("label"),
         "type": mapping.get("type"),
+        "category": mapping.get("category"),
         "readonly": mapping.get("readonly"),
         "system_locked": mapping.get("systemLocked"),
+        "aggregate_children": mapping.get("aggregateChildren"),
         "metadata": mapping.get("metadata"),
         "options": mapping.get("options"),
         "permissions": mapping.get("permissions"),
@@ -1386,8 +1849,10 @@ def _build_builtin_field_reference(
         "name": field_name,
         "label": field_definition.get("label"),
         "type": field_mapping.get("type") if isinstance(field_mapping, dict) else field_definition.get("type"),
+        "category": field_mapping.get("category") if isinstance(field_mapping, dict) else None,
         "readonly": readonly,
         "system_locked": field_mapping.get("systemLocked") if isinstance(field_mapping, dict) else True,
+        "aggregate_children": field_mapping.get("aggregateChildren") if isinstance(field_mapping, dict) else None,
         "metadata": field_mapping.get("metadata") if isinstance(field_mapping, dict) else None,
         "options": field_mapping.get("options") if isinstance(field_mapping, dict) else None,
         "permissions": field_mapping.get("permissions") if isinstance(field_mapping, dict) else None,
@@ -1479,6 +1944,8 @@ def _metadata_flag_is_false(value: Any, *keys: str) -> bool:
 
 def _field_reference_is_readonly(field_reference: dict[str, Any]) -> bool:
     if field_reference.get("readonly") is True:
+        return True
+    if _lower_string(field_reference.get("category")) == "metric" or field_reference.get("aggregate_children") is True:
         return True
 
     metadata = field_reference.get("metadata")
@@ -1980,9 +2447,122 @@ def _summarize_view_filter(filter_config: dict[str, Any]) -> str | None:
     return f"{field_name} {comparison} {_format_view_filter_value(value)}"
 
 
+def _view_date_value(value: Any) -> Any:
+    if isinstance(value, dict) and "value" in value:
+        return value.get("value")
+    return value
+
+
+def _days_from_date_preset(value: Any, *, prefix: str) -> int | None:
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        presets = {
+            f"{prefix}_7_days": 7,
+            f"{prefix}_30_days": 30,
+            f"{prefix}_90_days": 90,
+        }
+        if normalized in presets:
+            return presets[normalized]
+        if normalized.endswith("_n_days"):
+            return None
+        match = re.fullmatch(rf"{re.escape(prefix)}_(\d+)_days", normalized)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _view_date_filter_to_record_filters(
+    field_name: str,
+    filter_config: dict[str, Any],
+) -> list[dict[str, Any]] | None:
+    date_categories = {"past", "future", "absolute", "custom"}
+    field = filter_config.get("field")
+    field_type = field.get("type") if isinstance(field, dict) else None
+    raw_type = filter_config.get("type")
+    raw_comparison = filter_config.get("comparison")
+    if isinstance(raw_type, str) and raw_type in date_categories and raw_type != field_type:
+        category = raw_type
+        sub_op = raw_comparison
+    elif isinstance(raw_comparison, str) and raw_comparison in date_categories:
+        category = raw_comparison
+        sub_op = filter_config.get("subComparison", filter_config.get("sub_comparison"))
+    else:
+        return None
+
+    value = _view_date_value(filter_config.get("value"))
+    if sub_op is None and isinstance(value, str):
+        sub_op = value
+    if not isinstance(sub_op, str) or not sub_op.strip():
+        return None
+    sub_op = sub_op.strip().lower()
+
+    base = {"field": field_name}
+    if sub_op == "is_empty":
+        return [{**base, "operator": "is_empty"}]
+    if sub_op in {"any", "is_not_empty"}:
+        return [{**base, "operator": "is_not_empty"}]
+
+    if category == "past":
+        days = _days_from_date_preset(value if sub_op == "last_n_days" else sub_op, prefix="last")
+        if sub_op in {"more", "eq", "less", "last_n_days"} and days is None:
+            days = _days_from_date_preset(value, prefix="last")
+        if days is None:
+            return None
+        if sub_op == "more":
+            return [{**base, "operator": "lt", "value": f"now-{days}d/d"}]
+        if sub_op == "eq":
+            return [
+                {**base, "operator": "gte", "value": f"now-{days}d/d"},
+                {**base, "operator": "lt", "value": f"now-{max(days - 1, 0)}d/d"},
+            ]
+        return [
+            {**base, "operator": "gte", "value": f"now-{days}d/d"},
+            {**base, "operator": "lte", "value": "now"},
+        ]
+
+    if category == "future":
+        days = _days_from_date_preset(value if sub_op == "next_n_days" else sub_op, prefix="next")
+        if sub_op in {"more", "eq", "less", "next_n_days"} and days is None:
+            days = _days_from_date_preset(value, prefix="next")
+        if days is None:
+            return None
+        if sub_op == "more":
+            return [{**base, "operator": "gt", "value": f"now+{days}d/d"}]
+        if sub_op == "eq":
+            return [
+                {**base, "operator": "gte", "value": f"now+{days}d/d"},
+                {**base, "operator": "lt", "value": f"now+{days + 1}d/d"},
+            ]
+        return [
+            {**base, "operator": "gte", "value": "now"},
+            {**base, "operator": "lte", "value": f"now+{days}d/d"},
+        ]
+
+    if category == "absolute":
+        date_value = _view_date_value(value)
+        if date_value is None:
+            return None
+        if sub_op == "before":
+            return [{**base, "operator": "lt", "value": date_value}]
+        if sub_op == "after":
+            return [{**base, "operator": "gt", "value": date_value}]
+        if sub_op == "on_or_before":
+            return [{**base, "operator": "lte", "value": date_value}]
+        if sub_op == "on_or_after":
+            return [{**base, "operator": "gte", "value": date_value}]
+        if sub_op == "on":
+            return [
+                {**base, "operator": "gte", "value": date_value},
+                {**base, "operator": "lte", "value": date_value},
+            ]
+    return None
+
+
 def _translate_view_filter_to_record_filter(
     filter_config: dict[str, Any],
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[dict[str, Any] | list[dict[str, Any]] | None, str | None]:
     field = filter_config.get("field")
     if not isinstance(field, dict):
         return None, None
@@ -1994,8 +2574,13 @@ def _translate_view_filter_to_record_filter(
     comparison = filter_config.get("comparison")
     translated: dict[str, Any] = {"field": field_name.strip()}
 
+    date_filters = _view_date_filter_to_record_filters(field_name.strip(), filter_config)
+    if date_filters is not None:
+        return date_filters, None
+
     if comparison == "any":
-        return None, None
+        translated["operator"] = "is_not_empty"
+        return translated, None
 
     if comparison is True or comparison is False:
         translated["operator"] = "eq"
@@ -2051,7 +2636,10 @@ def _build_view_list_records_input(
         for filter_config in _extract_view_filters(view_filters):
             translated_filter, unsupported_filter = _translate_view_filter_to_record_filter(filter_config)
             if translated_filter is not None:
-                translated_filters.append(translated_filter)
+                if isinstance(translated_filter, list):
+                    translated_filters.extend(translated_filter)
+                else:
+                    translated_filters.append(translated_filter)
             elif unsupported_filter is not None:
                 unsupported_filters.append(unsupported_filter)
 
@@ -2062,9 +2650,17 @@ def _build_view_list_records_input(
         sorting = view_filters.get("sorting")
         if isinstance(sorting, dict):
             sort_field = sorting.get("field")
+            sort_order = sorting.get("order")
+            if not isinstance(sort_field, str) or not sort_field.strip():
+                sort_items = [
+                    (field_name, order)
+                    for field_name, order in sorting.items()
+                    if field_name != "viewType" and isinstance(order, str) and order.strip().lower() in {"asc", "desc"}
+                ]
+                if sort_items:
+                    sort_field, sort_order = sort_items[0]
             if isinstance(sort_field, str) and sort_field.strip():
                 list_records_input["sort_field"] = sort_field.strip()
-            sort_order = sorting.get("order")
             if isinstance(sort_order, str) and sort_order.strip():
                 list_records_input["sort_order"] = sort_order.strip().lower()
 
@@ -2149,9 +2745,10 @@ def list_records(
         query: Fuzzy name search string to filter records by display name.
         rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
         field_filters: Filter objects. Operators: eq, neq, gt, gte,
-            lt, lte, contains, not_contains, in, not_in. Set
-            field_kind to "custom" or "metric" for non-builtin
-            fields.
+            lt, lte, contains, not_contains, starts_with, ends_with,
+            in, not_in. `field` may be a field name, field ID, or
+            `{name, id}` object. Set field_kind to "custom" or "metric"
+            for non-builtin fields when you already know the kind.
         sort_field: Field name to sort by. Call get_record_fields
             first to discover available field names.
         sort_field_kind: Set to "custom" or "metric" when sorting on
@@ -2488,7 +3085,7 @@ async def record_metric_drilldown(
         field_id=field_id,
         tool_name="record_metric_drilldown",
     )
-    if not (mapping.get("readonly") and mapping.get("systemLocked")):
+    if not _is_metric_mapping(mapping):
         raise ToolError(
             "record_metric_drilldown only supports metric fields",
             tool_name="record_metric_drilldown",
@@ -2502,6 +3099,8 @@ async def record_metric_drilldown(
         "limit": normalized_limit,
         "offset": normalized_offset,
     }
+    if mapping.get("aggregateChildren") is True:
+        drilldown_input["aggregateChildren"] = True
     if thread_id is not None:
         drilldown_input["threadId"] = _require_non_empty_string(
             thread_id, field_name="thread_id", tool_name="record_metric_drilldown"

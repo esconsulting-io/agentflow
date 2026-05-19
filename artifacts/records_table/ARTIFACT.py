@@ -11,10 +11,13 @@ from framework.artifacts import artifact
     in_progress_status="Loading",
     supports_streaming=False,
     display_mode="canvas",
-    description="A tabular view of CRM records loaded from a tool result.",
+    description="Clickable CRM records table for cached Records-tool rows.",
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    # Cache-ref / tool-result driven — no LLM-emitted teaching prompt.
+    """**Records Table:**
+    `<records_table ref="CACHE_ID" />` — cached Records-tool CRM rows requiring
+    clickable record-table UX. Not for arbitrary SQL or aggregate rows.
+    """
     from framework.tools.result_summarizers import _infer_record_object_type, _summarize_record_list
 
     summary = _summarize_record_list(result, "records")
