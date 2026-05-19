@@ -218,7 +218,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         acquire_kwargs = kwargs
         return True
 
-    async def _fake_release_request_lock(tenant_id, conversation_id, message_id):
+    async def _fake_release_request_lock(tenant_id, conversation_id, message_id, *, owner_token=None):  # noqa: ARG001
         release_calls.append((tenant_id, conversation_id, message_id))
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001

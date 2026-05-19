@@ -761,7 +761,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
             "error_message": "Direct sub-agent request was cancelled.",
         },
     )
-    release_lock.assert_awaited_once_with("test-tenant", "c_sub_cancel", "m_sub_cancel")
+    release_lock.assert_awaited_once_with("test-tenant", "c_sub_cancel", "m_sub_cancel", owner_token=None)
     persist_error.assert_not_awaited()
 
 
@@ -1324,7 +1324,12 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 
     assert resp.status_code == 200
     # Release matches the dedup lock key (agent:tool:idempotency_key).
-    release_lock.assert_awaited_once_with("test-tenant", f"direct_tool:{agent_id}:simple_tool", "toolrun-c2-m2")
+    release_lock.assert_awaited_once_with(
+        "test-tenant",
+        f"direct_tool:{agent_id}:simple_tool",
+        "toolrun-c2-m2",
+        owner_token=None,
+    )
 
 
 @pytest.mark.asyncio

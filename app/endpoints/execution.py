@@ -131,7 +131,11 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_continuation_ids,
 )
-from framework.utils.request_dedup import release_request_lock, try_acquire_request_lock
+from framework.utils.request_dedup import (
+    get_request_lock_owner_token,
+    release_request_lock,
+    try_acquire_request_lock,
+)
 from framework.utils.sse import (
     DEFAULT_SSE_CONNECTION_TIMEOUT,
     create_sse_response,
@@ -1527,6 +1531,7 @@ async def _consume_detached_chat_stream(
     root_call_id: str,
     request_lock_acquired: bool,
     request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
     conversation_run_id: str | None,
     in_progress_marker_id: str | None,
     schedule_memory: bool = True,
@@ -1594,6 +1599,7 @@ async def _consume_detached_chat_stream(
                             tenant_name,
                             request_lock_key[0],
                             request_lock_key[1],
+                            owner_token=request_lock_owner_token,
                         )
                     except Exception as e:  # noqa: BLE001 — background cleanup should not mask finalization
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
@@ -1676,6 +1682,7 @@ async def chat_with_agent(
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
+    _request_lock_owner_token: str | None = None
     _conversation_run_id: str | None = None
     _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
@@ -1710,6 +1717,11 @@ async def chat_with_agent(
                     ),
                 )
             _request_lock_key = (requested_conversation_id, message_id)
+            _request_lock_owner_token = get_request_lock_owner_token(
+                tenant_id=current_user.tenant_name,
+                conversation_id=requested_conversation_id,
+                message_id=message_id,
+            )
 
         if request.stream:
             if not await try_acquire_sse_slot(
@@ -2243,6 +2255,7 @@ async def chat_with_agent(
                         root_call_id=runtime_call_id,
                         request_lock_acquired=_request_lock_acquired,
                         request_lock_key=_request_lock_key,
+                        request_lock_owner_token=_request_lock_owner_token,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
                         schedule_memory=not is_day_at_a_glance_run,
@@ -2309,6 +2322,7 @@ async def chat_with_agent(
                     current_user.tenant_name,
                     _request_lock_key[0],
                     _request_lock_key[1],
+                    owner_token=_request_lock_owner_token,
                 )
             return {"events": events}
 
@@ -2318,6 +2332,7 @@ async def chat_with_agent(
                 current_user.tenant_name,
                 _request_lock_key[0],
                 _request_lock_key[1],
+                owner_token=_request_lock_owner_token,
             )
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
@@ -2332,6 +2347,7 @@ async def chat_with_agent(
                 current_user.tenant_name,
                 _request_lock_key[0],
                 _request_lock_key[1],
+                owner_token=_request_lock_owner_token,
             )
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
@@ -2369,6 +2385,7 @@ async def chat_with_agent(
                 current_user.tenant_name,
                 _request_lock_key[0],
                 _request_lock_key[1],
+                owner_token=_request_lock_owner_token,
             )
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
@@ -2397,6 +2414,7 @@ async def chat_with_agent(
                 current_user.tenant_name,
                 _request_lock_key[0],
                 _request_lock_key[1],
+                owner_token=_request_lock_owner_token,
             )
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
@@ -2595,6 +2613,7 @@ async def run_tool_directly(
         # to dedup against.
         lock_id = idempotency_key
         lock_acquired = False
+        lock_owner_token: str | None = None
         lock_conversation_key = f"direct_tool:{id}:{tool_id}"
         if lock_id:
             lock_acquired = await try_acquire_request_lock(
@@ -2608,6 +2627,11 @@ async def run_tool_directly(
                     status_code=409,
                     detail="Duplicate direct tool request: idempotency_key is already processing.",
                 )
+            lock_owner_token = get_request_lock_owner_token(
+                tenant_id=current_user.tenant_name,
+                conversation_id=lock_conversation_key,
+                message_id=lock_id,
+            )
 
         # Wrap *everything* between the lock acquisition and the existing
         # streaming/non-streaming try-finally blocks. Without this outer
@@ -2719,6 +2743,7 @@ async def run_tool_directly(
                         root_call_id=runtime_call_id,
                         request_lock_acquired=lock_acquired,
                         request_lock_key=(lock_conversation_key, lock_id) if lock_acquired and lock_id else None,
+                        request_lock_owner_token=lock_owner_token,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
                         schedule_memory=False,
@@ -2757,7 +2782,12 @@ async def run_tool_directly(
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
         finally:
             if not release_handled_by_stream and lock_acquired and lock_id:
-                await release_request_lock(current_user.tenant_name, lock_conversation_key, lock_id)
+                await release_request_lock(
+                    current_user.tenant_name,
+                    lock_conversation_key,
+                    lock_id,
+                    owner_token=lock_owner_token,
+                )
 
     except asyncio.CancelledError:
         if _sse_slot_acquired and not _sse_slot_handed_off:
@@ -2817,6 +2847,7 @@ async def run_sub_agent_directly(
     _execution_handed_off = False
     _request_lock_acquired = False
     _request_lock_key: tuple[str, str] | None = None
+    _request_lock_owner_token: str | None = None
     _conversation_run_id: str | None = None
     _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
@@ -2853,6 +2884,11 @@ async def run_sub_agent_directly(
                     ),
                 )
             _request_lock_key = (requested_conversation_id, message_id)
+            _request_lock_owner_token = get_request_lock_owner_token(
+                tenant_id=current_user.tenant_name,
+                conversation_id=requested_conversation_id,
+                message_id=message_id,
+            )
 
         # New-thread requests skip the request lock because there is no stable
         # client conversation id to key on before the server-generated row
@@ -3068,6 +3104,7 @@ async def run_sub_agent_directly(
                         root_call_id=runtime_call_id,
                         request_lock_acquired=_request_lock_acquired,
                         request_lock_key=_request_lock_key,
+                        request_lock_owner_token=_request_lock_owner_token,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
                     )
@@ -3110,7 +3147,12 @@ async def run_sub_agent_directly(
             )
             _conversation_run_finalized = True
             if _request_lock_acquired and _request_lock_key is not None:
-                await release_request_lock(current_user.tenant_name, _request_lock_key[0], _request_lock_key[1])
+                await release_request_lock(
+                    current_user.tenant_name,
+                    _request_lock_key[0],
+                    _request_lock_key[1],
+                    owner_token=_request_lock_owner_token,
+                )
                 _request_lock_acquired = False
             _execution_handed_off = True
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
@@ -3184,7 +3226,12 @@ async def run_sub_agent_directly(
     finally:
         if not _execution_handed_off and _request_lock_acquired and _request_lock_key is not None:
             with contextlib.suppress(Exception):
-                await release_request_lock(current_user.tenant_name, _request_lock_key[0], _request_lock_key[1])
+                await release_request_lock(
+                    current_user.tenant_name,
+                    _request_lock_key[0],
+                    _request_lock_key[1],
+                    owner_token=_request_lock_owner_token,
+                )
 
 
 @router.post("/{id}/conversations/{conversation_id}/compress")

@@ -40,7 +40,8 @@ Usage
     try:
         ... # run the LLM
     finally:
-        # Optional early release — TTL covers stalls either way.
+        # Optional early release — TTL covers stalls either way. Capture and
+        # pass the owner token if cleanup may happen from a different task.
         await release_request_lock(tenant_id, conversation_id, message_id)
 """
 
@@ -96,6 +97,18 @@ def _forget_lock_token(key: str, token: str | None) -> None:
 
 def _new_owner_token() -> str:
     return uuid.uuid4().hex
+
+
+def get_request_lock_owner_token(
+    *,
+    tenant_id: str | None,
+    conversation_id: str,
+    message_id: str,
+) -> str | None:
+    """Return the current task's owner token for a held request lock."""
+    if not conversation_id or not message_id:
+        return None
+    return _current_lock_token(_build_key(tenant_id, conversation_id, message_id))
 
 
 def _local_acquire(key: str, ttl_sec: float, owner_token: str | None = None) -> bool:
@@ -241,6 +254,8 @@ async def release_request_lock(
     tenant_id: str | None,
     conversation_id: str,
     message_id: str,
+    *,
+    owner_token: str | None = None,
 ) -> None:
     """Release a previously-acquired request lock.
 
@@ -253,11 +268,11 @@ async def release_request_lock(
     if not conversation_id or not message_id:
         return
     key = _build_key(tenant_id, conversation_id, message_id)
-    owner_token = _current_lock_token(key)
+    token = owner_token or _current_lock_token(key)
     redis_client = await _get_redis()
     if redis_client is not None:
         try:
-            if owner_token:
+            if token:
                 # Compare-and-delete: only drop the key if its value is
                 # still THIS request's token. Without the guard, a late
                 # or retried release could delete a *different* in-flight
@@ -266,11 +281,11 @@ async def release_request_lock(
                     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
                     1,
                     key,
-                    owner_token,
+                    token,
                 )
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
-    _local_release(key, owner_token=owner_token)
+    _local_release(key, owner_token=token)
 
 
 def _emit_metric(outcome: str, backend: str) -> None:

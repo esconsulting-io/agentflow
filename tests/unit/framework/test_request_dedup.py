@@ -556,6 +556,53 @@ class _FakeRedis:
 
 
 @pytest.mark.asyncio
+async def test_explicit_owner_token_releases_redis_lock_when_context_is_lost(monkeypatch):
+    """A captured owner token must release the lock even if cleanup runs in
+    a different task/context from acquisition.
+    """
+    fake = _FakeRedis()
+
+    async def _fake_get_redis():
+        return fake
+
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+
+    assert await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is True
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+    owner_token = request_dedup.get_request_lock_owner_token(
+        tenant_id="tenant-a",
+        conversation_id="conv-1",
+        message_id="msg-1",
+    )
+    assert owner_token == fake._store[key]
+
+    request_dedup._current_lock_tokens.set({})
+
+    await release_request_lock("tenant-a", "conv-1", "msg-1", owner_token=owner_token)
+
+    assert key not in fake._store
+    assert key not in request_dedup._local_locks
+
+
+@pytest.mark.asyncio
+async def test_explicit_owner_token_releases_local_lock_when_context_is_lost(_force_redis_none):
+    assert await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1") is True
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+    owner_token = request_dedup.get_request_lock_owner_token(
+        tenant_id="tenant-a",
+        conversation_id="conv-1",
+        message_id="msg-1",
+    )
+    assert owner_token == request_dedup._local_locks[key][1]
+
+    request_dedup._current_lock_tokens.set({})
+
+    await release_request_lock("tenant-a", "conv-1", "msg-1", owner_token=owner_token)
+
+    assert key not in request_dedup._local_locks
+
+
+@pytest.mark.asyncio
 async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypatch):
     """Lost-mutual-exclusion regression (Redis path).
 

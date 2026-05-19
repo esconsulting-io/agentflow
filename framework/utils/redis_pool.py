@@ -8,6 +8,9 @@ or config change applies everywhere.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import inspect
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -16,13 +19,34 @@ logger = get_logger()
 
 _redis_client: Any | None = None
 _redis_checked = False
+_redis_loop: asyncio.AbstractEventLoop | None = None
+
+
+async def _close_redis_client(client: Any) -> None:
+    close = getattr(client, "aclose", None) or getattr(client, "close", None)
+    if close is None:
+        return
+    with contextlib.suppress(Exception):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
 
 
 async def get_shared_redis() -> Any | None:
     """Return a shared async Redis client, or None when unavailable."""
-    global _redis_client, _redis_checked
+    global _redis_client, _redis_checked, _redis_loop
+    current_loop = asyncio.get_running_loop()
     if _redis_checked:
-        return _redis_client
+        if _redis_client is None or _redis_loop is current_loop:
+            return _redis_client
+        # redis.asyncio clients are event-loop-bound. TestClient and
+        # other embedded ASGI runners may create multiple loops in one
+        # process; reusing the old client makes later lock releases fail
+        # and leaves Redis keys stuck until TTL.
+        await _close_redis_client(_redis_client)
+        _redis_client = None
+        _redis_checked = False
+        _redis_loop = None
     _redis_checked = True
     try:
         from config.settings import REDIS_URL
@@ -34,8 +58,10 @@ async def get_shared_redis() -> Any | None:
         import redis.asyncio as aioredis  # type: ignore[import-not-found]
 
         _redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
+        _redis_loop = current_loop
         logger.info(f"Redis connected ({REDIS_URL.split('@')[-1]})")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Redis unavailable, callers will use in-memory fallback: {e}")
         _redis_client = None
+        _redis_loop = None
     return _redis_client

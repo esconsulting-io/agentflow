@@ -712,7 +712,12 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         patched["resolve_or_create_conversation"].assert_not_awaited()
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
-        patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-denied-kb", "msg-denied-kb")
+        patched["release_lock"].assert_awaited_once_with(
+            "test-tenant",
+            "conv-denied-kb",
+            "msg-denied-kb",
+            owner_token=None,
+        )
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
 
@@ -748,7 +753,12 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         patched["resolve_or_create_conversation"].assert_not_awaited()
         patched["search_knowledge_bases"].assert_not_awaited()
         assert patched["agent"].run_calls == 0
-        patched["release_lock"].assert_awaited_once_with("test-tenant", "conv-mixed-kb", "msg-mixed-kb")
+        patched["release_lock"].assert_awaited_once_with(
+            "test-tenant",
+            "conv-mixed-kb",
+            "msg-mixed-kb",
+            owner_token=None,
+        )
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
 

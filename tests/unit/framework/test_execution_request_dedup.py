@@ -328,7 +328,7 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -345,7 +345,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
     )
 
     assert response == {"events": []}
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -695,7 +695,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     )
     search_knowledge_bases.assert_not_awaited()
     assert fake_agent.run_kwargs == []
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -909,7 +909,7 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
     assert exc_info.value.status_code == 503
     acquire_sse_mock.assert_awaited_once()
     persist_user_message_mock.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -973,6 +973,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         root_call_id="agent-root",
         request_lock_acquired=True,
         request_lock_key=("conv-lock", "msg-lock"),
+        request_lock_owner_token="owner-token",
         conversation_run_id="run-1",
         in_progress_marker_id="marker-1",
     )
@@ -985,7 +986,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         status="completed",
         error_info=None,
     )
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token="owner-token")
     schedule_memory_mock.assert_called_once_with("conv-lock", "test-user", "syncly", agent_id="agent-1")
 
 
@@ -1009,4 +1010,4 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
         )
 
     assert exc_info.value.status_code == 500
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
