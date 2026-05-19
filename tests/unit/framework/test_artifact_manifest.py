@@ -41,6 +41,17 @@ def test_artifact_manifests_include_registered_artifacts():
     assert "draft_scheduled_task" in manifests
 
 
+def test_warehouse_query_result_manifest_exposes_downloaded_action():
+    manifest = artifact_manifest("warehouse_query_result")
+
+    assert manifest is not None
+    assert manifest["type"] == "warehouse_query_result"
+    assert manifest["actions"] == ["downloaded"]
+    assert manifest["action_metadata"]["downloaded"] == {"route": "state", "triggers_follow_up": False}
+    assert manifest["routes"]["state"] is True
+    assert manifest["preview"] is True
+
+
 def test_manifest_exposes_event_action_follow_up_metadata():
     type_name = "test_follow_up_manifest"
     try:

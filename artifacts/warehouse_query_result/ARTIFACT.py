@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import StateAction, artifact
 from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
@@ -26,6 +26,7 @@ _SAMPLE_ROW_COUNT = 5
     icon="table_cells",
     default_status="Loaded",
     in_progress_status="Querying",
+    actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
     display_mode="canvas",
     description="A tabular view of rows returned by a warehouse SQL query.",
