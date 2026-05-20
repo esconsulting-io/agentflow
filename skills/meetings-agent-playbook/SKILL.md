@@ -50,6 +50,9 @@ Stay grounded in actual meeting data. The caller owns the final user-facing acti
    - `get_contact_information(contact_id=...)` requires a contact UUID. Returns profile, associated account, and engagement data.
    - These require a resolved record ID. If you only have a name, email, or domain, use `search_records` first to resolve it to the right ID, then pass that ID to the information tool.
 2. `search_meetings(...)` is the primary lookup tool.
+   - Calendar-wide searches default to the current user's calendar.
+   - Pass `repIds=["all"]` only when the user explicitly asks for a global/team-wide calendar view.
+   - Pass `repIds=["self"]` when you need to make current-user scoping explicit.
    - Use `recordName` directly for account-scoped meeting lookup when the account name is known.
    - Use `meetingUuids` for exact meeting detail when a specific meeting is already identified.
    - Use attendee filters only when invite coverage or response status is the actual question.

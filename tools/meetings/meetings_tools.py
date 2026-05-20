@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
+from framework.context.tool_context import get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -34,9 +35,68 @@ CalendarUpdateScope = Literal["INSTANCE", "SERIES"]
 SendUpdates = Literal["all", "externalOnly", "none"]
 ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
 BotAction = Literal["schedule", "remove"]
+SELF_REP_ID = "self"
+GLOBAL_REP_ID = "all"
 
 
 # ---------- Helpers ----------
+
+
+def _current_user_id_for_calendar(*, tool_name: str) -> str:
+    user_id = get_user_id()
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ToolError(
+            "Current user context is required to scope calendar results.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return user_id.strip()
+
+
+def _normalize_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> list[str] | None:
+    if rep_ids is None:
+        return None
+    if not isinstance(rep_ids, list):
+        raise ToolError("repIds must be a list of strings", tool_name=tool_name)
+    if not rep_ids:
+        return None
+
+    normalized: list[str] = []
+    for rep_id in rep_ids:
+        if not isinstance(rep_id, str):
+            raise ToolError("repIds must be a list of strings", tool_name=tool_name)
+        rep_id = rep_id.strip()
+        if not rep_id:
+            raise ToolError("repIds cannot contain empty strings", tool_name=tool_name)
+
+        lowered = rep_id.lower()
+        if lowered == GLOBAL_REP_ID:
+            return []
+        if lowered == SELF_REP_ID:
+            rep_id = _current_user_id_for_calendar(tool_name=tool_name)
+
+        if rep_id not in normalized:
+            normalized.append(rep_id)
+
+    return normalized
+
+
+def _should_default_to_current_user_calendar(
+    *,
+    record_name: str | None,
+    record_id: str | None,
+    record_ids: list[str],
+    attendee_email: str | None,
+) -> bool:
+    return not any(
+        (
+            record_name,
+            record_id,
+            record_ids,
+            attendee_email,
+        )
+    )
 
 
 def _format_meeting(meeting: dict) -> dict:
@@ -453,6 +513,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     label="Search Meetings",
     description=(
         "Search meetings by date range, name, account, or attendee. "
+        "Calendar-wide searches default to the current user's calendar; pass repIds=['all'] for global. "
         "Pass recordId (Syncly account ID) when available for fastest results. "
         "Falls back to recordName for name-based lookup. "
         "Returns meetings with attendees and account info."
@@ -494,7 +555,8 @@ async def search_meetings(
         externalOnly: Only meetings with external attendees. Cannot combine with internalOnly.
         internalOnly: Only internal-only meetings. Cannot combine with externalOnly.
         fullDay: true for full-day events only, false for timed events only.
-        repIds: Filter to meetings where these reps are attendees.
+        repIds: Filter to meetings where these reps are attendees. Pass ["self"] for the current user or ["all"]
+            for the global meeting set. When omitted for calendar-wide searches, defaults to ["self"].
         responseStatus: Filter by the attendee's calendar response.
         limit: Max meetings to return.
     """
@@ -521,6 +583,8 @@ async def search_meetings(
     if meetingUuids:
         return await _fetch_meetings_by_uuid(meetingUuids)
 
+    normalized_rep_ids = _normalize_calendar_rep_ids(repIds, tool_name="search_meetings")
+
     # Build searchSynclyMeetings input
     search_input: dict[str, Any] = {"limit": limit}
 
@@ -536,8 +600,16 @@ async def search_meetings(
                 tool_name="search_meetings",
             )
         search_input["accountId"] = normalized_record_ids[0]
-    if repIds is not None:
-        search_input["attendeeUserIds"] = repIds
+    if normalized_rep_ids is not None:
+        if normalized_rep_ids:
+            search_input["attendeeUserIds"] = normalized_rep_ids
+    elif _should_default_to_current_user_calendar(
+        record_name=recordName,
+        record_id=recordId,
+        record_ids=normalized_record_ids,
+        attendee_email=attendeeEmail,
+    ):
+        search_input["attendeeUserIds"] = [_current_user_id_for_calendar(tool_name="search_meetings")]
 
     es_filters: list[dict[str, Any]] = []
     if startDateTime is not None:
@@ -650,6 +722,7 @@ async def check_availability(
         minDurationMinutes: Minimum slot duration in minutes.
     """
     search_input: dict[str, Any] = {
+        "attendeeUserIds": [_current_user_id_for_calendar(tool_name="check_availability")],
         "filters": [
             {"range": {"startDateTime": {"lte": endDateTime}}},
             {"range": {"endDateTime": {"gte": startDateTime}}},
