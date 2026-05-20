@@ -24,7 +24,7 @@ import uuid
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_user_id, should_bypass_tool_approval
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
@@ -1085,6 +1085,33 @@ class Tool(Executable):
             self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
         )
         if not (effective_config and effective_config.enabled):
+            return
+
+        if should_bypass_tool_approval(self.name):
+            yield Event(
+                type=EventType.APPROVAL_BYPASSED,
+                call_id=context.call_id,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                content={
+                    "tool_name": self.name,
+                    "reason": "Tool was explicitly selected by a workflow node",
+                    "arguments": dict(validated_args),
+                },
+                metadata=EventMetadata(
+                    icon=self.icon or getattr(self, "_default_icon", None),
+                    display_name=self.label or self.name,
+                    description="Approval bypassed by workflow configuration",
+                    content_type="approval",
+                    icon_color=self.icon_color,
+                    animation_type=self.animation_type,
+                    show_prompt_to_user=self.show_prompt_to_user,
+                    show_in_timeline=self.show_in_timeline,
+                    show_in_panel=self.show_in_panel,
+                    source_type=self.source_type,
+                ),
+                seq=context.next_seq(),
+            )
             return
 
         mgr = get_approval_manager()

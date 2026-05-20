@@ -189,6 +189,7 @@ def ensure_request_cache() -> dict[str, Any]:
 _REQUEST_CACHE_KNOWLEDGE_BASES_KEY = "scoped_knowledge_bases"
 _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
+_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY = "approval_bypass_tools"
 
 
 def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
@@ -244,6 +245,31 @@ def get_artifacts() -> list[str] | None:
         return None
     ids = cache.get(_REQUEST_CACHE_ARTIFACTS_KEY)
     return list(ids) if isinstance(ids, list) else None
+
+
+def set_tool_approval_bypass_allowlist(tool_names: list[str] | None) -> None:
+    """Allow this run to bypass approval for explicitly selected tool names."""
+    normalized = sorted({item.strip() for item in tool_names or [] if isinstance(item, str) and item.strip()})
+    cache = ensure_request_cache()
+    if normalized:
+        cache[_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY] = normalized
+    else:
+        cache.pop(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY, None)
+
+
+def should_bypass_tool_approval(tool_name: str) -> bool:
+    """Return whether the current run may bypass approval for ``tool_name``."""
+    normalized_tool_name = tool_name.strip() if isinstance(tool_name, str) else ""
+    if not normalized_tool_name:
+        return False
+
+    cache = current_request_cache.get()
+    if cache is None:
+        return False
+    tool_names = cache.get(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY)
+    if not isinstance(tool_names, list):
+        return False
+    return normalized_tool_name in {item for item in tool_names if isinstance(item, str)}
 
 
 def set_personalization(data: dict[str, Any] | None) -> None:

@@ -455,6 +455,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
 
     fake_main_agent = SimpleNamespace(
         _db_agent_id="agent_main_123",
+        resolve_selected_tool_names=Mock(return_value={"calendar.search", "records.search"}),
         run=Mock(return_value=_empty_stream()),
     )
     fake_registry = SimpleNamespace(get_agent_by_name=AsyncMock(return_value=fake_main_agent))
@@ -462,7 +463,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     payload = _journey_chat_payload()
     payload["config"] = {
         "prompt_template": "Write a follow-up for {{primary_object.name}}",
-        "selected_tools": [" calendar.search ", "records.search", ""],
+        "selected_tools": [" calendar-tool-id ", "records.search", ""],
         "knowledge_bases": ["kb_sales"],
         "skills": ["brand"],
         "artifacts": ["report"],
@@ -534,6 +535,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
         patch.object(journey_webhook, "set_skills") as set_skills_mock,
         patch.object(journey_webhook, "set_artifacts") as set_artifacts_mock,
         patch.object(journey_webhook, "set_personalization") as set_personalization_mock,
+        patch.object(journey_webhook, "set_tool_approval_bypass_allowlist") as set_approval_bypass_mock,
     ):
         response = client.post("/internal/journey/chat", json=payload)
 
@@ -561,7 +563,7 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     assert run_kwargs["verbose"] is True
     assert run_kwargs["model"] == "gpt-5.4"
     assert run_kwargs["enable_planning"] is True
-    assert run_kwargs["selected_tools"] == ["calendar.search", "records.search"]
+    assert run_kwargs["selected_tools"] == ["calendar-tool-id", "records.search"]
     assert run_kwargs["request_context"]["user_company"] == "tenant-a"
     assert "context" not in run_kwargs["request_context"].get("runtime_prompt_blocks", {})
     automation_block = run_kwargs["request_context"]["runtime_prompt_blocks"]["automation_context"]
@@ -572,6 +574,8 @@ def test_execute_journey_chat_passes_primary_object_runtime_block_to_agent_run()
     set_knowledge_bases_mock.assert_called_once_with(["kb_sales"])
     set_skills_mock.assert_called_once_with(["brand"])
     set_artifacts_mock.assert_called_once_with(["report"])
+    fake_main_agent.resolve_selected_tool_names.assert_called_once_with(["calendar-tool-id", "records.search"])
+    set_approval_bypass_mock.assert_called_once_with(["calendar.search", "records.search"])
     set_personalization_mock.assert_called_once_with(
         {
             "voice": "friendly",

@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_tool_approval_bypass_allowlist
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
@@ -133,6 +134,23 @@ async def test_tool_emits_approval_required_and_waits():
     # Ensure there is a final delta/end reflecting execution after approval
     has_delta = any(e.type == EventType.DELTA for e in events)
     assert has_delta, "Tool should execute after approval and emit a result delta"
+
+
+@pytest.mark.asyncio
+async def test_tool_bypasses_approval_when_current_run_allowlists_tool():
+    clear_context()
+    set_tool_approval_bypass_allowlist(["approval_calc"])
+    t = _approval_calc_tool()
+
+    try:
+        events = [event async for event in t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)]
+    finally:
+        clear_context()
+
+    assert any(event.type == EventType.APPROVAL_BYPASSED for event in events)
+    assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
+    result_delta = next(event for event in events if event.type == EventType.DELTA)
+    assert result_delta.content == 5
 
 
 @pytest.mark.asyncio

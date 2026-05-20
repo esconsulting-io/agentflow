@@ -908,6 +908,11 @@ class Agent(PromptMixin, Executable):
                 names.add(self.tool_manager.resolve_tool_name(name))
         return names
 
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        """Resolve selected tool names/IDs to registered runtime tool names."""
+        self._ensure_initialized()
+        return self._tool_names_from_definitions(self._resolve_selected_tool_definitions(selected_tools))
+
     async def chat(
         self,
         messages: list[dict[str, Any]],

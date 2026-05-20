@@ -25,6 +25,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_personalization,
     set_skills,
+    set_tool_approval_bypass_allowlist,
 )
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
@@ -864,6 +865,13 @@ async def execute_journey_agentflow_chat(
             set_artifacts(artifact_names)
 
         run_kwargs = _build_agent_run_kwargs(config)
+        selected_tools = run_kwargs.get("selected_tools")
+        approval_bypass_tools = (
+            sorted(main_agent.resolve_selected_tool_names(selected_tools))
+            if isinstance(selected_tools, list) and selected_tools
+            else None
+        )
+        set_tool_approval_bypass_allowlist(approval_bypass_tools)
 
         # Prime the streaming middleware's per-tenant artifact-type cache so
         # tenant-created artifact XML tags get buffered. Defaults stay

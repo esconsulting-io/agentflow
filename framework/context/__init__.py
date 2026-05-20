@@ -23,6 +23,8 @@ from framework.context.tool_context import (
     set_full_context,
     set_is_tenant_admin,
     set_tenant_context,
+    set_tool_approval_bypass_allowlist,
+    should_bypass_tool_approval,
 )
 
 __all__ = [
@@ -38,6 +40,8 @@ __all__ = [
     "set_agent_name",
     "get_is_tenant_admin",
     "set_is_tenant_admin",
+    "set_tool_approval_bypass_allowlist",
+    "should_bypass_tool_approval",
     "clear_context",
     "set_full_context",
 ]

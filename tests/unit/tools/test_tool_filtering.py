@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
+from framework.agents.agent import Agent
 from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
@@ -130,6 +131,60 @@ class TestToolManagerFiltering:
         """Test that unsupported format raises ValueError."""
         with pytest.raises(ValueError, match="Unsupported format"):
             self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="unsupported_format")
+
+
+@pytest.mark.unit
+@pytest.mark.core
+class TestAgentSelectedToolResolution:
+    """Test Agent selected-tool filters resolve to runtime tool names."""
+
+    def setup_method(self):
+        self.agent = Agent(
+            name="TestAgent",
+            description="Test agent",
+            enable_planning=False,
+            enable_reflection=False,
+        )
+        self.agent._register_agent_specific_tools = Mock()
+        for name, tool_id in (
+            ("search_web", "search-web-123"),
+            ("send_slack_message", "send-slack-456"),
+            ("list_tasks", "list-tasks-789"),
+        ):
+            mock_tool = Mock(spec=Tool)
+            mock_tool.name = name
+            mock_tool.id = tool_id
+            mock_tool.description = f"{name} test tool"
+            mock_tool.input_schema_openai = {"type": "object", "properties": {}}
+            mock_tool.role = ExecutionType.TOOL
+            mock_tool.label = None
+            mock_tool.tags = ["test"]
+            mock_tool.group = "test_group"
+            mock_tool.icon = None
+            mock_tool.icon_variant = None
+            mock_tool.icon_color = None
+            mock_tool.animation_type = None
+            tool_definition = {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": mock_tool.description,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            mock_tool._tool_definition = tool_definition
+            mock_tool.get_tool_definition.return_value = tool_definition
+            self.agent.tool_manager.register_tool(mock_tool)
+
+    def test_resolves_selected_tool_ids_to_runtime_names(self):
+        resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks", "missing-tool"])
+
+        assert resolved_names == {"send_slack_message", "list_tasks"}
+
+    def test_resolves_all_sentinel_to_runtime_names(self):
+        resolved_names = self.agent.resolve_selected_tool_names(["all"])
+
+        assert resolved_names == {"search_web", "send_slack_message", "list_tasks"}
 
 
 @pytest.mark.unit
