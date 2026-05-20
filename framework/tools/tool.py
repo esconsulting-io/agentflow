@@ -681,8 +681,7 @@ class Tool(Executable):
                 additional["require_approval"] = True
             metadata = EventMetadata(
                 icon=self.icon,
-                display_name=self.name,
-                label=self.label or self.name,
+                display_name=self.label or self.name,
                 description=self.description,
                 content_type=self.inferred_content_type,
                 icon_color=self.icon_color,
@@ -1132,8 +1131,7 @@ class Tool(Executable):
             },
             metadata=EventMetadata(
                 icon=self.icon or getattr(self, "_default_icon", None),
-                display_name=f"{self.name}",
-                label=self.label or self.name,
+                display_name=self.label or self.name,
                 description="Waiting for approval…",
                 content_type="approval",
                 icon_color=self.icon_color,
@@ -1182,8 +1180,7 @@ class Tool(Executable):
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
-                        display_name=f"{self.name}",
-                        label=self.label or self.name,
+                        display_name=self.label or self.name,
                         description="Approval denied",
                         content_type="approval",
                         show_prompt_to_user=self.show_prompt_to_user,
@@ -1221,8 +1218,7 @@ class Tool(Executable):
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
-                        display_name=f"{self.name}",
-                        label=self.label or self.name,
+                        display_name=self.label or self.name,
                         description="Approval timed out",
                         content_type="approval",
                         show_prompt_to_user=self.show_prompt_to_user,
@@ -1295,8 +1291,7 @@ class Tool(Executable):
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, "_default_icon", None),
-                        display_name=f"{self.name}",
-                        label=self.label or self.name,
+                        display_name=self.label or self.name,
                         description=(
                             "Approval bypassed" if response_status == ApprovalStatus.BYPASSED else "Approval granted"
                         ),

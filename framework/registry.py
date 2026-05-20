@@ -181,7 +181,12 @@ class TenantToolState:
                         else None
                     )
                     config_payload = {
-                        "label": getattr(tool, "label", None),
+                        # ``display_name`` is the decorator-time default
+                        # persisted alongside the tool config so the
+                        # tenant DB can rehydrate a Tool without the
+                        # Python class. Read back via
+                        # :func:`framework.services.tool_service.tool_runtime_from_data`.
+                        "display_name": getattr(tool, "label", None),
                         "tags": getattr(tool, "tags", []),
                         "group": getattr(tool, "group", None),
                         "icon": getattr(tool, "icon", None),

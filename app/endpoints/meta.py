@@ -15,8 +15,10 @@ from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.agents.display_name import resolve_agent_display_name
 from framework.llm.model_registry import get_model_provider, get_model_spec, get_supported_model_ids, supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
 logger = get_logger()
@@ -59,6 +61,7 @@ async def list_agents() -> list[dict]:
     # so the admin UI still renders the agents that did load. We use
     # BaseException (not Exception) to cover asyncio.CancelledError and
     # friends that ``return_exceptions=True`` can surface in the list.
+    overrides = await get_agent_display_name_overrides()
     for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, BaseException):
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: {agent}")
@@ -71,6 +74,11 @@ async def list_agents() -> list[dict]:
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: to_dict failed: {exc}")
             continue
+        agent_dict["display_name"] = await resolve_agent_display_name(
+            name=agent.name,
+            decorator_label=getattr(agent, "label", None),
+            tenant_override=overrides.get(agent.name),
+        )
         agent_dict["id"] = cfg.id
         agent_dict["status"] = "active"
         response_agents.append(agent_dict)

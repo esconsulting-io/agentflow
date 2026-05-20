@@ -85,11 +85,19 @@ USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
 
 @dataclass(frozen=True)
 class EventMetadata:
-    """Metadata for events."""
+    """Metadata for events.
+
+    ``display_name`` is the only human-readable label clients see; it is
+    populated by upstream builders (Tool.run, tool_executor, agent run
+    loops) from the executable's ``label or name``. The SSE serializer
+    and timeline reconstructor render it verbatim — no client-side
+    precedence logic. Per-tenant overrides are applied at the response
+    boundary, not on the event itself, so an in-flight rename never
+    rewrites historical timeline events.
+    """
 
     icon: str | None = None
     display_name: str | None = None
-    label: str | None = None
     description: str | None = None
     content_type: str | None = None
     icon_color: str | None = None
@@ -449,8 +457,13 @@ class Executable(ABC):
                 "icon_color": getattr(self, "icon_color", None),
                 "animation_type": getattr(self, "animation_type", None),
                 "content_type": getattr(self, "inferred_content_type", None),
-                "display_name": name,
-                "label": self.label or name,
+                # ``display_name`` here is the runtime, internal-cache value
+                # consumed by event metadata builders. Tenant-override
+                # resolution happens at the response boundary (HTTP/SSE)
+                # not at executable-init time — events stamped here may
+                # outlive a tenant rename, so we keep the decorator value
+                # only and let the response layer override.
+                "display_name": self.label or name,
                 "description": self.description,
                 "source_type": getattr(self, "source_type", None),
                 "show_prompt_to_user": getattr(self, "show_prompt_to_user", False),
@@ -544,8 +557,9 @@ class Executable(ABC):
             metadata=metadata
             or EventMetadata(
                 icon=self.icon,
-                display_name=self.name,
-                label=self.label,
+                # ``label`` is the decorator-time default; the response/SSE
+                # boundary may further refine via the tenant override map.
+                display_name=self.label or self.name,
                 description=self.description,
             ),
             conversation_id=conversation_id,
@@ -1036,13 +1050,20 @@ class Executable(ABC):
         }
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for API responses."""
+        """Convert to dictionary for API responses.
+
+        ``display_name`` uses the decorator label as the unresolved
+        default; HTTP layers that have a tenant context should call
+        :func:`framework.agents.display_name.resolve_agent_display_name` /
+        ``resolve_tool_display_name`` instead of this dict to apply
+        tenant overrides and " Agent" suffixing.
+        """
         # Resolve icon metadata
         icon_metadata = IconResolver.get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
 
         return {
             "name": self.name,
-            "label": self.label,
+            "display_name": self.label or self.name,
             "description": self.description,
             "icon": icon_metadata.get("icon"),
             "icon_type": icon_metadata.get("type"),

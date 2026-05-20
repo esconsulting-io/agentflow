@@ -117,13 +117,19 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value=set()))
 
+    monkeypatch.setattr(
+        execution,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={}),
+    )
+
     response = client.get("/internal/evals/agents")
 
     assert response.status_code == 200
     assert response.json() == {
         "agents": [
-            {"id": "agent-1", "name": "MainAgent", "label": "Main"},
-            {"id": "agent-2", "name": "ResearchAgent", "label": "Research"},
+            {"id": "agent-1", "name": "MainAgent", "display_name": "Main Agent"},
+            {"id": "agent-2", "name": "ResearchAgent", "display_name": "Research Agent"},
         ]
     }
 
@@ -135,11 +141,16 @@ def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
 
     monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value={"agent-2"}))
+    monkeypatch.setattr(
+        execution,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={}),
+    )
 
     response = client.get("/internal/evals/agents")
 
     assert response.status_code == 200
-    assert response.json() == {"agents": [{"id": "agent-1", "name": "MainAgent", "label": "Main"}]}
+    assert response.json() == {"agents": [{"id": "agent-1", "name": "MainAgent", "display_name": "Main Agent"}]}
 
 
 def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
@@ -150,14 +161,21 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     load_children_mock = AsyncMock(return_value={"agent-2"})
     monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(execution, "_load_sub_agent_child_ids", load_children_mock)
+    monkeypatch.setattr(
+        execution,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={"MainAgent": "Atlas"}),
+    )
 
     response = client.get("/internal/evals/agents?include_subagents=true")
 
     assert response.status_code == 200
+    # The MainAgent override is applied; ResearchAgent falls through to
+    # the decorator label.
     assert response.json() == {
         "agents": [
-            {"id": "agent-1", "name": "MainAgent", "label": "Main"},
-            {"id": "agent-2", "name": "ResearchAgent", "label": "Research"},
+            {"id": "agent-1", "name": "MainAgent", "display_name": "Atlas Agent"},
+            {"id": "agent-2", "name": "ResearchAgent", "display_name": "Research Agent"},
         ]
     }
     load_children_mock.assert_not_awaited()

@@ -268,11 +268,16 @@ class DeleteResponse(BaseModel):
 
 
 class ToolInfo(BaseModel):
-    """Tool information response model."""
+    """Tool information response model.
+
+    ``display_name`` is server-resolved (decorator label → humanized
+    snake_case → Title Case). No tenant override for tools today. See
+    :mod:`framework.agents.display_name`.
+    """
 
     id: str
     name: str
-    label: str | None = None
+    display_name: str
     description: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
     group: str | None = None

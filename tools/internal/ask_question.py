@@ -34,8 +34,7 @@ _QUESTION_AGENT_NAMES = (
 
 _BASE_METADATA = EventMetadata(
     icon="document_text",
-    display_name="ask_question",
-    label="Ask Question",
+    display_name="Ask Question",
     content_type="question",
     show_prompt_to_user=True,
 )

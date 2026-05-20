@@ -72,6 +72,7 @@ from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
     MemoryConfig,
 )
+from framework.agents.display_name import resolve_agent_display_name
 from framework.cancellation import cancel_call, is_call_active
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
@@ -120,6 +121,7 @@ from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, Conv
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
+from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.utils.async_tasks import fire_and_forget
@@ -2504,15 +2506,21 @@ async def list_eval_agents_internal(
         return_exceptions=True,
     )
 
+    overrides = await get_agent_display_name_overrides()
     agents: list[dict[str, str | None]] = []
     for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, Exception) or agent is None:
             continue
+        display_name = await resolve_agent_display_name(
+            name=agent.name,
+            decorator_label=getattr(agent, "label", None),
+            tenant_override=overrides.get(agent.name),
+        )
         agents.append(
             {
                 "id": cfg.id,
                 "name": agent.name,
-                "label": getattr(agent, "label", None),
+                "display_name": display_name,
             }
         )
 

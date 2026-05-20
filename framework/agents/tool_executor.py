@@ -245,7 +245,6 @@ async def _emit_non_blocking_start(
                 icon_color=(display_metadata or {}).get("icon_color"),
                 animation_type=(display_metadata or {}).get("animation_type"),
                 display_name=(display_metadata or {}).get("display_name") or tool_name,
-                label=(display_metadata or {}).get("label"),
                 description=(display_metadata or {}).get("description"),
                 content_type=(display_metadata or {}).get("content_type") or "json",
                 show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),

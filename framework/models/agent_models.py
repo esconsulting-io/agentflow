@@ -60,6 +60,12 @@ class AgentConfig(BaseAgentInfo):
     - Direct instantiation (Agent(**kwargs))
     """
 
+    # Internal decorator label — persisted to ``agents.extra_metadata.label``
+    # and used by :func:`framework.agents.display_name.resolve_agent_display_name`
+    # as the second-priority fallback after the per-tenant override. Not
+    # exposed in API responses; clients see only ``display_name``.
+    label: str | None = None
+
     # Database fields (optional)
     id: str | None = None  # UUID, optional for creation, required for persistence
 
@@ -249,11 +255,16 @@ class LocationResult(BaseModel):
 
 
 class AgentInfo(BaseModel):
-    """Basic information for listing agents."""
+    """Basic information for listing agents.
+
+    ``display_name`` is server-resolved (tenant override → decorator
+    label → humanized class name) and is the only label clients should
+    render. See :mod:`framework.agents.display_name`.
+    """
 
     id: str
     name: str
-    label: str | None = None
+    display_name: str
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None

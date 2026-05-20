@@ -608,7 +608,7 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
     generic_context = ExecutionContext(
         call_id="call-1",
-        metadata=EventMetadata(display_name="LLM Chat", label="Streaming response"),
+        metadata=EventMetadata(display_name="LLM Chat"),
     )
     assert _resolve_usage_agent_name(generic_context) is None
 

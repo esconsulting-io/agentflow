@@ -118,11 +118,11 @@ def test_get_display_metadata_returns_copy():
     assert first is not second
 
     first["show_in_timeline"] = False
-    first["label"] = "mutated"
+    first["display_name"] = "mutated"
 
     third = probe.get_display_metadata()
     assert third["show_in_timeline"] is True
-    assert third["label"] == "display-metadata-probe"
+    assert third["display_name"] == "display-metadata-probe"
 
 
 def test_tenant_tool_state_requires_active_assignment_for_user_tools():

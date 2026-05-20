@@ -64,7 +64,6 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
             {
                 "icon": event.metadata.icon,
                 "display_name": event.metadata.display_name,
-                "label": event.metadata.label,
                 "description": event.metadata.description,
                 "show_prompt_to_user": event.metadata.show_prompt_to_user,
                 "show_in_timeline": event.metadata.show_in_timeline,

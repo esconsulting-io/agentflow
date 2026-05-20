@@ -712,7 +712,8 @@ class TestContextInputBounds:
 class TestToolInfoSerialization:
     """Regression tests for management endpoint tool metadata serialization."""
 
-    def test_build_tool_info_handles_tools_without_get_examples(self):
+    @pytest.mark.asyncio
+    async def test_build_tool_info_handles_tools_without_get_examples(self):
         """Tools without get_examples() must still serialize without raising."""
         tool = Tool(name="sample_tool", description="Sample tool", func=lambda: {"ok": True})
 
@@ -725,13 +726,15 @@ class TestToolInfoSerialization:
             name = "DummyAgent"
             tool_manager = _DummyToolManager()
 
-        info = _build_tool_info(tool, _DummyAgent(), "agent-123")
+        info = await _build_tool_info(tool, _DummyAgent(), "agent-123")
 
         assert info.name == "sample_tool"
+        assert info.display_name == "Sample Tool"
         assert info.examples == []
         assert info.agent_id == "agent-123"
 
-    def test_build_tool_info_handles_subagent_like_tool_with_no_tags(self):
+    @pytest.mark.asyncio
+    async def test_build_tool_info_handles_subagent_like_tool_with_no_tags(self):
         """Entries in the unified tool registry that lack a ``tags`` attribute
         (e.g. a SubAgent-shaped stand-in) must still serialize — ToolInfo.tags
         is a required list. Regression for #373: Pydantic previously failed
@@ -765,7 +768,7 @@ class TestToolInfoSerialization:
             name = "DummyAgent"
             tool_manager = _DummyToolManager()
 
-        info = _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123")
+        info = await _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123")
 
         assert info.name == "sub_agent_like"
         assert info.tags == []

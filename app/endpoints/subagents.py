@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
@@ -23,9 +24,22 @@ from framework.models.agent_models import AgentConfig
 from framework.personalization import normalize_style, normalize_voice
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
+from framework.services.tenant_config_service import (
+    get_agent_display_name_override,
+    get_agent_display_name_overrides,
+)
 from framework.utils.icon_resolver import IconResolver
 
 logger = get_logger()
+
+
+class _Sentinel:
+    """Marker for "no tenant_override supplied" so callers can pass ``None``
+    meaning "no override exists, use decorator label" while leaving the
+    parameter unset to trigger an automatic lookup."""
+
+
+_UNSET = _Sentinel()
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -105,10 +119,16 @@ class SubAgentUpdateRequest(BaseModel):
 
 
 class SubAgentResponse(BaseModel):
-    """Response model for sub-agent operations."""
+    """Response model for sub-agent operations.
+
+    ``display_name`` is server-resolved (tenant override → decorator
+    label → humanized class name). See
+    :mod:`framework.agents.display_name`.
+    """
 
     id: str  # Sub-agent UUID (cleaner API - maps from agent_id in database)
     name: str
+    display_name: str
     description: str
     icon: str | None
     icon_type: str | None = None  # heroicon, custom, provider, emoji, url
@@ -129,16 +149,34 @@ class SubAgentResponse(BaseModel):
     updated_at: str
 
 
-def _build_sub_agent_response(agent: AgentConfig, kb_ids: list[str]) -> SubAgentResponse:
-    """Build a consistent SubAgentResponse from an AgentConfig + resolved KB IDs."""
+async def _build_sub_agent_response(
+    agent: AgentConfig,
+    kb_ids: list[str],
+    *,
+    tenant_override: str | None | _Sentinel = _UNSET,
+) -> SubAgentResponse:
+    """Build a consistent SubAgentResponse from an AgentConfig + resolved KB IDs.
+
+    ``tenant_override`` is read from ``tenant_config.agent_display_names``
+    when not supplied — pass the resolved value (or ``None``) when calling
+    in a batch so each row doesn't repeat the lookup.
+    """
+    if isinstance(tenant_override, _Sentinel):
+        tenant_override = await get_agent_display_name_override(agent.name)
     icon_metadata = IconResolver.get_icon_metadata(
         icon=agent.icon,
         icon_type=agent.icon_type,
         icon_color=agent.icon_color,
     )
+    display_name = await resolve_agent_display_name(
+        name=agent.name,
+        decorator_label=getattr(agent, "label", None),
+        tenant_override=tenant_override,
+    )
     return SubAgentResponse(
         id=agent.id,
         name=agent.name,
+        display_name=display_name,
         description=agent.description or "",
         icon=icon_metadata.get("icon"),
         icon_type=icon_metadata.get("type"),
@@ -211,12 +249,22 @@ async def list_sub_agents(
             return_exceptions=True,
         )
 
+        # Read the full override map once so the N response builds skip
+        # individual lookups.
+        overrides = await get_agent_display_name_overrides()
+
         result: list[SubAgentResponse] = []
         for agent, kb_ids in zip(sub_agents, kb_id_lists, strict=True):
             if isinstance(kb_ids, Exception):
                 logger.warning(f"Failed to load KB IDs for sub-agent '{agent.id}': {kb_ids}")
                 kb_ids = []
-            result.append(_build_sub_agent_response(agent, kb_ids))
+            result.append(
+                await _build_sub_agent_response(
+                    agent,
+                    kb_ids,
+                    tenant_override=overrides.get(agent.name),
+                )
+            )
         return result
     except HTTPException:
         raise
@@ -266,7 +314,7 @@ async def create_sub_agent(
 
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(created.id)
-        return _build_sub_agent_response(created, kb_ids)
+        return await _build_sub_agent_response(created, kb_ids)
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ValueError as e:
@@ -296,7 +344,7 @@ async def get_sub_agent(
         agent = await _require_related_sub_agent(id, subagent_id)
 
         kb_ids = await db.get_knowledge_bases(agent.id)
-        return _build_sub_agent_response(agent, kb_ids)
+        return await _build_sub_agent_response(agent, kb_ids)
     except HTTPException:
         raise
     except Exception as e:
@@ -379,7 +427,7 @@ async def update_sub_agent(
 
         db = await get_database()
         kb_ids = await db.get_knowledge_bases(updated.id)
-        return _build_sub_agent_response(updated, kb_ids)
+        return await _build_sub_agent_response(updated, kb_ids)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
     except LookupError as e:

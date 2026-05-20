@@ -16,10 +16,16 @@ from framework.models.enums import ExecutionType, RetryStrategy
 
 # === CORE MESSAGE MODELS ===
 class BaseAgentInfo(BaseModel):
-    """Base model for agent information."""
+    """Base model for agent information.
+
+    ``display_name`` is the server-resolved human-readable name (tenant
+    override → decorator label → humanized class name). Clients render it
+    verbatim — no client-side precedence logic. See
+    :mod:`framework.agents.display_name` for resolution rules.
+    """
 
     name: str
-    label: str | None = None  # Human-readable label (decorator-provided)
+    display_name: str | None = None  # Resolved by the server; non-null in API responses.
     description: str | None = None
     icon: str | None = None
     icon_type: str | None = None

@@ -42,6 +42,7 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import require_tool_scope
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import local_development_features_enabled
+from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.models.agent_models import AgentInfo
@@ -53,6 +54,7 @@ from framework.services.knowledge_base_assignments import (
     reconcile_agent_knowledge_bases,
     validate_knowledge_base_ids,
 )
+from framework.services.tenant_config_service import get_agent_display_name_override
 from framework.utils.datetime_utils import utc_now_naive
 
 # Router with authentication required for all routes
@@ -156,9 +158,33 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
     )
 
 
-def _build_agent_info(agent, agent_id: str) -> AgentInfo:
-    """Build an AgentInfo response from an agent instance."""
+class _MissingOverride:
+    """Marker meaning "caller did not supply a tenant_override" so the
+    single-agent path can do the DB lookup itself, while a batch caller can
+    pass an explicit ``None`` (meaning "no override exists") to skip it."""
+
+
+_OVERRIDE_UNSET = _MissingOverride()
+
+
+async def _build_agent_info(
+    agent,
+    agent_id: str,
+    *,
+    tenant_override: str | None | _MissingOverride = _OVERRIDE_UNSET,
+) -> AgentInfo:
+    """Build an AgentInfo response from an agent instance.
+
+    ``tenant_override`` lets a batch caller (e.g. list-agents) read the
+    full override map once and thread the resolved value (or explicit
+    ``None``) per agent — avoiding N+1 DB hits. When omitted, single-agent
+    callers (e.g. ``GET /agent/{id}``) get an automatic lookup so the
+    response stays consistent with the list endpoint.
+    """
     from framework.utils.icon_resolver import IconResolver
+
+    if isinstance(tenant_override, _MissingOverride):
+        tenant_override = await get_agent_display_name_override(agent.name)
 
     icon_color = getattr(agent, "icon_color", None) or getattr(agent.config, "icon_color", None)
     icon_metadata = IconResolver.get_icon_metadata(
@@ -166,10 +192,15 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
         icon_type=agent.icon_type,
         icon_color=icon_color,
     )
+    display_name = await resolve_agent_display_name(
+        name=agent.name,
+        decorator_label=getattr(agent, "label", None),
+        tenant_override=tenant_override,
+    )
     return AgentInfo(
         id=agent_id,
         name=agent.name,
-        label=agent.label,
+        display_name=display_name,
         description=agent.description,
         icon=icon_metadata.get("icon"),
         icon_type=icon_metadata.get("type"),
@@ -185,7 +216,7 @@ def _build_agent_info(agent, agent_id: str) -> AgentInfo:
     )
 
 
-def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
+async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides."""
     approval_getter = getattr(agent.tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
@@ -200,10 +231,14 @@ def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
     # Deepcopy at the API boundary so a downstream mutation of ``parameters``
     # cannot corrupt the tool's cached schema.
     raw_parameters = getattr(tool, "input_schema_openai", None) or {}
+    display_name = await resolve_tool_display_name(
+        name=tool.name,
+        decorator_label=getattr(tool, "label", None),
+    )
     return ToolInfo(
         id=tool.id,
         name=tool.name,
-        label=getattr(tool, "label", None),
+        display_name=display_name,
         description=getattr(tool, "description", None) or "",
         parameters=copy.deepcopy(raw_parameters),
         group=getattr(tool, "group", None),
@@ -314,7 +349,7 @@ async def get_agent_info(
     """Get basic information about an agent."""
     try:
         agent = await get_agent_by_id(id)
-        return _build_agent_info(agent, id)
+        return await _build_agent_info(agent, id)
     except HTTPException:
         raise
     except Exception as e:
@@ -417,7 +452,7 @@ async def list_tools(
     """
     try:
         agent = await get_agent_by_id(id)
-        return [_build_tool_info(tool, agent, id) for tool in agent.tool_manager.list_tools(format="objects")]
+        return [await _build_tool_info(tool, agent, id) for tool in agent.tool_manager.list_tools(format="objects")]
     except HTTPException:
         raise
     except Exception as e:
@@ -438,7 +473,7 @@ async def get_tool_info(
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
-        return _build_tool_info(tool, agent, id)
+        return await _build_tool_info(tool, agent, id)
     except HTTPException:
         raise
     except Exception as e:
@@ -639,7 +674,7 @@ async def register_tool(
             "tool_id": tool.id,
             "persisted_tool_id": tool_data.id,
             "persisted": True,
-            "tool": _build_tool_info(tool, agent, id).model_dump(mode="json"),
+            "tool": (await _build_tool_info(tool, agent, id)).model_dump(mode="json"),
         }
     except HTTPException:
         raise
@@ -999,7 +1034,7 @@ async def update_tool(
         with contextlib.suppress(Exception):
             await get_agent_registry().invalidate_cache(id)
 
-        return _build_tool_info(updated_tool, agent, id)
+        return await _build_tool_info(updated_tool, agent, id)
     except HTTPException:
         raise
     except PermissionError as e:

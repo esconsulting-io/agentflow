@@ -273,7 +273,12 @@ class TimelineBuilder:
             else None
         )
         dm = ep.display_metadata or {}
-        display_label = dm.get("label") or dm.get("display_name") or ep.tool_name
+        # ``display_metadata`` was stamped from the executable's
+        # ``label or name`` at event time, so ``display_name`` is the
+        # only authoritative field here. Falling back to ``tool_name``
+        # guards against ancient persisted events from before this
+        # field was always populated.
+        display_label = dm.get("display_name") or ep.tool_name
         call_type = self._call_type(ep.part_type)
         input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}
         is_non_blocking = input_payload.get("blocking") is False
@@ -297,7 +302,6 @@ class TimelineBuilder:
                 },
                 "metadata": {
                     "display_name": display_label,
-                    "label": dm.get("label"),
                     "content_type": dm.get("content_type"),
                     "non_blocking": is_non_blocking,
                     "execution_status": execution_status,
@@ -863,7 +867,6 @@ class TimelineBuilder:
             },
             "metadata": {
                 "display_name": display_label,
-                "label": dm.get("label"),
                 "content_type": dm.get("content_type"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
@@ -875,7 +878,7 @@ class TimelineBuilder:
         }
 
     @staticmethod
-    def _error_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+    def _error_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):  # noqa: ARG004 — shared shape with _end_event/_cancelled_event; ``dm`` is part of the unified tuple.
         return {
             "type": "error",
             "call_id": ep.call_id,
@@ -889,7 +892,6 @@ class TimelineBuilder:
             },
             "metadata": {
                 "display_name": display_label,
-                "label": dm.get("label"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
             },
@@ -921,7 +923,6 @@ class TimelineBuilder:
             },
             "metadata": {
                 "display_name": "Cancelled",
-                "label": dm.get("label"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
             },

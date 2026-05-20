@@ -383,6 +383,124 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     )
 
 
+async def get_agent_display_name_overrides() -> dict[str, str]:
+    """Return the full ``{agent_name: display_name}`` override map for this tenant.
+
+    Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
+    migration defaults to ``'{}'``). Empty map means "no overrides, use
+    decorator labels everywhere".
+
+    Returns a fresh ``dict`` per call; callers may mutate the result
+    without affecting other readers. Bypasses the monthly-budget cache
+    since this column has different write semantics (one tenant write
+    affects many agent displays).
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+            {"id": _SINGLETON_ID},
+        )
+        row = result.first()
+    if row is None or row[0] is None:
+        return {}
+    raw = row[0]
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str) and v.strip()}
+
+
+async def get_agent_display_name_override(agent_name: str) -> str | None:
+    """Return the per-tenant override for ``agent_name``, or ``None`` when unset."""
+    overrides = await get_agent_display_name_overrides()
+    value = overrides.get(agent_name)
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+async def set_agent_display_name_override(
+    agent_name: str,
+    value: str | None,
+    *,
+    updated_by: str,
+) -> dict[str, str]:
+    """Set or clear the override for ``agent_name`` in the JSONB map.
+
+    ``value=None`` (or an empty/whitespace string) removes the key,
+    causing the resolver to fall back to the decorator label. The full
+    updated override map is returned so callers can echo it without a
+    second read.
+    """
+    cleaned = (value or "").strip()
+    if not agent_name or not agent_name.strip():
+        raise ValueError("agent_name must be a non-empty string")
+    key = agent_name.strip()
+
+    # Upsert the singleton row so a missing ``tenant_config`` row doesn't
+    # silently swallow the override (UPDATE alone reports success with zero
+    # rows affected). Mirrors the ``set_tenant_monthly_budget`` pattern.
+    # ``COALESCE`` on the existing column guards against the
+    # (impossible-by-migration-default) NULL case; INSERT supplies an empty
+    # map for new rows that we then mutate via the same JSONB concat/delete.
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        if cleaned:
+            await session.execute(
+                sa_text(
+                    """
+                    INSERT INTO tenant_config (id, agent_display_names, updated_by_user_id, updated_at)
+                    VALUES (
+                        CAST(:id AS UUID),
+                        jsonb_build_object(:key, :value),
+                        :updated_by,
+                        NOW()
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        agent_display_names =
+                            COALESCE(tenant_config.agent_display_names, '{}'::jsonb)
+                            || jsonb_build_object(:key, :value),
+                        updated_by_user_id = EXCLUDED.updated_by_user_id,
+                        updated_at = NOW()
+                    """
+                ),
+                {"id": _SINGLETON_ID, "key": key, "value": cleaned, "updated_by": updated_by},
+            )
+        else:
+            # Clearing on a missing singleton is a no-op by construction —
+            # there's nothing to remove. Insert an empty row so subsequent
+            # reads return the canonical empty map rather than NULL.
+            await session.execute(
+                sa_text(
+                    """
+                    INSERT INTO tenant_config (id, agent_display_names, updated_by_user_id, updated_at)
+                    VALUES (
+                        CAST(:id AS UUID),
+                        '{}'::jsonb,
+                        :updated_by,
+                        NOW()
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        agent_display_names =
+                            COALESCE(tenant_config.agent_display_names, '{}'::jsonb) - :key,
+                        updated_by_user_id = EXCLUDED.updated_by_user_id,
+                        updated_at = NOW()
+                    """
+                ),
+                {"id": _SINGLETON_ID, "key": key, "updated_by": updated_by},
+            )
+        await session.commit()
+
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant agent display-name override updated: agent={key} value={cleaned or None} by={updated_by}",
+        event="tenant_config.agent_display_names.updated",
+        data={"agent_name": key, "value": cleaned or None, "updated_by": updated_by},
+    )
+    return await get_agent_display_name_overrides()
+
+
 async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> float | None:
     """Upsert the per-tenant monthly LLM budget.
 

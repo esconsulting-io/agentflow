@@ -88,10 +88,15 @@ class ToolManager:
         # cached ``_openai_parameters_schema`` (shared via ``_tool_definition``
         # and ``self._tools_cache``).
         raw_parameters = getattr(tool, "input_schema_openai", None) or {}
+        # ``display_name`` here is the unresolved (decorator-only) value;
+        # HTTP layers that want the humanized fallback should compute it
+        # via :func:`framework.agents.display_name.resolve_tool_display_name`.
+        # We keep it inline here because ``list_tools(format="api")`` is
+        # called from synchronous code paths that can't await the resolver.
         result: dict[str, Any] = {
             "id": getattr(tool, "id", None),
             "name": tool.name,
-            "label": tool.label,
+            "display_name": tool.label or tool.name,
             "description": tool.description or "",
             "parameters": copy.deepcopy(raw_parameters),
             "group": getattr(tool, "group", None),
@@ -389,7 +394,7 @@ class ToolManager:
                 {
                     "id": getattr(tool, "id", None),
                     "name": tool.name,
-                    "label": tool.label,
+                    "display_name": tool.label or tool.name,
                     "description": tool.description,
                     # Deepcopy the cached schema; see ``_tool_to_api_dict``.
                     "input_schema_openai": copy.deepcopy(getattr(tool, "input_schema_openai", None)),
