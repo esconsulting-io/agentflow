@@ -65,3 +65,20 @@ async def get_shared_redis() -> Any | None:
         _redis_client = None
         _redis_loop = None
     return _redis_client
+
+
+def reset_shared_redis() -> None:
+    """Drop the cached client so the next call rebuilds it.
+
+    ``redis.asyncio`` binds its connection pool to the event loop that
+    first uses it. Production has one long-lived loop, so the
+    process-lifetime cache is correct there. The test suite runs each
+    async test on a fresh event loop; a client cached on test A's loop
+    raises ``Event loop is closed`` for every operation in test B,
+    silently defeating the Redis-backed paths (e.g. the request-dedup
+    compare-and-delete that frees ``agentflow_request_lock:*`` keys).
+    Resetting per test forces a rebuild on the current loop.
+    """
+    global _redis_client, _redis_checked
+    _redis_client = None
+    _redis_checked = False

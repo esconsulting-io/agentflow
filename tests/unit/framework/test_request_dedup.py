@@ -27,19 +27,11 @@ from framework.utils.request_dedup import (
     _local_acquire,
     _local_mirror,
     _local_release,
-    _reset_for_testing,
     release_request_lock,
     try_acquire_request_lock,
 )
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _reset_dedup_state():
-    _reset_for_testing()
-    yield
-    _reset_for_testing()
 
 
 @pytest.fixture()

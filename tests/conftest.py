@@ -146,6 +146,10 @@ if parent_dir not in sys.path:
 
 
 from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
+from framework.utils import (  # noqa: E402 — must follow sys.path setup above
+    redis_pool as _redis_pool,
+    request_dedup as _request_dedup,
+)
 
 
 # Lazy import to avoid loading framework during pytest collection
@@ -194,6 +198,12 @@ def clean_test_environment():
     from framework.context.tool_context import clear_context
 
     clear_context()
+    # Rebuild the shared Redis client on this test's event loop (see the
+    # teardown note below) and clear the in-process dedup fallback so a
+    # client/lock leaked by a prior test or pytest invocation can't
+    # poison this one before its own teardown runs.
+    _redis_pool.reset_shared_redis()
+    _request_dedup._reset_for_testing()
     yield
 
     # Clean up after test
@@ -212,6 +222,18 @@ def clean_test_environment():
     # underlying sockets.
     _db_connection._tenant_database_instances.clear()
     _db_connection._tenant_init_locks.clear()
+
+    # Same event-loop-binding hazard as the DB cache above: the shared
+    # ``redis.asyncio`` client binds its connection pool to the loop that
+    # first used it. Cached across tests, every Redis op in a later test
+    # raises ``Event loop is closed`` — silently defeating the
+    # request-dedup compare-and-delete, so a successfully-acquired
+    # ``agentflow_request_lock:*`` key is never released and 409s the
+    # next same-key request for its full 30s TTL. Drop the client (rebuilt
+    # lazily on the next test's loop) and the in-process dedup fallback
+    # state so request-dedup is order- and loop-independent per test.
+    _redis_pool.reset_shared_redis()
+    _request_dedup._reset_for_testing()
 
 
 @pytest.fixture(scope="function")
