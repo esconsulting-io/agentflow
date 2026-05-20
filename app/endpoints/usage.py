@@ -72,6 +72,7 @@ usage_rows AS (
         principal_type,
         agent_id,
         agent_name,
+        conversation_id,
         provider,
         model_name,
         input_tokens,
@@ -100,6 +101,7 @@ usage_rows AS (
         END AS principal_type,
         c.agent_id,
         a.name AS agent_name,
+        em.conversation_id,
         COALESCE(
             NULLIF(em.custom_metrics ->> 'primary_provider', ''),
             CASE
@@ -150,6 +152,26 @@ usage_rows AS (
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
+
+
+def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
+    """Roll up usage rows by the owning conversation agent when available."""
+    return f"""
+        SELECT
+            COALESCE(c.agent_id, usage_rows.agent_id) AS agent_id,
+            COALESCE(
+                MAX(agent.name),
+                MAX(usage_rows.agent_name) FILTER (WHERE usage_rows.agent_name IS NOT NULL)
+            ) AS agent_name,
+            {extra_select}
+        FROM usage_rows
+        LEFT JOIN conversations c ON c.id = usage_rows.conversation_id
+        LEFT JOIN agents agent ON agent.id = COALESCE(c.agent_id, usage_rows.agent_id)
+        GROUP BY
+            COALESCE(c.agent_id, usage_rows.agent_id),
+            COALESCE(c.agent_id, usage_rows.agent_id, usage_rows.agent_name, 'unattributed')
+        ORDER BY {order_by}
+        """
 
 
 def _usage_user_id(value: object) -> str | None:
@@ -399,11 +421,9 @@ _DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 
 def _failed_tool_call_case(alias: str = "") -> str:
+    """SQL CASE for failed tool/sub-agent request rows."""
     prefix = f"{alias}." if alias else ""
-    return (
-        f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') "
-        f"OR {prefix}error_info IS NOT NULL THEN 1 ELSE 0 END"
-    )
+    return f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') THEN 1 ELSE 0 END"
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:
@@ -425,6 +445,20 @@ def _timestamp_duration_ms_expr(alias: str = "") -> str:
     )
 
 
+def _tool_call_rows_cte() -> str:
+    return f"""
+        tool_call_rows AS (
+            SELECT
+                COALESCE(NULLIF(tool_name, ''), 'Unknown') AS tool_name,
+                status,
+                {_part_duration_ms_expr()} AS duration_ms,
+                started_at
+            FROM conversation_parts
+            WHERE part_type = 'tool_request'
+              AND started_at >= :legacy_since
+        )"""
+
+
 def _sub_agent_calls_cte() -> str:
     return f"""
         sub_agent_calls AS (
@@ -433,7 +467,6 @@ def _sub_agent_calls_cte() -> str:
                 cp.call_id,
                 cp.tool_name,
                 cp.status,
-                cp.error_info,
                 {_part_duration_ms_expr("cp")} AS duration_ms,
                 cp.started_at
             FROM conversation_parts cp
@@ -648,16 +681,13 @@ async def get_usage_summary(
     )
 
     by_agent_sql = _usage_query(
-        """
-        SELECT
-            agent_id,
-            MAX(agent_name) FILTER (WHERE agent_name IS NOT NULL) AS agent_name,
+        _usage_rows_by_agent_select(
+            """
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COUNT(*) AS requests
-        FROM usage_rows
-        GROUP BY COALESCE(agent_id, agent_name), agent_id
-        ORDER BY cost_usd DESC
-        """
+            """,
+            "cost_usd DESC",
+        )
     )
 
     monthly_spend_sql = _usage_query(
@@ -843,7 +873,7 @@ async def get_usage_metrics(
             WHERE user_id IS NOT NULL
               AND principal_type = 'human'
 
-            UNION
+            UNION ALL
 
             SELECT user_id
             FROM conversations
@@ -861,6 +891,7 @@ async def get_usage_metrics(
     )
     tool_totals_sql = sa.text(
         f"""
+        WITH {_tool_call_rows_cte()}
         SELECT
             COUNT(*) AS tool_calls,
             COALESCE(
@@ -872,9 +903,7 @@ async def get_usage_metrics(
                 FILTER (WHERE duration_ms IS NOT NULL) AS p50_tool_duration_ms,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_tool_duration_ms
-        FROM conversation_parts
-        WHERE part_type = 'tool_request'
-          AND started_at >= :legacy_since
+        FROM tool_call_rows
         """
     )
     latency_totals_sql = sa.text(
@@ -1043,10 +1072,6 @@ async def get_usage_metrics(
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COUNT(DISTINCT user_id) FILTER (
-                WHERE user_id IS NOT NULL
-                  AND principal_type = 'human'
-            ) AS active_users,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
         FROM usage_rows
         GROUP BY 1
@@ -1057,12 +1082,35 @@ async def get_usage_metrics(
         """
         SELECT
             to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
-            COUNT(*) AS conversations,
-            COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL) AS active_users
+            COUNT(*) AS conversations
         FROM conversations
         WHERE created_at >= :legacy_since
         GROUP BY 1
         ORDER BY 1 ASC
+        """
+    )
+    active_users_by_day_sql = _usage_query(
+        """
+        SELECT day, COUNT(DISTINCT user_id) AS active_users
+        FROM (
+            SELECT
+                to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+                user_id
+            FROM usage_rows
+            WHERE user_id IS NOT NULL
+              AND principal_type = 'human'
+
+            UNION ALL
+
+            SELECT
+                to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
+                user_id
+            FROM conversations
+            WHERE user_id IS NOT NULL
+              AND created_at >= :legacy_since
+        ) active_user_rows
+        GROUP BY day
+        ORDER BY day ASC
         """
     )
     tools_by_day_sql = sa.text(
@@ -1134,8 +1182,9 @@ async def get_usage_metrics(
     )
     by_tool_sql = sa.text(
         f"""
+        WITH {_tool_call_rows_cte()}
         SELECT
-            COALESCE(NULLIF(tool_name, ''), 'Unknown') AS tool_name,
+            tool_name,
             COUNT(*) AS calls,
             COALESCE(
                 SUM({_failed_tool_call_case()}),
@@ -1145,9 +1194,7 @@ async def get_usage_metrics(
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms,
             MAX(started_at) AS last_called_at
-        FROM conversation_parts
-        WHERE part_type = 'tool_request'
-          AND started_at >= :legacy_since
+        FROM tool_call_rows
         GROUP BY 1
         ORDER BY calls DESC, tool_name ASC
         """
@@ -1267,19 +1314,16 @@ async def get_usage_metrics(
         """
     )
     usage_by_agent_sql = _usage_query(
-        """
-        SELECT
-            agent_id,
-            MAX(agent_name) FILTER (WHERE agent_name IS NOT NULL) AS agent_name,
+        _usage_rows_by_agent_select(
+            """
             COUNT(*) AS requests,
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
-        FROM usage_rows
-        GROUP BY COALESCE(agent_id, agent_name), agent_id
-        ORDER BY requests DESC
-        """
+            """,
+            "requests DESC",
+        )
     )
     conversations_by_agent_sql = sa.text(
         """
@@ -1392,6 +1436,7 @@ async def get_usage_metrics(
         feedback_totals_row = (await session.execute(feedback_totals_sql, params)).mappings().one()
         usage_by_day_rows = (await session.execute(usage_by_day_sql, params)).mappings().all()
         conversations_by_day_rows = (await session.execute(conversations_by_day_sql, params)).mappings().all()
+        active_users_by_day_rows = (await session.execute(active_users_by_day_sql, params)).mappings().all()
         tools_by_day_rows = (await session.execute(tools_by_day_sql, params)).mappings().all()
         sub_agents_by_day_rows = (await session.execute(sub_agents_by_day_sql, params)).mappings().all()
         feedback_by_day_rows = (await session.execute(feedback_by_day_sql, params)).mappings().all()
@@ -1504,14 +1549,16 @@ async def get_usage_metrics(
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
-            active_users=int(row["active_users"]),
             avg_request_duration_ms=_optional_float(row["avg_request_duration_ms"]),
         )
     for row in conversations_by_day_rows:
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.conversations = int(row["conversations"])
-        item.active_users = max(item.active_users, int(row["active_users"]))
+    for row in active_users_by_day_rows:
+        day = row["day"]
+        item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
+        item.active_users = int(row["active_users"])
     for row in tools_by_day_rows:
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))

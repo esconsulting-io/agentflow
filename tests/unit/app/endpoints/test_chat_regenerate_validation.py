@@ -171,6 +171,37 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_load_prompt_configs(_user_id: str) -> dict[str, Any]:
         return {}
 
+    async def _stub_gather_authorized_attachment_contents(
+        _attachment_ids: list[str],
+        _current_user: Auth0User,
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def _stub_try_acquire_request_lock(**_kwargs: Any) -> bool:
+        return True
+
+    async def _stub_release_request_lock(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _stub_start_conversation_run(**_kwargs: Any) -> tuple[None, None]:
+        return None, None
+
+    async def _stub_finish_conversation_run(**_kwargs: Any) -> None:
+        return None
+
+    def _stub_build_runtime_kwargs(_request: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    def _stub_build_request_context(**_kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    def _stub_schedule_memory_creation(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    def _stub_fire_and_forget(coro: Any, *, description: str, on_error: Any = None) -> None:
+        _ = (description, on_error)
+        coro.close()
+
     async def _stub_reserve_and_persist(**kwargs: Any) -> int:
         captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
         return 1
@@ -196,6 +227,20 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "recall_conversations_for_memory_policy", _stub_recall_conversations)
     monkeypatch.setattr(execution_module, "_fetch_user_profile", _stub_fetch_user_profile)
     monkeypatch.setattr(execution_module, "_load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr(
+        execution_module,
+        "gather_authorized_attachment_contents",
+        _stub_gather_authorized_attachment_contents,
+    )
+    monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
+    monkeypatch.setattr(execution_module, "release_request_lock", _stub_release_request_lock)
+    monkeypatch.setattr(execution_module, "_start_conversation_run_best_effort", _stub_start_conversation_run)
+    monkeypatch.setattr(execution_module, "_finish_conversation_run_best_effort", _stub_finish_conversation_run)
+    monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr(execution_module, "_build_request_context", _stub_build_request_context)
+    monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
+    monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
+    monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)
     monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
     monkeypatch.setattr(ConversationService, "get_conversation_part", staticmethod(_stub_get_conversation_part))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
@@ -317,8 +362,9 @@ def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_c
         },
     }
 
-    client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
 
+    assert response.status_code == 200, response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
     assert captured["invalidated_for"] == [_CONVERSATION_ID]
 
@@ -333,8 +379,9 @@ def test_regenerate_marks_replaced_but_skips_checkpoint_when_target_above_covere
         },
     }
 
-    client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
 
+    assert response.status_code == 200, response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 15)]
     assert captured["invalidated_for"] == []
 

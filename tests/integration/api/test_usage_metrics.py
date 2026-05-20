@@ -189,18 +189,19 @@ async def _insert_event(
     duration_ms: int | None = 1000,
     success: bool = True,
     created_at: datetime | None = None,
+    conversation_id: str | None = None,
 ) -> None:
     db = await get_database()
     sql = sa.text(
         """
         INSERT INTO llm_usage_events (
             created_at, tenant_name, user_id, principal_type,
-            agent_id, agent_name, provider, model_name,
+            agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd,
             pricing_version, duration_ms, success
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
-            :agent_id, :agent_name, :provider, :model_name,
+            :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, 0, 0, 0,
             '2026-04-23', :duration_ms, :success
         )
@@ -216,6 +217,7 @@ async def _insert_event(
                 "principal_type": principal_type,
                 "agent_id": agent_id,
                 "agent_name": agent_name,
+                "conversation_id": conversation_id,
                 "provider": provider,
                 "model_name": model_name,
                 "input_tokens": input_tokens,
@@ -242,6 +244,7 @@ async def _insert_part(
     duration_ms: int | None = None,
     feedback: str | None = None,
     feedback_updated_at: datetime | None = None,
+    error_info: dict[str, object] | None = None,
 ) -> None:
     db = await get_database()
     completed_at = _naive_utc(started_at + timedelta(milliseconds=duration_ms or 0)) if duration_ms else None
@@ -251,13 +254,15 @@ async def _insert_part(
         """
         INSERT INTO conversation_parts (
             id, conversation_id, part_type, seq, content, call_id, parent_call_id, root_call_id,
-            tool_name, status, started_at, completed_at, duration_ms, feedback, feedback_updated_at
+            tool_name, status, started_at, completed_at, duration_ms, feedback,
+            feedback_updated_at, error_info
         ) VALUES (
             :id, :conversation_id, :part_type, :seq, :content, :call_id, :parent_call_id, :root_call_id,
-            :tool_name, :status, :started_at, :completed_at, :duration_ms, :feedback, :feedback_updated_at
+            :tool_name, :status, :started_at, :completed_at, :duration_ms, :feedback,
+            :feedback_updated_at, :error_info
         )
         """
-    )
+    ).bindparams(sa.bindparam("error_info", type_=sa.JSON(none_as_null=True)))
     async with db.async_session_factory() as session:
         await session.execute(
             sql,
@@ -277,6 +282,7 @@ async def _insert_part(
                 "duration_ms": duration_ms,
                 "feedback": feedback,
                 "feedback_updated_at": _naive_utc(feedback_updated_at) if feedback_updated_at else None,
+                "error_info": error_info,
             },
         )
         await session.commit()
@@ -313,6 +319,35 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     assert body["by_agent"] == []
     assert len(body["heatmap"]) == 7 * 24
     assert all(bucket["requests"] == 0 and bucket["tool_calls"] == 0 for bucket in body["heatmap"])
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_by_day_active_users_unions_usage_and_conversations(authed_client):
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    agent_id = "usage_metrics_agent_daily_active_users"
+
+    await _insert_agent(agent_id=agent_id, agent_name="Daily Active Users Agent")
+    await _insert_event(
+        user_id="auth0|alice",
+        agent_id=agent_id,
+        agent_name="Daily Active Users Agent",
+        created_at=now,
+    )
+    await _insert_conversation(
+        conversation_id="usage_metrics_conv_daily_active_bob",
+        user_id="auth0|bob",
+        agent_id=agent_id,
+        created_at=now,
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["active_users"] == 2
+    populated_day = next(row for row in body["by_day"] if row["date"] == now.strftime("%Y-%m-%d"))
+    assert populated_day["active_users"] == 2
 
 
 @pytest.mark.asyncio
@@ -648,6 +683,98 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert heatmap_bucket["active_users"] == 2
     assert heatmap_bucket["tool_calls"] == 4
     assert heatmap_bucket["sub_agent_calls"] == 2
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_treats_completed_tool_with_empty_error_info_as_success(authed_client):
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    agent_id = "usage_metrics_agent_empty_error_info"
+    conversation_id = "usage_metrics_conv_empty_error_info"
+
+    await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics MainAgent")
+    await _insert_conversation(
+        conversation_id=conversation_id,
+        user_id="auth0|alice",
+        agent_id=agent_id,
+        created_at=now,
+    )
+    await _insert_part(
+        conversation_id=conversation_id,
+        part_type="tool_request",
+        seq=1,
+        tool_name="search_web",
+        status="completed",
+        duration_ms=100,
+        started_at=now,
+        error_info={},
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["tool_calls"] == 1
+    assert body["totals"]["failed_tool_calls"] == 0
+    assert body["totals"]["tool_success_rate"] == pytest.approx(100.0)
+    assert len(body["by_tool"]) == 1
+    tool_row = body["by_tool"][0]
+    assert tool_row["tool_name"] == "search_web"
+    assert tool_row["calls"] == 1
+    assert tool_row["failed_calls"] == 0
+    assert tool_row["success_rate"] == pytest.approx(100.0)
+    assert tool_row["avg_duration_ms"] == pytest.approx(100.0)
+    assert tool_row["p95_duration_ms"] == pytest.approx(100.0)
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_by_agent_uses_conversation_agent_for_requests_and_tools(authed_client):
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    main_agent_id = "usage_metrics_agent_main"
+    snowflake_agent_id = "usage_metrics_agent_snowflake"
+    conversation_id = "usage_metrics_conv_snowflake"
+
+    await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
+    await _insert_agent(agent_id=snowflake_agent_id, agent_name="SnowflakeAgent")
+    await _insert_conversation(
+        conversation_id=conversation_id,
+        user_id="auth0|alice",
+        agent_id=snowflake_agent_id,
+        created_at=now,
+    )
+    await _insert_event(
+        user_id="auth0|alice",
+        agent_id=main_agent_id,
+        agent_name="Usage Metrics MainAgent",
+        conversation_id=conversation_id,
+        input_tokens=50,
+        output_tokens=25,
+        duration_ms=500,
+        created_at=now,
+    )
+    await _insert_part(
+        conversation_id=conversation_id,
+        part_type="tool_request",
+        seq=1,
+        tool_name="execute_sql_query",
+        status="completed",
+        duration_ms=250,
+        started_at=now,
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    by_agent = {row["agent_id"]: row for row in resp.json()["by_agent"]}
+    assert snowflake_agent_id in by_agent
+    assert main_agent_id not in by_agent
+    assert by_agent[snowflake_agent_id]["agent_name"] == "SnowflakeAgent"
+    assert by_agent[snowflake_agent_id]["requests"] == 1
+    assert by_agent[snowflake_agent_id]["conversations"] == 1
+    assert by_agent[snowflake_agent_id]["tool_calls"] == 1
+    assert by_agent[snowflake_agent_id]["input_tokens"] == 50
+    assert by_agent[snowflake_agent_id]["output_tokens"] == 25
 
 
 @pytest.mark.asyncio

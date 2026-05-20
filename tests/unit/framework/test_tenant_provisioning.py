@@ -31,12 +31,13 @@ from framework.database.tenant_provisioning import TenantProvisioner
 
 
 @pytest.fixture(autouse=True)
-def _clear_tenant_contextvar():
+def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
     """Guarantee a clean tenant contextvar on entry and exit.
 
     ``seed_default_data`` mutates the contextvar; a leak here would poison
     downstream tests that assume no tenant is pinned.
     """
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unit:secret@db.internal:5432/incumbent")
     set_current_tenant(None)
     yield
     set_current_tenant(None)

@@ -178,6 +178,7 @@ async def _insert_event(
     output_cost_usd: float = 0.4,
     success: bool = True,
     created_at: datetime | None = None,
+    conversation_id: str | None = None,
 ) -> None:
     """Insert a single row into ``llm_usage_events`` with sensible defaults.
 
@@ -190,13 +191,13 @@ async def _insert_event(
         """
         INSERT INTO llm_usage_events (
             created_at, tenant_name, user_id, principal_type,
-            agent_id, agent_name, provider, model_name,
+            agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
             pricing_version, success
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
-            :agent_id, :agent_name, :provider, :model_name,
+            :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens, :reasoning_tokens,
             :input_cost_usd, :output_cost_usd, :total_cost_usd,
             :pricing_version, :success
@@ -213,6 +214,7 @@ async def _insert_event(
                 "principal_type": principal_type,
                 "agent_id": agent_id,
                 "agent_name": agent_name,
+                "conversation_id": conversation_id,
                 "provider": provider,
                 "model_name": model_name,
                 "input_tokens": input_tokens,
@@ -226,6 +228,36 @@ async def _insert_event(
                 "pricing_version": "2026-04-23",
                 "success": success,
             },
+        )
+        await session.commit()
+
+
+async def _insert_agent_conversation(
+    *,
+    agent_id: str,
+    agent_name: str,
+    conversation_id: str,
+    user_id: str | None = "auth0|alice",
+) -> None:
+    db = await get_database()
+    agent_sql = sa.text(
+        """
+        INSERT INTO agents (id, name, implementation_type, is_active)
+        VALUES (:agent_id, :agent_name, 'user', true)
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+        """
+    )
+    conversation_sql = sa.text(
+        """
+        INSERT INTO conversations (id, user_id, title, agent_id, is_active)
+        VALUES (:conversation_id, :user_id, 'Usage summary test', :agent_id, true)
+        """
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(agent_sql, {"agent_id": agent_id, "agent_name": agent_name})
+        await session.execute(
+            conversation_sql,
+            {"conversation_id": conversation_id, "user_id": user_id, "agent_id": agent_id},
         )
         await session.commit()
 
@@ -247,18 +279,11 @@ async def _insert_legacy_metric(
     db = await get_database()
     created_at = (timestamp or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
     conversation_id = f"usage_conv_{uuid.uuid4().hex[:12]}"
-    agent_sql = sa.text(
-        """
-        INSERT INTO agents (id, name, implementation_type, is_active)
-        VALUES (:agent_id, :agent_name, 'user', true)
-        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
-        """
-    )
-    conversation_sql = sa.text(
-        """
-        INSERT INTO conversations (id, user_id, title, agent_id, is_active)
-        VALUES (:conversation_id, :user_id, 'Usage legacy metric', :agent_id, true)
-        """
+    await _insert_agent_conversation(
+        agent_id=agent_id,
+        agent_name=agent_name,
+        conversation_id=conversation_id,
+        user_id=user_id,
     )
     metric_sql = sa.text(
         """
@@ -294,8 +319,6 @@ async def _insert_legacy_metric(
         "timestamp": created_at,
     }
     async with db.async_session_factory() as session:
-        await session.execute(agent_sql, values)
-        await session.execute(conversation_sql, values)
         await session.execute(metric_sql, values)
         await session.commit()
 
@@ -440,6 +463,36 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     assert by_day[day2.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(1.5)
     assert by_day[day1.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(3.0)
     assert by_day[day0.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(3.5)
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_by_agent_uses_conversation_agent(authed_client):
+    main_agent_id = "usage_agent_main"
+    snowflake_agent_id = "usage_agent_snowflake"
+    conversation_id = "usage_conv_snowflake"
+
+    await _insert_agent_conversation(
+        agent_id=snowflake_agent_id,
+        agent_name="SnowflakeAgent",
+        conversation_id=conversation_id,
+    )
+    await _insert_event(
+        agent_id=main_agent_id,
+        agent_name="MainAgent",
+        conversation_id=conversation_id,
+        total_cost_usd=1.5,
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200, r.text
+    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    assert snowflake_agent_id in by_agent
+    assert main_agent_id not in by_agent
+    assert by_agent[snowflake_agent_id]["agent_name"] == "SnowflakeAgent"
+    assert by_agent[snowflake_agent_id]["requests"] == 1
+    assert by_agent[snowflake_agent_id]["cost_usd"] == pytest.approx(1.5)
 
 
 @pytest.mark.asyncio

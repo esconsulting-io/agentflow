@@ -375,7 +375,7 @@ class ConversationPart(Base):
     tool_name = Column(String(255))  # Tool/sub-agent name
     input_data = Column(JSON)
     output_data = Column(JSON)
-    error_info = Column(JSON)
+    error_info = Column(JSON(none_as_null=True))
     status = Column(String(50))  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
 
     started_at = Column(DateTime, default=func.now(), nullable=False)
