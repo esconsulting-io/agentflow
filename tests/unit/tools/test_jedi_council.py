@@ -145,7 +145,11 @@ async def test_happy_path_council_size_2_rounds_1():
     assert final["rounds_run"] == 1
 
     phases_seen = [r.get("phase") for r in results if "phase" in r]
-    assert all(r["type"] == "tool_progress" for r in results[:-1] if "phase" in r)
+    assert all(r["type"] == "artifact_progress" for r in results[:-1] if "phase" in r)
+    result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert result_deltas
+    assert result_deltas[-1]["state"]["stream_status"] == "complete"
+    assert result_deltas[-1]["content"]["synthesis"] == "The Council recommends X."
     # Each phase transition must have been yielded at least once.
     assert "casting" in phases_seen
     assert "cast_assembled" in phases_seen
@@ -163,6 +167,52 @@ async def test_happy_path_council_size_2_rounds_1():
     for turn in final_content["turns"]:
         assert turn["streaming"] is False
         assert turn["argument"].startswith("Turn argument from model")
+
+
+async def test_error_delta_uses_persisted_error_content():
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=None),
+        patch("tools.internal.jedi_council.ServiceRegistry.get", return_value=SimpleNamespace()),
+        patch("tools.internal.jedi_council._cast_council", new=AsyncMock(side_effect=RuntimeError("casting down"))),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    error_deltas = [item for item in results if item.get("type") == "artifact_result_delta"]
+    assert error_deltas[-1]["state"]["stream_status"] == "error"
+    assert error_deltas[-1]["content"] == update_calls[-1]
+    assert error_deltas[-1]["content"]["phase"] == "error"
+    assert "casting down" in error_deltas[-1]["content"]["status_label"]
+
+
+async def test_result_delta_fallback_preserves_conversation_id(monkeypatch):
+    from tools.internal import jedi_council as jedi_council_module
+
+    monkeypatch.setattr(jedi_council_module, "artifact_result_delta_payload", lambda **_kwargs: None)
+
+    payload = jedi_council_module._jedi_result_delta(
+        "art_without_helper_payload",
+        {"phase": "casting"},
+        state={"stream_status": "in_progress"},
+        conversation_id=_CONV_ID,
+    )
+
+    assert payload == {
+        "type": "artifact_result_delta",
+        "artifact_id": "art_without_helper_payload",
+        "artifact_type": "jedi_council_debate",
+        "conversation_id": _CONV_ID,
+        "content": {"phase": "casting"},
+        "state": {"stream_status": "in_progress"},
+    }
 
 
 async def test_bounds_clamping():
@@ -471,7 +521,7 @@ async def test_round_status_picks_three_way_flavor(round_num, total_rounds, expe
 
 
 async def test_jedi_council_does_not_declare_decorator_progress_phrases():
-    """``jedi_council`` yields its own ``ToolProgress`` deltas per artifact transition
+    """``jedi_council`` yields its own ``ArtifactProgress`` deltas per artifact transition
     (casting → cast_assembled → round_*_turn → synthesizing → complete), so declaring
     ``progress_updates=`` on the decorator would race the body's status writes against
     a filler rotation. The unified emit pathway and the per-tool yields are
@@ -481,6 +531,6 @@ async def test_jedi_council_does_not_declare_decorator_progress_phrases():
 
     tool_instance = jedi_council.get()
     assert tool_instance.progress_updates == (), (
-        "jedi_council yields its own ToolProgress per phase — adding decorator rotation "
+        "jedi_council yields its own ArtifactProgress per phase — adding decorator rotation "
         "would conflict with the body's status writes."
     )

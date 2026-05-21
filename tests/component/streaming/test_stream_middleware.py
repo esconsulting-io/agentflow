@@ -1139,11 +1139,19 @@ class TestStreamingArtifacts:
             stream_status="executing",
             has_renderable_payload=True,
         )
+        first_payloads = middleware.drain_live_stream_payloads()
+        assert first_payloads[-1]["type"] == "artifact_result_delta"
+        assert first_payloads[-1]["artifact_id"] == "art_plan_stream_123"
+        assert first_payloads[-1]["artifact_type"] == "draft_plan"
+        assert first_payloads[-1]["state"]["stream_status"] == "executing"
 
         # No transition: still executing with renderable payload. Content
         # persisted to DB, but no redundant wire marker.
         second_partial = await middleware.process_chunk("<step><content>Step 2</content></step>")
         assert second_partial == ""
+        second_payloads = middleware.drain_live_stream_payloads()
+        assert second_payloads[-1]["type"] == "artifact_result_delta"
+        assert second_payloads[-1]["state"]["stream_status"] == "executing"
 
         # Transition: executing -> complete.
         complete = await middleware.process_chunk("</steps></draft_plan>")
@@ -1153,6 +1161,9 @@ class TestStreamingArtifacts:
             stream_status="complete",
             has_renderable_payload=True,
         )
+        complete_payloads = middleware.drain_live_stream_payloads()
+        assert complete_payloads[-1]["type"] == "artifact_result_delta"
+        assert complete_payloads[-1]["state"]["stream_status"] == "complete"
         # Each partial chunk still persists fresh content to the DB.
         assert len(updated_contents) >= 3
 

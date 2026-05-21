@@ -19,7 +19,8 @@ Shape of a single invocation:
   5. Mark artifact complete; return {artifact_id, answer} to the main agent
 
 The tool updates the rich artifact for the canvas panel and yields compact
-``tool_progress`` deltas for the generic tool-progress sidebar path.
+``artifact_progress`` / ``artifact_result_delta`` deltas so the panel can
+render live without polling the artifact endpoint for every transition.
 """
 
 from __future__ import annotations
@@ -34,12 +35,13 @@ from typing import Any
 from agents.jedi_agent import JediAgent
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
+from framework.artifacts.progress import artifact_result_delta_payload
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.progress import ToolProgress
+from framework.tools.progress import ArtifactProgress
 from tools.internal._jedi_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_MODELS,
@@ -99,18 +101,53 @@ def _completed_turn_count(turns: list[dict[str, Any]]) -> int:
     return sum(1 for turn in turns if turn.get("argument"))
 
 
-def _jedi_progress(artifact_id: str, phase: str, **extra: Any) -> ToolProgress:
+def _jedi_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
     # ``status_label`` drives the artifact panel header; ``status`` is the
     # canonical field the inline chat loading message reads. Carry the same
-    # copy in both so a ``ToolProgress`` delta never clears the user-visible
+    # copy in both so an ``ArtifactProgress`` delta never clears the user-visible
     # loading line just because ``status`` was missing.
     status = extra.get("status_label")
-    return ToolProgress(
+    return ArtifactProgress(
         artifact_id=artifact_id,
+        artifact_type=_ARTIFACT_TYPE,
         phase=phase,
         status=status,
         **extra,
     )
+
+
+def _jedi_result_delta(
+    artifact_id: str,
+    content: dict[str, Any],
+    *,
+    state: dict[str, Any],
+    artifact: Any | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    payload_extra = dict(extra)
+    conversation_id = payload_extra.pop("conversation_id", None)
+    payload = artifact_result_delta_payload(
+        artifact=artifact,
+        artifact_id=artifact_id,
+        artifact_type=_ARTIFACT_TYPE,
+        conversation_id=conversation_id,
+        content=content,
+        state=state,
+        **payload_extra,
+    )
+    if payload is not None:
+        return payload
+    fallback = {
+        "type": "artifact_result_delta",
+        "artifact_id": artifact_id,
+        "artifact_type": _ARTIFACT_TYPE,
+        "content": content,
+        "state": state,
+        **payload_extra,
+    }
+    if conversation_id:
+        fallback["conversation_id"] = conversation_id
+    return fallback
 
 
 async def _create_initial_artifact(
@@ -134,9 +171,9 @@ async def _create_initial_artifact(
     )
 
 
-async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id: str) -> None:
+async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
     try:
-        await ArtifactService.update_artifact_content(
+        return await ArtifactService.update_artifact_content(
             artifact_id=artifact_id,
             content=content,
             updated_by_part_id=message_id,
@@ -147,31 +184,37 @@ async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id
             event="jedi_council.artifact_update_failed",
             data={"artifact_id": artifact_id, "error": str(e)},
         )
+    return None
 
 
-async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> None:
-    await _update_artifact(artifact_id, content, message_id)
+async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
+    artifact = await _update_artifact(artifact_id, content, message_id)
     try:
-        await ArtifactService.update_artifact_state(
+        state_artifact = await ArtifactService.update_artifact_state(
             artifact_id=artifact_id,
             state={"stream_status": "complete"},
         )
+        return state_artifact or artifact
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(
             "Failed to mark jedi_council_debate artifact complete",
             event="jedi_council.artifact_state_failed",
             data={"artifact_id": artifact_id, "error": str(e)},
         )
+    return artifact
 
 
-async def _mark_error(artifact_id: str, message_id: str, error: str, content: dict[str, Any]) -> None:
-    content = {**content, "phase": "error", "status_label": f"The Council falters: {error[:120]}"}
-    await _update_artifact(artifact_id, content, message_id)
+async def _mark_error(artifact_id: str, message_id: str, error: str, content: dict[str, Any]) -> Any:
+    content["phase"] = "error"
+    content["status_label"] = f"The Council falters: {error[:120]}"
+    artifact = await _update_artifact(artifact_id, content, message_id)
     with contextlib.suppress(ValueError, TypeError, RuntimeError):
-        await ArtifactService.update_artifact_state(
+        state_artifact = await ArtifactService.update_artifact_state(
             artifact_id=artifact_id,
             state={"stream_status": "error"},
         )
+        return state_artifact or artifact
+    return artifact
 
 
 async def _cast_council(
@@ -487,8 +530,8 @@ async def _stream_synthesis(
         # warms up to the first stride-sized update.
         if artifact_content.get("synthesis"):
             artifact_content["synthesis"] = ""
-            await _update_artifact(artifact_id, artifact_content, message_id)
-            yield {"artifact_id": artifact_id}
+            artifact = await _update_artifact(artifact_id, artifact_content, message_id)
+            yield {"artifact_id": artifact_id, "artifact": artifact}
         try:
             stream = await llm_service.create_chat_completion(
                 messages=messages,
@@ -510,8 +553,8 @@ async def _stream_synthesis(
                 synthesis_text += piece
                 if len(synthesis_text) - last_persisted_len >= _SYNTHESIS_UPDATE_STRIDE:
                     artifact_content["synthesis"] = synthesis_text
-                    await _update_artifact(artifact_id, artifact_content, message_id)
-                    yield {"artifact_id": artifact_id, "synthesis_chars": len(synthesis_text)}
+                    artifact = await _update_artifact(artifact_id, artifact_content, message_id)
+                    yield {"artifact_id": artifact_id, "artifact": artifact, "synthesis_chars": len(synthesis_text)}
                     last_persisted_len = len(synthesis_text)
             # Synthesis stream ran to completion for this model — stop here.
             last_error = None
@@ -538,8 +581,13 @@ async def _stream_synthesis(
 
     # Final persist
     artifact_content["synthesis"] = synthesis_text
-    await _update_artifact(artifact_id, artifact_content, message_id)
-    yield {"artifact_id": artifact_id, "synthesis_text": synthesis_text, "synthesis_chars": len(synthesis_text)}
+    artifact = await _update_artifact(artifact_id, artifact_content, message_id)
+    yield {
+        "artifact_id": artifact_id,
+        "artifact": artifact,
+        "synthesis_text": synthesis_text,
+        "synthesis_chars": len(synthesis_text),
+    }
 
 
 @tool(
@@ -564,7 +612,7 @@ async def jedi_council(
     council_size: int = 3,
     rounds: int = 3,
     **kwargs: Any,
-) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
+) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
     Convene the Jedi Council to deliberate on a question.
 
@@ -611,10 +659,16 @@ async def jedi_council(
         "turns": [],
         "synthesis": None,
     }
+    yield _jedi_result_delta(
+        artifact_id,
+        content,
+        artifact=artifact,
+        state={"stream_status": "in_progress"},
+        conversation_id=conversation_id,
+    )
     yield _jedi_progress(
         artifact_id,
         "casting",
-        artifact_type=_ARTIFACT_TYPE,
         status_label=content["status_label"],
     )
 
@@ -627,7 +681,14 @@ async def jedi_council(
         content["cast"] = cast
         content["phase"] = "cast_assembled"
         content["status_label"] = CAST_ASSEMBLED_TEMPLATE.format(names=", ".join(j["name"] for j in cast))
-        await _update_artifact(artifact_id, content, message_id)
+        artifact = await _update_artifact(artifact_id, content, message_id)
+        yield _jedi_result_delta(
+            artifact_id,
+            content,
+            artifact=artifact,
+            state={"stream_status": "in_progress"},
+            conversation_id=conversation_id,
+        )
         yield _jedi_progress(
             artifact_id,
             "cast_assembled",
@@ -639,7 +700,14 @@ async def jedi_council(
         for r in range(1, rounds + 1):
             content["phase"] = f"round_{r}"
             content["status_label"] = _round_status(r, rounds)
-            await _update_artifact(artifact_id, content, message_id)
+            artifact = await _update_artifact(artifact_id, content, message_id)
+            yield _jedi_result_delta(
+                artifact_id,
+                content,
+                artifact=artifact,
+                state={"stream_status": "executing"},
+                conversation_id=conversation_id,
+            )
             yield _jedi_progress(
                 artifact_id,
                 f"round_{r}_start",
@@ -664,7 +732,14 @@ async def jedi_council(
                     }
                 )
                 content["status_label"] = JEDI_SPEAKING_TEMPLATE.format(name=jedi["name"])
-                await _update_artifact(artifact_id, content, message_id)
+                artifact = await _update_artifact(artifact_id, content, message_id)
+                yield _jedi_result_delta(
+                    artifact_id,
+                    content,
+                    artifact=artifact,
+                    state={"stream_status": "executing"},
+                    conversation_id=conversation_id,
+                )
                 yield _jedi_progress(
                     artifact_id,
                     f"round_{r}_turn",
@@ -692,7 +767,14 @@ async def jedi_council(
 
                 content["turns"][-1]["argument"] = argument
                 content["turns"][-1]["streaming"] = False
-                await _update_artifact(artifact_id, content, message_id)
+                artifact = await _update_artifact(artifact_id, content, message_id)
+                yield _jedi_result_delta(
+                    artifact_id,
+                    content,
+                    artifact=artifact,
+                    state={"stream_status": "executing"},
+                    conversation_id=conversation_id,
+                )
                 yield _jedi_progress(
                     artifact_id,
                     f"round_{r}_turn_done",
@@ -707,7 +789,14 @@ async def jedi_council(
         # --- 3. Synthesis ---------------------------------------------------
         content["phase"] = "synthesizing"
         content["status_label"] = SYNTHESIS_STATUS
-        await _update_artifact(artifact_id, content, message_id)
+        artifact = await _update_artifact(artifact_id, content, message_id)
+        yield _jedi_result_delta(
+            artifact_id,
+            content,
+            artifact=artifact,
+            state={"stream_status": "executing"},
+            conversation_id=conversation_id,
+        )
         yield _jedi_progress(
             artifact_id,
             "synthesizing",
@@ -729,6 +818,14 @@ async def jedi_council(
         ):
             if "synthesis_text" in update:
                 synthesis_text = update["synthesis_text"]
+            yield _jedi_result_delta(
+                artifact_id,
+                content,
+                artifact=update.get("artifact"),
+                state={"stream_status": "executing"},
+                conversation_id=conversation_id,
+                synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
+            )
             yield _jedi_progress(
                 artifact_id,
                 "synthesizing",
@@ -742,7 +839,14 @@ async def jedi_council(
         content["phase"] = "complete"
         content["status_label"] = COMPLETE_STATUS
         content["synthesis"] = synthesis_text
-        await _mark_complete(artifact_id, content, message_id)
+        artifact = await _mark_complete(artifact_id, content, message_id)
+        yield _jedi_result_delta(
+            artifact_id,
+            content,
+            artifact=artifact,
+            state={"stream_status": "complete"},
+            conversation_id=conversation_id,
+        )
         yield _jedi_progress(
             artifact_id,
             "complete",
@@ -757,7 +861,15 @@ async def jedi_council(
             data={"error": str(e), "artifact_id": artifact_id},
             exc_info=True,
         )
-        await _mark_error(artifact_id, message_id, str(e), content)
+        artifact = await _mark_error(artifact_id, message_id, str(e), content)
+        yield _jedi_result_delta(
+            artifact_id,
+            content,
+            artifact=artifact,
+            state={"stream_status": "error"},
+            conversation_id=conversation_id,
+            error=str(e),
+        )
         # ``artifact_type`` must round-trip on the error path too so a failed
         # debate (with partial transcript) can still render the re-open chip
         # after a page reload. Same reasoning as the success path below.

@@ -10,6 +10,7 @@ from framework.artifacts import artifact
     default_status="Complete",
     in_progress_status="Deliberating",
     auto_open="on_output",
+    supports_streaming=False,
     description="A multi-LLM deliberation from the Jedi Council tool.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

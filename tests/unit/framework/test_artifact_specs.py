@@ -3,7 +3,11 @@
 import pytest
 
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
+from framework.artifacts.progress import (
+    artifact_progress_payload,
+    artifact_progress_state,
+    artifact_result_delta_payload,
+)
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     get_content_schema,
@@ -39,6 +43,73 @@ def test_inline_artifacts_do_not_auto_open_sidebar():
     assert _DEFAULTS["magazine"].auto_open == "never"
     assert _DEFAULTS["podcast_episode"].display_mode == "inline"
     assert _DEFAULTS["podcast_episode"].auto_open == "never"
+
+
+def test_jedi_council_is_tool_driven_not_xml_streamed():
+    default = get_artifact_default("jedi_council_debate")
+
+    assert default is not None
+    assert default.supports_streaming is False
+    assert default.auto_open == "on_output"
+
+
+def test_artifact_result_delta_payload_omits_empty_optional_fields():
+    payload = artifact_result_delta_payload(
+        artifact_id="art_live_1",
+        artifact_type="tenant_custom_artifact",
+        conversation_id="conv_live",
+        content={"title": "Partial"},
+        state={"stream_status": "executing"},
+    )
+
+    assert payload == {
+        "type": "artifact_result_delta",
+        "artifact_id": "art_live_1",
+        "artifact_type": "tenant_custom_artifact",
+        "conversation_id": "conv_live",
+        "content": {"title": "Partial"},
+        "state": {"stream_status": "executing"},
+    }
+
+
+def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatch):
+    import framework.artifacts.preview as preview_module
+    import framework.artifacts.progress as progress_module
+
+    warnings = []
+
+    def _raise_preview_error(_artifact_type, _content):
+        raise ValueError("missing preview title")
+
+    def _capture_warning(message, *, event=None, data=None):
+        warnings.append({"message": message, "event": event, "data": data})
+
+    monkeypatch.setattr(preview_module, "compute_artifact_preview", _raise_preview_error)
+    monkeypatch.setattr(progress_module.logger, "warning", _capture_warning)
+
+    payload = artifact_result_delta_payload(
+        artifact_id="art_live_1",
+        artifact_type="report",
+        content={"title": "Partial"},
+    )
+
+    assert payload == {
+        "type": "artifact_result_delta",
+        "artifact_id": "art_live_1",
+        "artifact_type": "report",
+        "content": {"title": "Partial"},
+    }
+    assert warnings == [
+        {
+            "message": "Failed to compute artifact live preview",
+            "event": "artifact.result_delta_preview_failed",
+            "data": {
+                "artifact_id": "art_live_1",
+                "artifact_type": "report",
+                "error": "missing preview title",
+            },
+        }
+    ]
 
 
 # ---------------------------------------------------------------------------

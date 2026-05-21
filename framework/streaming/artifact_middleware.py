@@ -30,6 +30,7 @@ from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.progress import (
     artifact_progress_payload,
     artifact_progress_state,
+    artifact_result_delta_payload,
     artifact_uses_progress_stream,
 )
 from framework.artifacts.task_payloads import normalize_tasks_table_payload
@@ -382,6 +383,32 @@ class ArtifactMiddleware:
         payloads = self._queued_live_stream_payloads
         self._queued_live_stream_payloads = []
         return payloads
+
+    def _artifact_streams_result(self, artifact_type: str | None = None) -> bool:
+        resolved_type = artifact_type or self.tag_type
+        artifact_default = get_artifact_default(resolved_type) if resolved_type else None
+        return bool(artifact_default is None or artifact_default.stream_result)
+
+    def _queue_artifact_result_delta(
+        self,
+        artifact: ArtifactData | Any,
+        *,
+        content: dict[str, Any],
+        state: dict[str, Any] | None = None,
+    ) -> None:
+        artifact_id = getattr(artifact, "id", None)
+        artifact_type = getattr(artifact, "artifact_type", None) or self.tag_type
+        if not artifact_id or not artifact_type:
+            return
+
+        payload = artifact_result_delta_payload(
+            artifact=artifact,
+            artifact_type=artifact_type,
+            content=content,
+            state=state,
+        )
+        if payload:
+            self._queued_live_stream_payloads.append(payload)
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -1579,6 +1606,11 @@ class ArtifactMiddleware:
 
             self.last_partial_renderable_unit_count = renderable_unit_count
             self.last_partial_content_signature = partial_content_signature
+            self._queue_artifact_result_delta(
+                artifact,
+                content=partial_content,
+                state={"stream_status": "executing"},
+            )
             marker = self._emit_artifact_marker_if_changed(
                 artifact_type=artifact_type,
                 artifact_id=artifact.id,
@@ -1991,11 +2023,18 @@ class ArtifactMiddleware:
             if artifact:
                 self._assert_stream_status_transition("complete")
                 terminal_state = self._terminal_artifact_state(artifact_type, "complete")
-                await ArtifactService.update_artifact_state(
+                state_artifact = await ArtifactService.update_artifact_state(
                     artifact_id=artifact.id,
                     state=terminal_state,
                 )
+                artifact_for_delta = state_artifact or artifact
                 has_renderable_payload, _ = self._compute_artifact_render_meta(artifact_type, content)
+                if self._artifact_streams_result(artifact_type):
+                    self._queue_artifact_result_delta(
+                        artifact_for_delta,
+                        content=content,
+                        state=terminal_state,
+                    )
                 await self._write_artifact_context(
                     artifact_type,
                     artifact.id,
@@ -2073,12 +2112,19 @@ class ArtifactMiddleware:
                 context_state = artifact.state or {}
                 if stream_status:
                     state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
-                    await ArtifactService.update_artifact_state(
+                    state_artifact = await ArtifactService.update_artifact_state(
                         artifact_id=artifact.id,
                         state=state_update,
                     )
+                    artifact = state_artifact or artifact
                     context_state = state_update
                 has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
+                if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
+                    self._queue_artifact_result_delta(
+                        artifact,
+                        content=content,
+                        state=context_state,
+                    )
                 await self._write_artifact_context(
                     self.tag_type,
                     artifact.id,
@@ -2109,6 +2155,12 @@ class ArtifactMiddleware:
         self._track_streamed_artifact(artifact.id)
 
         has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
+        if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
+            self._queue_artifact_result_delta(
+                artifact,
+                content=content,
+                state=artifact.state or {},
+            )
         await self._write_artifact_context(
             self.tag_type,
             artifact.id,

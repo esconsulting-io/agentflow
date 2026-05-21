@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
-from framework.tools.progress import ArtifactProgress
+from framework.logging.enhanced_logger import get_logger
+from framework.tools.progress import ArtifactProgress, ArtifactResultDelta
+
+logger = get_logger()
 
 
 def _resolve_artifact_default(
@@ -80,3 +84,75 @@ def artifact_progress_payload(
         status_label=state["status_label"],
         **extra,
     ).model_dump()
+
+
+def _artifact_string_attr(artifact: Any | None, name: str) -> str | None:
+    value = getattr(artifact, name, None)
+    return value if isinstance(value, str) else None
+
+
+def _artifact_state(artifact: Any | None) -> dict[str, Any]:
+    value = getattr(artifact, "state", None)
+    return value if isinstance(value, dict) else {}
+
+
+def _serialize_artifact_timestamp(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, (datetime, date)) else None
+
+
+def artifact_result_delta_payload(
+    *,
+    content: dict[str, Any],
+    state: dict[str, Any] | None = None,
+    artifact: Any | None = None,
+    artifact_id: str | None = None,
+    artifact_type: str | None = None,
+    conversation_id: str | None = None,
+    **extra: Any,
+) -> dict[str, Any] | None:
+    """Build an ``ArtifactResultDelta`` snapshot for live artifact rendering."""
+    resolved_id = artifact_id or _artifact_string_attr(artifact, "id")
+    resolved_type = artifact_type or _artifact_string_attr(artifact, "artifact_type")
+    if not resolved_id or not resolved_type:
+        return None
+
+    merged_state = {
+        **_artifact_state(artifact),
+        **(state or {}),
+    }
+    preview = None
+    try:
+        from framework.artifacts.preview import compute_artifact_preview
+
+        preview = compute_artifact_preview(resolved_type, content)
+    except (ImportError, TypeError, ValueError) as e:
+        logger.warning(
+            "Failed to compute artifact live preview",
+            event="artifact.result_delta_preview_failed",
+            data={
+                "artifact_id": resolved_id,
+                "artifact_type": resolved_type,
+                "error": str(e)[:240],
+            },
+        )
+        preview = None
+
+    payload_extra = dict(extra)
+    resolved_conversation_id = conversation_id or _artifact_string_attr(artifact, "conversation_id")
+    if resolved_conversation_id:
+        payload_extra["conversation_id"] = resolved_conversation_id
+    if merged_state:
+        payload_extra["state"] = merged_state
+    if preview is not None:
+        payload_extra["preview"] = preview
+
+    return ArtifactResultDelta(
+        artifact_id=resolved_id,
+        artifact_type=resolved_type,
+        content=content,
+        created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),
+        updated_by_part_id=_artifact_string_attr(artifact, "updated_by_part_id"),
+        created_at=_serialize_artifact_timestamp(getattr(artifact, "created_at", None)),
+        updated_at=_serialize_artifact_timestamp(getattr(artifact, "updated_at", None)),
+        **payload_extra,
+    ).model_dump(exclude_none=True)
