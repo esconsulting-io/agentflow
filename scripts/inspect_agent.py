@@ -82,10 +82,12 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of a human-readable table")
     args = parser.parse_args()
 
-    # Trigger all three content discoveries: prompts + artifacts + skills
-    # (each module discovers on import).
+    # Trigger content + tool discovery so local inspection matches startup.
     import framework.prompts  # noqa: F401
     import framework.skills  # noqa: F401
+    from framework.tools.discovery import import_tool_modules
+
+    import_tool_modules("tools")
 
     data = asyncio.run(_gather(args.agent))
 
