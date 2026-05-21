@@ -3,11 +3,8 @@
 from datetime import datetime, timezone
 import json
 
-import pytest
-
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.icon_resolver import IconResolver
-from framework.utils.salesforce_links import build_salesforce_record_url
 from framework.utils.serialization import cleanup_json_response, safe_json_loads
 
 # ── cleanup_json_response ──
@@ -115,55 +112,6 @@ class TestSafeJsonLoads:
     def test_malformed_json_missing_closing_brace(self):
         bad = '{"a": 1'
         assert safe_json_loads(bad) == bad
-
-
-# ── build_salesforce_record_url ──
-
-
-class TestBuildSalesforceRecordUrl:
-    def test_basic_url_18_char_id(self):
-        url = build_salesforce_record_url("https://myorg.salesforce.com", "001xx000003DGb2AAG")
-        assert url == "https://myorg.salesforce.com/001xx000003DGb2AAG"
-
-    def test_trailing_slash_normalized(self):
-        url = build_salesforce_record_url("https://myorg.salesforce.com/", "001xx000003DGb2AAG")
-        assert url == "https://myorg.salesforce.com/001xx000003DGb2AAG"
-
-    def test_15_char_id(self):
-        url = build_salesforce_record_url("https://myorg.salesforce.com", "001xx000003DGb2")
-        assert url == "https://myorg.salesforce.com/001xx000003DGb2"
-
-    def test_empty_instance_url_raises(self):
-        with pytest.raises(ValueError, match="required"):
-            build_salesforce_record_url("", "001xx000003DGb2AAG")
-
-    def test_none_instance_url_raises(self):
-        with pytest.raises(ValueError, match="required"):
-            build_salesforce_record_url(None, "001xx000003DGb2AAG")
-
-    def test_empty_record_id_raises(self):
-        with pytest.raises(ValueError, match="required"):
-            build_salesforce_record_url("https://myorg.salesforce.com", "")
-
-    def test_none_record_id_raises(self):
-        with pytest.raises(ValueError, match="required"):
-            build_salesforce_record_url("https://myorg.salesforce.com", None)
-
-    def test_invalid_id_too_short(self):
-        with pytest.raises(ValueError, match="must be 15 or 18"):
-            build_salesforce_record_url("https://myorg.salesforce.com", "001xx")
-
-    def test_invalid_id_too_long(self):
-        with pytest.raises(ValueError, match="must be 15 or 18"):
-            build_salesforce_record_url("https://myorg.salesforce.com", "001xx000003DGb2AAGXYZ")
-
-    def test_multiple_trailing_slashes(self):
-        url = build_salesforce_record_url("https://myorg.salesforce.com///", "001xx000003DGb2AAG")
-        assert url == "https://myorg.salesforce.com/001xx000003DGb2AAG"
-
-    def test_whitespace_in_record_id_stripped(self):
-        url = build_salesforce_record_url("https://myorg.salesforce.com", " 001xx000003DGb2AAG ")
-        assert url == "https://myorg.salesforce.com/001xx000003DGb2AAG"
 
 
 # ── utc_now_naive ──

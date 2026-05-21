@@ -1,10 +1,10 @@
 from collections import defaultdict
 from pathlib import Path as PathLib
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from yarl import URL
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -20,6 +20,22 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
+
+
+def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:
+    parsed = urlparse(value.strip())
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.rstrip(".").lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    normalized_port = None if port == default_port else port
+    path = "" if parsed.path in {"", "/"} else parsed.path
+    return scheme, host, normalized_port, path, parsed.query
 
 
 async def _resolve_remove_targets(kb, names: list[str]) -> list[str]:
@@ -212,10 +228,11 @@ async def update_knowledge_base(
                     safe_url = await assert_url_fetch_allowed(body.website_url)
                 except UnsafeUrlError as e:
                     raise HTTPException(status_code=400, detail=str(e)) from e
-                # Compare via yarl so re-saving an equivalent URL (host case
-                # difference, root trailing slash) doesn't trigger a spurious
-                # recrawl. Storage still uses safe_url unchanged.
-                same_url = bool(kb.source_paths) and URL(kb.source_paths[0]) == URL(safe_url)
+                # Re-saving an equivalent root URL (host case difference or a
+                # root trailing slash) should not trigger a spurious recrawl.
+                # Storage still uses safe_url unchanged.
+                current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
+                same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
                 website_settings_changed = kb.source_type != "website" or not same_url
                 kb.source_type = "website"
                 kb.source_paths = [safe_url]

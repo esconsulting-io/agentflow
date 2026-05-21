@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import BackgroundTasks, HTTPException, UploadFile
+from fastapi import HTTPException, UploadFile
 import pytest
 
 from app.endpoints import batches
@@ -222,12 +222,10 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
 async def test_create_batch_forwards_idempotency_key():
     request = CompletionRequest(items=[{"content": "hello"}])
     submit_async_operation = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
-    background_tasks = BackgroundTasks()
 
     with patch.object(batches, "submit_async_operation", new=submit_async_operation):
         response = await batches.create_batch(
             request,
-            background_tasks,
             idempotency_key="idem-123",
             current_user=_user(),
         )
@@ -235,7 +233,6 @@ async def test_create_batch_forwards_idempotency_key():
     assert response.id == "batch-1"
     submit_async_operation.assert_awaited_once_with(
         request,
-        background_tasks,
         _user(),
         idempotency_key="idem-123",
     )
@@ -244,7 +241,6 @@ async def test_create_batch_forwards_idempotency_key():
 @pytest.mark.asyncio
 async def test_upload_batch_file_reuses_canonical_file_upload_handler():
     file = UploadFile(filename="items.jsonl", file=BytesIO(b'{"content":"hello"}\n'))
-    background_tasks = BackgroundTasks()
     submit_batch_upload = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))
 
     with patch.object(batches, "submit_uploaded_batch_file", new=submit_batch_upload):
@@ -254,7 +250,6 @@ async def test_upload_batch_file_reuses_canonical_file_upload_handler():
             categories="sales,support",
             multi_label=True,
             fields='[{"name":"category"}]',
-            background_tasks=background_tasks,
             current_user=_user(),
         )
 
@@ -266,7 +261,6 @@ async def test_upload_batch_file_reuses_canonical_file_upload_handler():
     assert kwargs["categories"] == "sales,support"
     assert kwargs["multi_label"] is True
     assert kwargs["fields"] == '[{"name":"category"}]'
-    assert kwargs["background_tasks"] is background_tasks
     assert kwargs["current_user"] == _user()
 
 

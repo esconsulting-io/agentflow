@@ -101,7 +101,6 @@ def _stub_module(name: str, **attrs) -> types.ModuleType:
     return mod
 
 
-sys.modules.setdefault("sentence_transformers", _stub_module("sentence_transformers", SentenceTransformer=object))
 sys.modules.setdefault("bs4", _stub_module("bs4", BeautifulSoup=object))
 sys.modules.setdefault(
     "framework.knowledge.sources.url", _stub_module("framework.knowledge.sources.url", UrlKnowledgeSource=object)

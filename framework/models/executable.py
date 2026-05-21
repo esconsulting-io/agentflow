@@ -30,8 +30,6 @@ from framework.utils.icon_resolver import IconResolver
 from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
-    # Runtime imports live inside Executable.execute() to break the
-    # observability → trajectory → executable import cycle. See there.
     from framework.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()
@@ -610,8 +608,7 @@ class Executable(ABC):
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
 
-        # Function-local imports to break the
-        # observability.__init__ → trajectory → executable import cycle.
+        # Function-local imports keep the executable module lightweight during startup.
         from framework.observability.llmobs import (
             annotate_llmobs_span,
             build_llmobs_context_tags,

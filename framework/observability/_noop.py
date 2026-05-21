@@ -31,7 +31,7 @@ class NoOpSpan:
     def finish(self) -> None:
         pass
 
-    def set_exc_info(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:  # noqa: ARG002
+    def set_exc_info(self, _exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
         pass
 
 

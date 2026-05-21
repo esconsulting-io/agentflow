@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import os
 import sys
+from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -210,13 +211,8 @@ class BypassManager:
                 return True
 
             # Check for IPython session
-            try:
-                from IPython import get_ipython
-
-                if get_ipython() is not None:
-                    return True
-            except ImportError:
-                pass
+            if self._get_ipython_shell() is not None:
+                return True
 
         except (ValueError, TypeError, RuntimeError):
             pass
@@ -226,9 +222,7 @@ class BypassManager:
     def _is_interactive_jupyter(self) -> bool:
         """Check if Jupyter session is interactive."""
         try:
-            from IPython import get_ipython
-
-            ipython = get_ipython()
+            ipython = self._get_ipython_shell()
             if ipython is None:
                 return False
 
@@ -244,6 +238,13 @@ class BypassManager:
             pass
 
         return False
+
+    def _get_ipython_shell(self) -> Any | None:
+        ipython_module = sys.modules.get("IPython")
+        get_ipython = getattr(ipython_module, "get_ipython", None) if ipython_module is not None else None
+        if not callable(get_ipython):
+            return None
+        return get_ipython()
 
     def _is_script_environment(self) -> bool:
         """Detect if running as a standalone script."""

@@ -115,7 +115,7 @@ class AgentConfig(BaseAgentInfo):
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
         return normalize_llm_config(value)
 
-    def model_post_init(self, __context: Any) -> None:
+    def model_post_init(self, _context: Any) -> None:
         explicitly_set_fields = set(self.model_fields_set)
         if "llm_config" in explicitly_set_fields:
             self._explicit_llm_config_keys = frozenset(self.llm_config)

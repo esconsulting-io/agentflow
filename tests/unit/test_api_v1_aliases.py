@@ -51,8 +51,6 @@ class TestV1RoutesMounted:
             "/api/v1/knowledge-bases",
             "/api/v1/documents/viewer",
             "/api/v1/agent/{id}/chat",
-            # doc_router lives under /knowledge, not /knowledge-bases.
-            "/api/v1/knowledge/document",
         ],
     )
     def test_v1_route_registered(self, asgi_routes: set[str], v1_path: str):

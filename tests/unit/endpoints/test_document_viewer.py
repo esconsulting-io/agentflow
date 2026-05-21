@@ -8,7 +8,6 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.document_viewer as document_viewer
-import app.endpoints.knowledge_bases.document_viewer as legacy_kb_document_viewer
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 
 pytestmark = pytest.mark.asyncio
@@ -267,34 +266,6 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
 
     assert payload["filename"] == "brief.pdf"
     assert payload["content"] == "attachment text"
-
-
-async def test_legacy_kb_document_route_delegates_to_canonical_viewer(monkeypatch: pytest.MonkeyPatch):
-    state: dict[str, Any] = {}
-    expected = {
-        "filename": "source.md",
-        "file_path": "source.md",
-        "content": "text",
-        "size": 4,
-        "last_modified": None,
-        "file_type": "MD",
-        "encoding": "utf-8",
-    }
-
-    async def _get_viewer(**kwargs: Any):
-        state.update(kwargs)
-        return expected
-
-    monkeypatch.setattr(legacy_kb_document_viewer, "get_knowledge_base_document_view", _get_viewer)
-
-    payload = await legacy_kb_document_viewer.get_document(
-        current_user=_auth_user(),
-        kb_id="kb-1",
-        file_path="source.md",
-    )
-
-    assert payload == expected
-    assert state == {"current_user": _auth_user(), "kb_id": "kb-1", "file_path": "source.md"}
 
 
 async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypatch: pytest.MonkeyPatch):

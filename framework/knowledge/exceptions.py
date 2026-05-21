@@ -181,7 +181,7 @@ class EmbeddingError(KnowledgeBaseError):
             suggestions.append("Process in smaller batches")
 
         if self.embedder_type == "openai":
-            suggestions.append("Try SentenceTransformer embedder as fallback")
+            suggestions.append("Try an alternative LiteLLM embedding model")
 
         return suggestions
 

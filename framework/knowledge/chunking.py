@@ -34,13 +34,6 @@ try:
 except ImportError:
     SEMANTIC_CHUNKING_AVAILABLE = False
 
-try:
-    from langchain_openai import OpenAIEmbeddings  # noqa: F401
-
-    OPENAI_EMBEDDINGS_AVAILABLE = True
-except ImportError:
-    OPENAI_EMBEDDINGS_AVAILABLE = False
-
 logger = logging.getLogger(__name__)
 
 
@@ -530,7 +523,7 @@ class CharacterChunker(BaseChunker):
 class SemanticChunker(BaseChunker):
     """Semantic chunking using embeddings.
 
-    Requires a real embedder (e.g. LangChain OpenAIEmbeddings) to produce
+    Requires a real LangChain-compatible embedder to produce
     meaningful semantic boundaries. Falls back to RecursiveChunker when
     no embedder or library is available — hash-based fakes produce random
     boundaries and are worse than deterministic splitting.

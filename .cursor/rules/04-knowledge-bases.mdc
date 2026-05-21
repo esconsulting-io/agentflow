@@ -5,7 +5,7 @@ alwaysApply: true
 # Knowledge Bases
 
 ## Architecture
-Advanced RAG system under `framework/knowledge/` (~57 Python files across subdirectories).
+Advanced RAG system under `framework/knowledge/`.
 
 ### Core Components
 - `knowledge_base.py` — core KB implementation (~1748 lines)
@@ -35,7 +35,6 @@ framework/knowledge/
   enrichment/     # Content enrichment models
   internals/      # Internal utilities, resource management
   mixins/         # Hybrid search, result fusion, metadata filtering
-  ml/             # Layout recognition, table extraction
   processors/     # Document processors
   query_processors/  # Query enhancement
   query_rewriters/   # Query rewriting
@@ -71,7 +70,7 @@ framework/knowledge/
 ## API Endpoints
 
 ### Knowledge Base Sub-Package (`app/endpoints/knowledge_bases/`)
-22 Python modules:
+21 Python modules:
 - **CRUD**: list, create, delete, details, get
 - **Content**: update files, browse, files listing, file metadata
 - **Search**: search (hybrid), preview (with streaming)

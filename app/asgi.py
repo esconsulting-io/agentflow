@@ -21,7 +21,6 @@ from app.endpoints import (
     budget_router,
     cancellation_router,
     capabilities_router,
-    completions_router,
     context_blocks_router,
     document_viewer_router,
     email_ai_drafting_router,
@@ -54,7 +53,7 @@ from app.endpoints import (
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
-from app.endpoints.knowledge_bases import doc_router, router as knowledge_bases_router
+from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
@@ -465,11 +464,9 @@ _V1_ROUTERS = (
     budget_router,
     cancellation_router,
     capabilities_router,
-    completions_router,
     context_blocks_router,
     conversations_router,
     document_viewer_router,
-    doc_router,
     email_ai_drafting_router,
     emails_router,
     execution_router,

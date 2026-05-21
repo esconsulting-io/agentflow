@@ -20,17 +20,6 @@ from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 
-# Optional imports for enhanced metadata extraction
-try:
-    from langchain.text_splitter import MarkdownHeaderTextSplitter  # noqa: F401
-
-    # Migrate to community loader per deprecation
-    from langchain_community.document_loaders import UnstructuredPDFLoader  # noqa: F401
-
-    LANGCHAIN_AVAILABLE = True
-except ImportError:
-    LANGCHAIN_AVAILABLE = False
-
 logger = get_logger()
 
 # Strict JSON schema for the enrichment LLM call — summary + topics.

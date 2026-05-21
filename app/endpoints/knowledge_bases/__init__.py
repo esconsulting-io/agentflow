@@ -6,7 +6,6 @@ from framework.logging.enhanced_logger import get_logger
 
 # Primary routers
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
-doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])  # auxiliary document routes
 
 # Shared logger
 logger = get_logger()
@@ -19,7 +18,6 @@ _submodules = [
     "create_from_files",
     "create_from_url",
     "delete",
-    "document_viewer",
     "documents",
     "files",
     "filter",
@@ -37,6 +35,5 @@ for _mod in _submodules:
 
 __all__ = [
     "router",
-    "doc_router",
     "logger",
 ]

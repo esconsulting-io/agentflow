@@ -11,7 +11,6 @@ from urllib.parse import ParseResult, urljoin, urlparse
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
-from multidict import CIMultiDict
 
 
 class UnsafeUrlError(ValueError):
@@ -192,7 +191,7 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
     except socket.gaierror as exc:
         raise UnsafeUrlError("URL host could not be resolved") from exc
 
-    addresses = {info[4][0] for info in addrinfos if info and info[4]}
+    addresses = {str(info[4][0]) for info in addrinfos if info and info[4]}
     if not addresses:
         raise UnsafeUrlError("URL host could not be resolved")
     if any(not is_public_ip(address) for address in addresses):
@@ -222,9 +221,10 @@ async def fetch_text_with_safe_redirects(
             allowed_netlocs=allowed_netlocs,
             label="fetch",
         )
-        response = await session.get(safe_url, headers=headers, timeout=timeout, allow_redirects=False)
+        request_timeout = aiohttp.ClientTimeout(total=float(timeout)) if timeout is not None else None
+        response = await session.get(safe_url, headers=headers, timeout=request_timeout, allow_redirects=False)
         try:
-            response_headers = CIMultiDict(response.headers)
+            response_headers = {str(key).lower(): value for key, value in response.headers.items()}
             if response.status not in _REDIRECT_STATUS_CODES:
                 text = await _bounded_response_text(response, max_response_bytes) if response.status == 200 else ""
                 return SafeUrlFetchResult(
@@ -286,7 +286,7 @@ class PublicNetworkResolver(AbstractResolver):
         if not records:
             raise UnsafeUrlError("URL host could not be resolved")
 
-        addresses = {record["host"] for record in records}
+        addresses = {str(record["host"]) for record in records}
         if any(not is_public_ip(address) for address in addresses):
             raise UnsafeUrlError("URL host resolves to a non-public address")
 

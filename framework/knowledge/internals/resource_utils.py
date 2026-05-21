@@ -74,10 +74,13 @@ class ResourceManager:
         """Get resource usage statistics."""
         if resource_type:
             stats = self._stats.get(resource_type, ResourceStats())
-            # Get detailed stats from active resources
+            resource_refs = list(self._resources.get(resource_type, []))
+            resources = []
+            for ref in resource_refs:
+                resource = ref()
+                if resource is not None:
+                    resources.append(resource)
             detailed_stats = {}
-            async with self._lock:
-                resources = list(self._resources.get(resource_type, {}).values())
 
             for resource in resources:
                 try:
@@ -100,7 +103,7 @@ class ResourceManager:
             }
         else:
             all_stats = {}
-            for rt in self._stats:
+            for rt in list(self._stats):
                 all_stats[rt] = await self.get_stats(rt)
             return all_stats
 
@@ -329,20 +332,14 @@ async def embedder_connection(embedder_type: str, **kwargs):
             embedder = LiteLLMEmbedder(**kwargs)
             # Use embedder
     """
-    if embedder_type == "litellm":
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    if embedder_type != "litellm":
+        raise ValueError(f"Unsupported embedder type: {embedder_type}. Only 'litellm' is supported.")
 
-        embedder_class = LiteLLMEmbedder
-    elif embedder_type == "sentence_transformer":
-        from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
-
-        embedder_class = SentenceTransformerEmbedder
-    else:
-        raise ValueError(f"Unsupported embedder type: {embedder_type}. Use 'litellm' or 'sentence_transformer'.")
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     async with managed_connection(
         f"embedder_{embedder_type}",
-        embedder_class,
+        LiteLLMEmbedder,
         cleanup_func=lambda emb: emb.close() if hasattr(emb, "close") else None,
         **kwargs,
     ) as embedder:

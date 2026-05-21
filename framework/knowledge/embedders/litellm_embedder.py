@@ -10,8 +10,8 @@ Supports 100+ embedding providers through LiteLLM:
 - Voyage AI (voyage-01, voyage-02)
 - And many more...
 
-Advantages over SentenceTransformers:
-- Consistent API across all providers
+Benefits:
+- Consistent API across all supported providers
 - Better embedding quality (state-of-the-art models)
 - No local model downloads
 - Automatic retry and error handling

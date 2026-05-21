@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
-from app.endpoints.completions import submit_async_operation
+from app.endpoints.batch_helpers import submit_async_operation
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.logging.enhanced_logger import get_logger
@@ -46,7 +46,6 @@ async def submit_uploaded_batch_file(
     max_concurrent: int | None,
     webhook_url: str | None,
     webhook_secret: str | None,
-    background_tasks: BackgroundTasks,
     current_user: Auth0User,
 ) -> OperationJobResponse:
     """Shared implementation for multipart batch uploads."""
@@ -128,12 +127,11 @@ async def submit_uploaded_batch_file(
         webhook_secret=webhook_secret,
     )
 
-    return await submit_async_operation(request, background_tasks, current_user)
+    return await submit_async_operation(request, current_user)
 
 
 @router.post("", response_model=OperationJobResponse)
 async def upload_file(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),
     categories: str | None = Form(default=None),
@@ -176,6 +174,5 @@ async def upload_file(
         max_concurrent=max_concurrent,
         webhook_url=webhook_url,
         webhook_secret=webhook_secret,
-        background_tasks=background_tasks,
         current_user=current_user,
     )

@@ -31,6 +31,7 @@ the ASGI lifespan hook.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -74,11 +75,7 @@ _installed_litellm_module: Any | None = None
 
 def _http2_available() -> bool:
     """Return whether optional HTTP/2 dependencies are installed."""
-    try:
-        import h2  # noqa: F401
-    except ImportError:
-        return False
-    return True
+    return importlib.util.find_spec("h2") is not None
 
 
 def _build_async_client(*, http2: bool) -> Any:

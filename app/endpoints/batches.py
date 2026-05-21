@@ -10,9 +10,9 @@ import csv
 import io
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 
-from app.endpoints.completions import MAX_RESULTS_LIMIT, submit_async_operation
+from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.batch.job_store import (
@@ -116,17 +116,15 @@ def _records_to_csv(results: list[dict[str, object]]) -> str:
 @router.post("", response_model=OperationJobResponse)
 async def create_batch(
     request: CompletionRequest,
-    background_tasks: BackgroundTasks,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Submit a batch job for processing."""
-    return await submit_async_operation(request, background_tasks, current_user, idempotency_key=idempotency_key)
+    return await submit_async_operation(request, current_user, idempotency_key=idempotency_key)
 
 
 @router.post("/upload", response_model=OperationJobResponse)
 async def upload_batch_file(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),
     categories: str | None = Form(default=None),
@@ -173,7 +171,6 @@ async def upload_batch_file(
         max_concurrent=max_concurrent,
         webhook_url=webhook_url,
         webhook_secret=webhook_secret,
-        background_tasks=background_tasks,
         current_user=current_user,
     )
 

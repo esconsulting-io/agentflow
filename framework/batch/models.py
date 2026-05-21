@@ -186,8 +186,8 @@ class CompletionRequest(BaseModel):
 
         # Classification: triggers either when an explicit category list is
         # given (typed batch API) or when the caller signals a label-style
-        # operation. The sync `/completions/label` endpoint uses `label`; API
-        # AI enrichment also maps `category`, `purpose`, and `severity` here.
+        # operation. API AI enrichment also maps `category`, `purpose`, and
+        # `severity` here.
         # Each default below is applied independently rather than gated on
         # `not system_prompt`. A custom `system_prompt` shouldn't quietly
         # drop the JSON `response_format` default — losing the structured

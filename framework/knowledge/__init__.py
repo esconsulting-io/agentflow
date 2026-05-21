@@ -18,7 +18,6 @@ __all__ = [
     "QueryPipeline",
     "ContxtProcessor",
     "ContextualConfig",
-    "SentenceTransformerEmbedder",
     "LiteLLMEmbedder",
     "MetadataFilterMixin",
     "ReciprocalRankFusion",
@@ -39,7 +38,7 @@ def __getattr__(name: str):
 
         return getattr(base, name)
 
-    if name in {"LiteLLMEmbedder", "SentenceTransformerEmbedder"}:
+    if name == "LiteLLMEmbedder":
         from framework.knowledge import embedders
 
         return getattr(embedders, name)

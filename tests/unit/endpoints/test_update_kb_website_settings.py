@@ -120,6 +120,30 @@ async def test_website_update_persists_valid_settings(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+async def test_equivalent_website_root_url_does_not_require_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = _FakeUpdateKB()
+    kb.source_paths = ["https://EXAMPLE.com/"]
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+        assert write is True
+        return kb
+
+    async def allow_url(url: str) -> str:
+        return url
+
+    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
+    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    body = UpdateKnowledgeBaseRequest(website_url="https://example.com")
+    response = await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user("syncly"))
+
+    assert kb.source_paths == ["https://example.com"]
+    assert "needs_refresh" not in kb.source_config["website"]
+    assert response["requires_refresh"] is False
+
+
+@pytest.mark.asyncio
 async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
     """``null`` and ``[]`` both clear pattern lists, matching the old
     ``_coerce_pattern_list(None) -> []`` semantic. Omitting the field

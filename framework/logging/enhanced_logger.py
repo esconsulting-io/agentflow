@@ -658,7 +658,7 @@ class EnhancedLogger:
                         self.tokens[name] = var.set(value)
                 return self.logger
 
-            def __exit__(self, exc_type, exc_val, exc_tb):
+            def __exit__(self, _exc_type, _exc_val, _exc_tb):
                 for name, token in self.tokens.items():
                     var, _ = self.vars[name]
                     var.reset(token)

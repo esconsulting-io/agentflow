@@ -5,7 +5,7 @@ alwaysApply: true
 # API Endpoints & Streaming
 
 ## Routing Structure
-`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases** (router + doc_router).
+`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases**.
 
 ### Endpoint Files
 ```
@@ -35,7 +35,7 @@ app/endpoints/
   activity.py            # Activity tracking
   artifacts.py           # Artifact streaming
   batches.py             # Batch job endpoints
-  completions.py         # OpenAI-compatible completions
+  batch_helpers.py       # Shared batch submission helpers
   files.py               # File management
   manifests.py           # Agent content catalog endpoint
   memory.py              # User memory block endpoints
@@ -71,7 +71,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,completions,conversations,documents,emails,files,knowledge-bases,knowledge,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,emails,files,knowledge-bases,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/journey/*` — server-to-server contracts
@@ -154,15 +154,14 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill CRUD for
   `brand` returns `409`.
 
-## Batch & Completions APIs
-- `/api/v1/completions/*` and `/api/v1/batches/*` accept the same `CompletionRequest` model
-  (`framework/batch/models.py`) which carries `execution_mode: "local" | "provider_batch"`
-  (default `local`). `provider_batch` routes the job to a discounted provider Batch API via
-  `framework/batch/provider_batches.py`.
+## Batch APIs
+- `/api/v1/batches/*` accepts the `CompletionRequest` model (`framework/batch/models.py`) which carries
+  `execution_mode: "local" | "provider_batch"` (default `local`). `provider_batch` routes the job to a
+  discounted provider Batch API via `framework/batch/provider_batches.py`.
 - Provider Batch coverage (`SUPPORTED_PROVIDER_BATCH_PROVIDERS`): OpenAI / Azure / Vertex AI use
   the LiteLLM Files+Batches plumbing (`LITELLM_BATCH_PROVIDERS`); Anthropic, xAI, and Google use
-  native HTTP integrations (`NATIVE_BATCH_PROVIDERS`). Validation runs on the
-  `_submit_async_request` path and rejects unsupported providers with HTTP `400`.
+  native HTTP integrations (`NATIVE_BATCH_PROVIDERS`). Validation runs on the batch submission path and rejects
+  unsupported providers with HTTP `400`.
 - Batch jobs add a `submitted` lifecycle status while a provider batch is in flight. `DELETE
   /batches/{id}` returns `409` if the job is still `queued`, `processing`, or `submitted`.
   `POST /batches/{id}/cancel` cancels submitted provider batches via `cancel_provider_batch`

@@ -57,7 +57,6 @@ framework/                 # Core framework
   scheduling/              # Scheduled job management
   cancellation.py          # Cooperative cancellation manager
   base_client.py           # Client singleton pattern
-  client_registry.py       # Centralized client initialization
   exceptions.py            # Framework-wide exception hierarchy
   utils/                   # SSE helpers, file utils
 

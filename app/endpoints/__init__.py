@@ -8,7 +8,6 @@ from app.endpoints.brand_profile import router as brand_profile_router
 from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
-from app.endpoints.completions import router as completions_router
 from app.endpoints.context_blocks import router as context_blocks_router
 from app.endpoints.conversations import (
     agent_conversations_router,
@@ -69,7 +68,6 @@ __all__ = [
     "usage_router",
     "llm_router",
     "llm_internal_router",
-    "completions_router",
     "batches_router",
     "files_router",
     "journey_webhook_router",
