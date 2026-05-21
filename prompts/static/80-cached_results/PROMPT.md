@@ -14,7 +14,7 @@ Choose the tag that matches the data type — available artifact tags are listed
 **Reading cached data for analysis:** if the summary preview is insufficient and you need the complete dataset to reason about (e.g. counting, filtering, comparing), call `get_cached_result(cache_id=...)` instead of re-running the original tool. This is a fast local lookup.
 
 Other rules:
-- Use `<records_table ref="..."/>` for cached Records-tool CRM rows; use `<warehouse_query_result ref="..."/>` for cached `execute_sql`/warehouse rows. If SQL finds record IDs but the user needs clickable CRM records, fetch records first.
+- Use `<records_table ref="..."/>` for cached Records-tool CRM rows; use `<warehouse_query_result ref="..."/>` for cached rows returned by any SQL execution tool — `execute_sql` (Snowflake), `execute_atscale_query` (AtScale), or future warehouse executors. The tag emits the canvas SQL/table card; without it the user just sees the raw tool result. If SQL finds record IDs but the user needs clickable CRM records, fetch records first.
 - Emit `<tasks_table ref="..."/>` when the user asks to inspect or edit a task list in the sidebar; reserve `<tasks>[...]</tasks>` for short inline task cards.
 - Cache refs expire. Only reference cache_ids from the current conversation's recent tool results. If data was fetched much earlier, re-run the original tool for fresh results.
 - Do not tell the user the data is cached — just reference it naturally.
