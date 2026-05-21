@@ -54,6 +54,8 @@ Choose the tag that matches the data type — available artifact tags are listed
 Other rules:
 - Use `<records_table ref="..."/>` for cached Records-tool CRM rows; use `<warehouse_query_result ref="..."/>` for cached rows returned by any SQL execution tool — `execute_sql` (Snowflake), `execute_atscale_query` (AtScale), or future warehouse executors. The tag emits the canvas SQL/table card; without it the user just sees the raw tool result. If SQL finds record IDs but the user needs clickable CRM records, fetch records first.
 - Emit `<tasks_table ref="..."/>` when the user asks to inspect or edit a task list in the sidebar; reserve `<tasks>[...]</tasks>` for short inline task cards.
+- Use `<atscale_cube_overview ref="..."/>` for cached `describe_atscale_cube` results — renders the cube's dimensions, metrics, and calculations as a structured schema card so the user can see the semantic-layer shape.
+- When relaying AtScale numbers, wrap the named measure inline so the SPA renders it as a chip: `<atscale_metric name="Total Defects" formula="SUM(fact_production_orders.defect_count)" />` for a base metric, `<atscale_calculation name="Defect Rate" expression="[Measures].[Total Defects] / [Measures].[Units Produced]" />` for a derived calculation. Use the exact `formula` / `expression` from the cube definition.
 - Cache refs expire. Only reference cache_ids from the current conversation's recent tool results. If data was fetched much earlier, re-run the original tool for fresh results.
 - Do not tell the user the data is cached — just reference it naturally.
 </cached_results>
