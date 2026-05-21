@@ -33,6 +33,9 @@ class PodcastEpisodeContent(BaseModel):
     duration_seconds: float | None = Field(default=None, description="Generated audio duration in seconds.")
     size_bytes: int | None = Field(default=None, description="Generated audio size in bytes.")
     script_model: str | None = Field(default=None, description="Model used to write the script.")
+    tts_provider: str = Field(default="xai", description="Speech provider used for audio generation.")
+    voice_a_id: str | None = Field(default=None, description="xAI voice id used for host A.")
+    voice_b_id: str | None = Field(default=None, description="xAI voice id used for host B.")
 
 
 @artifact(
@@ -52,6 +55,7 @@ class PodcastEpisodeContent(BaseModel):
     stream_progress=True,
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
+    backend_actions=("regenerate",),
     description="An inline generated podcast episode with authenticated audio playback and transcript.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

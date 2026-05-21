@@ -25,6 +25,9 @@ def _script_content(script_model: str = "xai/grok-4.3") -> dict[str, object]:
         "duration_seconds": None,
         "size_bytes": None,
         "script_model": script_model,
+        "tts_provider": "xai",
+        "voice_a_id": "ara",
+        "voice_b_id": "rex",
     }
 
 
@@ -98,6 +101,8 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     assert captured_generate["script_model"] == "xai/grok-4.3"
     assert captured_generate["allow_model_policy_fallback"] is True
     assert captured_generate["duration_minutes"] == 2.0
+    assert captured_generate["voice_a_id"] == "ara"
+    assert captured_generate["voice_b_id"] == "rex"
 
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
@@ -122,6 +127,28 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "status_label": None,
         "progress_phase": None,
     }
+
+
+def _schema_enum(schema: dict[str, object], field_name: str) -> list[str]:
+    field = schema["properties"][field_name]
+    assert isinstance(field, dict)
+    if enum := field.get("enum"):
+        assert isinstance(enum, list)
+        return [str(value) for value in enum]
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("enum"):
+            enum = branch["enum"]
+            assert isinstance(enum, list)
+            return [str(value) for value in enum]
+    raise AssertionError(f"No enum found for {field_name}")
+
+
+def test_create_podcast_episode_exposes_model_and_voice_dropdown_enums():
+    schema = podcast_module.create_podcast_episode.get().input_schema_openai
+
+    assert "xai/grok-4.3" in _schema_enum(schema, "script_model")
+    assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
+    assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
 
 
 async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch):
@@ -172,6 +199,55 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
     assert captured_generate["allow_model_policy_fallback"] is False
 
 
+async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypatch):
+    captured_generate: dict[str, object] = {}
+
+    async def generate_script(**kwargs):
+        captured_generate.update(kwargs)
+        return _script_content()
+
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
+
+    with (
+        patch.object(
+            podcast_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
+        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()),
+        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
+        patch.object(podcast_module, "_generate_script", new=generate_script),
+        patch.object(podcast_module, "_resolve_xai_api_key", new=AsyncMock(return_value="xai-key")),
+        patch.object(podcast_module, "_synthesize_segments", new=AsyncMock(return_value=[b"mp3-a", b"mp3-b"])),
+        patch.object(podcast_module, "_stitch_mp3_segments", return_value=(b"stitched-mp3", 122.0)),
+        patch.object(
+            podcast_module,
+            "ingest_bytes",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "name": "Renewal-Briefing.mp3",
+                    "size": 2048,
+                    "content_type": "audio/mpeg",
+                }
+            ),
+        ),
+    ):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                voice_a_id="EVE",
+                voice_b_id="leo",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+    assert captured_generate["voice_a_id"] == "eve"
+    assert captured_generate["voice_b_id"] == "leo"
+
+
 async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypatch):
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
@@ -181,6 +257,21 @@ async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypat
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 script_model="grok-4.3",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
+
+
+async def test_create_podcast_episode_rejects_unsupported_voice(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
+
+    with pytest.raises(ToolError, match="Unsupported xAI voice id"):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                voice_a_id="not-a-voice",
                 conversation_id="conv_1",
                 message_id="msg_1",
             )

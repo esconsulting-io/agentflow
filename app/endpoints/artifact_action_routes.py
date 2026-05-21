@@ -10,7 +10,11 @@ from fastapi import APIRouter, Body, Depends, Path
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
-from app.endpoints import _artifact_agent_automation as _agent_auto, _artifact_scheduled_task as _sched
+from app.endpoints import (
+    _artifact_agent_automation as _agent_auto,
+    _artifact_podcast_episode as _podcast,
+    _artifact_scheduled_task as _sched,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 
 
@@ -133,6 +137,22 @@ async def delete_agent_automation_from_artifact(
     )
 
 
+async def regenerate_podcast_episode_audio_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _podcast.RegeneratePodcastEpisodeAudioRequest = Body(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> _podcast.RegeneratePodcastEpisodeAudioResponse:
+    """Regenerate a podcast_episode artifact's MP3 from its transcript."""
+    from app.endpoints import artifacts
+
+    return await _podcast.regenerate_podcast_episode_audio(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
     ArtifactActionRoute(
         method="POST",
@@ -175,6 +195,13 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
         endpoint=delete_agent_automation_from_artifact,
         response_model=_agent_auto.AgentAutomationFromArtifactResponse,
         summary="Delete an Agent Playbook automation from an artifact.",
+    ),
+    ArtifactActionRoute(
+        method="POST",
+        path="/{artifact_id}/podcast-episode/regenerate",
+        endpoint=regenerate_podcast_episode_audio_from_artifact,
+        response_model=_podcast.RegeneratePodcastEpisodeAudioResponse,
+        summary="Regenerate podcast episode audio from an artifact transcript.",
     ),
 )
 

@@ -8,10 +8,11 @@ import io
 import os
 import re
 import shutil
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 import warnings
 
 import httpx
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -20,7 +21,7 @@ from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.llm.llm_protocol import LLMService
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import SupportedModelId, normalize_supported_model_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -37,6 +38,14 @@ _DEFAULT_SCRIPT_MODEL = "xai/grok-4.3"
 _DEFAULT_VOICE_A = "ara"
 _DEFAULT_VOICE_B = "rex"
 _DEFAULT_LANGUAGE = "en"
+_XAI_TTS_VOICE_IDS = ("eve", "ara", "rex", "sal", "leo")
+_XAI_TTS_VOICE_LABELS = {
+    "eve": "Eve - energetic and upbeat",
+    "ara": "Ara - warm and friendly",
+    "rex": "Rex - confident and clear",
+    "sal": "Sal - smooth and balanced",
+    "leo": "Leo - authoritative and strong",
+}
 _SOURCE_CONTEXT_LIMIT = 12000
 _BRIEF_CHAR_LIMIT = 4000
 _STYLE_INSTRUCTION_CHAR_LIMIT = 1000
@@ -49,6 +58,12 @@ _tts_semaphore = asyncio.Semaphore(_MAX_TTS_CONCURRENCY)
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
 _XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
+_CUSTOM_VOICE_ID_PATTERN = re.compile(r"^[a-z0-9]{8}$")
+
+XAITTSVoiceId = Annotated[
+    str,
+    Field(json_schema_extra={"enum": list(_XAI_TTS_VOICE_IDS), "x-enum-labels": _XAI_TTS_VOICE_LABELS}),
+]
 
 _SCRIPT_SCHEMA = strict_json_schema(
     "podcast_episode_script",
@@ -146,7 +161,14 @@ def _duration_minutes(value: float | int | None) -> float:
 
 def _voice_id(value: str | None, fallback: str) -> str:
     if isinstance(value, str) and value.strip():
-        return value.strip()
+        normalized = value.strip().lower()
+        if normalized in _XAI_TTS_VOICE_IDS or _CUSTOM_VOICE_ID_PATTERN.fullmatch(normalized):
+            return normalized
+        raise ToolError(
+            "Unsupported xAI voice id. Use one of: "
+            f"{', '.join(_XAI_TTS_VOICE_IDS)}, or an 8-character custom voice id.",
+            tool_name=_TOOL_NAME,
+        )
     return fallback
 
 
@@ -309,6 +331,9 @@ def _normalize_script_response(
         "duration_seconds": None,
         "size_bytes": None,
         "script_model": script_model,
+        "tts_provider": "xai",
+        "voice_a_id": voice_a_id,
+        "voice_b_id": voice_b_id,
     }
 
 
@@ -491,9 +516,9 @@ async def create_podcast_episode(
     title: str | None = None,
     duration_minutes: float = 3.0,
     style_instruction: str | None = None,
-    script_model: str | None = None,
-    voice_a_id: str | None = None,
-    voice_b_id: str | None = None,
+    script_model: SupportedModelId | None = None,
+    voice_a_id: XAITTSVoiceId | None = None,
+    voice_b_id: XAITTSVoiceId | None = None,
     language: str = _DEFAULT_LANGUAGE,
     format: Literal["two_host_dialogue"] = "two_host_dialogue",
     **kwargs: Any,
@@ -509,8 +534,10 @@ async def create_podcast_episode(
         style_instruction: Optional tone or format direction.
         script_model: Optional supported model id for script writing. Defaults
             to xai/grok-4.3 and may be remapped by tenant policy only when omitted.
-        voice_a_id: Optional xAI voice id for host A.
-        voice_b_id: Optional xAI voice id for host B.
+        voice_a_id: Optional xAI voice id for host A. Built-ins: eve, ara, rex, sal, leo.
+            Valid 8-character custom voice ids are also accepted.
+        voice_b_id: Optional xAI voice id for host B. Built-ins: eve, ara, rex, sal, leo.
+            Valid 8-character custom voice ids are also accepted.
         language: BCP-47 language code for xAI TTS.
         format: Reserved for future formats. V1 supports two_host_dialogue.
     """
@@ -563,6 +590,9 @@ async def create_podcast_episode(
             "duration_seconds": None,
             "size_bytes": None,
             "script_model": selected_script_model,
+            "tts_provider": "xai",
+            "voice_a_id": host_a_voice,
+            "voice_b_id": host_b_voice,
         },
         created_by_part_id=message_id,
         state={

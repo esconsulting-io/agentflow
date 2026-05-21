@@ -214,7 +214,7 @@ def create_model_from_signature(
         return None
 
     try:
-        type_hints = get_type_hints(func)
+        type_hints = get_type_hints(func, include_extras=True)
     except (ValueError, TypeError, RuntimeError):
         # Be resilient to forward-ref / import issues; fall back to Any.
         type_hints = {}

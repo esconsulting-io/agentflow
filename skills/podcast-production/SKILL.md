@@ -29,8 +29,10 @@ Before calling the tool, gather only the context needed for a focused episode.
 - `duration_minutes`: 2-10 minutes. Prefer 2-4 minutes unless the user asks for depth.
 - `style_instruction`: optional tone, e.g. executive briefing, customer-friendly recap, analytical explainer.
 - `script_model`: optional supported model id. Leave blank unless the user asks for a specific model.
+- `voice_a_id` / `voice_b_id`: optional xAI voices for each host. Built-ins are `eve`, `ara`, `rex`, `sal`, and `leo`.
 
 Default script model is `xai/grok-4.3`, but the tool can use any supported tenant-available text model for script generation. Audio generation is always xAI TTS in v1.
+Default voices are `ara` for host A and `rex` for host B. xAI built-ins: `eve` is energetic/upbeat, `ara` is warm/friendly, `rex` is confident/clear, `sal` is smooth/balanced, and `leo` is authoritative/strong. Valid 8-character xAI custom voice ids also work when provided directly.
 
 ## Script Quality Bar
 

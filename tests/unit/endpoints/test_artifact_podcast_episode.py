@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints import _artifact_podcast_episode as podcast_actions
+from app.middleware.auth0_middleware import Auth0User
+from framework.database.base import ArtifactData
+
+pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _test_user() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|user_123",
+        email="user@example.com",
+        tenant_name="tenant-a",
+        name="Test User",
+    )
+
+
+def _artifact(
+    *,
+    artifact_id: str = "art_podcast_1",
+    artifact_type: str = "podcast_episode",
+    content: dict | None = None,
+) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id=artifact_id,
+        conversation_id="conv_123",
+        artifact_type=artifact_type,
+        content=content
+        or {
+            "title": "Renewal Briefing",
+            "description": "A quick recap.",
+            "hosts": ["Maya", "Noah"],
+            "script": [
+                {"speaker": "A", "speaker_name": "Maya", "text": "Here is the setup.", "voice_id": "ara"},
+                {"speaker": "B", "speaker_name": "Noah", "text": "Here is the move.", "voice_id": "rex"},
+            ],
+            "ai_disclosure": "AI-generated audio.",
+            "audio_file_id": "file_old",
+            "audio_filename": "Renewal-Briefing.mp3",
+            "audio_content_type": "audio/mpeg",
+            "duration_seconds": 12.0,
+            "size_bytes": 2048,
+            "script_model": "xai/grok-4.3",
+            "tts_provider": "xai",
+            "voice_a_id": "ara",
+            "voice_b_id": "rex",
+        },
+        state={"stream_status": "complete"},
+        created_by_part_id="call_1",
+        updated_by_part_id=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def _require_artifact(artifact: ArtifactData):
+    async def _inner(artifact_id: str) -> ArtifactData:
+        assert artifact_id == artifact.id
+        return artifact
+
+    return _inner
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkeypatch: pytest.MonkeyPatch):
+    artifact = _artifact()
+    state_updates: list[dict] = []
+    content_updates: list[dict] = []
+
+    async def _update_state(_artifact_id: str, state: dict):
+        state_updates.append(state)
+        return artifact
+
+    async def _update_content(_artifact_id: str, content: dict, updated_by_part_id: str, **_kwargs):
+        content_updates.append(content)
+        return artifact.model_copy(update={"content": content, "updated_by_part_id": updated_by_part_id})
+
+    synthesize_segments = AsyncMock(return_value=[b"segment-a", b"segment-b"])
+    ingest_bytes = AsyncMock(
+        return_value={
+            "file_id": "file_new",
+            "name": "Renewal-Briefing.mp3",
+            "content_type": "audio/mpeg",
+            "size": 4096,
+        }
+    )
+
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_state", _update_state)
+    monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_content", _update_content)
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_stitch_mp3_segments", lambda _chunks: (b"mp3", 18.5))
+    monkeypatch.setattr(podcast_actions, "ingest_bytes", ingest_bytes)
+    monkeypatch.setattr(podcast_actions, "_write_artifact_context_best_effort", AsyncMock())
+
+    response = await podcast_actions.regenerate_podcast_episode_audio(
+        artifact_id=artifact.id,
+        body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve", voiceBId="leo"),
+        current_user=_test_user(),
+        require_artifact=await _require_artifact(artifact),
+    )
+
+    assert response.success is True
+    assert response.audio_file_id == "file_new"
+    assert response.voice_a_id == "eve"
+    assert response.voice_b_id == "leo"
+    assert content_updates[-1]["audio_file_id"] == "file_new"
+    assert content_updates[-1]["script"][0]["voice_id"] == "eve"
+    assert content_updates[-1]["script"][1]["voice_id"] == "leo"
+    assert state_updates[0]["stream_status"] == "executing"
+    assert state_updates[-1]["stream_status"] == "complete"
+    synthesize_segments.assert_awaited_once()
+    synthesized_content = synthesize_segments.await_args.args[0]
+    assert synthesized_content["script"][0]["voice_id"] == "eve"
+    assert synthesize_segments.await_args.kwargs["api_key"] == "xai-key"
+    ingest_bytes.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_rejects_wrong_artifact_type(monkeypatch: pytest.MonkeyPatch):
+    artifact = _artifact(artifact_type="draft_email")
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions.regenerate_podcast_episode_audio(
+            artifact_id=artifact.id,
+            body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve"),
+            current_user=_test_user(),
+            require_artifact=await _require_artifact(artifact),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "not a podcast_episode artifact" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_rejects_unsupported_voice(monkeypatch: pytest.MonkeyPatch):
+    artifact = _artifact()
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions.regenerate_podcast_episode_audio(
+            artifact_id=artifact.id,
+            body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="not-a-voice"),
+            current_user=_test_user(),
+            require_artifact=await _require_artifact(artifact),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "Unsupported xAI voice id" in str(exc_info.value.detail)
