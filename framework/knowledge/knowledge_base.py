@@ -932,10 +932,7 @@ class KnowledgeBase:
                 return {"status": "error", "message": "No chunks extracted from file"}
 
             for chunk in chunks:
-                if hasattr(chunk.metadata, "source_file"):
-                    chunk.metadata.source_file = s3_key
-                elif isinstance(chunk.metadata, dict):
-                    chunk.metadata["source_file"] = s3_key
+                chunk.metadata["source_file"] = s3_key
 
             chunks = await self._apply_contextual_retrieval(chunks)
 
@@ -1290,10 +1287,7 @@ class KnowledgeBase:
 
                 for c in chunks:
                     ctx = ctx_by_id.get(c.id, "")
-                    if hasattr(c.metadata, "update"):
-                        c.metadata.update({"context": ctx})
-                    elif isinstance(c.metadata, dict):
-                        c.metadata["context"] = ctx
+                    c.metadata["context"] = ctx
 
                 processed_docs.extend(chunks)
             elif mode == "overview":

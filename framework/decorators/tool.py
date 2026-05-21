@@ -674,39 +674,3 @@ def _ensure_duplicate_tool_is_idempotent(existing_tool: Tool, func: Callable[...
         f"{existing_identity[0]}.{existing_identity[1]}, cannot also register "
         f"{new_identity[0]}.{new_identity[1]}. Rename one tool explicitly."
     )
-
-
-# === Convenience Functions ===
-
-
-def get_tool_from_function(func: Callable) -> Tool | None:
-    """Get the Tool instance from a decorated function."""
-    if isinstance(func, DecoratedToolFunction):
-        return func.tool_instance
-    return getattr(func, "_tool", None)
-
-
-def register_tool_with_agent(func: Callable, agent) -> None:
-    """Register a decorated function's tool with an agent."""
-    if isinstance(func, DecoratedToolFunction):
-        func.register_with_agent(agent)
-    else:
-        tool_instance = getattr(func, "_tool", None)
-        if tool_instance:
-            tool_instance.register_with_agent(agent)
-        else:
-            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")
-
-
-def register_tool_with_agents(func: Callable, agents: list) -> None:
-    """Register a decorated function's tool with multiple agents."""
-    if isinstance(func, DecoratedToolFunction):
-        for agent in agents:
-            func.register_with_agent(agent)
-    else:
-        tool_instance = getattr(func, "_tool", None)
-        if tool_instance:
-            for agent in agents:
-                tool_instance.register_with_agent(agent)
-        else:
-            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")

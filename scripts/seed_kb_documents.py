@@ -2,8 +2,8 @@
 """
 Seed KB documents from local knowledge_bases/ text files into pgvector.
 
-Reads each file, chunks it, generates embeddings (local sentence-transformer),
-and inserts directly into kb_documents via the KnowledgeBase.add_content() path.
+Reads each file and indexes it through the configured KnowledgeBase.add_content()
+pipeline.
 
 Usage:
     cd Agents/agentflow

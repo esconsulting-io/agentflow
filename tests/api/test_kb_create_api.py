@@ -90,7 +90,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     payload = response.json()
     assert payload.get("status") == "completed"
     config = payload.get("configuration") or {}
-    assert config.get("vector_db_type") == "faiss"
+    assert config.get("vector_db_type") == "pgvector"
     # Appearance persisted
     assert config.get("icon") == "book-open"
     assert config.get("icon_color") == "red"
@@ -98,7 +98,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     # Multi-vector exposed
     mv = config.get("multi_vector") or {}
     assert isinstance(mv, dict)
-    # Enabled for FAISS backends per to_dict
+    # Exposed for pgvector KB configs.
     assert mv.get("enabled") in (True, False)
     assert set(mv.get("fields") or []) >= {"title", "summary"}
 

@@ -80,17 +80,11 @@ def _document_uuid_for_source(
 ) -> str:
     if chunks:
         metadata = chunks[0].metadata or {}
-        if hasattr(metadata, "model_dump"):
-            metadata = metadata.model_dump()
-        elif not isinstance(metadata, dict):
-            with contextlib.suppress(TypeError, ValueError):
-                metadata = dict(metadata)
-        if isinstance(metadata, dict):
-            document_uuid = metadata.get("document_uuid")
-            if document_uuid:
-                cleaned_document_uuid = str(document_uuid).strip()
-                if cleaned_document_uuid:
-                    return cleaned_document_uuid
+        document_uuid = metadata.get("document_uuid")
+        if document_uuid:
+            cleaned_document_uuid = str(document_uuid).strip()
+            if cleaned_document_uuid:
+                return cleaned_document_uuid
 
     canonical_source = _canonical_document_uuid_source(source_file, document_id)
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex
@@ -155,10 +149,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # pre-migration DB so _check_query_dim short-circuits. Cleared
         # implicitly when add_document_chunks writes a fresh _cached_kb_dim.
         self._dim_check_disabled: bool = False
-
-        from framework.knowledge.internals.resource_utils import resource_manager
-
-        resource_manager.register_resource("pgvector_db", self)
 
     @staticmethod
     def _sanitize_filters_sql(raw: str | None) -> str | None:
@@ -1751,11 +1741,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         """
         try:
             self._pool = None
-
-            # Unregister from resource manager
-            from framework.knowledge.internals.resource_utils import resource_manager
-
-            resource_manager.unregister_resource("pgvector_db", self)
 
             logger.debug(f"PGVector database connection closed for KB {self.kb_id}")
 

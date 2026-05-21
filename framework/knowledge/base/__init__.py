@@ -1,9 +1,4 @@
-"""
-Knowledge Framework Base Classes
-
-This module re-exports the enhanced document model types and defines abstract
-bases used across the knowledge system.
-"""
+"""Knowledge framework base classes."""
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
@@ -12,26 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-# NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
-# Import directly from framework.knowledge.chunking instead
-# Re-export the enhanced document model and related types
-from framework.knowledge.base.document import (
-    ContentType,
-    Document as Document,
-    DocumentMetadata,
-    LayoutElement,
-    ProcessingInfo,
-)
-from framework.knowledge.base.extractor import BaseContentExtractor, ContentElement, ExtractionQuality, ExtractionResult
-
-# Re-export processing interfaces
-from framework.knowledge.base.processor import (
-    BaseDocumentProcessor,
-    CompositeProcessor,
-    ProcessingError,
-    ProcessingResult,
-    ProcessingStage,
-)
+from framework.knowledge.base.document import Document as Document
 
 logger = logging.getLogger(__name__)
 
@@ -258,20 +234,7 @@ class BaseQueryRewriter(ABC):
 
 __all__ = [
     "Document",
-    "LayoutElement",
-    "ContentType",
-    "DocumentMetadata",
-    "ProcessingInfo",
-    "BaseDocumentProcessor",
-    "ProcessingResult",
-    "ProcessingStage",
-    "ProcessingError",
-    "CompositeProcessor",
     "ChunkingResult",
-    "BaseContentExtractor",
-    "ContentElement",
-    "ExtractionResult",
-    "ExtractionQuality",
     "BaseKnowledgeSource",
     "BaseEmbedder",
     "BaseVectorDB",
