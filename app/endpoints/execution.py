@@ -42,13 +42,16 @@ from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
 from app.endpoints.shared import (
+    CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
+    CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
+    CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
     _inject_memory_reminders,
     _resolve_agent_db_id,
     collect_events_to_json,
-    compact_metadata_values,
+    conversation_access_policy_to_grants,
     get_agent_by_id,
     get_agent_registry,
     logger,
@@ -84,6 +87,7 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
 )
+from framework.database.base import AGENT_TEXT_PART_TYPE, CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.database.connection import get_database
 from framework.execution.attachments import (
     build_user_content,
@@ -116,7 +120,7 @@ from framework.prompts.runtime_blocks import (
 from framework.prompts.system_context import conversation_summary_event
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import require_conversation_access
-from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
+from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -578,136 +582,70 @@ def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None
     return rewrite_history[-ConversationService.REWRITE_HISTORY_TURNS :]
 
 
-def _clean_origin_string(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip()
-    return normalized or None
-
-
-def _has_origin_value(value: Any) -> bool:
-    if isinstance(value, str):
-        return bool(value.strip())
-    return value is not None
-
-
-def _copy_origin_value(target: dict[str, Any], key: str, value: Any) -> None:
-    if isinstance(value, str):
-        normalized = value.strip()
-        if normalized and not _has_origin_value(target.get(key)):
-            target[key] = normalized
-        return
-    if value is not None and not _has_origin_value(target.get(key)):
-        target[key] = value
-
-
 def _conversation_origin_from_request(
     request: Any,
     *,
-    default_source: str,
+    default_origin_type: str,
+    default_surface: str | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
-    """Normalize conversation origin fields from explicit request + session context."""
-    session_ctx = request.session_context if isinstance(getattr(request, "session_context", None), dict) else {}
-    raw_page_data = session_ctx.get("page")
-    page_data = raw_page_data if isinstance(raw_page_data, dict) else {}
-    raw_dynamic_data = page_data.get("data")
-    dynamic_data = raw_dynamic_data if isinstance(raw_dynamic_data, dict) else {}
-    raw_route_data = page_data.get("route")
-    route_data = raw_route_data if isinstance(raw_route_data, dict) else {}
-    raw_route_params = route_data.get("params")
-    route_params = raw_route_params if isinstance(raw_route_params, dict) else {}
+    """Build conversation origin fields from already-validated request data."""
+    request_origin_type = getattr(request, "origin_type", None)
+    origin_type = default_origin_type if request_origin_type is None else request_origin_type
+    origin_id = getattr(request, "origin_id", None)
+    origin_metadata = dict(getattr(request, "origin_metadata", None) or {})
+    if default_surface and "surface" not in origin_metadata:
+        origin_metadata["surface"] = default_surface
+    return origin_type, origin_id, origin_metadata or None
 
-    source = (
-        _clean_origin_string(getattr(request, "source", None))
-        or _clean_origin_string(session_ctx.get("source"))
-        or default_source
-    )
-    source_id = (
-        _clean_origin_string(getattr(request, "source_id", None))
-        or _clean_origin_string(session_ctx.get("source_id"))
-        or _clean_origin_string(session_ctx.get("sourceId"))
-    )
 
-    source_metadata: dict[str, Any] = {}
-    if isinstance(session_ctx.get("source_metadata"), dict):
-        source_metadata.update(session_ctx["source_metadata"])
-    if isinstance(session_ctx.get("sourceMetadata"), dict):
-        source_metadata.update(session_ctx["sourceMetadata"])
-    if isinstance(getattr(request, "source_metadata", None), dict):
-        source_metadata.update(request.source_metadata)
-
-    _copy_origin_value(source_metadata, "page_id", page_data.get("page_id"))
-    _copy_origin_value(source_metadata, "page_label", page_data.get("page_label"))
-    _copy_origin_value(source_metadata, "page_path", route_data.get("path"))
-
-    for key in (
-        "record_type",
-        "record_id",
-        "record_name",
-        "object_type",
-        "object_id",
-        "meeting_id",
-        "meeting_name",
-        "task_id",
-        "task_name",
-    ):
-        _copy_origin_value(source_metadata, key, dynamic_data.get(key))
-
-    page_id = _clean_origin_string(page_data.get("page_id"))
-    route_uuid = _clean_origin_string(route_params.get("uuid"))
-    if page_id == "account-detail" and route_uuid:
-        _copy_origin_value(source_metadata, "record_type", "account")
-        _copy_origin_value(source_metadata, "record_id", route_uuid)
-    elif page_id == "meetings":
-        selected_meeting_id = (
-            _clean_origin_string(dynamic_data.get("record_id"))
-            or _clean_origin_string(dynamic_data.get("meeting_id"))
-            or _clean_origin_string(dynamic_data.get("selected_meeting_uuid"))
-        )
-        if selected_meeting_id:
-            _copy_origin_value(source_metadata, "record_type", "meeting")
-            _copy_origin_value(source_metadata, "record_id", selected_meeting_id)
-            _copy_origin_value(source_metadata, "meeting_id", selected_meeting_id)
-            _copy_origin_value(source_metadata, "meeting_name", dynamic_data.get("selected_meeting_name"))
-
-    source_metadata = compact_metadata_values(source_metadata)
-    if source_id is None:
-        for key in ("record_id", "object_id", "meeting_id", "task_id"):
-            source_id = _clean_origin_string(source_metadata.get(key))
-            if source_id:
-                break
-
-    return source, source_id, source_metadata or None
+def _conversation_context_refs_from_request(request: Any) -> list[dict[str, Any]] | None:
+    context_refs = getattr(request, "context_refs", None)
+    if context_refs is None:
+        return None
+    return [dict(ref) for ref in context_refs]
 
 
 def _conversation_creation_payload_from_request(
     request: Any,
     *,
-    default_source: str,
+    default_origin_type: str,
+    default_surface: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], str, str | None, dict[str, Any] | None]:
-    source, source_id, source_metadata = _conversation_origin_from_request(request, default_source=default_source)
+) -> tuple[dict[str, Any], str, str | None, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]] | None]:
+    origin_type, origin_id, origin_metadata = _conversation_origin_from_request(
+        request,
+        default_origin_type=default_origin_type,
+        default_surface=default_surface,
+    )
     metadata: dict[str, Any] = {
         "auto_created": True,
         "first_message_at": datetime.now(timezone.utc).isoformat(),
-        "source": source,
     }
-    if source_id:
-        metadata["source_id"] = source_id
-    if source_metadata:
-        metadata["source_metadata"] = source_metadata
-        for key in ("record_type", "record_id", "record_name", "meeting_id", "task_id"):
-            if source_metadata.get(key) is not None:
-                metadata.setdefault(key, source_metadata[key])
-        if source_metadata.get("page_id") is not None:
-            metadata["page_id"] = source_metadata["page_id"]
     if extra_metadata:
         metadata.update(extra_metadata)
-    return metadata, source, source_id, source_metadata
+    access_grants = conversation_access_policy_to_grants(
+        getattr(request, "conversation_access", None),
+        tenant_grant_source=CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
+        share_grant_source=CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
+    )
+    return (
+        metadata,
+        origin_type,
+        origin_id,
+        origin_metadata,
+        access_grants,
+        _conversation_context_refs_from_request(request),
+    )
 
 
-def _is_day_at_a_glance_source(source: str | None) -> bool:
-    return source == DAY_AT_A_GLANCE_SOURCE
+def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | None:
+    if getattr(request, "conversation_access", None) is None:
+        return None
+    return CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES
+
+
+def _is_system_chat_origin(origin_type: str | None) -> bool:
+    return origin_type == SYSTEM_CHAT_ORIGIN_TYPE
 
 
 def _conversation_needs_auto_title(conversation: Any) -> bool:
@@ -738,28 +676,17 @@ async def _resolve_or_create_conversation(
     current_user: Auth0User,
     agent_id: str,
     title: str = "New Conversation",
-    agent_config: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
-    source: str,
-    source_id: str | None = None,
-    source_metadata: dict[str, Any] | None = None,
+    origin_type: str,
+    origin_id: str | None = None,
+    origin_metadata: dict[str, Any] | None = None,
+    access_grants: list[dict[str, Any]] | None = None,
+    context_refs: list[dict[str, Any]] | None = None,
+    managed_access_grant_sources: frozenset[str] | None = None,
 ) -> tuple[bool, Any]:
     """Resolve a conversation handle for a request, creating it when absent.
 
-    Two modes:
-
-    * **Continuation** — ``requested_conversation_id`` is provided. The row must
-      exist and pass the per-user access check. Missing rows raise 404. The
-      server never creates with a client-passed id.
-    * **Creation** — ``requested_conversation_id`` is ``None``. When
-      ``source_id`` is present the call uses
-      ``get_or_create_conversation_by_source`` so the same ``(user_id, source,
-      source_id)`` triple maps to a single conversation (e.g. day-at-a-glance
-      reusing the same thread across refreshes within a day). Otherwise a fresh
-      conversation is created with a server-generated opaque id.
-
-    Returns ``(was_created, conversation)``. Callers that need an id should
-    read it off the returned conversation.
+    Continuations require editor access because this path appends a new turn.
     """
     if requested_conversation_id is not None:
         existing = await ConversationService.get_conversation(requested_conversation_id)
@@ -768,35 +695,106 @@ async def _resolve_or_create_conversation(
                 status_code=404,
                 detail=f"Conversation {requested_conversation_id} not found.",
             )
-        await require_conversation_access(requested_conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(
+            requested_conversation_id,
+            current_user.auth0_user_id,
+            required_access_level="editor",
+        )
         return False, existing
 
-    if source_id is not None:
-        conv, was_created = await ConversationService.get_or_create_conversation_by_source(
-            user_id=current_user.auth0_user_id,
-            source=source,
-            source_id=source_id,
+    if origin_id is not None:
+        conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
+            owner_user_id=current_user.auth0_user_id,
+            origin_type=origin_type,
+            origin_id=origin_id,
             title=title,
             agent_id=agent_id,
-            agent_config=agent_config,
             metadata=metadata,
-            source_metadata=source_metadata,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
         )
         if not was_created:
-            await require_conversation_access(conv.id, current_user.auth0_user_id)
+            await require_conversation_access(conv.id, current_user.auth0_user_id, required_access_level="editor")
+            if managed_access_grant_sources:
+                await ConversationService.sync_managed_access_grants(
+                    conversation_id=conv.id,
+                    access_grants=access_grants,
+                    managed_sources=managed_access_grant_sources,
+                )
+            if context_refs is not None:
+                await ConversationService.sync_context_refs(
+                    conversation_id=conv.id,
+                    context_refs=context_refs,
+                )
         return was_created, conv
 
     conv = await ConversationService.create_conversation(
-        user_id=current_user.auth0_user_id,
+        owner_user_id=current_user.auth0_user_id,
         title=title,
         agent_id=agent_id,
-        agent_config=agent_config,
         metadata=metadata,
-        source=source,
-        source_id=source_id,
-        source_metadata=source_metadata,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        origin_metadata=origin_metadata,
+        access_grants=access_grants,
+        context_refs=context_refs,
     )
     return True, conv
+
+
+async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
+    if not root_call_id:
+        return {}
+    parts = await ConversationService.get_conversation_parts(conversation_id)
+    assistant_parts = [
+        part
+        for part in sorted(parts, key=lambda p: p.seq)
+        if part.part_type == AGENT_TEXT_PART_TYPE and part.root_call_id == root_call_id
+    ]
+    assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
+    if not assistant_message:
+        return {}
+    return {
+        "assistant_message": assistant_message,
+        "assistant_part_id": assistant_parts[-1].id if assistant_parts else None,
+    }
+
+
+async def _chat_response_payload(
+    *,
+    events: list[dict[str, Any]],
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str | None,
+) -> dict[str, Any]:
+    return {
+        "events": events,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        **(await _agent_text_response_payload(conversation_id, root_call_id)),
+    }
+
+
+async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
+    existing_part = await ConversationService.get_conversation_part(message_id)
+    if existing_part is None or existing_part.conversation_id != conversation_id:
+        return None
+
+    runs = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
+    run = runs[0] if runs else None
+    run_status = run.status if run else "running"
+    root_call_id = run.root_call_id if run else None
+    return {
+        "events": [],
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "already_processed": True,
+        "in_progress": run_status not in CONVERSATION_RUN_TERMINAL_STATUSES,
+        "run_status": run_status,
+        **(await _agent_text_response_payload(conversation_id, root_call_id)),
+        **({"error": run.error_info} if run and run.error_info else {}),
+    }
 
 
 def _resolve_checkpoint_window(
@@ -984,7 +982,7 @@ async def _start_conversation_run_best_effort(
     user_id: str | None,
     agent_id: str,
     stream: bool,
-    source: str,
+    origin_type: str,
     client_call_id: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Persist root run + active marker without blocking chat on marker failures."""
@@ -998,7 +996,7 @@ async def _start_conversation_run_best_effort(
             metadata={
                 "agent_id": agent_id,
                 "stream": stream,
-                "source": source,
+                "origin_type": origin_type,
                 **({"client_call_id": client_call_id} if client_call_id else {}),
             },
         )
@@ -1815,7 +1813,7 @@ async def chat_with_agent(
         )
         # Dedup lock first — reject duplicates before any expensive DB work.
         # New-thread requests (no continuation token) skip the lock: there is
-        # nothing to key off, and source-based dedup catches the same-source
+        # nothing to key off, and origin-based dedup catches the same-origin
         # retry case once the conversation row is resolved below.
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
@@ -1904,24 +1902,46 @@ async def chat_with_agent(
         # and dynamic blocks are all independent. The conversation row is
         # resolved up-front because everything downstream needs its id.
 
-        agent_config = getattr(agent, "config_as_json", None)
-
-        conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+        (
+            conv_metadata,
+            origin_type,
+            origin_id,
+            origin_metadata,
+            access_grants,
+            context_refs,
+        ) = _conversation_creation_payload_from_request(
             request,
-            default_source="playground",
+            default_origin_type="user_chat",
+            default_surface="playground",
         )
         is_new_conversation, conversation = await _resolve_or_create_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
             agent_id=id,
-            agent_config=agent_config,
+            title=request.title or "New Conversation",
             metadata=conv_metadata,
-            source=source,
-            source_id=source_id,
-            source_metadata=source_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
+        if not request.stream and not request.regenerate_after_user_part_id:
+            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if existing_response is not None:
+                if _request_lock_acquired and _request_lock_key is not None:
+                    await release_request_lock(
+                        current_user.tenant_name,
+                        _request_lock_key[0],
+                        _request_lock_key[1],
+                        owner_token=_request_lock_owner_token,
+                    )
+                    _request_lock_acquired = False
+                _execution_handed_off = True
+                return existing_response
 
         async def _rebuild_history():
             """Rebuild history; handle regenerate-replaced-at cascades.
@@ -2026,14 +2046,10 @@ async def chat_with_agent(
                     checkpoint_invalidated = True
 
             preloaded_last_response: tuple[str, str] | None = None
-            conversation_source = source
+            conversation_origin_type = origin_type
             if conversation is not None:
                 conv_meta = getattr(conversation, "metadata", None) or {}
-                conversation_source = (
-                    _clean_origin_string(getattr(conversation, "source", None))
-                    or _clean_origin_string(conv_meta.get("source"))
-                    or source
-                )
+                conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
                 # On the regenerate path, ``invalidate_memory_checkpoint``
                 # may have just rewritten ``conversations.metadata``, so
                 # the local conversation row holds stale data. The cached
@@ -2042,9 +2058,9 @@ async def chat_with_agent(
                 # seeding ResponseChainManager from it would chain a new
                 # LLM call off superseded context. Skip the preload here
                 # and let Agent._do() resolve the chain fresh. The
-                # ``conversation_source`` read above is unaffected: source
-                # is fixed at conversation creation and is not mutated by
-                # regenerate.
+                # ``conversation_origin_type`` read above is unaffected:
+                # origin is fixed at conversation creation and is not mutated
+                # by regenerate.
                 if not request.regenerate_after_user_part_id:
                     raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
                     deserialized = ConversationService._deserialize_last_response_state(raw_state)
@@ -2078,13 +2094,13 @@ async def chat_with_agent(
                         history.insert(0, summary_msg)
                         if seq_map is not None:
                             seq_map.insert(0, None)
-                    return history, seq_map, preloaded_last_response, conversation_source
+                    return history, seq_map, preloaded_last_response, conversation_origin_type
                 except ValueError as e:
                     logger.warning(
                         f"Skipping canonical history for conversation {conversation_id!r} "
                         f"due to integrity validation: {e}"
                     )
-            return [], None, preloaded_last_response, conversation_source
+            return [], None, preloaded_last_response, conversation_origin_type
 
         defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
         history_task = asyncio.create_task(_rebuild_history())
@@ -2207,9 +2223,9 @@ async def chat_with_agent(
             conversation_history,
             conversation_history_seq_map,
             preloaded_last_response,
-            conversation_source,
+            conversation_origin_type,
         ) = conv_history_result  # type: ignore[misc]
-        is_day_at_a_glance_run = _is_day_at_a_glance_source(conversation_source)
+        is_system_chat_run = _is_system_chat_origin(conversation_origin_type)
         context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
 
         if request.attachment_ids and not file_contents:
@@ -2320,7 +2336,7 @@ async def chat_with_agent(
             user_id=current_user.auth0_user_id,
             agent_id=id,
             stream=request.stream,
-            source="agent_chat",
+            origin_type=origin_type,
             client_call_id=request.call_id,
         )
         event_generator = agent.run(
@@ -2349,7 +2365,7 @@ async def chat_with_agent(
         # Return response
         if request.stream:
             try:
-                if not is_day_at_a_glance_run and _conversation_needs_auto_title(conversation):
+                if not is_system_chat_run and _conversation_needs_auto_title(conversation):
                     fire_and_forget(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
@@ -2379,7 +2395,7 @@ async def chat_with_agent(
                         request_lock_owner_token=_request_lock_owner_token,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
-                        schedule_memory=not is_day_at_a_glance_run,
+                        schedule_memory=not is_system_chat_run,
                     )
                     _conversation_run_finalized = True
 
@@ -2420,7 +2436,7 @@ async def chat_with_agent(
             )
             _conversation_run_finalized = True
             _execution_handed_off = True
-            if not is_day_at_a_glance_run and _conversation_needs_auto_title(conversation):
+            if not is_system_chat_run and _conversation_needs_auto_title(conversation):
                 fire_and_forget(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
@@ -2429,7 +2445,7 @@ async def chat_with_agent(
             # memory processing on a successful run. Failed/errored runs
             # leave the memory tier untouched so a partial or broken turn
             # doesn't seed misleading recollections.
-            if final_status == "completed" and not is_day_at_a_glance_run:
+            if final_status == "completed" and not is_system_chat_run:
                 schedule_memory_creation(
                     conversation_id,
                     current_user.auth0_user_id,
@@ -2445,7 +2461,13 @@ async def chat_with_agent(
                     _request_lock_key[1],
                     owner_token=_request_lock_owner_token,
                 )
-            return {"events": events}
+                _request_lock_acquired = False
+            return await _chat_response_payload(
+                events=events,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+            )
 
     except asyncio.CancelledError:
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
@@ -2587,7 +2609,7 @@ async def _load_sub_agent_child_ids() -> set[str]:
     """Return agent IDs that are children in agent_subagents."""
     db = await get_database()
     session_factory = getattr(db, "async_session_factory", None)
-    if not session_factory:
+    if session_factory is None:
         return set()
 
     try:
@@ -2771,13 +2793,21 @@ async def run_tool_directly(
         release_handled_by_stream = False
         try:
             # Resolve the conversation now that the duplicate dedup gate has
-            # passed. With ``idempotency_key`` set we stamp ``source_id`` so
+            # passed. With ``idempotency_key`` set we stamp ``origin_id`` so
             # the same idempotent retry maps onto the same conversation row
             # even across processes/restarts (the in-memory lock above only
             # guards live concurrent requests).
-            conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+            (
+                conv_metadata,
+                origin_type,
+                origin_id,
+                origin_metadata,
+                access_grants,
+                context_refs,
+            ) = _conversation_creation_payload_from_request(
                 request,
-                default_source="direct_tool",
+                default_origin_type="direct_tool_chat",
+                default_surface="direct_tool",
                 extra_metadata={
                     "direct_tool": True,
                     "tool_id": tool_id,
@@ -2785,15 +2815,18 @@ async def run_tool_directly(
                 },
             )
             if request.conversation_id is None and idempotency_key:
-                source_id = f"{id}:{tool_id}:{idempotency_key}"
+                origin_id = f"{id}:{tool_id}:{idempotency_key}"
             _, conversation = await _resolve_or_create_conversation(
                 requested_conversation_id=request.conversation_id,
                 current_user=current_user,
                 agent_id=id,
                 metadata=conv_metadata,
-                source=source,
-                source_id=source_id,
-                source_metadata=source_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
             )
             conversation_id = conversation.id
             _direct_tool_conversation_id = conversation_id
@@ -2807,7 +2840,7 @@ async def run_tool_directly(
                 user_id=current_user.auth0_user_id,
                 agent_id=tool_owner_db_id,
                 stream=request.stream,
-                source="direct_tool",
+                origin_type=origin_type,
             )
 
             tool_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
@@ -3025,7 +3058,7 @@ async def run_sub_agent_directly(
 
         # New-thread requests skip the request lock because there is no stable
         # client conversation id to key on before the server-generated row
-        # exists. Source-based dedup catches same-source retries during
+        # exists. Origin-based dedup catches same-origin retries during
         # resolution below, matching the chat endpoint.
         #
         # The conversation is persisted under the sub-agent's id so the
@@ -3034,9 +3067,17 @@ async def run_sub_agent_directly(
         # can see it on later turns. Sub-agent invocations from inside a
         # parent's turn keep the parent's conversation id — that path goes
         # through ``part_type='sub_agent'`` parts, not this endpoint.
-        conv_metadata, source, source_id, source_metadata = _conversation_creation_payload_from_request(
+        (
+            conv_metadata,
+            origin_type,
+            origin_id,
+            origin_metadata,
+            access_grants,
+            context_refs,
+        ) = _conversation_creation_payload_from_request(
             request,
-            default_source="playground",
+            default_origin_type="direct_sub_agent_chat",
+            default_surface="direct_sub_agent",
             extra_metadata={
                 "direct_sub_agent": True,
                 "sub_agent_id": subagent_id,
@@ -3047,9 +3088,12 @@ async def run_sub_agent_directly(
             current_user=current_user,
             agent_id=sub_agent_db_id,
             metadata=conv_metadata,
-            source=source,
-            source_id=source_id,
-            source_metadata=source_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
@@ -3315,7 +3359,7 @@ async def run_sub_agent_directly(
             user_id=current_user.auth0_user_id,
             agent_id=sub_agent_db_id,
             stream=request.stream,
-            source="direct_sub_agent",
+            origin_type=origin_type,
             client_call_id=request.call_id,
         )
         event_generator = sub_agent.execute_as_tool(
@@ -3507,6 +3551,7 @@ async def compress_conversation_history(
     await require_conversation_access(
         conversation_id,
         current_user.auth0_user_id,
+        required_access_level="editor",
     )
     background_job_id = manual_compression_job_id(
         tenant_id=current_user.tenant_name,

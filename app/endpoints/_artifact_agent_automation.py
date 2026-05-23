@@ -23,16 +23,11 @@ from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
 
-AUTOMATION_NODE_KEY = "agent_chat"
-AUTOMATION_NODE_TYPE = "agentflow_chat"
-AUTOMATION_TRIGGER_KEY = "agent-automation-schedule"
-AUTOMATION_OBJECT_TYPE = "schedule"
-AUTOMATION_WORKFLOW_TYPE = "AGENTIC_PLAYBOOK"
 AUTOMATION_CREATING_STALE_SECONDS = 300
 
 _CREATE_LOCKS: dict[str, asyncio.Lock] = {}
@@ -43,108 +38,53 @@ class AutomationCreationInProgressError(Exception):
     """Raised when another request already owns automation creation for an artifact."""
 
 
-JOURNEYS_QUERY = """
-query AgentAutomationExistingJourneys {
-  journeys {
-    uuid
-    name
-    objectType
-    workflowType
-    status
-    activeVersion
-    metadata
-  }
-}
-"""
-
-JOURNEY_QUERY = """
-query AgentAutomationJourney($uuid: ID!) {
-  journey(uuid: $uuid) {
-    uuid
-    name
-    objectType
-    workflowType
-    status
-    activeVersion
-    metadata
-  }
-}
-"""
-
-ENTRY_TRIGGERS_QUERY = """
-query AgentAutomationEntryTriggers($journeyUuid: ID!) {
-  entryTriggers(journeyUuid: $journeyUuid) {
-    uuid
-    key
-    type
+CREATE_AGENT_AUTOMATION_MUTATION = """
+mutation CreateAgentAutomationFromArtifact($input: CreateAgentAutomationFromArtifactInput!) {
+  createAgentAutomationFromArtifact(input: $input) {
+    success
+    message
+    error
+    journeyUuid
+    triggerUuid
     active
     nextExecutionAt
-  }
-}
-"""
-
-CREATE_JOURNEY_WITH_GRAPH_MUTATION = """
-mutation CreateJourneyWithGraph($input: CreateJourneyWithGraphInput!) {
-  createJourneyWithGraph(input: $input) {
-    uuid
-    name
+    route
     status
     activeVersion
-    metadata
   }
 }
 """
 
-UPSERT_ENTRY_TRIGGER_MUTATION = """
-mutation UpsertEntryTrigger($input: UpsertEntryTriggerInput!) {
-  upsertEntryTrigger(input: $input) {
-    uuid
-    key
-    type
+TOGGLE_AGENT_AUTOMATION_MUTATION = """
+mutation ToggleAgentAutomationFromArtifact($input: ToggleAgentAutomationFromArtifactInput!) {
+  toggleAgentAutomationFromArtifact(input: $input) {
+    success
+    message
+    error
+    journeyUuid
+    triggerUuid
     active
     nextExecutionAt
-  }
-}
-"""
-
-PUBLISH_JOURNEY_MUTATION = """
-mutation PublishJourney($uuid: ID!, $throwOnTriggerSyncError: Boolean) {
-  publishJourney(uuid: $uuid, throwOnTriggerSyncError: $throwOnTriggerSyncError) {
-    uuid
-    name
+    route
     status
     activeVersion
-    metadata
   }
 }
 """
 
-TOGGLE_TRIGGER_ACTIVE_MUTATION = """
-mutation ToggleTriggerActive($triggerId: ID!, $active: Boolean!) {
-  toggleTriggerActive(triggerId: $triggerId, active: $active) {
-    uuid
-    key
-    type
+DELETE_AGENT_AUTOMATION_MUTATION = """
+mutation DeleteAgentAutomationFromArtifact($journeyUuid: ID!) {
+  deleteAgentAutomationFromArtifact(journeyUuid: $journeyUuid) {
+    success
+    message
+    error
+    journeyUuid
+    triggerUuid
     active
     nextExecutionAt
-  }
-}
-"""
-
-DELETE_JOURNEY_MUTATION = """
-mutation DeleteJourney($uuid: ID!) {
-  deleteJourney(uuid: $uuid)
-}
-"""
-
-ARCHIVE_JOURNEY_MUTATION = """
-mutation ArchiveJourney($uuid: ID!) {
-  archiveJourney(uuid: $uuid) {
-    uuid
-    name
+    route
     status
     activeVersion
-    metadata
   }
 }
 """
@@ -364,48 +304,75 @@ def _state_automation_id(state: dict[str, Any]) -> str | None:
     return _clean_state_id(state.get("automation_id"))
 
 
-def _playbook_route(journey_uuid: str | None) -> str | None:
-    if not journey_uuid:
-        return None
-    return f"/agentic-playbooks/{journey_uuid}"
-
-
-def _source_ref(
+def _create_agent_automation_input(
     *,
     artifact: ArtifactData,
-    playbook_name: str,
-    journey_uuid: str | None = None,
+    body: CreateAgentAutomationFromArtifactRequest,
 ) -> dict[str, Any]:
-    source_ref: dict[str, Any] = {
-        "automationSource": "agentflow_artifact",
-        "playbookName": playbook_name,
-        "sourceConversationId": artifact.conversation_id,
+    payload: dict[str, Any] = {
         "sourceArtifactId": artifact.id,
-        "workflowType": AUTOMATION_WORKFLOW_TYPE,
+        "sourceConversationId": artifact.conversation_id,
+        "name": body.name,
+        "instructions": body.instructions,
+        "schedule": body.schedule,
+        "timezone": body.timezone,
+        "runImmediately": bool(body.run_immediately),
     }
-    if journey_uuid:
-        source_ref["playbookUuid"] = journey_uuid
-    return source_ref
+    optional_fields = {
+        "selectedTools": body.selected_tools,
+        "knowledgeBases": body.knowledge_bases,
+        "skills": body.skills,
+        "artifacts": body.artifacts,
+        "model": body.model,
+        "temperature": body.temperature,
+        "maxTokens": body.max_tokens,
+        "maxTurns": body.max_turns,
+        "enablePlanning": body.enable_planning,
+        "enableReflection": body.enable_reflection,
+        "reasoningEffort": body.reasoning_effort,
+        "verbose": body.verbose,
+    }
+    for key, value in optional_fields.items():
+        if value is not None:
+            payload[key] = value
+    return payload
 
 
-def _automation_from_parts(
+async def _create_automation_via_syncly_api(
     *,
-    journey: dict[str, Any],
-    trigger: dict[str, Any] | None,
-) -> dict[str, Any]:
-    journey_uuid = str(journey.get("uuid") or "")
-    journey_status = str(journey.get("status") or "")
-    trigger_active = bool(trigger.get("active")) if isinstance(trigger, dict) else False
-    return {
-        "journeyUuid": journey_uuid,
-        "journeyName": journey.get("name"),
-        "triggerUuid": trigger.get("uuid") if isinstance(trigger, dict) else None,
-        "active": trigger_active and journey_status == "ACTIVE",
-        "status": journey_status,
-        "activeVersion": journey.get("activeVersion"),
-        "nextExecutionAt": trigger.get("nextExecutionAt") if isinstance(trigger, dict) else None,
-        "route": _playbook_route(journey_uuid),
-    }
+    artifact: ArtifactData,
+    body: CreateAgentAutomationFromArtifactRequest,
+) -> dict[str, Any] | None:
+    result = await execute_graphql(
+        "CreateAgentAutomationFromArtifact",
+        CREATE_AGENT_AUTOMATION_MUTATION,
+        {"input": _create_agent_automation_input(artifact=artifact, body=body)},
+        tool_name="create_agent_automation_from_artifact",
+    )
+    automation = result.get("createAgentAutomationFromArtifact") if isinstance(result, dict) else None
+    return automation if isinstance(automation, dict) else None
+
+
+async def _toggle_automation_via_syncly_api(*, journey_uuid: str, active: bool) -> dict[str, Any] | None:
+    result = await execute_graphql(
+        "ToggleAgentAutomationFromArtifact",
+        TOGGLE_AGENT_AUTOMATION_MUTATION,
+        {"input": {"journeyUuid": journey_uuid, "active": active}},
+        tool_name="toggle_agent_automation_from_artifact",
+    )
+    automation = result.get("toggleAgentAutomationFromArtifact") if isinstance(result, dict) else None
+    return automation if isinstance(automation, dict) else None
+
+
+async def _delete_automation_via_syncly_api(journey_uuid: str) -> dict[str, Any] | None:
+    result = await execute_graphql(
+        "DeleteAgentAutomationFromArtifact",
+        DELETE_AGENT_AUTOMATION_MUTATION,
+        {"journeyUuid": journey_uuid},
+        tool_name="delete_agent_automation_from_artifact",
+    )
+    automation = result.get("deleteAgentAutomationFromArtifact") if isinstance(result, dict) else None
+    return automation if isinstance(automation, dict) else None
 
 
 def _automation_state_update(
@@ -479,294 +446,6 @@ def _backend_rejection_response(
     return _automation_response(success=False, error=exc.message)
 
 
-def _build_node_config(
-    *,
-    artifact: ArtifactData,
-    body: CreateAgentAutomationFromArtifactRequest,
-    current_user: Auth0User,
-) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "prompt_template": body.instructions,
-        "voice": "default",
-        "style": "default",
-        "title_template": body.name,
-        "type": "agentic_playbook",
-        "user_id": current_user.auth0_user_id,
-        "source_ref": _source_ref(artifact=artifact, playbook_name=body.name),
-    }
-
-    optional_fields = {
-        "selected_tools": body.selected_tools,
-        "knowledge_bases": body.knowledge_bases,
-        "skills": body.skills,
-        "artifacts": body.artifacts,
-        "model": body.model,
-        "temperature": body.temperature,
-        "max_tokens": body.max_tokens,
-        "max_turns": body.max_turns,
-        "enable_planning": body.enable_planning,
-        "enable_reflection": body.enable_reflection,
-        "reasoning_effort": body.reasoning_effort,
-        "verbose": body.verbose,
-    }
-    for key, value in optional_fields.items():
-        if value is not None:
-            config[key] = value
-
-    return config
-
-
-def _build_journey_input(
-    *,
-    artifact: ArtifactData,
-    body: CreateAgentAutomationFromArtifactRequest,
-    current_user: Auth0User,
-) -> dict[str, Any]:
-    return {
-        "name": body.name,
-        "objectType": AUTOMATION_OBJECT_TYPE,
-        "workflowType": AUTOMATION_WORKFLOW_TYPE,
-        "metadata": {
-            "automation_source": "agentflow_artifact",
-            "source_conversation_id": artifact.conversation_id,
-            "source_artifact_id": artifact.id,
-            "bootstrapNodeKey": AUTOMATION_NODE_KEY,
-            "bootstrapNodeType": AUTOMATION_NODE_TYPE,
-            "workflowType": AUTOMATION_WORKFLOW_TYPE,
-            "graphMode": "single_hidden_node",
-        },
-        "nodes": [
-            {
-                "key": AUTOMATION_NODE_KEY,
-                "nodeType": AUTOMATION_NODE_TYPE,
-                "name": "Agent Request",
-                "description": "Runs the agent request",
-                "icon": "forum",
-                "config": _build_node_config(artifact=artifact, body=body, current_user=current_user),
-            }
-        ],
-        "edges": [],
-    }
-
-
-def _build_trigger_input(
-    *,
-    artifact: ArtifactData,
-    body: CreateAgentAutomationFromArtifactRequest,
-    current_user: Auth0User,
-    journey_uuid: str,
-) -> dict[str, Any]:
-    return {
-        "journeyUuid": journey_uuid,
-        "key": AUTOMATION_TRIGGER_KEY,
-        "name": "Schedule",
-        "type": "SCHEDULE",
-        "active": True,
-        "triggerConfig": {
-            "runImmediately": bool(body.run_immediately),
-            "userId": current_user.auth0_user_id,
-            "sourceRef": _source_ref(artifact=artifact, playbook_name=body.name, journey_uuid=journey_uuid),
-        },
-        "deduplication": "always",
-        "schedule": body.schedule,
-        "timezone": body.timezone,
-    }
-
-
-async def _load_journey(journey_uuid: str) -> dict[str, Any] | None:
-    result = await execute_graphql(
-        "AgentAutomationJourney",
-        JOURNEY_QUERY,
-        {"uuid": journey_uuid},
-        tool_name="agent_automation_from_artifact",
-    )
-    journey = result.get("journey") if isinstance(result, dict) else None
-    return journey if isinstance(journey, dict) else None
-
-
-async def _load_automation_trigger(journey_uuid: str) -> dict[str, Any] | None:
-    result = await execute_graphql(
-        "AgentAutomationEntryTriggers",
-        ENTRY_TRIGGERS_QUERY,
-        {"journeyUuid": journey_uuid},
-        tool_name="agent_automation_from_artifact",
-    )
-    triggers = result.get("entryTriggers") if isinstance(result, dict) else None
-    if not isinstance(triggers, list):
-        return None
-    for trigger in triggers:
-        if isinstance(trigger, dict) and trigger.get("key") == AUTOMATION_TRIGGER_KEY:
-            return trigger
-    return None
-
-
-async def _delete_draft_journey(journey_uuid: str) -> bool:
-    result = await execute_graphql(
-        "DeleteJourney",
-        DELETE_JOURNEY_MUTATION,
-        {"uuid": journey_uuid},
-        tool_name="cleanup_agent_automation_from_artifact",
-    )
-    return bool(result.get("deleteJourney")) if isinstance(result, dict) else False
-
-
-async def _archive_journey(journey_uuid: str) -> dict[str, Any] | None:
-    result = await execute_graphql(
-        "ArchiveJourney",
-        ARCHIVE_JOURNEY_MUTATION,
-        {"uuid": journey_uuid},
-        tool_name="cleanup_agent_automation_from_artifact",
-    )
-    archived_journey = result.get("archiveJourney") if isinstance(result, dict) else None
-    return archived_journey if isinstance(archived_journey, dict) else None
-
-
-async def _cleanup_failed_automation_create(journey_uuid: str | None) -> None:
-    if not journey_uuid:
-        return
-
-    try:
-        journey = await _load_journey(journey_uuid)
-        if not isinstance(journey, dict):
-            return
-
-        status = str(journey.get("status") or "")
-        if status == "DRAFT":
-            try:
-                await _delete_draft_journey(journey_uuid)
-            except ToolError as exc:
-                if "ACTIVE" not in exc.message:
-                    raise
-                await _archive_journey(journey_uuid)
-        elif status == "ACTIVE":
-            await _archive_journey(journey_uuid)
-    except (ToolError, RuntimeError, OSError, TypeError, ValueError) as exc:
-        logger.warning(
-            "Failed to clean up failed automation create",
-            data={
-                "journey_uuid": journey_uuid,
-                "error": str(exc),
-            },
-            exc_info=True,
-        )
-
-
-def _is_existing_artifact_playbook(journey: dict[str, Any], artifact_id: str) -> bool:
-    metadata_value = journey.get("metadata")
-    metadata = metadata_value if isinstance(metadata_value, dict) else {}
-    return (
-        journey.get("workflowType") == AUTOMATION_WORKFLOW_TYPE
-        and journey.get("objectType") == AUTOMATION_OBJECT_TYPE
-        and journey.get("status") in {"DRAFT", "ACTIVE"}
-        and metadata.get("source_artifact_id") == artifact_id
-    )
-
-
-async def _find_existing_artifact_playbook_journey(artifact_id: str) -> dict[str, Any] | None:
-    result = await execute_graphql(
-        "AgentAutomationExistingJourneys",
-        JOURNEYS_QUERY,
-        {},
-        tool_name="agent_automation_from_artifact",
-    )
-    journeys = result.get("journeys") if isinstance(result, dict) else None
-    if not isinstance(journeys, list):
-        return None
-
-    for journey in journeys:
-        if not isinstance(journey, dict) or not _is_existing_artifact_playbook(journey, artifact_id):
-            continue
-        return journey
-    return None
-
-
-async def _discard_incomplete_existing_automation(journey: dict[str, Any]) -> None:
-    journey_uuid = str(journey.get("uuid") or "").strip()
-    if not journey_uuid:
-        return
-
-    status = str(journey.get("status") or "")
-    if status == "DRAFT":
-        deleted = await _delete_draft_journey(journey_uuid)
-        if not deleted:
-            raise ToolError(
-                "Failed to delete incomplete draft automation before retry",
-                tool_name="agent_automation_from_artifact",
-            )
-    elif status == "ACTIVE":
-        archived = await _archive_journey(journey_uuid)
-        if not isinstance(archived, dict):
-            raise ToolError(
-                "Failed to archive incomplete automation before retry",
-                tool_name="agent_automation_from_artifact",
-            )
-
-
-async def _create_automation_with_existing_journey_api(
-    *,
-    artifact: ArtifactData,
-    body: CreateAgentAutomationFromArtifactRequest,
-    current_user: Auth0User,
-) -> dict[str, Any] | None:
-    existing_journey = await _find_existing_artifact_playbook_journey(artifact.id)
-    if existing_journey is not None:
-        existing_trigger = await _load_automation_trigger(str(existing_journey.get("uuid") or ""))
-        if existing_journey.get("status") == "ACTIVE" and isinstance(existing_trigger, dict):
-            return _automation_from_parts(journey=existing_journey, trigger=existing_trigger)
-        await _discard_incomplete_existing_automation(existing_journey)
-
-    journey_uuid: str | None = None
-    try:
-        create_result = await execute_graphql(
-            "CreateJourneyWithGraph",
-            CREATE_JOURNEY_WITH_GRAPH_MUTATION,
-            {"input": _build_journey_input(artifact=artifact, body=body, current_user=current_user)},
-            tool_name="create_agent_automation_from_artifact",
-        )
-        created_journey = create_result.get("createJourneyWithGraph") if isinstance(create_result, dict) else None
-        if not isinstance(created_journey, dict) or not created_journey.get("uuid"):
-            return None
-
-        journey_uuid = str(created_journey["uuid"])
-        trigger_result = await execute_graphql(
-            "UpsertEntryTrigger",
-            UPSERT_ENTRY_TRIGGER_MUTATION,
-            {
-                "input": _build_trigger_input(
-                    artifact=artifact,
-                    body=body,
-                    current_user=current_user,
-                    journey_uuid=journey_uuid,
-                )
-            },
-            tool_name="create_agent_automation_from_artifact",
-        )
-        trigger = trigger_result.get("upsertEntryTrigger") if isinstance(trigger_result, dict) else None
-        if not isinstance(trigger, dict):
-            await _cleanup_failed_automation_create(journey_uuid)
-            return None
-
-        publish_result = await execute_graphql(
-            "PublishJourney",
-            PUBLISH_JOURNEY_MUTATION,
-            {
-                "uuid": journey_uuid,
-                "throwOnTriggerSyncError": True,
-            },
-            tool_name="create_agent_automation_from_artifact",
-        )
-        published_journey = publish_result.get("publishJourney") if isinstance(publish_result, dict) else None
-        if not isinstance(published_journey, dict):
-            await _cleanup_failed_automation_create(journey_uuid)
-            return None
-
-        refreshed_trigger = await _load_automation_trigger(journey_uuid)
-        return _automation_from_parts(journey=published_journey, trigger=refreshed_trigger or trigger)
-    except Exception:
-        await _cleanup_failed_automation_create(journey_uuid)
-        raise
-
-
 async def create_agent_automation(
     *,
     artifact_id: str,
@@ -778,14 +457,22 @@ async def create_agent_automation(
 ) -> AgentAutomationFromArtifactResponse:
     """Create and activate an Agent Playbook from a draft_agent_automation artifact."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
     create_lock = await _get_create_lock(artifact_id)
     try:
         async with create_lock:
             artifact = await require_artifact(artifact_id)
-            await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+            await require_conversation_access(
+                artifact.conversation_id,
+                current_user.auth0_user_id,
+                required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+            )
             _require_draft_agent_automation_artifact(artifact, artifact_id)
 
             current_state = _automation_state_from_artifact(artifact, artifact_id)
@@ -812,16 +499,22 @@ async def create_agent_automation(
                 )
             try:
                 await _set_request_tool_context(current_user=current_user, credentials=credentials)
-                automation = await _create_automation_with_existing_journey_api(
+                automation = await _create_automation_via_syncly_api(
                     artifact=artifact,
                     body=body,
-                    current_user=current_user,
                 )
                 if not isinstance(automation, dict):
                     await _clear_creation_started(artifact_id)
                     return _automation_response(
                         success=False,
                         error="Automation creation failed: invalid backend response",
+                    )
+                if automation.get("success") is False:
+                    await _clear_creation_started(artifact_id)
+                    return _automation_response(
+                        success=False,
+                        error=str(automation.get("error") or "Automation creation failed"),
+                        automation=automation,
                     )
 
                 await _apply_state_delta(
@@ -830,8 +523,11 @@ async def create_agent_automation(
                     write_action_context=write_action_context,
                 )
                 return _automation_response(
-                    success=True,
-                    message="Automation created successfully",
+                    success=bool(automation.get("success", True)),
+                    message=str(automation.get("message"))
+                    if automation.get("message") is not None
+                    else "Automation created successfully",
+                    error=str(automation.get("error")) if automation.get("error") is not None else None,
                     automation=automation,
                 )
             except HTTPException:
@@ -868,7 +564,11 @@ async def toggle_agent_automation(
 ) -> AgentAutomationFromArtifactResponse:
     """Toggle an Agent Playbook automation active state."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
     current_state = _automation_state_from_artifact(artifact, artifact_id)
@@ -878,31 +578,18 @@ async def toggle_agent_automation(
 
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        trigger = await _load_automation_trigger(journey_uuid)
-        if not isinstance(trigger, dict) or not trigger.get("uuid"):
-            return _automation_response(success=False, error="Automation schedule was not found")
-
-        toggle_result = await execute_graphql(
-            "ToggleTriggerActive",
-            TOGGLE_TRIGGER_ACTIVE_MUTATION,
-            {"triggerId": trigger["uuid"], "active": body.active},
-            tool_name="toggle_agent_automation_from_artifact",
-        )
-        toggled_trigger = toggle_result.get("toggleTriggerActive") if isinstance(toggle_result, dict) else None
-        if not isinstance(toggled_trigger, dict):
+        automation = await _toggle_automation_via_syncly_api(journey_uuid=journey_uuid, active=body.active)
+        if not isinstance(automation, dict):
             return _automation_response(
                 success=False,
                 error="Automation toggle failed: invalid backend response",
             )
-
-        journey = await _load_journey(journey_uuid)
-        if not isinstance(journey, dict):
+        if automation.get("success") is False:
             return _automation_response(
                 success=False,
-                error="Automation toggle failed: invalid journey response",
+                error=str(automation.get("error") or "Automation toggle failed"),
+                automation=automation,
             )
-
-        automation = _automation_from_parts(journey=journey, trigger=toggled_trigger)
         await _apply_state_delta(
             artifact_id=artifact_id,
             delta=_automation_state_update(automation, current_state=current_state),
@@ -910,7 +597,9 @@ async def toggle_agent_automation(
         )
         return _automation_response(
             success=True,
-            message="Automation updated successfully",
+            message=str(automation.get("message"))
+            if automation.get("message") is not None
+            else "Automation updated successfully",
             automation=automation,
         )
     except HTTPException:
@@ -940,7 +629,11 @@ async def delete_agent_automation(
 ) -> AgentAutomationFromArtifactResponse:
     """Archive an Agent Playbook automation from its review artifact."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
     journey_uuid = _clean_state_id(_automation_state_from_artifact(artifact, artifact_id).automation_id)
@@ -954,17 +647,17 @@ async def delete_agent_automation(
 
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        result = await execute_graphql(
-            "ArchiveJourney",
-            ARCHIVE_JOURNEY_MUTATION,
-            {"uuid": journey_uuid},
-            tool_name="delete_agent_automation_from_artifact",
-        )
-        archived_journey = result.get("archiveJourney") if isinstance(result, dict) else None
-        if not isinstance(archived_journey, dict):
+        automation = await _delete_automation_via_syncly_api(journey_uuid)
+        if not isinstance(automation, dict):
             return _automation_response(
                 success=False,
                 error="Automation delete failed: invalid backend response",
+            )
+        if automation.get("success") is False:
+            return _automation_response(
+                success=False,
+                error=str(automation.get("error") or "Automation delete failed"),
+                automation=automation,
             )
 
         await _apply_state_delta(
@@ -972,7 +665,13 @@ async def delete_agent_automation(
             delta=dict(_DELETE_STATE_DELTA),
             write_action_context=write_action_context,
         )
-        return _automation_response(success=True, message="Automation deleted successfully")
+        return _automation_response(
+            success=True,
+            message=str(automation.get("message"))
+            if automation.get("message") is not None
+            else "Automation deleted successfully",
+            automation=automation,
+        )
     except HTTPException:
         raise
     except ToolError as exc:

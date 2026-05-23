@@ -695,7 +695,7 @@ async def _resolve_thread_participants(
     Returns list of dicts with name, email, and title for each external participant.
     Used by both the get_thread_participants tool and the sidebar pre-compilation.
     """
-    from tools.records.records_tools import SEARCH_SYNCLY_CONTACTS_QUERY
+    from tools.records.queries import SEARCH_SYNCLY_CONTACTS_QUERY
 
     data = await execute_graphql(
         "SearchSynclyEmails",

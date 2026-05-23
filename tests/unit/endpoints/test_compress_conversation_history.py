@@ -58,9 +58,10 @@ def test_conversation_compression_result_fails_when_checkpoint_is_stale():
 
 @pytest.mark.asyncio
 async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
-    async def _allow_access(conversation_id: str, user_id: str) -> None:
+    async def _allow_access(conversation_id: str, user_id: str, **kwargs) -> None:
         assert conversation_id == "conv-manual"
         assert user_id == "auth0|test"
+        assert kwargs.get("required_access_level") == "editor"
 
     async def _get_agent_by_id(agent_id: str):
         assert agent_id == "MainAgent"
@@ -201,9 +202,10 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeypatch):
-    async def _allow_access(conversation_id: str, user_id: str) -> None:
+    async def _allow_access(conversation_id: str, user_id: str, **kwargs) -> None:
         assert conversation_id == "conv-manual"
         assert user_id == "auth0|test"
+        assert kwargs.get("required_access_level") == "editor"
 
     async def _find_job_by_idempotency_key(**_kwargs):
         return {"id": "manual_conversation_compression:existing-job", "status": "processing"}
@@ -235,7 +237,7 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
 
 @pytest.mark.asyncio
 async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_fails(monkeypatch):
-    async def _allow_access(_conversation_id: str, _user_id: str) -> None:
+    async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
 
     async def _try_acquire_sse_slot(**_kwargs) -> bool:
@@ -303,7 +305,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     marker_failure_type,
     marker_failure_message,
 ):
-    async def _allow_access(_conversation_id: str, _user_id: str) -> None:
+    async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
 
     async def _get_agent_by_id(_agent_id: str):
@@ -384,7 +386,7 @@ async def test_fail_manual_compression_job_best_effort_suppresses_cancelled_erro
 
 @pytest.mark.asyncio
 async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(monkeypatch):
-    async def _allow_access(_conversation_id: str, _user_id: str) -> None:
+    async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
 
     async def _find_job_by_idempotency_key(**_kwargs):

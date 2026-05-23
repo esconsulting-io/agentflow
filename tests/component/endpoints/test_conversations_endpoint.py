@@ -99,12 +99,12 @@ def _make_conversation(
     conversation_id: str = "conv_1",
     title: str = "Test Conversation",
     agent_id: str = "agent_1",
-    user_id: str = "auth0|user_test",
+    owner_user_id: str = "auth0|user_test",
     is_active: bool = True,
     metadata: dict | None = None,
-    source: str | None = None,
-    source_id: str | None = None,
-    source_metadata: dict | None = None,
+    origin_type: str | None = None,
+    origin_id: str | None = None,
+    origin_metadata: dict | None = None,
     last_read_at: datetime | None = None,
     last_message_at: datetime | None = None,
     has_active_generation: bool = False,
@@ -115,18 +115,43 @@ def _make_conversation(
         id=conversation_id,
         title=title,
         agent_id=agent_id,
-        user_id=user_id,
+        owner_user_id=owner_user_id,
         is_active=is_active,
         metadata=metadata or {},
         created_at=now,
         updated_at=now,
-        source=source,
-        source_id=source_id,
-        source_metadata=source_metadata,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        origin_metadata=origin_metadata,
         last_read_at=last_read_at,
         last_message_at=last_message_at,
         has_active_generation=has_active_generation,
         attention_status=attention_status,
+    )
+
+
+def _make_grant(
+    *,
+    grant_id: str = "grant_1",
+    conversation_id: str = "conv_1",
+    grantee_type: str = "user",
+    grantee_id: str = "auth0|other",
+    access_level: str = "viewer",
+    grant_source: str | None = "direct_share",
+    granted_by_user_id: str | None = "auth0|user_test",
+) -> SimpleNamespace:
+    now = datetime.now(timezone.utc)
+    return SimpleNamespace(
+        id=grant_id,
+        conversation_id=conversation_id,
+        grantee_type=grantee_type,
+        grantee_id=grantee_id,
+        access_level=access_level,
+        grant_source=grant_source,
+        granted_by_user_id=granted_by_user_id,
+        created_at=now,
+        updated_at=now,
+        revoked_at=None,
     )
 
 
@@ -295,31 +320,31 @@ def test_list_all_conversations_returns_paginated_results():
         limit=10,
         offset=0,
         agent_id=None,
-        source_ref_id=None,
-        source=None,
-        exclude_source=None,
+        origin_type=None,
+        context_ref_filter=None,
+        exclude_origin_type=None,
         attention_status="needs_review",
         attention_user_id="auth0|user_test",
     )
     count_conversations.assert_awaited_once_with(
         user_id="auth0|user_test",
         agent_id=None,
-        source_ref_id=None,
-        source=None,
-        exclude_source=None,
+        origin_type=None,
+        context_ref_filter=None,
+        exclude_origin_type=None,
         attention_status="needs_review",
         attention_user_id="auth0|user_test",
     )
 
 
-def test_list_all_users_conversations_requires_admin_or_all_scope():
+def test_list_tenant_scope_conversations_requires_admin_or_all_scope():
     app = _build_test_app(_test_plain_user)
     client = TestClient(app)
 
     with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
         response = client.get(
             "/conversations",
-            params={"all_users": "true", "source_ref_id": "playbook-123"},
+            params={"scope": "tenant", "origin_type": "workflow_chat"},
         )
 
     assert response.status_code == 403
@@ -327,7 +352,7 @@ def test_list_all_users_conversations_requires_admin_or_all_scope():
     mock_list.assert_not_awaited()
 
 
-def test_list_all_users_conversations_all_scope_removes_user_filter():
+def test_list_tenant_scope_conversations_all_scope_removes_user_filter():
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
 
@@ -345,11 +370,85 @@ def test_list_all_users_conversations_all_scope_removes_user_filter():
     ):
         response = client.get(
             "/conversations",
-            params={"all_users": "true", "source_ref_id": "playbook-123"},
+            params={"scope": "tenant", "origin_type": "workflow_chat"},
         )
 
     assert response.status_code == 200
     assert mock_list.await_args.kwargs["user_id"] is None
+
+
+def test_list_conversations_filters_by_context_ref():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=[]),
+        ) as mock_list,
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=0),
+        ) as mock_count,
+    ):
+        response = client.get(
+            "/conversations",
+            params={
+                "scope": "tenant",
+                "origin_type": "workflow_chat",
+                "context_ref_system": "syncly",
+                "context_ref_type": "journey",
+                "context_ref_id": "journey-123",
+                "context_ref_relationship": "workflow",
+            },
+        )
+
+    assert response.status_code == 200
+    expected_filter = {
+        "ref_system": "syncly",
+        "ref_type": "journey",
+        "ref_id": "journey-123",
+        "relationship": "workflow",
+    }
+    assert mock_list.await_args.kwargs["context_ref_filter"] == expected_filter
+    assert mock_count.await_args.kwargs["context_ref_filter"] == expected_filter
+
+
+def test_list_conversations_rejects_partial_context_ref_filter():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+        response = client.get(
+            "/conversations",
+            params={"scope": "tenant", "context_ref_system": "syncly"},
+        )
+
+    assert response.status_code == 400
+    assert "context_ref_system, context_ref_type, and context_ref_id" in response.json()["detail"]
+    mock_list.assert_not_awaited()
+
+
+def test_list_conversations_rejects_context_ref_filter_whitespace_repair():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+        response = client.get(
+            "/conversations",
+            params={
+                "scope": "tenant",
+                "context_ref_system": " syncly ",
+                "context_ref_type": "journey",
+                "context_ref_id": "journey-123",
+            },
+        )
+
+    assert response.status_code == 400
+    assert "context_ref_system cannot include leading or trailing whitespace" in response.json()["detail"]
+    mock_list.assert_not_awaited()
 
 
 def test_list_current_user_conversations_requires_base_scope_for_machine_tokens():
@@ -396,7 +495,7 @@ def test_search_conversations_returns_normalized_query():
         "renewal",
         limit=5,
         user_id="auth0|user_test",
-        exclude_source=None,
+        exclude_origin_type=None,
         attention_user_id="auth0|user_test",
     )
 
@@ -424,9 +523,9 @@ def test_cached_result_routes_remain_available():
 def test_create_conversation_returns_persisted_shell():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    conv = _make_conversation(conversation_id="conv_created", agent_id="agent_1", source="sdk")
+    conv = _make_conversation(conversation_id="conv_created", agent_id="agent_1", origin_type="user_chat")
 
-    # No source_id → the endpoint takes the plain create path.
+    # No origin_id -> the endpoint takes the plain create path.
     with patch.object(
         conversations.ConversationService,
         "create_conversation",
@@ -434,16 +533,16 @@ def test_create_conversation_returns_persisted_shell():
     ) as create_mock:
         response = client.post(
             "/conversations",
-            json={"agent_id": "agent_1", "source": "sdk"},
+            json={"agent_id": "agent_1", "origin_type": "user_chat"},
         )
 
     assert response.status_code == 200
     body = response.json()
     assert body["created"] is True
     assert body["conversation"]["id"] == "conv_created"
-    assert body["conversation"]["source"] == "sdk"
+    assert body["conversation"]["origin_type"] == "user_chat"
     create_mock.assert_awaited_once()
-    assert create_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    assert create_mock.await_args.kwargs["owner_user_id"] == "auth0|user_test"
     assert create_mock.await_args.kwargs["agent_id"] == "agent_1"
 
 
@@ -478,6 +577,146 @@ def test_conversation_routes_allow_scoped_machine_principal():
     assert response.status_code == 200
 
 
+def test_list_conversation_grants_requires_owner_access_and_returns_active_grants():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    direct_grant = _make_grant(grant_id="grant_direct", access_level="editor")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "list_grants",
+            new=AsyncMock(return_value=[direct_grant]),
+        ),
+    ):
+        response = client.get("/conversations/conv_1/grants")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["grants"][0]["id"] == "grant_direct"
+    assert body["grants"][0]["access_level"] == "editor"
+    access_mock.assert_awaited_once_with("conv_1", "auth0|user_test", required_access_level="owner")
+
+
+def test_upsert_conversation_grant_requires_exact_direct_share_values():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    direct_grant = _make_grant(grant_id="grant_direct", access_level="editor")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "upsert_grant",
+            new=AsyncMock(return_value=direct_grant),
+        ) as upsert_mock,
+    ):
+        response = client.put(
+            "/conversations/conv_1/grants",
+            json={"grantee_type": "user", "grantee_id": "auth0|other", "access_level": "editor"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["grant_source"] == "direct_share"
+    upsert_mock.assert_awaited_once_with(
+        conversation_id="conv_1",
+        grantee_type="user",
+        grantee_id="auth0|other",
+        access_level="editor",
+        grant_source="direct_share",
+        granted_by_user_id="auth0|user_test",
+    )
+
+
+def test_upsert_conversation_grant_rejects_whitespace_padded_grantee_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)):
+        response = client.put(
+            "/conversations/conv_1/grants",
+            json={"grantee_type": "user", "grantee_id": " auth0|other ", "access_level": "editor"},
+        )
+
+    assert response.status_code == 400
+    assert "grantee_id cannot include leading or trailing whitespace" in response.json()["detail"]
+
+
+def test_upsert_conversation_grant_rejects_tenant_write_grants():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations.ConversationService, "upsert_grant", new=AsyncMock()) as upsert_mock,
+    ):
+        response = client.put(
+            "/conversations/conv_1/grants",
+            json={"grantee_type": "tenant", "grantee_id": "ignored", "access_level": "editor"},
+        )
+
+    assert response.status_code == 400
+    assert "Tenant-wide grants must be viewer access" in response.json()["detail"]
+    upsert_mock.assert_not_awaited()
+
+
+def test_upsert_conversation_grant_rejects_owner_grant_downgrade():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "upsert_grant",
+            new=AsyncMock(side_effect=ValueError("Owner grants cannot be changed through conversation grant upserts")),
+        ) as upsert_mock,
+    ):
+        response = client.put(
+            "/conversations/conv_1/grants",
+            json={"grantee_type": "user", "grantee_id": "auth0|user_test", "access_level": "viewer"},
+        )
+
+    assert response.status_code == 400
+    assert "Owner grants cannot be changed" in response.json()["detail"]
+    upsert_mock.assert_awaited_once_with(
+        conversation_id="conv_1",
+        grantee_type="user",
+        grantee_id="auth0|user_test",
+        access_level="viewer",
+        grant_source="direct_share",
+        granted_by_user_id="auth0|user_test",
+    )
+
+
+def test_revoke_conversation_grant_rejects_owner_grant():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    owner_grant = _make_grant(
+        grant_id="grant_owner",
+        access_level="owner",
+        grant_source="owner",
+        grantee_id="auth0|user_test",
+        granted_by_user_id="auth0|user_test",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "list_grants",
+            new=AsyncMock(return_value=[owner_grant]),
+        ),
+        patch.object(conversations.ConversationService, "revoke_grant", new=AsyncMock()) as revoke_mock,
+    ):
+        response = client.delete("/conversations/conv_1/grants/grant_owner")
+
+    assert response.status_code == 400
+    assert "Owner grants cannot be revoked" in response.json()["detail"]
+    revoke_mock.assert_not_awaited()
+
+
 def test_get_conversation_returns_metadata_only():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -506,7 +745,7 @@ def test_get_conversation_returns_metadata_only():
     body = response.json()
     assert body["id"] == "conv_meta"
     assert body["title"] == "Meta Conversation"
-    assert body["user_id"] == "auth0|user_test"
+    assert body["owner_user_id"] == "auth0|user_test"
     assert body["is_active"] is True
     assert body["metadata"] == {"source": "sidebar"}
     assert "updated_at" in body
@@ -627,31 +866,43 @@ def test_create_conversation_persists_server_generated_handle():
     assert body["created"] is True
     assert body["conversation"]["id"] == "conv_sdk_generated"
     create_mock.assert_awaited_once()
-    assert create_mock.await_args.kwargs["user_id"] == "auth0|user_test"
+    assert create_mock.await_args.kwargs["owner_user_id"] == "auth0|user_test"
     # Server-generated id; callers cannot supply one.
     assert "conversation_id" not in create_mock.await_args.kwargs
 
 
-def test_create_conversation_dedups_on_source_and_source_id():
+def test_create_conversation_dedups_on_origin_type_and_origin_id():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_42", source="dayatglance")
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_42", origin_type="workflow_chat")
+    access_mock = AsyncMock(return_value=None)
     dedup_mock = AsyncMock(return_value=(conv, False))
+    sync_mock = AsyncMock(return_value=None)
+    sync_refs_mock = AsyncMock(return_value=None)
 
     with (
-        patch.object(conversations.ConversationService, "get_or_create_conversation_by_source", new=dedup_mock) as _,
-        patch(
-            "app.endpoints.conversations.require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock) as _,
+        patch.object(conversations.ConversationService, "sync_managed_access_grants", new=sync_mock),
+        patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
+        patch("app.endpoints.conversations.require_conversation_access", new=access_mock),
     ):
         response = client.post(
             "/conversations",
             json={
                 "agent_id": "agent_42",
-                "source": "dayatglance",
-                "source_id": "20260512",
+                "origin_type": "workflow_chat",
+                "origin_id": "journey:node:record",
+                "origin_metadata": {"surface": "day_at_a_glance"},
+                "conversation_access": {"visibility": "private", "shares": []},
+                "context_refs": [
+                    {
+                        "ref_system": "syncly",
+                        "ref_type": "journey",
+                        "ref_id": "journey-123",
+                        "relationship": "workflow",
+                    }
+                ],
             },
         )
 
@@ -660,9 +911,56 @@ def test_create_conversation_dedups_on_source_and_source_id():
     assert body["created"] is False
     assert body["conversation"]["id"] == "conv_dedup"
     dedup_mock.assert_awaited_once()
-    assert dedup_mock.await_args.kwargs["source"] == "dayatglance"
-    assert dedup_mock.await_args.kwargs["source_id"] == "20260512"
+    assert dedup_mock.await_args.kwargs["origin_type"] == "workflow_chat"
+    assert dedup_mock.await_args.kwargs["origin_id"] == "journey:node:record"
+    assert dedup_mock.await_args.kwargs["origin_metadata"] == {"surface": "day_at_a_glance"}
     assert dedup_mock.await_args.kwargs["agent_id"] == "agent_42"
+    access_mock.assert_awaited_once_with("conv_dedup", "auth0|user_test", required_access_level="editor")
+    sync_mock.assert_awaited_once_with(
+        conversation_id="conv_dedup",
+        access_grants=[],
+        managed_sources=conversations.CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
+    )
+    sync_refs_mock.assert_awaited_once_with(
+        conversation_id="conv_dedup",
+        context_refs=[
+            {
+                "ref_system": "syncly",
+                "ref_type": "journey",
+                "ref_id": "journey-123",
+                "relationship": "workflow",
+            }
+        ],
+    )
+
+
+def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_refs():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_42", origin_type="workflow_chat")
+    access_mock = AsyncMock(return_value=None)
+    dedup_mock = AsyncMock(return_value=(conv, False))
+    sync_refs_mock = AsyncMock(return_value=None)
+
+    with (
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
+        patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
+        patch("app.endpoints.conversations.require_conversation_access", new=access_mock),
+    ):
+        response = client.post(
+            "/conversations",
+            json={
+                "agent_id": "agent_42",
+                "origin_type": "workflow_chat",
+                "origin_id": "journey:node:record",
+                "context_refs": [],
+            },
+        )
+
+    assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_dedup", "auth0|user_test", required_access_level="editor")
+    sync_refs_mock.assert_awaited_once_with(conversation_id="conv_dedup", context_refs=[])
 
 
 def test_list_conversation_messages_returns_flat_user_assistant_page():
@@ -2119,14 +2417,14 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
         id="conv_origin",
         title="Origin",
         agent_id="agent_1",
-        user_id="auth0|user_test",
+        owner_user_id="auth0|user_test",
         is_active=True,
-        metadata={"source": "playground"},
+        metadata={"surface": "playground"},
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
-        source="playground",
-        source_id="play_123",
-        source_metadata={"recording_url": "https://example.com/r"},
+        origin_type="user_chat",
+        origin_id="play_123",
+        origin_metadata={"recording_url": "https://example.com/r"},
         last_read_at=last_read_at,
         last_message_at=last_message_at,
     )
@@ -2141,17 +2439,18 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=conv),
-        ),
+        ) as get_conversation_mock,
     ):
         response = client.get("/conversations/conv_origin")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["source"] == "playground"
-    assert body["source_id"] == "play_123"
-    assert body["source_metadata"] == {"recording_url": "https://example.com/r"}
+    assert body["origin_type"] == "user_chat"
+    assert body["origin_id"] == "play_123"
+    assert body["origin_metadata"] == {"recording_url": "https://example.com/r"}
     assert body["last_read_at"] == last_read_at.isoformat()
     assert body["last_message_at"] == last_message_at.isoformat()
+    get_conversation_mock.assert_awaited_once_with("conv_origin", user_id="auth0|user_test")
 
 
 def test_list_conversations_exposes_last_message_at():

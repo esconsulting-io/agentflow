@@ -54,8 +54,6 @@ async def test_conversation_attention_statuses_prefers_highest_priority_visible_
     assert "conversation_markers.conversation_id IN ('conv_priority', 'conv_review')" in sql
     assert "conversation_markers.state = 'active'" in sql
     assert "conversation_markers.kind IN ('needs_approval', 'needs_reply', 'needs_review')" in sql
-    assert "conversation_markers.expires_at IS NULL" in sql
-    assert "conversation_markers.expires_at >" in sql
     assert "conversation_markers.user_id = 'auth0|viewer'" in sql
     assert "conversation_markers.user_id IS NULL" in sql
 

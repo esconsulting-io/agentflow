@@ -27,7 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import declarative_base, relationship as orm_relationship
 from sqlalchemy.sql import func
 
 Base = declarative_base()
@@ -85,7 +85,7 @@ class Agent(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     # Relationships
-    conversations = relationship("Conversation", back_populates="agent", cascade="all, delete-orphan")
+    conversations = orm_relationship("Conversation", back_populates="agent", cascade="all, delete-orphan")
 
     # Indexes
     __table_args__ = (
@@ -107,15 +107,13 @@ class Conversation(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(String(255), primary_key=True)
-    user_id = Column(String(255), nullable=True)  # Auth0 user ID string
+    owner_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     title = Column(String(500))
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
-    agent_config = Column(JSON)
-    extra_metadata = Column(JSON)
-    source = Column(String(255), nullable=True)
-    source_id = Column(String(255), nullable=True)
-    source_metadata = Column(JSONB, nullable=True)
-    last_read_at = Column(DateTime, nullable=True)
+    extra_metadata = Column(JSONB)
+    origin_type = Column(String(64), nullable=True)
+    origin_id = Column(String(255), nullable=True)
+    origin_metadata = Column(JSONB, nullable=True)
     # Bumped only when a user-visible part (user message, final assistant text)
     # lands. Distinct from ``updated_at`` — which bumps on every part insert —
     # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
@@ -126,45 +124,165 @@ class Conversation(Base):
     replay_version = Column(BigInteger, nullable=False, server_default="0")
 
     # Relationships
-    agent = relationship("Agent", back_populates="conversations")
-    conversation_parts = relationship("ConversationPart", back_populates="conversation", cascade="all, delete-orphan")
-    conversation_runs = relationship("ConversationRun", back_populates="conversation", cascade="all, delete-orphan")
-    conversation_markers = relationship(
+    agent = orm_relationship("Agent", back_populates="conversations")
+    conversation_parts = orm_relationship(
+        "ConversationPart", back_populates="conversation", cascade="all, delete-orphan"
+    )
+    conversation_runs = orm_relationship("ConversationRun", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_markers = orm_relationship(
         "ConversationMarker",
         back_populates="conversation",
         cascade="all, delete-orphan",
     )
-    execution_metrics = relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
-    attachments = relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
+    conversation_grants = orm_relationship(
+        "ConversationGrant",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
+    conversation_user_states = orm_relationship(
+        "ConversationUserState",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
+    conversation_context_refs = orm_relationship(
+        "ConversationContextRef",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
+    execution_metrics = orm_relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
+    attachments = orm_relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
     # Indexes
     __table_args__ = (
+        CheckConstraint(
+            "origin_type IS NULL OR origin_type IN ("
+            "'user_chat', "
+            "'embedded_chat', "
+            "'workflow_chat', "
+            "'system_chat', "
+            "'direct_tool_chat', "
+            "'direct_sub_agent_chat'"
+            ")",
+            name="check_conversation_origin_type",
+        ),
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
         Index("idx_conversations_is_active", "is_active"),
-        Index("idx_conversations_user_id", "user_id"),
-        Index("idx_conversations_user_updated", "user_id", "updated_at"),
-        Index("idx_conversations_source", "source"),
+        Index("idx_conversations_owner_user_id", "owner_user_id"),
+        Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
+        Index("idx_conversations_origin_type", "origin_type"),
         Index(
-            "idx_conversations_source_lookup",
-            "source",
-            "source_id",
-            postgresql_where=sa.text("source_id IS NOT NULL"),
+            "idx_conversations_origin_lookup",
+            "origin_type",
+            "origin_id",
+            postgresql_where=sa.text("origin_id IS NOT NULL"),
         ),
         Index(
-            "ix_conversations_user_source_source_id",
-            "user_id",
-            "source",
-            "source_id",
+            "ix_conversations_owner_origin_origin_id",
+            "owner_user_id",
+            "origin_type",
+            "origin_id",
             unique=True,
-            postgresql_where=sa.text("source_id IS NOT NULL"),
+            postgresql_where=sa.text("origin_id IS NOT NULL"),
+        ),
+    )
+
+
+class ConversationGrant(Base):
+    """Generic conversation access grants. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversation_grants"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    grantee_type = Column(String(32), nullable=False)
+    grantee_id = Column(String(255), nullable=False)
+    access_level = Column(String(32), nullable=False)
+    grant_source = Column(String(64), nullable=True)
+    granted_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+
+    conversation = orm_relationship("Conversation", back_populates="conversation_grants")
+
+    __table_args__ = (
+        CheckConstraint("grantee_type IN ('user', 'tenant')", name="check_conversation_grant_grantee_type"),
+        CheckConstraint("access_level IN ('owner', 'editor', 'viewer')", name="check_conversation_grant_access_level"),
+        CheckConstraint(
+            "grantee_type != 'tenant' OR (grantee_id = '*' AND access_level = 'viewer')",
+            name="check_conversation_grant_tenant_viewer",
+        ),
+        CheckConstraint(
+            "access_level != 'owner' OR (grantee_type = 'user' AND grant_source = 'owner')",
+            name="check_conversation_grant_owner_source",
         ),
         Index(
-            "idx_conversations_user_unread",
-            "user_id",
-            "last_read_at",
-            postgresql_where=sa.text("is_active = true"),
+            "uq_conversation_grants_active_grantee",
+            "conversation_id",
+            "grantee_type",
+            "grantee_id",
+            unique=True,
+            postgresql_where=sa.text("revoked_at IS NULL"),
         ),
+        Index("idx_conversation_grants_grantee", "grantee_type", "grantee_id", "access_level"),
+        Index("idx_conversation_grants_conversation", "conversation_id"),
+    )
+
+
+class ConversationUserState(Base):
+    """Per-user conversation state such as read cursors. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversation_user_state"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(255), nullable=False)
+    last_read_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    conversation = orm_relationship("Conversation", back_populates="conversation_user_states")
+
+    __table_args__ = (
+        Index("uq_conversation_user_state_user", "conversation_id", "user_id", unique=True),
+        Index("idx_conversation_user_state_user_read", "user_id", "last_read_at"),
+    )
+
+
+class ConversationContextRef(Base):
+    """Generic external refs associated with a conversation. FOR MIGRATIONS ONLY."""
+
+    __tablename__ = "conversation_context_refs"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    ref_system = Column(String(64), nullable=False)
+    ref_type = Column(String(64), nullable=False)
+    ref_id = Column(String(255), nullable=False)
+    relationship = Column(String(64), nullable=False, server_default="related")
+    label = Column(String(255), nullable=True)
+    extra_metadata = Column(JSONB, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    conversation = orm_relationship("Conversation", back_populates="conversation_context_refs")
+
+    __table_args__ = (
+        Index(
+            "uq_conversation_context_refs_ref",
+            "conversation_id",
+            "ref_system",
+            "ref_type",
+            "ref_id",
+            "relationship",
+            unique=True,
+        ),
+        Index("idx_conversation_context_refs_lookup", "ref_system", "ref_type", "ref_id"),
+        Index("idx_conversation_context_refs_conversation", "conversation_id"),
     )
 
 
@@ -187,7 +305,7 @@ class ConversationRun(Base):
     error_info = Column(JSONB, nullable=True)
     extra_metadata = Column(JSONB, nullable=False, default=dict)
 
-    conversation = relationship("Conversation", back_populates="conversation_runs")
+    conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
     __table_args__ = (
         CheckConstraint(
@@ -231,14 +349,12 @@ class ConversationMarker(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     resolved_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=True)
 
-    conversation = relationship("Conversation", back_populates="conversation_markers")
+    conversation = orm_relationship("Conversation", back_populates="conversation_markers")
 
     __table_args__ = (
         CheckConstraint(
             "kind IN ("
-            "'read_cursor', "
             "'pinned', "
             "'archived', "
             "'muted', "
@@ -275,11 +391,6 @@ class ConversationMarker(Base):
             "conversation_id",
             "updated_at",
             postgresql_where=sa.text("state = 'active'"),
-        ),
-        Index(
-            "idx_conversation_markers_expires_at",
-            "expires_at",
-            postgresql_where=sa.text("expires_at IS NOT NULL AND state = 'active'"),
         ),
     )
 
@@ -321,7 +432,7 @@ class ExecutionMetric(Base):
     timestamp = Column(DateTime, default=func.now(), nullable=False)
 
     # Relationships
-    conversation = relationship("Conversation", back_populates="execution_metrics")
+    conversation = orm_relationship("Conversation", back_populates="execution_metrics")
 
     # Constraints and indexes
     __table_args__ = (
@@ -366,16 +477,16 @@ class ConversationPart(Base):
         TSVECTOR,
         sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
     )
-    enrichment_data = Column(JSON)  # User-turn enrichment and hidden replay input
+    enrichment_data = Column(JSONB)  # User-turn enrichment and hidden replay input
 
     call_id = Column(String(255))  # Execution ID (NULL for user/system)
     parent_call_id = Column(String(255))  # Nesting scope (NULL for root-level)
     root_call_id = Column(String(255))  # Root execution of the turn
 
     tool_name = Column(String(255))  # Tool/sub-agent name
-    input_data = Column(JSON)
-    output_data = Column(JSON)
-    error_info = Column(JSON(none_as_null=True))
+    input_data = Column(JSONB)
+    output_data = Column(JSONB)
+    error_info = Column(JSONB(none_as_null=True))
     status = Column(String(50))  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
 
     started_at = Column(DateTime, default=func.now(), nullable=False)
@@ -387,13 +498,13 @@ class ConversationPart(Base):
     # remain unfiltered so token spend and tool completions survive.
     replaced_at = Column(DateTime, nullable=True)
 
-    display_metadata = Column(JSON)  # UI hints (icon, colors, animation)
-    extra_metadata = Column(JSON)  # Catch-all (llm_params, sources, citations, etc.)
+    display_metadata = Column(JSONB)  # UI hints (icon, colors, animation)
+    extra_metadata = Column(JSONB)  # Catch-all (llm_params, sources, citations, etc.)
     feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
     feedback_updated_at = Column(DateTime)
 
     # Relationships
-    conversation = relationship("Conversation", back_populates="conversation_parts")
+    conversation = orm_relationship("Conversation", back_populates="conversation_parts")
 
     # Constraints and indexes
     __table_args__ = (
@@ -479,7 +590,7 @@ class Attachment(Base):
     uploaded_at = Column(DateTime, default=func.now(), nullable=False)
 
     # Relationships
-    conversation = relationship("Conversation", back_populates="attachments")
+    conversation = orm_relationship("Conversation", back_populates="attachments")
 
     # Constraints and indexes
     __table_args__ = (
@@ -625,7 +736,7 @@ class KnowledgeBaseModel(Base):
     extra_metadata = Column(postgresql.JSONB)
 
     # Relationships
-    documents = relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
+    documents = orm_relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
 
     # Indexes
     __table_args__ = (
@@ -666,7 +777,7 @@ class KBDocumentModel(Base):
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
 
     # Relationship
-    knowledge_base = relationship("KnowledgeBaseModel", back_populates="documents")
+    knowledge_base = orm_relationship("KnowledgeBaseModel", back_populates="documents")
 
     # Constraints and indexes
     __table_args__ = (
@@ -1015,7 +1126,7 @@ class ArtifactInstance(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    conversation = relationship("Conversation")
+    conversation = orm_relationship("Conversation")
 
     __table_args__ = (
         Index("idx_artifact_instances_conversation", "conversation_id"),

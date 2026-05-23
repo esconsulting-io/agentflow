@@ -150,18 +150,18 @@ async def test_dynamic_mention_resolver_hydrates_custom_refs(monkeypatch):
     hydrated = await resolve_dynamic_mention_entities(
         [
             {
-                "system": "dynamic",
-                "type": "support_ticket",
-                "mention_type_id": "9f07e681-ae50-4719-96bc-92ddc08723e8",
-                "id": "TICK-1",
-                "name": "Fallback",
+                "ref_system": "dynamic",
+                "ref_type": "support_ticket",
+                "ref_id": "TICK-1",
+                "label": "Fallback",
+                "metadata": {"mention_type_id": "9f07e681-ae50-4719-96bc-92ddc08723e8"},
             },
             {
-                "system": "dynamic",
-                "type": "support_ticket",
-                "mention_type_id": "9f07e681-ae50-4719-96bc-92ddc08723e8",
-                "id": "TICK-2",
-                "name": "Fallback",
+                "ref_system": "dynamic",
+                "ref_type": "support_ticket",
+                "ref_id": "TICK-2",
+                "label": "Fallback",
+                "metadata": {"mention_type_id": "9f07e681-ae50-4719-96bc-92ddc08723e8"},
             },
         ]
     )

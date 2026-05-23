@@ -104,7 +104,7 @@ class TestInternalPathsNotUnderV1:
 
     @pytest.mark.parametrize(
         "internal_path_fragment",
-        ["/internal/evals", "/internal/llm", "/internal/journey"],
+        ["/internal/evals", "/internal/llm"],
     )
     def test_internal_not_under_v1(self, asgi_routes: set[str], internal_path_fragment: str):
         for path in asgi_routes:
@@ -114,7 +114,7 @@ class TestInternalPathsNotUnderV1:
 
     @pytest.mark.parametrize(
         "internal_prefix",
-        ["/internal/evals", "/internal/llm", "/internal/journey"],
+        ["/internal/evals", "/internal/llm"],
     )
     def test_internal_still_at_fixed_path(self, asgi_routes: set[str], internal_prefix: str):
         """Internal routers kept their unversioned paths — machine clients stay pinned."""

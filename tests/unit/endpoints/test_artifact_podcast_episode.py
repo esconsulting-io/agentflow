@@ -93,7 +93,8 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
         }
     )
 
-    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+    access_mock = AsyncMock()
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", access_mock)
     monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_state", _update_state)
     monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_content", _update_content)
     monkeypatch.setattr(podcast_actions.podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
@@ -118,6 +119,7 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     assert content_updates[-1]["script"][1]["voice_id"] == "leo"
     assert state_updates[0]["stream_status"] == "executing"
     assert state_updates[-1]["stream_status"] == "complete"
+    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     synthesize_segments.assert_awaited_once()
     synthesized_content = synthesize_segments.await_args.args[0]
     assert synthesized_content["script"][0]["voice_id"] == "eve"

@@ -20,11 +20,17 @@ def _set_full_user_agent_context():
     clear_context()
 
 
-def _make_conv(*, user_id: str = "u1", agent_id: str | None = "MainAgent") -> ConversationData:
+@pytest.fixture(autouse=True)
+def conversation_access_mock():
+    with patch.object(rc, "verify_conversation_access", new=AsyncMock(return_value=True)) as mock:
+        yield mock
+
+
+def _make_conv(*, owner_user_id: str = "u1", agent_id: str | None = "MainAgent") -> ConversationData:
     now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
     return ConversationData(
         id="conv_abc",
-        user_id=user_id,
+        owner_user_id=owner_user_id,
         agent_id=agent_id,
         title="Renewal chat",
         created_at=now,
@@ -72,8 +78,9 @@ async def test_unknown_conversation_returns_opaque_not_found():
     assert "Conversation not found" in str(exc_info.value)
 
 
-async def test_user_id_mismatch_returns_opaque_not_found():
-    other_user_conv = _make_conv(user_id="someone_else", agent_id="MainAgent")
+async def test_access_denied_returns_opaque_not_found(conversation_access_mock):
+    other_user_conv = _make_conv(owner_user_id="someone_else", agent_id="MainAgent")
+    conversation_access_mock.return_value = False
     with (
         patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=other_user_conv)),
         pytest.raises(ToolError) as exc_info,
@@ -82,10 +89,22 @@ async def test_user_id_mismatch_returns_opaque_not_found():
     assert "Conversation not found" in str(exc_info.value)
 
 
+async def test_shared_conversation_reads_when_grant_allows():
+    shared_conv = _make_conv(owner_user_id="someone_else", agent_id="MainAgent")
+    parts = [_make_part(seq=10, part_type="user", content="Shared context")]
+    with (
+        patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=shared_conv)),
+        patch.object(rc.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=parts)),
+    ):
+        result = await rc.read_conversation("conv_abc")
+
+    assert "[seq:10 | User] Shared context" in result
+
+
 async def test_agent_id_mismatch_returns_identical_opaque_error():
     """An agent mismatch must surface the SAME error as a user mismatch — leaking
     "this conversation exists but isn't yours" defeats per-agent isolation."""
-    sub_agent_conv = _make_conv(user_id="u1", agent_id="SubAgentX")
+    sub_agent_conv = _make_conv(owner_user_id="u1", agent_id="SubAgentX")
     with (
         patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=sub_agent_conv)),
         pytest.raises(ToolError) as exc_info,

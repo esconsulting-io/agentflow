@@ -81,8 +81,8 @@ async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
         return refs
 
     refs = [
-        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
-        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q2"}},
+        {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q1"}},
+        {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q2"}},
     ]
 
     await entity_resolvers.resolve_entities(refs)
@@ -101,8 +101,8 @@ async def test_dynamic_mentions_with_identical_metadata_are_deduped():
         return refs
 
     refs = [
-        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
-        {"system": "dynamic", "type": "mention", "id": "abc", "metadata": {"period": "Q1"}},
+        {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q1"}},
+        {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q1"}},
     ]
 
     await entity_resolvers.resolve_entities(refs)

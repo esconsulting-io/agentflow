@@ -90,7 +90,13 @@ def test_registry(monkeypatch):
     async def _mock_get_conversation(conversation_id: str):
         return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_get_conversation_part(_part_id: str):
+        return None
+
+    async def _mock_get_conversation_parts(_conversation_id: str, **_kwargs):
+        return []
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
@@ -116,6 +122,8 @@ def test_registry(monkeypatch):
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_part", _mock_get_conversation_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_parts", _mock_get_conversation_parts)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
@@ -246,9 +254,11 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
     user_parts: list[dict[str, object]] = []
 
     async def _mock_create_conversation(*_args, **kwargs):
-        return types.SimpleNamespace(id="conv_subagent01", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_subagent01", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -315,9 +325,9 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     user_parts: list[dict[str, object]] = []
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -412,7 +422,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     async def _mock_get_conversation(conversation_id: str):
         return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -501,7 +511,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
             "stream": False,
             "verbose": True,
             "attachment_ids": ["file-1"],
-            "context_refs": [{"system": "crm", "type": "account", "id": "acct-1"}],
+            "context_refs": [{"ref_system": "crm", "ref_type": "account", "ref_id": "acct-1"}],
             "knowledge_bases": ["kb-1"],
         }
         resp = await ac.post(
@@ -659,9 +669,11 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
 
     async def _mock_create_conversation(**kwargs):
         created_conversations.append(kwargs)
-        return types.SimpleNamespace(id="conv_subagent01", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_subagent01", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str, **_kwargs):
         access_checks.append((conversation_id, user_id))
         return None
 
@@ -744,7 +756,9 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
 
     async def _mock_create_conversation(**kwargs):
         created_conversations.append(kwargs)
-        return types.SimpleNamespace(id="conv_subagent_f1", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_subagent_f1", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
     async def _mock_add_user_message_part(**_kwargs):
         return None
@@ -835,9 +849,9 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     create_conversation_mock = AsyncMock(return_value=None)
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(conversation_id: str, user_id: str):
+    async def _mock_require_conversation_access(conversation_id: str, user_id: str, **_kwargs):
         access_checks.append((conversation_id, user_id))
         return None
 
@@ -916,7 +930,7 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
             source=None,
         )
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -957,8 +971,8 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    """Source-based dedup race: two concurrent requests with the same
-    ``(user_id, source, source_id)`` both miss the lookup, the loser catches
+    """Origin-based dedup race: two concurrent requests with the same
+    ``(owner_user_id, origin_type, origin_id)`` both miss the lookup, the loser catches
     the unique-index ``IntegrityError`` and falls back to the winning row.
     """
     get_or_create_calls = {"count": 0}
@@ -969,11 +983,16 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         # Simulates the loser of the race: the service caught IntegrityError
         # and re-read the partial unique index, returning the winning row.
         return (
-            types.SimpleNamespace(id="conv_winner123", metadata={}, replay_version=0, source=kwargs.get("source")),
+            types.SimpleNamespace(
+                id="conv_winner123",
+                metadata={},
+                replay_version=0,
+                origin_type=kwargs.get("origin_type"),
+            ),
             False,
         )
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -985,7 +1004,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
 
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
-        "get_or_create_conversation_by_source",
+        "get_or_create_conversation_by_origin",
         _mock_get_or_create,
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -1000,8 +1019,9 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
             "message_id": "m_direct_race",
             "stream": False,
             "verbose": False,
-            "source": "day-at-a-glance",
-            "source_id": "2026-05-12",
+            "origin_type": "system_chat",
+            "origin_id": "2026-05-12",
+            "origin_metadata": {"surface": "day_at_a_glance"},
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
@@ -1035,9 +1055,9 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     agent_id = test_registry.register(master)
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**_kwargs):
@@ -1174,9 +1194,9 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     agent_id = test_registry.register(master)
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**_kwargs):
@@ -1238,9 +1258,9 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     agent_id = test_registry.register(master)
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_add_user_message_part(**_kwargs):
@@ -1330,7 +1350,9 @@ async def test_tool_run_generates_ids_when_omitted(test_registry, monkeypatch):
     agent_id = test_registry.register(master)
 
     async def _mock_create_conversation(**kwargs):
-        return types.SimpleNamespace(id="conv_tool_test01", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_tool_test01", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
 
@@ -1414,7 +1436,9 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
     agent_id = test_registry.register(master)
 
     async def _mock_create_conversation(**kwargs):
-        return types.SimpleNamespace(id="conv_gated_test", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_gated_test", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
 
@@ -1459,7 +1483,9 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
     monkeypatch.setattr(execution_endpoints, "release_sse_slot", tracked_release)
 
     async def _mock_create_conversation(**kwargs):
-        return types.SimpleNamespace(id="conv_stream_test", metadata={}, replay_version=0, source=kwargs.get("source"))
+        return types.SimpleNamespace(
+            id="conv_stream_test", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
+        )
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
 
@@ -1634,7 +1660,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
 
@@ -1715,7 +1741,7 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
 
     async def _mock_create_conversation(**kwargs):
         return types.SimpleNamespace(
-            id="conv_subgated_test", metadata={}, replay_version=0, source=kwargs.get("source")
+            id="conv_subgated_test", metadata={}, replay_version=0, origin_type=kwargs.get("origin_type")
         )
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
@@ -1738,8 +1764,8 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
 
 @pytest.mark.asyncio
 async def test_chat_handles_conversation_create_race(test_registry, monkeypatch):
-    """Source-based dedup race: two concurrent new-thread requests with the
-    same ``(user_id, source, source_id)`` end up on the same row. The loser
+    """Origin-based dedup race: two concurrent new-thread requests with the
+    same ``(owner_user_id, origin_type, origin_id)`` end up on the same row. The loser
     gets ``was_created=False`` and the winner's conversation back.
     """
     master = Agent(name="MainAgent", description="chat race-safe conversation create")
@@ -1751,11 +1777,16 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_get_or_create(**kwargs):
         get_or_create_calls["count"] += 1
         return (
-            types.SimpleNamespace(id="conv_winner_chat", metadata={}, replay_version=0, source=kwargs.get("source")),
+            types.SimpleNamespace(
+                id="conv_winner_chat",
+                metadata={},
+                replay_version=0,
+                origin_type=kwargs.get("origin_type"),
+            ),
             False,
         )
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
@@ -1805,7 +1836,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
-        "get_or_create_conversation_by_source",
+        "get_or_create_conversation_by_origin",
         _mock_get_or_create,
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -1823,8 +1854,9 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             "message_id": "m_chat_race",
             "stream": False,
             "verbose": False,
-            "source": "day-at-a-glance",
-            "source_id": "2026-05-12",
+            "origin_type": "system_chat",
+            "origin_id": "2026-05-12",
+            "origin_metadata": {"surface": "day_at_a_glance"},
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/chat",
@@ -1852,9 +1884,9 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     captured_history: list[dict[str, object]] = []
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
@@ -1975,9 +2007,9 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     ]
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
@@ -2072,9 +2104,9 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     captured_history: list[dict[str, object]] = []
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
@@ -2246,9 +2278,9 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     agent_id = test_registry.register(master)
 
     async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, origin_type=None)
 
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
     async def _mock_generate_title_background(_conversation_id: str, _user_message: str):

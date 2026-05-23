@@ -53,48 +53,52 @@ class _SessionContext:
 
 
 @pytest.mark.asyncio
-async def test_list_conversations_source_filters_use_promoted_column_with_metadata_fallback() -> None:
+async def test_list_conversations_origin_type_filter_uses_promoted_column() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(source="sidebar", exclude_source="journey")
+    await db.list_conversations(origin_type="embedded_chat", exclude_origin_type="workflow_chat")
 
     sql = compile_postgresql_sql(session.statement)
-    assert "coalesce(conversations.source" in sql
-    assert "conversations.extra_metadata ->> 'source'" in sql
-    assert "= 'sidebar'" in sql
-    assert "!= 'journey'" in sql
+    assert "conversations.origin_type = 'embedded_chat'" in sql
+    assert "conversations.origin_type != 'workflow_chat'" in sql
+    assert "extra_metadata ->> 'source'" not in sql
 
 
 @pytest.mark.asyncio
-async def test_list_conversations_can_exclude_multiple_sources() -> None:
+async def test_list_conversations_can_exclude_multiple_origin_types() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(exclude_source="sidebar, day-at-a-glance")
+    await db.list_conversations(exclude_origin_type="embedded_chat, system_chat")
 
     sql = compile_postgresql_sql(session.statement)
-    assert "coalesce(conversations.source" in sql
-    assert "NOT IN ('sidebar', 'day-at-a-glance')" in sql
+    assert "conversations.origin_type NOT IN ('embedded_chat', 'system_chat')" in sql
 
 
 @pytest.mark.asyncio
-async def test_list_conversations_source_ref_filter_checks_promoted_and_legacy_metadata() -> None:
+async def test_list_conversations_filters_by_context_ref() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(source_ref_id="playbook_123")
+    await db.list_conversations(
+        context_ref_filter={
+            "ref_system": "syncly",
+            "ref_type": "journey",
+            "ref_id": "journey-123",
+            "relationship": "workflow",
+        }
+    )
 
     sql = compile_postgresql_sql(session.statement)
-    assert "conversations.source_metadata" in sql
-    assert "source_ref" in sql
-    assert "playbookUuid" in sql
-    assert "playbook_uuid" in sql
-    assert "conversations.extra_metadata" in sql
-    assert "playbook_123" in sql
+    assert "EXISTS" in sql
+    assert "conversation_context_refs.ref_system = 'syncly'" in sql
+    assert "conversation_context_refs.ref_type = 'journey'" in sql
+    assert "conversation_context_refs.ref_id = 'journey-123'" in sql
+    assert "conversation_context_refs.relationship = 'workflow'" in sql
 
 
 @pytest.mark.asyncio
@@ -103,13 +107,13 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="auth0|user_test", exclude_source="day-at-a-glance")
+    await db.search_conversations("renewal", user_id="auth0|user_test", exclude_origin_type="system_chat")
 
     # Two statements run: the FTS rank query (raw SQL) and the final
     # Conversation SELECT (SQLAlchemy ORM). Both must apply the same scope
     # and visibility filters so a sub-agent can't accidentally surface
     # another agent's history or hidden/injected parts. The FTS rank step
-    # also enforces ``c.is_active`` and the source-exclude list directly so
+    # also enforces ``c.is_active`` and the origin-type exclude list directly so
     # ranked rows never include conversations the wrapping SELECT would
     # filter out (defense-in-depth + correctness when ranked rows are
     # consumed without a wrapping SELECT, as the recall path does on miss).
@@ -127,11 +131,11 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     assert "cp.extra_metadata->>'hidden'" in fts_sql
     assert "cp.extra_metadata->>'injected'" in fts_sql
     assert "c.is_active = TRUE" in fts_sql
-    assert "COALESCE(c.source, c.extra_metadata->>'source')" in fts_sql
-    assert fts_params["excluded_sources"] == ["day-at-a-glance"]
+    assert "c.origin_type" in fts_sql
+    assert "cg.grantee_type = 'tenant' AND cg.grantee_id = '*'" in fts_sql
+    assert fts_params["excluded_origin_types"] == ["system_chat"]
 
-    assert "coalesce(conversations.source" in final_sql
-    assert "!= 'day-at-a-glance'" in final_sql
+    assert "conversations.origin_type != 'system_chat'" in final_sql
 
 
 @pytest.mark.asyncio
@@ -154,7 +158,7 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
         "agent_text_type": "agent_text",
         "user_id": "auth0|user_test",
         "agent_id": None,
-        "excluded_sources": None,
+        "excluded_origin_types": None,
         "limit": 40,
     }
 
@@ -179,14 +183,14 @@ async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> 
         "agent_text_type": "agent_text",
         "user_id": "auth0|user_test",
         "agent_id": "MainAgent",
-        "excluded_sources": None,
+        "excluded_origin_types": None,
         "limit": 7,
     }
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_excludes_inactive_and_filtered_sources_at_rank_step() -> None:
-    """Conversation-level visibility (``is_active``, ``exclude_source``) must
+async def test_fts_rank_excludes_inactive_and_filtered_origin_types_at_rank_step() -> None:
+    """Conversation-level visibility (``is_active``, ``exclude_origin_type``) must
     be enforced inside the FTS rank SQL so ranked rows can never include a
     soft-deleted conversation or a source the caller explicitly excluded.
 
@@ -204,21 +208,21 @@ async def test_fts_rank_excludes_inactive_and_filtered_sources_at_rank_step() ->
         user_id="auth0|user_test",
         agent_id="MainAgent",
         limit=5,
-        exclude_source="day-at-a-glance",
+        exclude_origin_type="system_chat",
     )
 
     fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
     fts_sql = str(fts_statement)
 
     assert "c.is_active = TRUE" in fts_sql
-    assert "COALESCE(c.source, c.extra_metadata->>'source')" in fts_sql
-    assert ":excluded_sources" in fts_sql
-    assert fts_params["excluded_sources"] == ["day-at-a-glance"]
+    assert "c.origin_type" in fts_sql
+    assert ":excluded_origin_types" in fts_sql
+    assert fts_params["excluded_origin_types"] == ["system_chat"]
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_accepts_multiple_excluded_sources() -> None:
-    """``exclude_source`` is split on commas the same way
+async def test_fts_rank_accepts_multiple_excluded_origin_types() -> None:
+    """``exclude_origin_type`` is split on commas the same way
     ``_conversation_list_filters`` splits it, so the recall path can pass
     multiple sources in a single string."""
     db = make_postgresql_db()
@@ -230,16 +234,16 @@ async def test_fts_rank_accepts_multiple_excluded_sources() -> None:
         user_id="auth0|user_test",
         agent_id="MainAgent",
         limit=5,
-        exclude_source="day-at-a-glance, sidebar",
+        exclude_origin_type="system_chat, embedded_chat",
     )
 
     _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
-    assert fts_params["excluded_sources"] == ["day-at-a-glance", "sidebar"]
+    assert fts_params["excluded_origin_types"] == ["system_chat", "embedded_chat"]
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_treats_empty_exclude_source_as_no_filter() -> None:
-    """An empty / whitespace-only ``exclude_source`` must bind ``None`` so
+async def test_fts_rank_treats_empty_exclude_origin_type_as_no_filter() -> None:
+    """An empty / whitespace-only ``exclude_origin_type`` must bind ``None`` so
     the SQL guard short-circuits — otherwise we'd send an empty array and
     no rows would ever match."""
     db = make_postgresql_db()
@@ -251,11 +255,11 @@ async def test_fts_rank_treats_empty_exclude_source_as_no_filter() -> None:
         user_id="auth0|user_test",
         agent_id="MainAgent",
         limit=5,
-        exclude_source="   ,  ",
+        exclude_origin_type="   ,  ",
     )
 
     _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
-    assert fts_params["excluded_sources"] is None
+    assert fts_params["excluded_origin_types"] is None
 
 
 def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
@@ -303,15 +307,13 @@ def test_attention_status_without_viewer_only_considers_global_markers() -> None
 def _conversation_row(conversation_id: str, *, updated_at: datetime, title: str = "chat") -> SimpleNamespace:
     return SimpleNamespace(
         id=conversation_id,
-        user_id="auth0|user_test",
+        owner_user_id="auth0|user_test",
         title=title,
         agent_id="agent_1",
-        agent_config=None,
         extra_metadata={},
-        source=None,
-        source_id=None,
-        source_metadata=None,
-        last_read_at=None,
+        origin_type="user_chat",
+        origin_id=None,
+        origin_metadata=None,
         last_message_at=None,
         created_at=updated_at,
         updated_at=updated_at,

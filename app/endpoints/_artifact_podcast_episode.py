@@ -18,7 +18,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from tools.internal import podcast_episode as podcast_tool
 
 logger = get_logger()
@@ -158,7 +158,11 @@ async def regenerate_podcast_episode_audio(
 ) -> RegeneratePodcastEpisodeAudioResponse:
     """Re-synthesize an existing podcast episode artifact with selected voices."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_podcast_episode_artifact(artifact, artifact_id)
 
     if not isinstance(artifact.content, dict):

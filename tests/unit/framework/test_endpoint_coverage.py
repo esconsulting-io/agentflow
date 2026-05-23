@@ -668,7 +668,8 @@ class TestContextInputBounds:
                 conversation_id="conv-123",
                 message_id="msg-456",
                 context_refs=[
-                    {"system": "crm", "type": "account", "id": f"acct-{i}"} for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
+                    {"ref_system": "crm", "ref_type": "account", "ref_id": f"acct-{i}"}
+                    for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
                 ],
             )
 
@@ -678,7 +679,7 @@ class TestContextInputBounds:
                 message="Test",
                 conversation_id="conv-123",
                 message_id="msg-456",
-                context_refs=[{"system": "crm", "type": "account", "id": "x" * 300}],
+                context_refs=[{"ref_system": "crm", "ref_type": "account", "ref_id": "x" * 300}],
             )
 
     def test_session_context_strings_are_bounded(self):
@@ -701,7 +702,8 @@ class TestContextInputBounds:
         with pytest.raises(ValidationError, match="context_refs"):
             SystemPromptPreviewRequest(
                 context_refs=[
-                    {"system": "crm", "type": "account", "id": f"acct-{i}"} for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
+                    {"ref_system": "crm", "ref_type": "account", "ref_id": f"acct-{i}"}
+                    for i in range(CONTEXT_REFS_MAX_ITEMS + 1)
                 ],
             )
 

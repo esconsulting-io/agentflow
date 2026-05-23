@@ -64,6 +64,12 @@ def _noop_schedule_memory_creation(
     return None
 
 
+def _assert_non_stream_response(response: dict, *, conversation_id: str, message_id: str) -> None:
+    assert response["events"] == []
+    assert response["conversation_id"] == conversation_id
+    assert response["message_id"] == message_id
+
+
 @pytest.mark.asyncio
 async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     from app.endpoints import execution as exec_mod
@@ -74,7 +80,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
         return {}, fake_agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
-        return True, SimpleNamespace(id="conv_test", source="playground", metadata={})
+        return True, SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
@@ -118,6 +124,8 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
@@ -141,7 +149,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     )
     response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
     assert fake_agent.last_allow_background_cold_start_summary is False
 
 

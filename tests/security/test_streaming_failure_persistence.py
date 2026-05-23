@@ -57,6 +57,7 @@ Skipped when ``DATABASE_URL`` isn't configured (see ``conftest.py``).
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import hashlib
 import os
 from typing import Any
 import uuid
@@ -158,19 +159,33 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
     """Insert a conversation row in the given tenant — required for the FK
     on the partial ``conversation_parts`` row the failure path will write.
     """
+    grant_id = "cg_" + hashlib.md5(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()
     set_current_tenant(tenant)
     try:
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, user_id, title, is_active) VALUES (:id, :user_id, :title, true)"
+                    "INSERT INTO conversations (id, owner_user_id, title, is_active) "
+                    "VALUES (:id, :user_id, :title, true)"
                 ),
                 {
                     "id": conversation_id,
                     "user_id": user_id,
                     "title": f"streaming-failure-{tenant}",
                 },
+            )
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO conversation_grants (
+                        id, conversation_id, grantee_type, grantee_id,
+                        access_level, grant_source, granted_by_user_id
+                    )
+                    VALUES (:grant_id, :conversation_id, 'user', :user_id, 'owner', 'owner', :user_id)
+                    """
+                ),
+                {"grant_id": grant_id, "conversation_id": conversation_id, "user_id": user_id},
             )
             await session.commit()
     finally:

@@ -31,7 +31,7 @@ from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
-from tools.records.records_tools import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
+from tools.records.queries import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
 from tools.research.account_research.sources._utils import preview_text
 from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
 from tools.research.account_research.sources.reddit import search_company_reddit

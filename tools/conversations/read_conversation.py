@@ -6,10 +6,10 @@ window around the best-matching anchor; this tool reads arbitrary slices of a
 specific conversation by id when the windowed result isn't enough.
 
 Both tools share the per-agent scoping invariant: a conversation is only
-visible to the agent that ran it (matched on ``conversation.agent_id``) for
-the current user (matched on ``conversation.user_id``). Either mismatch
-returns the same opaque "Conversation not found" error so existence isn't
-leaked across agents or users.
+visible to the agent that ran it (matched on ``conversation.agent_id``) and to
+users with a sufficient conversation grant. Either mismatch returns the same
+opaque "Conversation not found" error so existence isn't leaked across agents
+or users.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
@@ -41,7 +42,7 @@ _NOT_FOUND = "Conversation not found"
         "enough context. The result is terminated by either `[next_seq: N]` (more "
         "available — pass that exact N back as `from_seq` to continue) or "
         "`[end_of_conversation]`. Returns ToolError if the conversation was not run "
-        "by this agent or this user."
+        "by this agent or is not visible to this user."
     ),
     tags=["memory", "conversations"],
     group="Agent Capabilities",
@@ -102,10 +103,9 @@ async def read_conversation(
     min_seq = (from_seq - 1) if isinstance(from_seq, int) and from_seq > 0 else None
 
     conversation = await ConversationService.get_conversation(conv_id)
-    # Per the scoping invariant, both mismatches surface as the same opaque
-    # error — leaking existence to the wrong (agent, user) tuple defeats the
-    # isolation we're trying to enforce.
-    if conversation is None or conversation.user_id != user_id or conversation.agent_id != agent_id:
+    if conversation is None or conversation.agent_id != agent_id:
+        raise ToolError(_NOT_FOUND, tool_name="read_conversation")
+    if not await verify_conversation_access(conv_id, user_id, required_access_level="viewer"):
         raise ToolError(_NOT_FOUND, tool_name="read_conversation")
 
     # Fetch one extra row to detect "more available" without a second query.

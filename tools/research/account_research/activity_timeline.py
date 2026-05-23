@@ -193,7 +193,7 @@ async def get_contact_activity_timeline(
 
 async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
     """Look up the parent account id for a Syncly opportunity."""
-    from tools.records.records_tools import GET_OPPORTUNITY_QUERY
+    from tools.records.queries import GET_OPPORTUNITY_QUERY
 
     client = await get_graphql_client()
     if client is None:

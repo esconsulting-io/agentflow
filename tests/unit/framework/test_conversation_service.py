@@ -6,10 +6,174 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.database.base import SYSTEM_EVENT_PART_TYPE
+from framework.database.base import (
+    SYSTEM_EVENT_PART_TYPE,
+    ConversationContextRefData,
+    ConversationGrantData,
+    validate_conversation_grant_source,
+    validate_conversation_grant_values,
+)
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
+
+
+def test_validate_conversation_grant_values_restricts_owner_and_tenant_write_access():
+    assert validate_conversation_grant_values("tenant", "*", "viewer") == ("tenant", "*", "viewer")
+    assert validate_conversation_grant_values("user", "auth0|alice", "editor") == (
+        "user",
+        "auth0|alice",
+        "editor",
+    )
+
+    with pytest.raises(ValueError, match="grantee_type cannot include leading or trailing whitespace"):
+        validate_conversation_grant_values(" tenant ", "*", "viewer")
+
+    with pytest.raises(ValueError, match="grantee_id cannot include leading or trailing whitespace"):
+        validate_conversation_grant_values("user", " auth0|alice ", "editor")
+
+    with pytest.raises(ValueError, match="Owner grants are reserved"):
+        validate_conversation_grant_values("user", "auth0|bob", "owner")
+
+    with pytest.raises(ValueError, match="Tenant-wide grants must be viewer access"):
+        validate_conversation_grant_values("tenant", "*", "editor")
+
+    with pytest.raises(ValueError, match="Tenant-wide grants must use grantee_id"):
+        validate_conversation_grant_values("tenant", "ignored", "viewer")
+
+
+def test_validate_conversation_grant_values_bounds_db_backed_strings():
+    with pytest.raises(ValueError, match="grantee_id cannot exceed 255 characters"):
+        validate_conversation_grant_values("user", "x" * 256, "viewer")
+
+    assert validate_conversation_grant_source("workflow") == "workflow"
+
+    with pytest.raises(ValueError, match="grant_source cannot include leading or trailing whitespace"):
+        validate_conversation_grant_source(" workflow ")
+
+    with pytest.raises(ValueError, match="grant_source cannot exceed 64 characters"):
+        validate_conversation_grant_source("x" * 65)
+
+
+def test_build_context_ref_rows_keeps_canonical_metadata_only():
+    refs = ConversationService._build_context_ref_rows(
+        "conv_1",
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": "U123",
+                "label": "Dana",
+                "metadata": {"conversation_id": "D123", "conversation_type": "direct_message"},
+            }
+        ],
+    )
+
+    assert len(refs) == 1
+    assert refs[0].conversation_id == "conv_1"
+    assert refs[0].ref_system == "slack"
+    assert refs[0].metadata == {"conversation_id": "D123", "conversation_type": "direct_message"}
+
+
+def test_build_context_ref_rows_merges_duplicate_db_keys():
+    refs = ConversationService._build_context_ref_rows(
+        "conv_1",
+        [
+            {
+                "ref_system": "syncly",
+                "ref_type": "contact",
+                "ref_id": "003123",
+                "relationship": "primary",
+                "metadata": {"account_id": "001123"},
+            },
+            {
+                "ref_system": "syncly",
+                "ref_type": "contact",
+                "ref_id": "003123",
+                "relationship": "primary",
+                "label": "Ada Lovelace",
+                "metadata": {"account_name": "Acme"},
+            },
+            {
+                "ref_system": "syncly",
+                "ref_type": "contact",
+                "ref_id": "003123",
+                "relationship": "related",
+                "label": "Ada Lovelace",
+            },
+        ],
+    )
+
+    assert len(refs) == 2
+    primary_ref = next(ref for ref in refs if ref.relationship == "primary")
+    assert primary_ref.label == "Ada Lovelace"
+    assert primary_ref.metadata == {"account_id": "001123", "account_name": "Acme"}
+
+
+def test_build_rows_reject_unsupported_mapping_keys():
+    with pytest.raises(ValueError, match="Conversation access grant contains unsupported keys"):
+        ConversationService._build_access_grant_rows(
+            "conv_1",
+            [
+                {
+                    "id": "caller_supplied_id",
+                    "grantee_type": "user",
+                    "grantee_id": "auth0|alice",
+                    "access_level": "viewer",
+                    "grant_source": "conversation_access_share",
+                }
+            ],
+        )
+
+    with pytest.raises(ValueError, match="Conversation context ref contains unsupported keys"):
+        ConversationService._build_context_ref_rows(
+            "conv_1",
+            [
+                {
+                    "id": "caller_supplied_id",
+                    "ref_system": "syncly",
+                    "ref_type": "account",
+                    "ref_id": "acc_1",
+                }
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_sync_context_refs_replaces_with_deduped_refs():
+    db = AsyncMock()
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.sync_context_refs(
+            conversation_id="conv_1",
+            context_refs=[
+                ConversationContextRefData(
+                    conversation_id="ignored",
+                    ref_system="syncly",
+                    ref_type="account",
+                    ref_id="acc_1",
+                    relationship="account",
+                    metadata={"source": "first"},
+                ),
+                {
+                    "ref_system": "syncly",
+                    "ref_type": "account",
+                    "ref_id": "acc_1",
+                    "relationship": "account",
+                    "label": "Acme",
+                    "metadata": {"owner_id": "auth0|owner"},
+                },
+            ],
+        )
+
+    db.replace_conversation_context_refs.assert_awaited_once()
+    assert db.replace_conversation_context_refs.await_args.args[0] == "conv_1"
+    refs = db.replace_conversation_context_refs.await_args.args[1]
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref.conversation_id == "conv_1"
+    assert ref.label == "Acme"
+    assert ref.metadata == {"source": "first", "owner_id": "auth0|owner"}
 
 
 @pytest.mark.asyncio
@@ -67,100 +231,166 @@ async def test_create_conversation_generates_opaque_server_id():
     db.create_conversation.side_effect = lambda conversation: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        first = await ConversationService.create_conversation(user_id="auth0|alice", title="t1")
-        second = await ConversationService.create_conversation(user_id="auth0|alice", title="t2")
+        first = await ConversationService.create_conversation(owner_user_id="auth0|alice", title="t1")
+        second = await ConversationService.create_conversation(owner_user_id="auth0|alice", title="t2")
 
     assert first.id.startswith("conv_") and len(first.id) == len("conv_") + 12
     assert second.id.startswith("conv_") and len(second.id) == len("conv_") + 12
-    # No source_id ⇒ no dedup ⇒ two ids must differ.
+    # No origin_id ⇒ no dedup ⇒ two ids must differ.
     assert first.id != second.id
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_conversation_by_source_returns_existing_match():
-    """A second call with the same (user_id, source, source_id) returns the same id."""
+async def test_get_or_create_conversation_by_origin_returns_existing_match():
+    """A second call with the same (owner_user_id, origin_type, origin_id) returns the same id."""
     existing = SimpleNamespace(
         id="conv_existing12",
-        user_id="auth0|alice",
-        source="day-at-a-glance",
-        source_id="2026-05-12",
+        owner_user_id="auth0|alice",
+        origin_type="system_chat",
+        origin_id="2026-05-12",
     )
     db = AsyncMock()
-    db.find_conversation_by_source.return_value = existing
+    db.find_conversation_by_origin.return_value = existing
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result, was_created = await ConversationService.get_or_create_conversation_by_source(
-            user_id="auth0|alice",
-            source="day-at-a-glance",
-            source_id="2026-05-12",
+        result, was_created = await ConversationService.get_or_create_conversation_by_origin(
+            owner_user_id="auth0|alice",
+            origin_type="system_chat",
+            origin_id="2026-05-12",
         )
 
     assert result is existing
     assert was_created is False
-    db.find_conversation_by_source.assert_awaited_once_with(
-        user_id="auth0|alice",
-        source="day-at-a-glance",
-        source_id="2026-05-12",
+    db.find_conversation_by_origin.assert_awaited_once_with(
+        owner_user_id="auth0|alice",
+        origin_type="system_chat",
+        origin_id="2026-05-12",
     )
     db.create_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_conversation_by_source_creates_when_no_match():
+async def test_get_or_create_conversation_by_origin_creates_when_no_match():
     """Missing dedup row triggers a normal create with a server-generated id."""
     db = AsyncMock()
-    db.find_conversation_by_source.return_value = None
+    db.find_conversation_by_origin.return_value = None
     db.create_conversation.side_effect = lambda conversation: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result, was_created = await ConversationService.get_or_create_conversation_by_source(
-            user_id="auth0|alice",
-            source="day-at-a-glance",
-            source_id="2026-05-12",
+        result, was_created = await ConversationService.get_or_create_conversation_by_origin(
+            owner_user_id="auth0|alice",
+            origin_type="system_chat",
+            origin_id="2026-05-12",
         )
 
     assert was_created is True
     assert result.id.startswith("conv_")
-    assert result.source == "day-at-a-glance"
-    assert result.source_id == "2026-05-12"
+    assert result.origin_type == "system_chat"
+    assert result.origin_id == "2026-05-12"
     db.create_conversation.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_conversation_by_source_recovers_from_integrity_race():
+async def test_get_or_create_conversation_by_origin_recovers_from_integrity_race():
     """Two concurrent inserts: the loser catches IntegrityError and falls back to the winner."""
-    existing = SimpleNamespace(id="conv_winner12", user_id="auth0|alice", source="day-at-a-glance")
+    existing = SimpleNamespace(id="conv_winner12", owner_user_id="auth0|alice", origin_type="system_chat")
 
     find_results = iter([None, existing])
     db = AsyncMock()
-    db.find_conversation_by_source.side_effect = lambda **_: next(find_results)
+    db.find_conversation_by_origin.side_effect = lambda **_: next(find_results)
     db.create_conversation.side_effect = IntegrityError("INSERT", {}, Exception("dup"))
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result, was_created = await ConversationService.get_or_create_conversation_by_source(
-            user_id="auth0|alice",
-            source="day-at-a-glance",
-            source_id="2026-05-12",
+        result, was_created = await ConversationService.get_or_create_conversation_by_origin(
+            owner_user_id="auth0|alice",
+            origin_type="system_chat",
+            origin_id="2026-05-12",
         )
 
     assert result is existing
     assert was_created is False
-    assert db.find_conversation_by_source.await_count == 2
+    assert db.find_conversation_by_origin.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_conversation_by_source_always_creates_when_source_id_none():
-    """No source_id ⇒ no dedup lookup, always fresh insert."""
+async def test_get_or_create_conversation_by_origin_always_creates_when_origin_id_none():
+    """No origin_id ⇒ no dedup lookup, always fresh insert."""
     db = AsyncMock()
     db.create_conversation.side_effect = lambda conversation: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result, was_created = await ConversationService.get_or_create_conversation_by_source(
-            user_id="auth0|alice",
-            source="playground",
-            source_id=None,
+        result, was_created = await ConversationService.get_or_create_conversation_by_origin(
+            owner_user_id="auth0|alice",
+            origin_type="user_chat",
+            origin_id=None,
         )
 
     assert was_created is True
     assert result.id.startswith("conv_")
-    db.find_conversation_by_source.assert_not_awaited()
+    db.find_conversation_by_origin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_managed_access_grants_reconciles_policy_without_touching_direct_shares():
+    db = AsyncMock()
+    db.list_conversation_grants.return_value = [
+        ConversationGrantData(
+            id="cg_owner",
+            conversation_id="conv_1",
+            grantee_type="user",
+            grantee_id="auth0|owner",
+            access_level="owner",
+            grant_source="owner",
+        ),
+        ConversationGrantData(
+            id="cg_tenant",
+            conversation_id="conv_1",
+            grantee_type="tenant",
+            grantee_id="*",
+            access_level="viewer",
+            grant_source="conversation_access_visibility",
+        ),
+        ConversationGrantData(
+            id="cg_share",
+            conversation_id="conv_1",
+            grantee_type="user",
+            grantee_id="auth0|shared",
+            access_level="viewer",
+            grant_source="conversation_access_share",
+        ),
+        ConversationGrantData(
+            id="cg_direct",
+            conversation_id="conv_1",
+            grantee_type="user",
+            grantee_id="auth0|direct",
+            access_level="editor",
+            grant_source="direct_share",
+        ),
+    ]
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.sync_managed_access_grants(
+            conversation_id="conv_1",
+            access_grants=[
+                {
+                    "grantee_type": "user",
+                    "grantee_id": "auth0|shared",
+                    "access_level": "editor",
+                    "grant_source": "conversation_access_share",
+                },
+                {
+                    "grantee_type": "user",
+                    "grantee_id": "auth0|direct",
+                    "access_level": "viewer",
+                    "grant_source": "conversation_access_share",
+                },
+            ],
+            managed_sources=frozenset({"conversation_access_visibility", "conversation_access_share"}),
+        )
+
+    db.revoke_conversation_grant.assert_awaited_once_with("conv_1", "cg_tenant")
+    db.upsert_conversation_grant.assert_awaited_once()
+    upserted = db.upsert_conversation_grant.await_args.args[0]
+    assert upserted.grantee_id == "auth0|shared"
+    assert upserted.access_level == "editor"
+    assert upserted.grant_source == "conversation_access_share"

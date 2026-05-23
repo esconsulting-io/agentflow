@@ -1,10 +1,10 @@
 """
 Entity Resolver Registry — @entity_resolver decorator.
 
-Provides pluggable resolution of @ mention context refs. Each resolver
-handles a ``system`` key (e.g. "crm", "slack") and returns a list of
-entity context dicts suitable for injection into the user turn via
-``build_llm_input_with_context_tags``.
+Provides pluggable resolution of canonical @ mention context refs. Each
+resolver handles a ``ref_system`` key (e.g. "crm", "slack") and returns
+a list of entity context dicts suitable for injection into the user turn
+via ``build_llm_input_with_context_tags``.
 
 Usage:
     from framework.context.entity_resolvers import entity_resolver
@@ -81,9 +81,9 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             break
         if not isinstance(ref, dict):
             continue
-        system = ref.get("system", "")
-        ref_type = ref.get("type", "")
-        ref_id = ref.get("id", "")
+        system = ref.get("ref_system", "")
+        ref_type = ref.get("ref_type", "")
+        ref_id = ref.get("ref_id", "")
         if not isinstance(system, str) or not system.strip():
             continue
         if not isinstance(ref_type, str) or not ref_type.strip():
@@ -105,7 +105,6 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 normalized_system,
                 ref_type.strip(),
                 ref_id.strip(),
-                str(ref.get("mention_type_id") or "").strip(),
                 metadata_key,
             )
         else:
@@ -113,7 +112,15 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if key in seen:
             continue
         seen.add(key)
-        by_system.setdefault(key[0], []).append(ref)
+        normalized_ref = dict(ref)
+        normalized_ref.update(
+            {
+                "ref_system": normalized_system,
+                "ref_type": ref_type.strip(),
+                "ref_id": ref_id.strip(),
+            }
+        )
+        by_system.setdefault(key[0], []).append(normalized_ref)
 
     tasks: list[tuple[str, Coroutine]] = []
     for system, system_refs in by_system.items():

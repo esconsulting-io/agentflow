@@ -133,8 +133,13 @@ def cancellation_harness(monkeypatch):
         state.setdefault("mark_children_owner_args", []).append((tenant, user_id))
         return int(state["mark_children_result"].get(call_id, 0))
 
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
-        state["conversation_access_calls"].append((conversation_id, user_id))
+    async def _require_conversation_access(
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        required_access_level: str = "viewer",
+    ) -> None:
+        state["conversation_access_calls"].append((conversation_id, user_id, required_access_level))
 
     async def _get_run(run_id: str):
         return state["runs"].get(run_id)
@@ -342,7 +347,7 @@ async def test_cancel_conversation_run_by_run_id(api_client: AsyncClient, cancel
     assert payload["run_id"] == "run-1"
     assert payload["root_call_id"] == "call-run-1"
     assert payload["fully_cancelled"] is True
-    assert cancellation_harness["conversation_access_calls"] == [("conv-1", "auth0|cancel-test-user")]
+    assert cancellation_harness["conversation_access_calls"] == [("conv-1", "auth0|cancel-test-user", "editor")]
     assert cancellation_harness["cancel_call_calls"] == ["call-run-1"]
     assert cancellation_harness["mark_children_calls"] == ["call-run-1"]
 
@@ -383,6 +388,7 @@ async def test_cancel_conversation_message_uses_newest_open_run(api_client: Asyn
     assert payload["run_id"] == "run-msg"
     assert payload["status"] == "cancellation_requested"
     assert cancellation_harness["cancel_call_calls"] == ["call-msg-2"]
+    assert cancellation_harness["conversation_access_calls"] == [("conv-2", "auth0|cancel-test-user", "editor")]
     # Regression guard: the endpoint must push ``message_id`` into the SQL
     # filter rather than paginating in Python. Without it, busy conversations
     # (>25 active runs) could miss the target row past the limit.

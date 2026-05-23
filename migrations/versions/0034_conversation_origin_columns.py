@@ -53,9 +53,8 @@ def upgrade() -> None:
         sa.Column("last_read_at", sa.DateTime(), nullable=True),
     )
 
-    # Backfill from existing extra_metadata. The two known writers today
-    # (POST /agent/{id}/chat and POST /internal/journey/chat) tag rows
-    # with ``source`` strings; the journey path also stores a structured
+    # Backfill from existing extra_metadata. The known writers at the time
+    # tagged rows with ``source`` strings; the journey path also stored a structured
     # ``source_ref`` object whose ``instance_uuid`` is the most stable
     # identifier for the journey execution. Use the JSONB ``->>`` text
     # accessor so non-string values fall through to NULL rather than

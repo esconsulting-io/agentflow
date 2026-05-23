@@ -23,8 +23,9 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
     sem = asyncio.Semaphore(DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY)
 
     def _definition_key(ref: dict[str, Any]) -> str:
-        mention_type_id = str(ref.get("mention_type_id") or "").strip()
-        ref_type = str(ref.get("type") or "").strip()
+        metadata = ref.get("metadata")
+        mention_type_id = str(metadata.get("mention_type_id") or "").strip() if isinstance(metadata, dict) else ""
+        ref_type = str(ref.get("ref_type") or "").strip()
         return mention_type_id or ref_type
 
     definitions: dict[str, MentionDefinition | None] = {}
@@ -39,7 +40,7 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
         definition = definitions.get(definition_key)
         if definition is None or definition.is_system or not definition.is_enabled:
             return None
-        ref_id = str(ref.get("id") or "").strip()
+        ref_id = str(ref.get("ref_id") or "").strip()
         if not ref_id:
             return None
         try:
@@ -47,7 +48,7 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
                 return await hydrate_mention_context(
                     definition,
                     ref_id=ref_id,
-                    ref_name=str(ref.get("name") or "").strip(),
+                    ref_name=str(ref.get("label") or "").strip(),
                     ref=ref,
                 )
         except MentionProviderError as exc:

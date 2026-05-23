@@ -30,14 +30,19 @@ from framework.database.base import (
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
+    CONVERSATION_GRANT_ACCESS_ORDER,
+    CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    CONVERSATION_TENANT_GRANTEE_ID,
     EXECUTION_REQUEST_PART_TYPES,
     ArtifactData,
     AttachmentData,
+    ConversationContextRefData,
     ConversationData,
+    ConversationGrantData,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRecallMatch,
@@ -49,9 +54,12 @@ from framework.database.base import (
     PromptBlockData,
     PromptConfigData,
     UserSettingsData,
+    dedupe_conversation_context_refs,
     is_execution_request_part_type,
     is_user_visible_part,
     response_part_type_for_request,
+    validate_conversation_grant_source,
+    validate_conversation_grant_values,
     with_pgbouncer_dialect_args,
 )
 from framework.database.migration_models import (
@@ -59,9 +67,12 @@ from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
     Conversation,
+    ConversationContextRef,
+    ConversationGrant,
     ConversationMarker,
     ConversationPart,
     ConversationRun,
+    ConversationUserState,
     ExecutionMetric,
     MemoryBlock,
     PromptBlock,
@@ -182,7 +193,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         kind: str | None = None,
         user_id: str | None = None,
-        now: datetime | None = None,
     ) -> Any:
         clauses: list[Any] = [
             ConversationMarker.conversation_id == Conversation.id,
@@ -191,10 +201,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                 ConversationMarker.kind.in_(CONVERSATION_ATTENTION_PRIORITIES)
                 if kind is None
                 else ConversationMarker.kind == kind
-            ),
-            or_(
-                ConversationMarker.expires_at.is_(None),
-                ConversationMarker.expires_at > (now or utc_now_naive()),
             ),
         ]
         if user_id is None:
@@ -212,10 +218,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         if attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
 
-        now = utc_now_naive()
-        has_approval = self._active_attention_marker_exists(kind="needs_approval", user_id=user_id, now=now)
-        has_reply = self._active_attention_marker_exists(kind="needs_reply", user_id=user_id, now=now)
-        has_review = self._active_attention_marker_exists(kind="needs_review", user_id=user_id, now=now)
+        has_approval = self._active_attention_marker_exists(kind="needs_approval", user_id=user_id)
+        has_reply = self._active_attention_marker_exists(kind="needs_reply", user_id=user_id)
+        has_review = self._active_attention_marker_exists(kind="needs_review", user_id=user_id)
 
         if attention_status == "needs_approval":
             return has_approval
@@ -223,55 +228,57 @@ class PostgreSQLDatabase(DatabaseInterface):
             return and_(has_reply, ~has_approval)
         if attention_status == "needs_review":
             return and_(has_review, ~has_approval, ~has_reply)
-        return ~self._active_attention_marker_exists(user_id=user_id, now=now)
+        return ~self._active_attention_marker_exists(user_id=user_id)
 
     def _conversation_list_filters(
         self,
         *,
         user_id: str | None = None,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
-        excluded_sources = [part.strip() for part in (exclude_source or "").split(",") if part.strip()]
+        excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
 
         if user_id:
-            filters.append(
-                or_(
-                    Conversation.user_id == user_id,
-                    Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
-                )
-            )
+            filters.append(self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"))
 
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
 
-        source_expr = func.coalesce(
-            Conversation.source,
-            Conversation.extra_metadata["source"].as_string(),
-        )
+        if origin_type:
+            filters.append(Conversation.origin_type == origin_type)
 
-        if source_ref_id:
+        if context_ref_filter:
+            ref_conditions = [
+                ConversationContextRef.conversation_id == Conversation.id,
+                ConversationContextRef.ref_system == context_ref_filter["ref_system"],
+                ConversationContextRef.ref_type == context_ref_filter["ref_type"],
+                ConversationContextRef.ref_id == context_ref_filter["ref_id"],
+            ]
+            if context_ref_filter.get("relationship"):
+                ref_conditions.append(ConversationContextRef.relationship == context_ref_filter["relationship"])
+            filters.append(exists().where(*ref_conditions))
+
+        if len(excluded_origin_types) == 1:
             filters.append(
                 or_(
-                    Conversation.source_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
-                    Conversation.source_metadata["playbook_uuid"].as_string() == source_ref_id,
-                    Conversation.extra_metadata["source_ref"]["playbookUuid"].as_string() == source_ref_id,
+                    Conversation.origin_type.is_(None),
+                    Conversation.origin_type != excluded_origin_types[0],
                 )
             )
-
-        if source:
-            filters.append(source_expr == source)
-
-        if len(excluded_sources) == 1:
-            filters.append(or_(source_expr.is_(None), source_expr != excluded_sources[0]))
-        elif excluded_sources:
-            filters.append(or_(source_expr.is_(None), ~source_expr.in_(excluded_sources)))
+        elif excluded_origin_types:
+            filters.append(
+                or_(
+                    Conversation.origin_type.is_(None),
+                    ~Conversation.origin_type.in_(excluded_origin_types),
+                )
+            )
 
         if attention_status:
             filters.append(
@@ -283,6 +290,48 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         return filters
 
+    @staticmethod
+    def _levels_satisfying(required_access_level: str) -> list[str]:
+        if required_access_level not in CONVERSATION_GRANT_ACCESS_ORDER:
+            raise ValueError(f"Unsupported conversation access level: {required_access_level}")
+        required_rank = CONVERSATION_GRANT_ACCESS_ORDER[required_access_level]
+        return [level for level, rank in CONVERSATION_GRANT_ACCESS_ORDER.items() if rank >= required_rank]
+
+    def _conversation_grant_exists(self, *, user_id: str, required_access_level: str) -> Any:
+        allowed_levels = self._levels_satisfying(required_access_level)
+        return exists().where(
+            ConversationGrant.conversation_id == Conversation.id,
+            ConversationGrant.revoked_at.is_(None),
+            ConversationGrant.access_level.in_(allowed_levels),
+            or_(
+                and_(ConversationGrant.grantee_type == "user", ConversationGrant.grantee_id == user_id),
+                and_(
+                    ConversationGrant.grantee_type == "tenant",
+                    ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _grant_id(conversation_id: str, grantee_type: str, grantee_id: str) -> str:
+        key = f"{conversation_id}:{grantee_type}:{grantee_id}"
+        return f"cg_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+    @staticmethod
+    def _user_state_id(conversation_id: str, user_id: str) -> str:
+        return f"cus_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
+
+    @staticmethod
+    def _context_ref_id(
+        conversation_id: str,
+        ref_system: str,
+        ref_type: str,
+        ref_id: str,
+        relationship: str,
+    ) -> str:
+        key = f"{conversation_id}:{ref_system}:{ref_type}:{ref_id}:{relationship}"
+        return f"ccr_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
     # Conversation operations
     async def create_conversation(self, conversation: ConversationData) -> ConversationData:
         """Create a new conversation."""
@@ -290,21 +339,93 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 db_conversation = Conversation(
                     id=conversation.id,
-                    user_id=conversation.user_id,  # Auth0 user ID string
+                    owner_user_id=conversation.owner_user_id,
                     title=conversation.title,
                     agent_id=conversation.agent_id,
-                    agent_config=conversation.agent_config,
                     extra_metadata=conversation.metadata,
-                    source=conversation.source,
-                    source_id=conversation.source_id,
-                    source_metadata=conversation.source_metadata,
-                    last_read_at=conversation.last_read_at,
+                    origin_type=conversation.origin_type,
+                    origin_id=conversation.origin_id,
+                    origin_metadata=conversation.origin_metadata,
                     created_at=conversation.created_at,
                     updated_at=conversation.updated_at,
                     is_active=conversation.is_active,
                     replay_version=conversation.replay_version,
                 )
                 session.add(db_conversation)
+                now = conversation.created_at
+                grants = list(conversation.access_grants or [])
+                if conversation.owner_user_id:
+                    grants.insert(
+                        0,
+                        ConversationGrantData(
+                            conversation_id=conversation.id,
+                            grantee_type="user",
+                            grantee_id=conversation.owner_user_id,
+                            access_level="owner",
+                            grant_source=CONVERSATION_OWNER_GRANT_SOURCE,
+                            granted_by_user_id=conversation.owner_user_id,
+                        ),
+                    )
+                deduped_grants: dict[tuple[str, str], tuple[ConversationGrantData, str, str, str, str | None]] = {}
+                for grant in grants:
+                    grant_source = validate_conversation_grant_source(grant.grant_source)
+                    grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+                        grant.grantee_type,
+                        grant.grantee_id,
+                        grant.access_level,
+                        allow_owner_grant=(
+                            grant_source == CONVERSATION_OWNER_GRANT_SOURCE
+                            and grant.grantee_type.strip().lower() == "user"
+                            and grant.grantee_id.strip() == conversation.owner_user_id
+                        ),
+                    )
+                    grant_key = (grantee_type, grantee_id)
+                    existing = deduped_grants.get(grant_key)
+                    if (
+                        existing
+                        and CONVERSATION_GRANT_ACCESS_ORDER[existing[3]]
+                        >= CONVERSATION_GRANT_ACCESS_ORDER[access_level]
+                    ):
+                        continue
+                    deduped_grants[grant_key] = (grant, grantee_type, grantee_id, access_level, grant_source)
+                for grant, grantee_type, grantee_id, access_level, grant_source in deduped_grants.values():
+                    session.add(
+                        ConversationGrant(
+                            id=grant.id or self._grant_id(conversation.id, grantee_type, grantee_id),
+                            conversation_id=conversation.id,
+                            grantee_type=grantee_type,
+                            grantee_id=grantee_id,
+                            access_level=access_level,
+                            grant_source=grant_source,
+                            granted_by_user_id=grant.granted_by_user_id,
+                            created_at=grant.created_at or now,
+                            updated_at=grant.updated_at or now,
+                            revoked_at=grant.revoked_at,
+                        )
+                    )
+                for ref in dedupe_conversation_context_refs(conversation.context_refs):
+                    relationship = ref.relationship or "related"
+                    session.add(
+                        ConversationContextRef(
+                            id=ref.id
+                            or self._context_ref_id(
+                                conversation.id,
+                                ref.ref_system,
+                                ref.ref_type,
+                                ref.ref_id,
+                                relationship,
+                            ),
+                            conversation_id=conversation.id,
+                            ref_system=ref.ref_system,
+                            ref_type=ref.ref_type,
+                            ref_id=ref.ref_id,
+                            relationship=relationship,
+                            label=ref.label,
+                            extra_metadata=ref.metadata,
+                            created_at=ref.created_at or now,
+                            updated_at=ref.updated_at or now,
+                        )
+                    )
                 await session.commit()
                 return self._conversation_to_data(db_conversation)
 
@@ -312,7 +433,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to create conversation {conversation.id}: {e}")
             raise
 
-    async def get_conversation(self, conversation_id: str) -> ConversationData | None:
+    async def get_conversation(self, conversation_id: str, user_id: str | None = None) -> ConversationData | None:
         """Get a conversation by ID."""
         try:
             async with self.async_session_factory() as session:
@@ -326,34 +447,40 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return self._conversation_to_data(
                     db_conversation,
                     has_active_generation=has_busy,
+                    last_read_at=(
+                        await self._conversation_read_states(session, [conversation_id], user_id=user_id)
+                    ).get(conversation_id),
+                    access_level=(
+                        await self._conversation_access_levels(session, [conversation_id], user_id=user_id)
+                    ).get(conversation_id),
                 )
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation {conversation_id}: {e}")
             raise
 
-    async def find_conversation_by_source(
+    async def find_conversation_by_origin(
         self,
         *,
-        user_id: str,
-        source: str,
-        source_id: str,
+        owner_user_id: str,
+        origin_type: str,
+        origin_id: str,
     ) -> ConversationData | None:
-        """Return the conversation that matches ``(user_id, source, source_id)``.
+        """Return the conversation that matches ``(owner_user_id, origin_type, origin_id)``.
 
-        Backed by the partial unique index ``ix_conversations_user_source_source_id``
-        (``source_id IS NOT NULL``). Used by source-based dedup callers
-        (day-at-a-glance, journey, etc.) so the conversation id stays an
-        opaque server-generated value instead of leaking the source key.
+        Backed by the partial unique index ``ix_conversations_owner_origin_origin_id``
+        (``origin_id IS NOT NULL``). Used by origin-based dedup callers
+        (system, workflow, embedded, etc.) so the conversation id stays an
+        opaque server-generated value instead of leaking the origin key.
         """
         try:
             async with self.async_session_factory() as session:
                 stmt = (
                     select(Conversation)
                     .where(
-                        Conversation.user_id == user_id,
-                        Conversation.source == source,
-                        Conversation.source_id == source_id,
+                        Conversation.owner_user_id == owner_user_id,
+                        Conversation.origin_type == origin_type,
+                        Conversation.origin_id == origin_id,
                     )
                     .limit(1)
                 )
@@ -370,7 +497,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
         except SQLAlchemyError as e:
             logger.error(
-                f"Failed to find conversation by source user_id={user_id} source={source} source_id={source_id}: {e}"
+                "Failed to find conversation by origin "
+                f"owner_user_id={owner_user_id} origin_type={origin_type} origin_id={origin_id}: {e}"
             )
             raise
 
@@ -453,7 +581,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             CAST(:checkpoint_json AS jsonb),
                             true
                         )
-                    )::json,
+                    )::jsonb,
                     updated_at = :updated_at
                     WHERE id = :conversation_id
                       AND (
@@ -487,29 +615,22 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int = 50,
         offset: int = 0,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> list[ConversationData]:
-        """List conversations with pagination, optionally filtered by user.
-
-        When `user_id` is provided, matches conversations where the user is
-        either the row owner OR the trigger-firer stamped into
-        extra_metadata.triggered_by_user_id at journey-instance creation.
-        This lets record owners (owner path) and workflow enrollers (firer
-        path) both see journey-sourced chats in their "my chats" list.
-        """
+        """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
             async with self.async_session_factory() as session:
                 stmt = select(Conversation).where(
                     *self._conversation_list_filters(
                         user_id=user_id,
                         agent_id=agent_id,
-                        source_ref_id=source_ref_id,
-                        source=source,
-                        exclude_source=exclude_source,
+                        origin_type=origin_type,
+                        context_ref_filter=context_ref_filter,
+                        exclude_origin_type=exclude_origin_type,
                         attention_status=attention_status,
                         attention_user_id=attention_user_id,
                     )
@@ -533,9 +654,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         self,
         user_id: str | None = None,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> int:
@@ -549,9 +670,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                         *self._conversation_list_filters(
                             user_id=user_id,
                             agent_id=agent_id,
-                            source_ref_id=source_ref_id,
-                            source=source,
-                            exclude_source=exclude_source,
+                            origin_type=origin_type,
+                            context_ref_filter=context_ref_filter,
+                            exclude_origin_type=exclude_origin_type,
                             attention_status=attention_status,
                             attention_user_id=attention_user_id,
                         )
@@ -596,6 +717,156 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete conversation {conversation_id}: {e}")
+            raise
+
+    async def list_conversation_grants(self, conversation_id: str) -> list[ConversationGrantData]:
+        """List active access grants for a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationGrant)
+                    .where(
+                        ConversationGrant.conversation_id == conversation_id,
+                        ConversationGrant.revoked_at.is_(None),
+                    )
+                    .order_by(ConversationGrant.created_at.asc())
+                )
+                result = await session.execute(stmt)
+                return [self._conversation_grant_to_data(grant) for grant in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation grants for {conversation_id}: {e}")
+            raise
+
+    async def upsert_conversation_grant(self, grant: ConversationGrantData) -> ConversationGrantData:
+        """Create or update an active conversation grant."""
+        grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+            grant.grantee_type,
+            grant.grantee_id,
+            grant.access_level,
+        )
+        grant_source = validate_conversation_grant_source(grant.grant_source)
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationGrant)
+                    .where(
+                        ConversationGrant.conversation_id == grant.conversation_id,
+                        ConversationGrant.grantee_type == grantee_type,
+                        ConversationGrant.grantee_id == grantee_id,
+                    )
+                    .order_by(
+                        ConversationGrant.revoked_at.asc().nullsfirst(),
+                        desc(ConversationGrant.updated_at),
+                    )
+                    .limit(1)
+                )
+                db_grant = (await session.execute(stmt)).scalar_one_or_none()
+                if db_grant is None:
+                    db_grant = ConversationGrant(
+                        id=grant.id or self._grant_id(grant.conversation_id, grantee_type, grantee_id),
+                        conversation_id=grant.conversation_id,
+                        grantee_type=grantee_type,
+                        grantee_id=grantee_id,
+                        access_level=access_level,
+                        grant_source=grant_source,
+                        granted_by_user_id=grant.granted_by_user_id,
+                        created_at=grant.created_at or now,
+                        updated_at=grant.updated_at or now,
+                    )
+                    session.add(db_grant)
+                else:
+                    if db_grant.grant_source == CONVERSATION_OWNER_GRANT_SOURCE or db_grant.access_level == "owner":
+                        raise ValueError("Owner grants cannot be changed through conversation grant upserts")
+                    db_grant.access_level = access_level
+                    db_grant.grant_source = grant_source
+                    db_grant.granted_by_user_id = grant.granted_by_user_id
+                    db_grant.revoked_at = None
+                    db_grant.updated_at = now
+                await session.commit()
+                return self._conversation_grant_to_data(db_grant)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert conversation grant for {grant.conversation_id}: {e}")
+            raise
+
+    async def replace_conversation_context_refs(
+        self,
+        conversation_id: str,
+        refs: Sequence[ConversationContextRefData],
+    ) -> list[ConversationContextRefData]:
+        """Replace a conversation's context refs with the provided exact set."""
+        now = utc_now_naive()
+        desired_refs = dedupe_conversation_context_refs(refs)
+        desired_by_key: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
+        for ref in desired_refs:
+            relationship = ref.relationship or "related"
+            desired_by_key[(ref.ref_system, ref.ref_type, ref.ref_id, relationship)] = ref.model_copy(
+                update={"conversation_id": conversation_id, "relationship": relationship}
+            )
+
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ConversationContextRef).where(ConversationContextRef.conversation_id == conversation_id)
+                )
+                existing_by_key = {
+                    (db_ref.ref_system, db_ref.ref_type, db_ref.ref_id, db_ref.relationship): db_ref
+                    for db_ref in result.scalars().all()
+                }
+
+                persisted_refs: list[ConversationContextRef] = []
+                for key, db_ref in existing_by_key.items():
+                    if key not in desired_by_key:
+                        await session.delete(db_ref)
+
+                for key, ref in desired_by_key.items():
+                    db_ref = existing_by_key.get(key)
+                    if db_ref is None:
+                        db_ref = ConversationContextRef(
+                            id=ref.id
+                            or self._context_ref_id(
+                                conversation_id,
+                                ref.ref_system,
+                                ref.ref_type,
+                                ref.ref_id,
+                                ref.relationship,
+                            ),
+                            conversation_id=conversation_id,
+                            ref_system=ref.ref_system,
+                            ref_type=ref.ref_type,
+                            ref_id=ref.ref_id,
+                            relationship=ref.relationship,
+                            label=ref.label,
+                            extra_metadata=ref.metadata,
+                            created_at=ref.created_at or now,
+                            updated_at=ref.updated_at or now,
+                        )
+                        session.add(db_ref)
+                    else:
+                        db_ref.label = ref.label
+                        db_ref.extra_metadata = ref.metadata
+                        db_ref.updated_at = ref.updated_at or now
+                    persisted_refs.append(db_ref)
+
+                await session.commit()
+                return [self._conversation_context_ref_to_data(db_ref) for db_ref in persisted_refs]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to replace conversation context refs for {conversation_id}: {e}")
+            raise
+
+    async def revoke_conversation_grant(self, conversation_id: str, grant_id: str) -> bool:
+        """Soft-revoke an active conversation grant."""
+        try:
+            async with self.async_session_factory() as session:
+                db_grant = await session.get(ConversationGrant, grant_id)
+                if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
+                    return False
+                db_grant.revoked_at = utc_now_naive()
+                db_grant.updated_at = db_grant.revoked_at
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
             raise
 
     async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
@@ -772,7 +1043,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     created_at=marker.created_at,
                     updated_at=marker.updated_at,
                     resolved_at=marker.resolved_at,
-                    expires_at=marker.expires_at,
                 )
                 session.add(db_marker)
                 await session.commit()
@@ -833,7 +1103,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str | None,
         kind: str | None,
         state: str | None,
-        include_expired: bool,
     ) -> list[Any]:
         """Build the WHERE clauses shared by ``list_conversation_markers`` and
         ``count_conversation_markers``. Keeping the filter shape in one place
@@ -851,13 +1120,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             clauses.append(ConversationMarker.kind == kind)
         if state:
             clauses.append(ConversationMarker.state == state)
-        if not include_expired:
-            clauses.append(
-                or_(
-                    ConversationMarker.expires_at.is_(None),
-                    ConversationMarker.expires_at > utc_now_naive(),
-                )
-            )
         return clauses
 
     async def list_conversation_markers(
@@ -867,7 +1129,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        include_expired: bool = False,
         limit: int = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
@@ -879,7 +1140,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     user_id=user_id,
                     kind=kind,
                     state=state,
-                    include_expired=include_expired,
                 )
                 stmt = (
                     select(ConversationMarker)
@@ -901,7 +1161,6 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        include_expired: bool = False,
     ) -> int:
         """Count markers matching the same filters as ``list_conversation_markers``."""
         try:
@@ -911,7 +1170,6 @@ class PostgreSQLDatabase(DatabaseInterface):
                     user_id=user_id,
                     kind=kind,
                     state=state,
-                    include_expired=include_expired,
                 )
                 stmt = select(func.count()).select_from(ConversationMarker).where(*clauses)
                 return int((await session.execute(stmt)).scalar_one())
@@ -3517,7 +3775,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str | None = None,
         agent_id: str | None = None,
         attention_user_id: str | None = None,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
         min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content using Postgres full-text search.
@@ -3556,14 +3814,14 @@ class PostgreSQLDatabase(DatabaseInterface):
                     user_id=normalized_user_id,
                     agent_id=normalized_agent_id,
                     min_score=min_score,
-                    exclude_source=exclude_source,
+                    exclude_origin_type=exclude_origin_type,
                 )
                 ranked_ids = [row["conversation_id"] for row in ranked]
 
                 scope_filters = self._conversation_list_filters(
                     user_id=normalized_user_id,
                     agent_id=normalized_agent_id,
-                    exclude_source=exclude_source,
+                    exclude_origin_type=exclude_origin_type,
                 )
 
                 escaped_title = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -3583,7 +3841,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 for row in ranked:
                     conv = ranked_by_id.get(row["conversation_id"])
                     if conv is None:
-                        # Filtered out by scope (user/agent/source) — skip.
+                        # Filtered out by scope (user/agent/origin) — skip.
                         continue
                     ordered.append(conv)
                     if len(ordered) >= limit:
@@ -3630,7 +3888,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         agent_id: str,
         limit: int = 5,
         min_score: float = 0.0,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank conversations + their best-matching anchor part for recall.
 
@@ -3660,7 +3918,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     user_id=normalized_user_id,
                     agent_id=normalized_agent_id,
                     min_score=min_score,
-                    exclude_source=exclude_source,
+                    exclude_origin_type=exclude_origin_type,
                 )
                 if not ranked:
                     return []
@@ -3670,7 +3928,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     *self._conversation_list_filters(
                         user_id=normalized_user_id,
                         agent_id=normalized_agent_id,
-                        exclude_source=exclude_source,
+                        exclude_origin_type=exclude_origin_type,
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
@@ -3681,7 +3939,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 for row in ranked:
                     conv = conv_by_id.get(row["conversation_id"])
                     if conv is None:
-                        # Filtered out by user/agent/source scope — skip.
+                        # Filtered out by user/agent/origin scope — skip.
                         continue
                     matches.append(
                         ConversationRecallMatch(
@@ -3707,7 +3965,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         user_id: str | None = None,
         agent_id: str | None = None,
         min_score: float,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return one (conversation_id, anchor_seq, score) row per conversation.
 
@@ -3717,15 +3975,12 @@ class PostgreSQLDatabase(DatabaseInterface):
         set to ``true``. Within each conversation, the highest-scoring part
         wins via ``DISTINCT ON``.
 
-        Conversation-level filters (``c.is_active``, user/trigger scope,
-        agent scope, source-exclude) are pushed into the FTS JOIN so PG can
+        Conversation-level filters (``c.is_active``, grant scope,
+        agent scope, origin-type exclude) are pushed into the FTS JOIN so PG can
         skip ranking parts from conversations the caller isn't allowed to
         see and so rows returned to the caller already match the visibility
-        rules enforced by ``_conversation_list_filters``. ``exclude_source``
-        accepts a comma-separated list and is matched against
-        ``COALESCE(c.source, c.extra_metadata->>'source')`` — the same
-        promoted-column-with-metadata-fallback used by the list/search
-        wrappers.
+        rules enforced by ``_conversation_list_filters``. ``exclude_origin_type``
+        accepts a comma-separated list and is matched against ``c.origin_type``.
 
         ``limit`` caps the number of ranked conversations returned so a
         common-term query against a large corpus doesn't materialise one
@@ -3738,7 +3993,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         distinct key, so the score-ordered LIMIT is applied via a wrapping
         SELECT rather than directly on the DISTINCT query.
         """
-        excluded_sources = [part.strip() for part in (exclude_source or "").split(",") if part.strip()]
+        excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
         result = await session.execute(
             text(
                 f"""
@@ -3761,17 +4016,23 @@ class PostgreSQLDatabase(DatabaseInterface):
                       AND c.is_active = TRUE
                       AND (
                           CAST(:user_id AS TEXT) IS NULL
-                          OR c.user_id = :user_id
-                          OR c.extra_metadata->>'triggered_by_user_id' = :user_id
+                          OR EXISTS (
+                              SELECT 1
+                              FROM conversation_grants cg
+                              WHERE cg.conversation_id = c.id
+                                AND cg.revoked_at IS NULL
+                                AND cg.access_level IN ('viewer', 'editor', 'owner')
+                                AND (
+                                    (cg.grantee_type = 'user' AND cg.grantee_id = :user_id)
+                                    OR (cg.grantee_type = 'tenant' AND cg.grantee_id = '*')
+                                )
+                          )
                       )
                       AND (CAST(:agent_id AS TEXT) IS NULL OR c.agent_id = :agent_id)
                       AND (
-                          CAST(:excluded_sources AS TEXT[]) IS NULL
-                          OR COALESCE(c.source, c.extra_metadata->>'source') IS NULL
-                          OR NOT (
-                              COALESCE(c.source, c.extra_metadata->>'source')
-                              = ANY(CAST(:excluded_sources AS TEXT[]))
-                          )
+                          CAST(:excluded_origin_types AS TEXT[]) IS NULL
+                          OR c.origin_type IS NULL
+                          OR NOT (c.origin_type = ANY(CAST(:excluded_origin_types AS TEXT[])))
                       )
                     ORDER BY cp.conversation_id, score DESC, cp.seq ASC
                 ) ranked
@@ -3785,7 +4046,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 "agent_text_type": AGENT_TEXT_PART_TYPE,
                 "user_id": user_id,
                 "agent_id": agent_id,
-                "excluded_sources": excluded_sources or None,
+                "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
             },
         )
@@ -4075,25 +4336,22 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Access control operations
-    async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
-        """Verify conversation access within this tenant.
-
-        When ``user_id`` is provided, access is scoped to:
-        - the conversation owner (``conversations.user_id``), or
-        - the workflow trigger actor stamped in metadata
-          (``extra_metadata.triggered_by_user_id``).
-
-        When ``user_id`` is omitted, this falls back to existence-only checks
-        for internal/system call sites.
-        """
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        """Verify a conversation exists and, when a user is supplied, has a sufficient grant."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation).where(Conversation.id == conversation_id)
+                stmt = select(Conversation.id).where(Conversation.id == conversation_id)
                 if user_id:
                     stmt = stmt.where(
-                        or_(
-                            Conversation.user_id == user_id,
-                            Conversation.extra_metadata["triggered_by_user_id"].as_string() == user_id,
+                        self._conversation_grant_exists(
+                            user_id=user_id,
+                            required_access_level=required_access_level,
                         )
                     )
                 result = await session.execute(stmt)
@@ -4105,74 +4363,40 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
-        """Stamp ``last_read_at = now()`` for a conversation accessible to ``user_id``.
-
-        Issues a single ``UPDATE ... RETURNING last_read_at`` scoped the same
-        way ``verify_conversation_access`` is — owner or workflow trigger actor.
-        Returns ``None`` when no row matches (missing or not owned), so callers
-        can map that to a 404 without a separate existence query. Idempotent:
-        repeat calls just stamp a newer timestamp.
-        """
+        """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
         try:
             async with self.async_session_factory() as session:
                 now = utc_now_naive()
-                stmt = text(
-                    """
-                    UPDATE conversations
-                    SET last_read_at = :now
-                    WHERE id = :conversation_id
-                      AND (
-                        user_id = :user_id
-                        OR extra_metadata->>'triggered_by_user_id' = :user_id
-                      )
-                    RETURNING last_read_at
-                    """
+                access_stmt = select(Conversation.id).where(
+                    Conversation.id == conversation_id,
+                    Conversation.is_active,
+                    self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 )
-                result = await session.execute(
-                    stmt,
-                    {
-                        "now": now,
-                        "conversation_id": conversation_id,
-                        "user_id": user_id,
-                    },
-                )
-                row = result.first()
-                if row is None:
+                if (await session.execute(access_stmt)).scalar_one_or_none() is None:
                     await session.commit()
                     return None
 
-                marker_id = f"cm_read_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
-                marker_value = {"last_read_at": now.isoformat()}
-
                 await session.execute(
-                    pg_insert(ConversationMarker)
+                    pg_insert(ConversationUserState)
                     .values(
-                        id=marker_id,
+                        id=self._user_state_id(conversation_id, user_id),
                         conversation_id=conversation_id,
                         user_id=user_id,
-                        kind="read_cursor",
-                        state="active",
-                        source_type="conversation",
-                        source_id=conversation_id,
-                        severity=None,
-                        value=marker_value,
+                        last_read_at=now,
                         created_at=now,
                         updated_at=now,
                     )
                     .on_conflict_do_update(
-                        index_elements=[ConversationMarker.id],
+                        index_elements=[ConversationUserState.conversation_id, ConversationUserState.user_id],
                         set_={
-                            "state": "active",
-                            "value": marker_value,
+                            "last_read_at": now,
                             "updated_at": now,
-                            "resolved_at": None,
                         },
                     )
                 )
 
                 await session.commit()
-                stamped = row.last_read_at
-                return stamped if isinstance(stamped, datetime) else now
+                return now
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id} error={e}"
@@ -4251,10 +4475,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             ConversationMarker.conversation_id.in_(conversation_ids),
             ConversationMarker.state == "active",
             ConversationMarker.kind.in_(CONVERSATION_ATTENTION_PRIORITIES),
-            or_(
-                ConversationMarker.expires_at.is_(None),
-                ConversationMarker.expires_at > utc_now_naive(),
-            ),
         ]
         if user_id is None:
             clauses.append(ConversationMarker.user_id.is_(None))
@@ -4273,6 +4493,60 @@ class PostgreSQLDatabase(DatabaseInterface):
                 statuses[conversation_key] = str(kind)
         return statuses
 
+    async def _conversation_read_states(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+        *,
+        user_id: str | None,
+    ) -> dict[str, datetime]:
+        if not conversation_ids or not user_id:
+            return {}
+        result = await session.execute(
+            select(ConversationUserState.conversation_id, ConversationUserState.last_read_at).where(
+                ConversationUserState.conversation_id.in_(conversation_ids),
+                ConversationUserState.user_id == user_id,
+            )
+        )
+        return {
+            str(conversation_id): last_read_at
+            for conversation_id, last_read_at in result.all()
+            if isinstance(last_read_at, datetime)
+        }
+
+    async def _conversation_access_levels(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+        *,
+        user_id: str | None,
+    ) -> dict[str, str]:
+        if not conversation_ids or not user_id:
+            return {}
+        result = await session.execute(
+            select(ConversationGrant.conversation_id, ConversationGrant.access_level).where(
+                ConversationGrant.conversation_id.in_(conversation_ids),
+                ConversationGrant.revoked_at.is_(None),
+                or_(
+                    and_(ConversationGrant.grantee_type == "user", ConversationGrant.grantee_id == user_id),
+                    and_(
+                        ConversationGrant.grantee_type == "tenant",
+                        ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
+                    ),
+                ),
+            )
+        )
+        levels: dict[str, str] = {}
+        for conversation_id, access_level in result.all():
+            key = str(conversation_id)
+            existing = levels.get(key)
+            if (
+                existing is None
+                or CONVERSATION_GRANT_ACCESS_ORDER[str(access_level)] > CONVERSATION_GRANT_ACCESS_ORDER[existing]
+            ):
+                levels[key] = str(access_level)
+        return levels
+
     async def _list_conversation_data_with_run_flags(
         self,
         session: AsyncSession,
@@ -4284,6 +4558,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         conv_ids = [c.id for c in conversations]
         busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
         message_counts = await self._conversation_message_counts(session, conv_ids) if include_message_counts else {}
+        read_states = await self._conversation_read_states(session, conv_ids, user_id=attention_user_id)
+        access_levels = await self._conversation_access_levels(session, conv_ids, user_id=attention_user_id)
         attention_statuses = await self._conversation_attention_statuses(
             session,
             conv_ids,
@@ -4295,6 +4571,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 has_active_generation=(conv.id in busy_ids),
                 message_count=message_counts.get(conv.id, 0) if include_message_counts else None,
                 attention_status=attention_statuses.get(conv.id),
+                last_read_at=read_states.get(conv.id),
+                access_level=access_levels.get(conv.id),
             )
             for conv in conversations
         ]
@@ -4307,18 +4585,19 @@ class PostgreSQLDatabase(DatabaseInterface):
         has_active_generation: bool = False,
         message_count: int | None = None,
         attention_status: str | None = None,
+        last_read_at: datetime | None = None,
+        access_level: str | None = None,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
-            user_id=db_conversation.user_id,  # Auth0 user ID string
+            owner_user_id=db_conversation.owner_user_id,
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
-            agent_config=db_conversation.agent_config,
             metadata=db_conversation.extra_metadata,
-            source=db_conversation.source,
-            source_id=db_conversation.source_id,
-            source_metadata=db_conversation.source_metadata,
-            last_read_at=db_conversation.last_read_at,
+            origin_type=db_conversation.origin_type,
+            origin_id=db_conversation.origin_id,
+            origin_metadata=db_conversation.origin_metadata,
+            last_read_at=last_read_at,
             last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
@@ -4327,6 +4606,37 @@ class PostgreSQLDatabase(DatabaseInterface):
             has_active_generation=has_active_generation,
             message_count=message_count,
             attention_status=attention_status,
+            access_level=access_level,
+        )
+
+    @staticmethod
+    def _conversation_grant_to_data(db_grant: ConversationGrant) -> ConversationGrantData:
+        return ConversationGrantData(
+            id=db_grant.id,
+            conversation_id=db_grant.conversation_id,
+            grantee_type=db_grant.grantee_type,
+            grantee_id=db_grant.grantee_id,
+            access_level=db_grant.access_level,
+            grant_source=db_grant.grant_source,
+            granted_by_user_id=db_grant.granted_by_user_id,
+            created_at=db_grant.created_at,
+            updated_at=db_grant.updated_at,
+            revoked_at=db_grant.revoked_at,
+        )
+
+    @staticmethod
+    def _conversation_context_ref_to_data(db_ref: ConversationContextRef) -> ConversationContextRefData:
+        return ConversationContextRefData(
+            id=db_ref.id,
+            conversation_id=db_ref.conversation_id,
+            ref_system=db_ref.ref_system,
+            ref_type=db_ref.ref_type,
+            ref_id=db_ref.ref_id,
+            relationship=db_ref.relationship,
+            label=db_ref.label,
+            metadata=db_ref.extra_metadata,
+            created_at=db_ref.created_at,
+            updated_at=db_ref.updated_at,
         )
 
     def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData:
@@ -4359,7 +4669,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_at=db_marker.created_at,
             updated_at=db_marker.updated_at,
             resolved_at=db_marker.resolved_at,
-            expires_at=db_marker.expires_at,
         )
 
     def _execution_metric_to_data(self, db_metric: ExecutionMetric) -> ExecutionMetricData:

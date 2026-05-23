@@ -212,8 +212,8 @@ class TestEntityResolvers:
             },
         ):
             refs = [
-                {"system": "crm", "type": "account", "id": "001"},
-                {"system": "slack", "type": "channel", "id": "C123"},
+                {"ref_system": "crm", "ref_type": "account", "ref_id": "001"},
+                {"ref_system": "slack", "ref_type": "channel", "ref_id": "C123"},
             ]
             result = await resolve_entities(refs)
 
@@ -226,20 +226,20 @@ class TestEntityResolvers:
 
         with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": crm_resolver}, clear=True):
             refs = [
-                {"system": "crm", "type": "account", "id": "001"},
-                {"system": "crm", "type": "account", "id": "001"},
-                {"system": "crm", "type": "", "id": "bad"},
-                {"system": "crm", "id": "missing-type"},
-                {"system": "crm", "type": "contact", "id": "003"},
-                {"system": "", "type": "account", "id": "004"},
+                {"ref_system": "crm", "ref_type": "account", "ref_id": "001"},
+                {"ref_system": "crm", "ref_type": "account", "ref_id": "001"},
+                {"ref_system": "crm", "ref_type": "", "ref_id": "bad"},
+                {"ref_system": "crm", "ref_id": "missing-type"},
+                {"ref_system": "crm", "ref_type": "contact", "ref_id": "003"},
+                {"ref_system": "", "ref_type": "account", "ref_id": "004"},
                 "not-a-ref",
             ]
             await resolve_entities(refs)
 
         crm_resolver.assert_called_once_with(
             [
-                {"system": "crm", "type": "account", "id": "001"},
-                {"system": "crm", "type": "contact", "id": "003"},
+                {"ref_system": "crm", "ref_type": "account", "ref_id": "001"},
+                {"ref_system": "crm", "ref_type": "contact", "ref_id": "003"},
             ]
         )
 
@@ -247,7 +247,7 @@ class TestEntityResolvers:
         crm_resolver = AsyncMock(return_value=[])
 
         with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": crm_resolver}, clear=True):
-            refs = [{"system": "crm", "type": "account", "id": str(i)} for i in range(30)]
+            refs = [{"ref_system": "crm", "ref_type": "account", "ref_id": str(i)} for i in range(30)]
             await resolve_entities(refs)
 
         crm_resolver.assert_called_once()
@@ -262,13 +262,13 @@ class TestEntityResolvers:
             patch.dict("framework.context.entity_resolvers._resolvers", {"crm": slow_resolver}, clear=True),
             patch("framework.context.entity_resolvers.RESOLVER_TIMEOUT_SEC", 0.01),
         ):
-            result = await resolve_entities([{"system": "crm", "type": "account", "id": "001"}])
+            result = await resolve_entities([{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}])
 
         assert result == []
 
     async def test_resolve_entities_handles_unknown_system(self):
         with patch.dict("framework.context.entity_resolvers._resolvers", {}, clear=True):
-            refs = [{"system": "unknown", "type": "thing", "id": "1"}]
+            refs = [{"ref_system": "unknown", "ref_type": "thing", "ref_id": "1"}]
             result = await resolve_entities(refs)
 
         assert result == []
@@ -277,7 +277,7 @@ class TestEntityResolvers:
         failing_resolver = AsyncMock(side_effect=RuntimeError("Connection failed"))
 
         with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": failing_resolver}):
-            refs = [{"system": "crm", "type": "account", "id": "001"}]
+            refs = [{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}]
             result = await resolve_entities(refs)
 
         assert result == []
@@ -377,7 +377,7 @@ class TestCrmEntityResolverIntegration:
 
             result = await resolve_crm_entities(
                 [
-                    {"system": "crm", "type": "account", "id": "a1", "name": "Acme Corp"},
+                    {"ref_system": "crm", "ref_type": "account", "ref_id": "a1", "label": "Acme Corp"},
                 ]
             )
 
@@ -422,8 +422,8 @@ class TestCrmEntityResolverIntegration:
 
             result = await resolve_crm_entities(
                 [
-                    {"system": "crm", "type": "account", "id": "a1"},
-                    {"system": "crm", "type": "contact", "id": "c1"},
+                    {"ref_system": "crm", "ref_type": "account", "ref_id": "a1"},
+                    {"ref_system": "crm", "ref_type": "contact", "ref_id": "c1"},
                 ]
             )
 

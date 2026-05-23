@@ -21,6 +21,7 @@ logger = get_logger()
 
 APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
+ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     "draft_agent_automation": frozenset({"automation_id", "trigger_id"}),
     "draft_scheduled_task": frozenset({"scheduled_task_uuid"}),
@@ -267,7 +268,11 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None, {}
 
-        has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
+        has_access = await db.verify_conversation_access(
+            artifact.conversation_id,
+            user_id,
+            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+        )
         if not has_access:
             return None, {}
 
@@ -422,7 +427,11 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None
 
-        has_access = await db.verify_conversation_access(artifact.conversation_id, user_id)
+        has_access = await db.verify_conversation_access(
+            artifact.conversation_id,
+            user_id,
+            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+        )
         if not has_access:
             return None
 

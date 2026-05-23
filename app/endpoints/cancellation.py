@@ -52,6 +52,7 @@ _SCOPE_LABELS = {
 
 
 _SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS = 2.0
+CONVERSATION_WRITE_ACCESS_LEVEL = "editor"
 
 
 async def _record_user_cancellation_event(
@@ -184,7 +185,11 @@ async def _cancel_conversation_run(
         raise HTTPException(status_code=404, detail=f"Conversation run '{run_id}' not found")
 
     if not conversation_access_checked:
-        await require_conversation_access(run.conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(
+            run.conversation_id,
+            current_user.auth0_user_id,
+            required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+        )
     if run.user_id and run.user_id != current_user.auth0_user_id:
         raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
 
@@ -498,7 +503,11 @@ async def cancel_conversation_message(
     current_user: Auth0User = Depends(get_cancellation_principal),
 ):
     """Cancel the newest open run for a conversation/message pair."""
-    await require_conversation_access(request.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        request.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+    )
     # Filter `message_id` in SQL so a conversation with many active runs cannot
     # bury the target row past a pagination ceiling.
     matching_runs = await ConversationService.list_runs(

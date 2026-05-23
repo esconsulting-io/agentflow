@@ -43,17 +43,17 @@ async def test_slack_user_context_uses_dm_conversation_when_provided(monkeypatch
     result = await slack_context_service.get_slack_entity_contexts(
         [
             {
-                "system": "slack",
-                "type": "direct_message",
-                "id": "D123",
-                "name": "Dana",
+                "ref_system": "slack",
+                "ref_type": "direct_message",
+                "ref_id": "D123",
+                "label": "Dana",
             },
             {
-                "system": "slack",
-                "type": "user",
-                "id": "U123",
-                "name": "Dana",
-                "conversation_id": "D123",
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": "U123",
+                "label": "Dana",
+                "metadata": {"conversation_id": "D123"},
             },
         ]
     )
@@ -79,10 +79,10 @@ async def test_slack_user_context_escapes_fallback_profile_text(monkeypatch):
     result = await slack_context_service.get_slack_entity_contexts(
         [
             {
-                "system": "slack",
-                "type": "user",
-                "id": "U<script>",
-                "name": "Dana <script>",
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": "U<script>",
+                "label": "Dana <script>",
             }
         ]
     )

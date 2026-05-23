@@ -38,6 +38,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
 from framework.services.artifact_service import (
+    ARTIFACT_WRITE_ACCESS_LEVEL,
     ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,
@@ -578,6 +579,7 @@ async def record_artifact_action(
     await require_conversation_access(
         artifact.conversation_id,
         current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
     db = await get_database()
@@ -776,6 +778,7 @@ async def create_task_from_artifact(
     await require_conversation_access(
         artifact_for_authz.conversation_id,
         current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
     if artifact_for_authz.artifact_type != "draft_task":
@@ -986,6 +989,7 @@ async def schedule_meeting_from_artifact(
     await require_conversation_access(
         artifact_for_authz.conversation_id,
         current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
     if artifact_for_authz.artifact_type != "draft_meeting_invite":

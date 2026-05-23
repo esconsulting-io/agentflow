@@ -65,6 +65,12 @@ def _noop_schedule_memory_creation(
     return None
 
 
+def _assert_non_stream_response(response: dict[str, Any], *, conversation_id: str, message_id: str) -> None:
+    assert response["events"] == []
+    assert response["conversation_id"] == conversation_id
+    assert response["message_id"] == message_id
+
+
 def _build_request(
     exec_mod,
     *,
@@ -118,7 +124,7 @@ def _patch_common_chat_dependencies(
         # so downstream code (title generation, memory scheduling, SSE relay)
         # sees the same id the lock keyed on.
         resolved_id = kwargs.get("requested_conversation_id") or "conv_test"
-        return True, SimpleNamespace(id=resolved_id, source=kwargs.get("source"), metadata={})
+        return True, SimpleNamespace(id=resolved_id, origin_type=kwargs.get("origin_type"), metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
@@ -166,6 +172,8 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _fake_build_runtime_kwargs)
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
@@ -529,7 +537,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
@@ -544,13 +552,13 @@ async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypa
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
     response = await exec_mod.chat_with_agent(
-        _build_request(exec_mod, stream=False, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        _build_request(exec_mod, stream=False, origin_type="system_chat"),
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     fire_and_forget_mock.assert_not_called()
     schedule_memory_mock.assert_not_called()
 
@@ -566,7 +574,7 @@ async def test_chat_schedules_title_for_existing_placeholder_conversation(monkey
         lock_acquired=True,
         ensure_conversation_result=(
             False,
-            SimpleNamespace(id="conv_untitled", source="playground", metadata={}, title="New Conversation"),
+            SimpleNamespace(id="conv_untitled", origin_type="user_chat", metadata={}, title="New Conversation"),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -586,7 +594,7 @@ async def test_chat_schedules_title_for_existing_placeholder_conversation(monkey
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv_untitled", message_id="msg_untitled")
     assert scheduled == ["generate conversation title"]
 
 
@@ -601,7 +609,7 @@ async def test_chat_does_not_regenerate_existing_custom_title(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=(
             False,
-            SimpleNamespace(id="conv_titled", source="playground", metadata={}, title="QBR Prep"),
+            SimpleNamespace(id="conv_titled", origin_type="user_chat", metadata={}, title="QBR Prep"),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -621,12 +629,12 @@ async def test_chat_does_not_regenerate_existing_custom_title(monkeypatch):
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv_titled", message_id="msg_titled")
     assert scheduled == []
 
 
 @pytest.mark.asyncio
-async def test_existing_conversation_source_controls_day_at_a_glance_side_effects(monkeypatch):
+async def test_existing_conversation_origin_controls_day_at_a_glance_side_effects(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.agents.agent import Agent
 
@@ -634,20 +642,20 @@ async def test_existing_conversation_source_controls_day_at_a_glance_side_effect
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        ensure_conversation_result=(False, SimpleNamespace(id="conv_test", source="playground", metadata={})),
+        ensure_conversation_result=(False, SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={})),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
     schedule_memory_mock = Mock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
     response = await exec_mod.chat_with_agent(
-        _build_request(exec_mod, stream=False, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        _build_request(exec_mod, stream=False, origin_type="system_chat"),
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-lock")
     schedule_memory_mock.assert_called_once_with(
         "conv_test",
         "test-user",
@@ -676,7 +684,7 @@ async def test_day_at_a_glance_stream_hands_off_without_title_or_memory(monkeypa
     monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
 
     response = await exec_mod.chat_with_agent(
-        _build_request(exec_mod, stream=True, source=exec_mod.DAY_AT_A_GLANCE_SOURCE),
+        _build_request(exec_mod, stream=True, origin_type="system_chat"),
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
@@ -704,7 +712,7 @@ async def test_chat_ignores_client_call_id_for_runtime_cancellation_id(monkeypat
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     fake_agent = _patch_common_chat_dependencies.last_agent
     assert fake_agent.call_ids
     assert fake_agent.call_ids[0] != "client-supplied"
@@ -830,7 +838,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert len(search_calls) == 1
     search_call = search_calls[0]
     assert search_call["kb_ids"] == ["allowed-kb"]
@@ -983,7 +991,7 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert order.index("kb_search") < order.index("blocks_finished")
 
 
@@ -1034,7 +1042,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
         credentials=None,
     )
 
-    assert response == {"events": []}
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     search_knowledge_bases.assert_awaited_once()
     assert "retrieval_options" not in fake_agent.run_kwargs[0]
 

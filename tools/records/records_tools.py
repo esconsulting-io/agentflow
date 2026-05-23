@@ -23,6 +23,15 @@ from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from tools.records.queries import (
+    GET_ACCOUNT_QUERY,
+    GET_CONTACT_QUERY,
+    GET_OPPORTUNITY_QUERY,
+    SEARCH_SYNCLY_ACCOUNTS_QUERY,
+    SEARCH_SYNCLY_CONTACTS_QUERY,
+    SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
+)
+from tools.records.validation import require_non_empty_string as _require_non_empty_string
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
@@ -152,90 +161,6 @@ SEARCH_BUILTIN_ALIASES: dict[RecordObjectType, dict[str, dict[str, Any]]] = {
     "contacts": {},
 }
 
-SEARCH_SYNCLY_ACCOUNTS_QUERY = """
-query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
-  searchSynclyAccounts(input: $input) {
-    data {
-      accountId
-      accountName
-      website
-      revenue
-      healthFlag
-      customerStartDate
-      renewalDate
-      ownerUserIds
-      externalIds
-      customFields
-      metrics
-      metricsAggregated
-      initiatives
-      engagementScores
-      parentAccountId
-      childAccountIds
-      updatedAt
-    }
-    pagination {
-      offset
-      limit
-      total
-    }
-  }
-}
-"""
-
-SEARCH_SYNCLY_OPPORTUNITIES_QUERY = """
-query SearchSynclyOpportunities($input: SynclyOpportunitySearchInput!) {
-  searchSynclyOpportunities(input: $input) {
-    data {
-      opportunityId
-      name
-      stageName
-      amount
-      closeDate
-      accountId
-      accountName
-      isClosed
-      isWon
-      externalIds
-      customFields
-      metrics
-      updatedAt
-    }
-    pagination {
-      offset
-      limit
-      total
-    }
-  }
-}
-"""
-
-SEARCH_SYNCLY_CONTACTS_QUERY = """
-query SearchSynclyContacts($input: SynclyContactSearchInput!) {
-  searchSynclyContacts(input: $input) {
-    data {
-      contactId
-      firstName
-      lastName
-      email
-      title
-      phone
-      accountId
-      accountName
-      externalIds
-      customFields
-      metrics
-      updatedAt
-    }
-    pagination {
-      offset
-      limit
-      total
-    }
-  }
-}
-"""
-
 GET_RECORD_FIELDS_QUERY = """
 query GetRecordFields($targetTableName: String!, $objectType: String!) {
   getFieldMappings(targetTableName: $targetTableName) {
@@ -295,73 +220,6 @@ query GetView($uuid: ID!) {
     filters
     locked
     accessType
-    createdAt
-    updatedAt
-  }
-}
-"""
-
-GET_ACCOUNT_QUERY = """
-query GetSynclyAccount($accountId: String!) {
-  synclyAccount(accountId: $accountId) {
-    accountId
-    accountName
-    website
-    revenue
-    healthFlag
-    customerStartDate
-    renewalDate
-    ownerUserIds
-    sourceRecord
-    customFields
-    metrics
-    metricsAggregated
-    initiatives
-    engagementScores
-    externalIds
-    parentAccountId
-    childAccountIds
-    createdAt
-    updatedAt
-  }
-}
-"""
-
-GET_CONTACT_QUERY = """
-query GetSynclyContact($contactId: String!) {
-  synclyContact(contactId: $contactId) {
-    id
-    firstName
-    lastName
-    email
-    title
-    phone
-    accountId
-    sourceRecord
-    customFields
-    metrics
-    externalIds
-    createdAt
-    updatedAt
-  }
-}
-"""
-
-GET_OPPORTUNITY_QUERY = """
-query GetSynclyOpportunity($opportunityId: String!) {
-  synclyOpportunity(opportunityId: $opportunityId) {
-    id
-    name
-    stageName
-    amount
-    closeDate
-    accountId
-    isClosed
-    isWon
-    sourceRecord
-    customFields
-    metrics
-    externalIds
     createdAt
     updatedAt
   }
@@ -574,15 +432,6 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
     "contacts": "contactId",
     "opportunities": "opportunityId",
 }
-
-
-def _require_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str):
-        raise ToolError(f"{field_name} must be a string", tool_name=tool_name)
-    trimmed = value.strip()
-    if not trimmed:
-        raise ToolError(f"{field_name} is required", tool_name=tool_name)
-    return trimmed
 
 
 def _clamp_pagination_int(value: Any, *, field_name: str, tool_name: str, minimum: int, maximum: int) -> int:

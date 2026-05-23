@@ -40,7 +40,7 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
     monkeypatch.setattr(emails, "execute_graphql", fake_execute_graphql)
 
     result = await emails.resolve_email_entities(
-        [{"system": "emails", "type": "email", "id": "email-1", "name": "Discovery follow-up"}]
+        [{"ref_system": "emails", "ref_type": "email", "ref_id": "email-1", "label": "Discovery follow-up"}]
     )
 
     assert result == [
@@ -86,7 +86,7 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
     monkeypatch.setattr(emails, "execute_graphql", fake_execute_graphql)
 
     result = await emails.resolve_email_entities(
-        [{"system": "emails", "type": "email_thread", "id": "thread-1", "name": "Discovery follow-up"}]
+        [{"ref_system": "emails", "ref_type": "email_thread", "ref_id": "thread-1", "label": "Discovery follow-up"}]
     )
 
     assert len(result) == 1
@@ -126,7 +126,7 @@ async def test_email_thread_entity_resolver_falls_back_when_body_fetch_fails(mon
     monkeypatch.setattr(emails, "execute_graphql", fake_execute_graphql)
 
     result = await emails.resolve_email_entities(
-        [{"system": "emails", "type": "email_thread", "id": "thread-1", "name": "Discovery follow-up"}]
+        [{"ref_system": "emails", "ref_type": "email_thread", "ref_id": "thread-1", "label": "Discovery follow-up"}]
     )
 
     assert len(result) == 1
@@ -139,11 +139,11 @@ async def test_email_thread_entity_resolver_falls_back_when_body_fetch_fails(mon
     ("ref", "expected_warning"),
     [
         (
-            {"system": "emails", "type": "email", "id": "email-1", "name": "Discovery follow-up"},
+            {"ref_system": "emails", "ref_type": "email", "ref_id": "email-1", "label": "Discovery follow-up"},
             "Failed to resolve email mention email-1",
         ),
         (
-            {"system": "emails", "type": "email_thread", "id": "thread-1", "name": "Discovery follow-up"},
+            {"ref_system": "emails", "ref_type": "email_thread", "ref_id": "thread-1", "label": "Discovery follow-up"},
             "Failed to resolve email thread mention thread-1",
         ),
     ],
@@ -195,7 +195,7 @@ async def test_meeting_entity_resolver_formats_meeting_context(monkeypatch):
     monkeypatch.setattr(meetings, "execute_graphql", fake_execute_graphql)
 
     result = await meetings.resolve_meeting_entities(
-        [{"system": "meetings", "type": "calendar-event", "id": "meeting-1", "name": "Discovery Call"}]
+        [{"ref_system": "meetings", "ref_type": "calendar-event", "ref_id": "meeting-1", "label": "Discovery Call"}]
     )
 
     assert len(result) == 1
@@ -220,7 +220,7 @@ async def test_meeting_entity_resolver_logs_tool_errors(monkeypatch):
     monkeypatch.setattr(meetings.logger, "warning", lambda message: warnings.append(message))
 
     result = await meetings.resolve_meeting_entities(
-        [{"system": "meetings", "type": "meeting", "id": "meeting-1", "name": "Discovery Call"}]
+        [{"ref_system": "meetings", "ref_type": "meeting", "ref_id": "meeting-1", "label": "Discovery Call"}]
     )
 
     assert result == []

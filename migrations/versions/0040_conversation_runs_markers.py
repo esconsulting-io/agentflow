@@ -85,7 +85,6 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.text("now()")),
         sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.text("now()")),
         sa.Column("resolved_at", sa.DateTime(), nullable=True),
-        sa.Column("expires_at", sa.DateTime(), nullable=True),
         sa.CheckConstraint(
             "kind IN ("
             "'read_cursor', "
@@ -136,16 +135,9 @@ def upgrade() -> None:
         ["conversation_id", "updated_at"],
         postgresql_where=sa.text("state = 'active'"),
     )
-    op.create_index(
-        "idx_conversation_markers_expires_at",
-        "conversation_markers",
-        ["expires_at"],
-        postgresql_where=sa.text("expires_at IS NOT NULL AND state = 'active'"),
-    )
 
 
 def downgrade() -> None:
-    op.drop_index("idx_conversation_markers_expires_at", table_name="conversation_markers")
     op.drop_index("idx_conversation_markers_active_conversation", table_name="conversation_markers")
     op.drop_index("idx_conversation_markers_source", table_name="conversation_markers")
     op.drop_index("idx_conversation_markers_user_kind_state", table_name="conversation_markers")

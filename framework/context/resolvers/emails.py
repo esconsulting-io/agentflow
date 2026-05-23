@@ -205,7 +205,7 @@ def _append_email_fields(lines: list[str], email: dict[str, Any], *, body_excerp
 
 
 async def _resolve_email(ref: dict[str, Any]) -> dict[str, Any] | None:
-    email_id = _clean(ref.get("id"))
+    email_id = _clean(ref.get("ref_id"))
     if not email_id:
         return None
     try:
@@ -221,7 +221,7 @@ async def _resolve_email(ref: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(email, dict):
             return None
         body_excerpt = await _fetch_body_excerpt(email)
-        subject = _clean(ref.get("name") or email.get("subject")) or "Email"
+        subject = _clean(ref.get("label") or email.get("subject")) or "Email"
         resolved_id = _email_id(email, email_id)
         lines = [f'<email_context id="{xml_attr(resolved_id)}" name="{xml_attr(subject)}">']
         _append_email_fields(lines, email, body_excerpt=body_excerpt)
@@ -257,7 +257,7 @@ async def _hydrate_thread_bodies(emails: list[dict[str, Any]]) -> list[str]:
 
 
 async def _resolve_email_thread(ref: dict[str, Any]) -> dict[str, Any] | None:
-    thread_id = _clean(ref.get("id"))
+    thread_id = _clean(ref.get("ref_id"))
     if not thread_id:
         return None
     try:
@@ -280,7 +280,9 @@ async def _resolve_email_thread(ref: dict[str, Any]) -> dict[str, Any] | None:
             return None
 
         body_excerpts = await _hydrate_thread_bodies(emails)
-        thread_name = _clean(ref.get("name") or emails[-1].get("subject") or emails[0].get("subject")) or "Email thread"
+        thread_name = (
+            _clean(ref.get("label") or emails[-1].get("subject") or emails[0].get("subject")) or "Email thread"
+        )
         lines = [f'<email_thread_context id="{xml_attr(thread_id)}" name="{xml_attr(thread_name)}">']
         total = payload.get("pagination", {}).get("total") if isinstance(payload.get("pagination"), dict) else None
         if total:
@@ -317,7 +319,7 @@ async def resolve_email_entities(refs: list[dict[str, Any]]) -> list[dict[str, A
     sem = asyncio.Semaphore(EMAIL_CONTEXT_RESOLVER_MAX_CONCURRENCY)
 
     async def _resolve_bounded(ref: dict[str, Any]) -> dict[str, Any] | None:
-        ref_type = _clean(ref.get("type")).replace("-", "_").lower()
+        ref_type = _clean(ref.get("ref_type")).replace("-", "_").lower()
         async with sem:
             if ref_type == "email":
                 return await _resolve_email(ref)

@@ -18,14 +18,14 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
-from tools.records.records_tools import (
+from tools.records.queries import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
     GET_OPPORTUNITY_QUERY,
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
-    _require_non_empty_string,
 )
+from tools.records.validation import require_non_empty_string as _require_non_empty_string
 
 logger = logging.getLogger(__name__)
 

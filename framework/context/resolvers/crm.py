@@ -11,9 +11,11 @@ import asyncio
 from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
+from framework.context.resolvers._formatting import xml_attr
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
-from tools.records.records_tools import (
+from tools.records.queries import (
     GET_ACCOUNT_QUERY as _SYNCLY_ACCOUNT_QUERY,
     GET_CONTACT_QUERY as _SYNCLY_CONTACT_QUERY,
     GET_OPPORTUNITY_QUERY as _SYNCLY_OPPORTUNITY_QUERY,
@@ -28,7 +30,7 @@ def _format_account_context(data: dict[str, Any]) -> str:
     record_id = data.get("accountId", "")
     source = data.get("sourceRecord") or {}
 
-    lines = [f'<account_context id="{record_id}" name="{name}">']
+    lines = [f'<account_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
 
     if source.get("Industry"):
         lines.append(f"- Industry: {source['Industry']}")
@@ -73,7 +75,7 @@ def _format_contact_context(data: dict[str, Any]) -> str:
     record_id = data.get("id", "")
     source = data.get("sourceRecord") or {}
 
-    lines = [f'<contact_context id="{record_id}" name="{name}">']
+    lines = [f'<contact_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
 
     if data.get("email") or source.get("Email"):
         lines.append(f"- Email: {data.get('email') or source.get('Email')}")
@@ -102,7 +104,7 @@ def _format_opportunity_context(data: dict[str, Any]) -> str:
     record_id = data.get("id", "")
     source = data.get("sourceRecord") or {}
 
-    lines = [f'<opportunity_context id="{record_id}" name="{name}">']
+    lines = [f'<opportunity_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
 
     account_name = source.get("Account", {}).get("Name") if isinstance(source.get("Account"), dict) else None
     if account_name:
@@ -147,8 +149,8 @@ CRM_CONTEXT_RESOLVER_MAX_CONCURRENCY = 10
 
 
 async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
-    record_type = (ref.get("type") or "").lower()
-    record_id = ref.get("id", "")
+    record_type = str(ref.get("ref_type") or "").lower()
+    record_id = str(ref.get("ref_id") or "")
     if not record_type or not record_id:
         return None
 
@@ -166,7 +168,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             return None
 
         content = formatter(record)
-        record_name = ref.get("name", "")
+        record_name = str(ref.get("label") or "")
         if not record_name:
             if record_type == "account":
                 record_name = record.get("accountName", "")
@@ -181,7 +183,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             "name": record_name,
             "content": content,
         }
-    except (ValueError, TypeError, RuntimeError) as e:
+    except (ValueError, TypeError, RuntimeError, ToolError) as e:
         logger.warning(f"Failed to resolve CRM entity {record_type} {record_id}: {e}")
         return None
 
@@ -197,3 +199,12 @@ async def resolve_crm_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any
 
     results = await asyncio.gather(*(_resolve_bounded(ref) for ref in refs), return_exceptions=True)
     return [r for r in results if isinstance(r, dict)]
+
+
+@entity_resolver("syncly")
+async def resolve_syncly_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resolve Syncly CRM refs while leaving workflow-only refs as stored metadata."""
+    crm_refs = [ref for ref in refs if str(ref.get("ref_type") or "").lower() in _QUERY_MAP]
+    if not crm_refs:
+        return []
+    return await resolve_crm_entities(crm_refs)

@@ -92,7 +92,7 @@ async def test_conversations_endpoints_require_conversation_access(
 ):
     access_checks: list[tuple[str, str]] = []
 
-    async def _deny_access(conversation_id: str, user_id: str):
+    async def _deny_access(conversation_id: str, user_id: str, **_kwargs):
         access_checks.append((conversation_id, user_id))
         raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -186,7 +186,7 @@ async def test_agent_conversation_endpoints_require_conversation_access(
     ``conversations.py``; patch the access-control helper there."""
     access_checks: list[tuple[str, str]] = []
 
-    async def _deny_access(conversation_id: str, user_id: str):
+    async def _deny_access(conversation_id: str, user_id: str, **_kwargs):
         access_checks.append((conversation_id, user_id))
         raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -205,10 +205,10 @@ async def test_agent_conversation_endpoints_require_conversation_access(
 async def test_agent_compress_endpoint_requires_conversation_access(_auth_override, monkeypatch):
     """The agent-scoped compress endpoint is a streaming execution action and
     stays in ``execution.py``; patch the access-control helper there."""
-    access_checks: list[tuple[str, str]] = []
+    access_checks: list[tuple[str, str, str]] = []
 
-    async def _deny_access(conversation_id: str, user_id: str):
-        access_checks.append((conversation_id, user_id))
+    async def _deny_access(conversation_id: str, user_id: str, **kwargs):
+        access_checks.append((conversation_id, user_id, kwargs.get("required_access_level", "viewer")))
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _deny_access)
@@ -223,4 +223,4 @@ async def test_agent_compress_endpoint_requires_conversation_access(_auth_overri
 
     assert response.status_code == 404
     _assert_conversation_not_found(response.json())
-    assert access_checks == [("conv-123", "auth0|test-user")]
+    assert access_checks == [("conv-123", "auth0|test-user", "editor")]

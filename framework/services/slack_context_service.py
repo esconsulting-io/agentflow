@@ -152,10 +152,12 @@ def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dic
 
 
 def _entry_conversation_id(entry: dict[str, Any]) -> str:
-    for key in ("conversation_id", "conversationId", "dm_channel_id", "channel_id", "channel"):
-        value = entry.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    metadata = entry.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    value = metadata.get("conversation_id")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     return ""
 
 
@@ -194,7 +196,8 @@ async def get_slack_entity_contexts(
     """
     Fetch Slack context as per-entity payloads suitable for context aggregation.
 
-    Each entry in context_ids should have keys: type, id, name.
+    Each entry in context_ids should have canonical context ref keys:
+    ref_type, ref_id, and optional label/metadata.
     For channel/DM types: fetches recent message history with resolved user names.
     For user type: fetches user profile info.
 
@@ -205,7 +208,7 @@ async def get_slack_entity_contexts(
         return []
 
     has_channels = any(
-        isinstance(e, dict) and (e.get("type") != "user" or bool(_entry_conversation_id(e))) for e in context_ids
+        isinstance(e, dict) and (e.get("ref_type") != "user" or bool(_entry_conversation_id(e))) for e in context_ids
     )
     directory = await _fetch_user_directory() if has_channels else {}
 
@@ -222,9 +225,9 @@ async def get_slack_entity_contexts(
     for entry in context_ids:
         if not isinstance(entry, dict):
             continue
-        entry_type = entry.get("type", "")
-        entry_id = entry.get("id", "")
-        entry_name = entry.get("name", "")
+        entry_type = entry.get("ref_type", "")
+        entry_id = entry.get("ref_id", "")
+        entry_name = entry.get("label", "")
         if not entry_id:
             continue
 
@@ -246,7 +249,7 @@ async def get_slack_entity_contexts(
             logger.warning(f"Slack context fetch task failed: {result}")
 
     for entry in user_entries:
-        uid, uname = entry["id"], entry.get("name", "")
+        uid, uname = entry["ref_id"], entry.get("label", "")
         profile = directory.get(uid)
         if profile:
             entities.append(_format_user_entity(uid, uname, profile))

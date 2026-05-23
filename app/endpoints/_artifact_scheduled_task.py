@@ -31,6 +31,7 @@ from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -275,7 +276,11 @@ async def upsert_scheduled_task(
 ) -> ScheduledTaskFromArtifactResponse:
     """Create or update a scheduled task from a draft_scheduled_task artifact."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
     try:
@@ -326,7 +331,11 @@ async def toggle_scheduled_task(
 ) -> ScheduledTaskFromArtifactResponse:
     """Toggle scheduled task active state from a draft_scheduled_task artifact."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
     scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)
@@ -382,7 +391,11 @@ async def delete_scheduled_task(
 ) -> ScheduledTaskFromArtifactResponse:
     """Delete a scheduled task from a draft_scheduled_task artifact."""
     artifact = await require_artifact(artifact_id)
-    await require_conversation_access(artifact.conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
     scheduled_task_uuid = _artifact_scheduled_task_uuid(artifact)

@@ -18,7 +18,14 @@ from app.schemas.knowledge_bases import RetrievalOptions
 # Import framework components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.database.base import ConversationRecallMatch
+from framework.database.base import (
+    CONVERSATION_GRANT_ACCESS_ORDER,
+    CONVERSATION_ORIGIN_ID_MAX_CHARS,
+    CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
+    CONVERSATION_ORIGIN_TYPES,
+    ConversationRecallMatch,
+    validate_conversation_grant_values,
+)
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import normalize_style, normalize_voice
@@ -28,12 +35,25 @@ from framework.utils.event_collection import collect_events_to_json  # noqa: F40
 
 logger = get_logger()
 
+# Grant sources are lifecycle owners for rows in ``conversation_grants``. The
+# conversation_access policy sync is allowed to reconcile only rows tagged with
+# these sources, preserving owner grants and manual direct shares.
+CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE = "conversation_access_visibility"
+CONVERSATION_ACCESS_SHARE_GRANT_SOURCE = "conversation_access_share"
+CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
+    {
+        CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
+        CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
+    }
+)
+
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
 CONTEXT_REFS_MAX_ITEMS = 25
-CONTEXT_REF_MAX_FIELDS = 8
-CONTEXT_REF_FIELD_MAX_CHARS = 256
+CONTEXT_REF_MAX_FIELDS = 12
+CONTEXT_REF_SHORT_FIELD_MAX_CHARS = 64
+CONTEXT_REF_FIELD_MAX_CHARS = 255
 SESSION_CONTEXT_MAX_BYTES = 20_000
 SESSION_CONTEXT_MAX_DEPTH = 6
 SESSION_CONTEXT_MAX_ITEMS = 100
@@ -44,7 +64,7 @@ PROMPT_BLOCK_MAX_ITEMS = 25
 PROMPT_BLOCK_BODY_MAX_CHARS = 8_000
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 40_000
 PROMPT_BLOCK_NAME_MAX_CHARS = 128
-SOURCE_METADATA_MAX_BYTES = 20_000
+ORIGIN_METADATA_MAX_BYTES = 20_000
 TOOL_ARGUMENTS_MAX_BYTES = 50_000
 TOOL_SCHEMA_MAX_BYTES = 50_000
 TOOL_FUNCTION_CODE_MAX_CHARS = 50_000
@@ -64,15 +84,6 @@ SUPPORTED_IMAGE_DETAIL_VALUES = ("low", "high", "auto")
 # ``_SEARCH_LIMIT`` / ``_MAX_MATCHES`` overfetch in
 # ``tools/conversations/search_past_conversations.py``.
 _CONVERSATION_RECALL_OVERFETCH_BUFFER = 3
-
-
-def compact_metadata_values(metadata: dict[str, Any]) -> dict[str, Any]:
-    """Drop null and blank-string metadata values while preserving other values."""
-    return {
-        key: value
-        for key, value in metadata.items()
-        if value is not None and (not isinstance(value, str) or bool(value.strip()))
-    }
 
 
 def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "session_context") -> None:
@@ -135,33 +146,153 @@ def _validate_image_detail_value(value: str | None) -> str | None:
     return value
 
 
-def _normalize_context_refs(v: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
+def _validate_context_refs(v: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
     if v is None:
         return None
     if len(v) > CONTEXT_REFS_MAX_ITEMS:
         raise ValueError(f"'context_refs' cannot contain more than {CONTEXT_REFS_MAX_ITEMS} entries")
 
-    normalized: list[dict[str, str]] = []
+    validated: list[dict[str, Any]] = []
+    required_keys = {"ref_system", "ref_type", "ref_id"}
+    optional_keys = {"relationship", "label", "metadata"}
+    allowed_keys = required_keys | optional_keys
     for index, ref in enumerate(v):
         if not isinstance(ref, dict):
             raise ValueError("'context_refs' entries must be objects")
         if len(ref) > CONTEXT_REF_MAX_FIELDS:
             raise ValueError(f"'context_refs[{index}]' cannot contain more than {CONTEXT_REF_MAX_FIELDS} fields")
-        normalized_ref: dict[str, str] = {}
-        for raw_key, raw_value in ref.items():
-            if not isinstance(raw_key, str) or not isinstance(raw_value, str):
-                raise ValueError("'context_refs' keys and values must be strings")
-            key = raw_key.strip()
-            value = raw_value.strip()
-            if not key or not value:
-                raise ValueError("'context_refs' keys and values cannot be empty")
-            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
-                raise ValueError(f"'context_refs' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
-            if len(value) > CONTEXT_REF_FIELD_MAX_CHARS:
-                raise ValueError(f"'context_refs' values cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
-            normalized_ref[key] = value
-        normalized.append(normalized_ref)
-    return normalized
+        unknown = set(ref) - allowed_keys
+        if unknown:
+            raise ValueError(f"'context_refs[{index}]' contains unsupported keys: {sorted(unknown)}")
+        missing = required_keys - set(ref)
+        if missing:
+            raise ValueError(f"'context_refs[{index}]' is missing required keys: {sorted(missing)}")
+
+        validated_ref: dict[str, Any] = {
+            "ref_system": _validate_context_ref_string(ref["ref_system"], "ref_system"),
+            "ref_type": _validate_context_ref_string(ref["ref_type"], "ref_type"),
+            "ref_id": _validate_context_ref_string(ref["ref_id"], "ref_id"),
+        }
+
+        metadata = _validate_json_object(ref.get("metadata"), f"context_refs[{index}].metadata", 4_000) or {}
+        for key in ("relationship", "label"):
+            if key in ref:
+                validated_ref[key] = _validate_context_ref_string(ref[key], key)
+        if metadata:
+            validated_ref["metadata"] = metadata
+        validated.append(validated_ref)
+    return validated
+
+
+def _validate_context_ref_string(value: Any, key: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"'context_refs.{key}' must be a string")
+    if not value:
+        raise ValueError(f"'context_refs.{key}' cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"'context_refs.{key}' cannot include leading or trailing whitespace")
+    max_chars = (
+        CONTEXT_REF_SHORT_FIELD_MAX_CHARS
+        if key in {"ref_system", "ref_type", "relationship"}
+        else CONTEXT_REF_FIELD_MAX_CHARS
+    )
+    if len(value) > max_chars:
+        raise ValueError(f"'context_refs.{key}' cannot exceed {max_chars} characters")
+    return value
+
+
+def _validate_origin_string(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"'{field_name}' must be a string")
+    if not value:
+        raise ValueError(f"'{field_name}' cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
+    max_chars = CONVERSATION_ORIGIN_TYPE_MAX_CHARS if field_name == "origin_type" else CONVERSATION_ORIGIN_ID_MAX_CHARS
+    if len(value) > max_chars:
+        raise ValueError(f"'{field_name}' cannot exceed {max_chars} characters")
+    return value
+
+
+class ConversationAccessShare(BaseModel):
+    """High-level direct user share accepted from workflow/API callers.
+
+    Owner is intentionally absent here: ownership is created with the
+    conversation and used for access checks, but callers may only share viewer
+    or editor access.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    access_level: Literal["viewer", "editor"]
+
+    @field_validator("user_id")
+    @classmethod
+    def validate_user_id(cls, v: str) -> str:
+        _, grantee_id, _ = validate_conversation_grant_values("user", v, "viewer")
+        return grantee_id
+
+
+class ConversationAccessPolicy(BaseModel):
+    """High-level conversation visibility policy translated into grants at the API boundary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    visibility: Literal["private", "tenant"] = "private"
+    shares: list[ConversationAccessShare] = Field(default_factory=list)
+
+    @field_validator("shares")
+    @classmethod
+    def validate_shares(cls, v: list[ConversationAccessShare]) -> list[ConversationAccessShare]:
+        if len(v) > CONTEXT_REFS_MAX_ITEMS:
+            raise ValueError(f"'conversation_access.shares' cannot contain more than {CONTEXT_REFS_MAX_ITEMS} entries")
+        return v
+
+
+def conversation_access_policy_to_grants(
+    policy: ConversationAccessPolicy | None,
+    *,
+    tenant_grant_source: str,
+    share_grant_source: str,
+) -> list[dict[str, str]]:
+    """Translate high-level visibility/shares into canonical conversation grant rows."""
+    if policy is None:
+        return []
+
+    grants: list[dict[str, str]] = []
+    if policy.visibility == "tenant":
+        grants.append(
+            {
+                "grantee_type": "tenant",
+                "grantee_id": "*",
+                "access_level": "viewer",
+                "grant_source": tenant_grant_source,
+            }
+        )
+
+    user_shares: dict[str, str] = {}
+    for share in policy.shares:
+        existing_level = user_shares.get(share.user_id)
+        if (
+            existing_level is None
+            or CONVERSATION_GRANT_ACCESS_ORDER[share.access_level] > CONVERSATION_GRANT_ACCESS_ORDER[existing_level]
+        ):
+            user_shares[share.user_id] = share.access_level
+
+    for user_id, access_level in user_shares.items():
+        grants.append(
+            {
+                "grantee_type": "user",
+                "grantee_id": user_id,
+                "access_level": access_level,
+                "grant_source": share_grant_source,
+            }
+        )
+
+    return grants
 
 
 def _normalize_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -208,12 +339,12 @@ def _validate_json_payload_value(value: Any, *, path: str, depth: int = 0) -> No
     raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
 
 
-def _normalize_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: int) -> dict[str, Any] | None:
+def _validate_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: int) -> dict[str, Any] | None:
     if v is None:
         return None
     if not isinstance(v, dict):
         raise ValueError(f"'{field_name}' must be an object")
-    return _normalize_json_payload(v, field_name, max_bytes)
+    return _validate_json_payload(v, field_name, max_bytes)
 
 
 def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
@@ -227,7 +358,7 @@ def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
     return v
 
 
-def _normalize_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
+def _validate_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
     if v is None:
         return None
     _validate_json_payload_value(v, path=field_name)
@@ -473,7 +604,7 @@ async def recall_conversations_for_memory_policy(
         return None
 
     async def _recall() -> list[ConversationRecallMatch] | None:
-        from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
+        from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 
         matches = await ConversationService.search_conversations_for_recall(
             normalized_query,
@@ -481,7 +612,7 @@ async def recall_conversations_for_memory_policy(
             agent_id=agent_id,
             limit=memory_policy.conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER,
             min_score=memory_policy.min_score,
-            exclude_source=DAY_AT_A_GLANCE_SOURCE,
+            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
         )
         return matches if matches else None
 
@@ -600,6 +731,7 @@ class BaseAgentRequest(BaseModel):
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
+    title: str | None = Field(default=None, max_length=255)
     # Continuation token: when present the server looks up the existing row
     # (404 if missing) and never treats this as a create. Omit for new threads;
     # the server returns the generated id in the response.
@@ -607,11 +739,12 @@ class BaseAgentRequest(BaseModel):
     message_id: str
     call_id: str | None = None
 
-    # Conversation origin columns. These are promoted out of the legacy
-    # conversation metadata JSON so the UI can filter and back-link chats.
-    source: str | None = None
-    source_id: str | None = None
-    source_metadata: dict[str, Any] | None = None
+    # Conversation origin columns. These are promoted out of metadata JSON so
+    # the UI/API can filter, share, and back-link chats without custom DB logic.
+    origin_type: str | None = None
+    origin_id: str | None = None
+    origin_metadata: dict[str, Any] | None = None
+    conversation_access: ConversationAccessPolicy | None = None
 
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
@@ -635,9 +768,9 @@ class BaseAgentRequest(BaseModel):
     prompt_blocks: list[InlinePromptBlock] | None = None
 
     # Unified context references (CRM records, Slack channels/users, future sources)
-    # Example: [{"system": "crm", "type": "account", "id": "001xxx"},
-    #           {"system": "slack", "type": "public_channel", "id": "C0123..."}]
-    context_refs: list[dict[str, str]] | None = None
+    # Example: [{"ref_system": "syncly", "ref_type": "account", "ref_id": "001xxx"},
+    #           {"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C0123..."}]
+    context_refs: list[dict[str, Any]] | None = None
 
     # Execution control
     stream: bool = True
@@ -697,6 +830,16 @@ class BaseAgentRequest(BaseModel):
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
 
+    @field_validator("title")
+    @classmethod
+    def validate_optional_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'title' must be a string")
+        normalized = v.strip()
+        return normalized or None
+
     @field_validator("conversation_id")
     @classmethod
     def validate_optional_conversation_id(cls, v: str | None):
@@ -734,23 +877,23 @@ class BaseAgentRequest(BaseModel):
             raise ValueError("'regenerate_after_user_part_id' cannot be empty")
         return normalized
 
-    @field_validator("source", "source_id")
+    @field_validator("origin_type", "origin_id")
     @classmethod
     def validate_optional_origin_strings(cls, v: str | None, info):
-        """Normalize optional origin identifiers while rejecting blanks."""
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError(f"'{info.field_name}' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError(f"'{info.field_name}' cannot be empty")
-        return normalized
+        """Validate optional origin identifiers while rejecting blanks."""
+        return _validate_origin_string(v, info.field_name)
 
-    @field_validator("source_metadata")
+    @field_validator("origin_type")
     @classmethod
-    def validate_source_metadata(cls, v: dict[str, Any] | None):
-        return _normalize_json_object(v, "source_metadata", SOURCE_METADATA_MAX_BYTES)
+    def validate_origin_type(cls, v: str | None):
+        if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        return v
+
+    @field_validator("origin_metadata")
+    @classmethod
+    def validate_origin_metadata(cls, v: dict[str, Any] | None):
+        return _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
@@ -765,9 +908,9 @@ class BaseAgentRequest(BaseModel):
 
     @field_validator("context_refs")
     @classmethod
-    def validate_context_refs(cls, v: list[dict[str, str]] | None):
+    def validate_context_refs(cls, v: list[dict[str, Any]] | None):
         """Bound per-turn entity resolution fan-out and prompt-visible field sizes."""
-        return _normalize_context_refs(v)
+        return _validate_context_refs(v)
 
     @field_validator("prompt_blocks")
     @classmethod
@@ -814,7 +957,7 @@ class ToolCallRequest(BaseModel):
     @field_validator("arguments")
     @classmethod
     def validate_arguments(cls, v: dict[str, Any]):
-        normalized = _normalize_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
+        normalized = _validate_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
         return normalized or {}
 
 
@@ -915,7 +1058,7 @@ class ToolRegistrationRequest(BaseModel):
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
     def validate_json_configs(cls, v: dict[str, Any] | None, info):
-        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+        return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
 
     @field_validator("target_agent_ids")
     @classmethod
@@ -957,7 +1100,7 @@ class ToolUpdateRequest(BaseModel):
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
     def validate_json_configs(cls, v: dict[str, Any] | None, info):
-        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+        return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
 
     @field_validator("client_dependencies")
     @classmethod
@@ -991,12 +1134,12 @@ class ToolGenerationRequest(BaseModel):
     @field_validator("inputs")
     @classmethod
     def validate_inputs(cls, v: list[dict[str, Any]] | None):
-        return _normalize_json_payload(v, "inputs", TOOL_SCHEMA_MAX_BYTES)
+        return _validate_json_payload(v, "inputs", TOOL_SCHEMA_MAX_BYTES)
 
     @field_validator("output_structure")
     @classmethod
     def validate_output_structure(cls, v: dict[str, Any] | None):
-        return _normalize_json_object(v, "output_structure", TOOL_SCHEMA_MAX_BYTES)
+        return _validate_json_object(v, "output_structure", TOOL_SCHEMA_MAX_BYTES)
 
 
 class ToolDryRunRequest(BaseModel):
@@ -1020,12 +1163,12 @@ class ToolDryRunRequest(BaseModel):
     def validate_arguments(cls, v: dict[str, Any] | None):
         # Match ToolCallRequest.validate_arguments — direct-call and dry-run
         # share the argument-payload semantic, so they must share the cap.
-        return _normalize_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES) or {}
+        return _validate_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES) or {}
 
     @field_validator("args_schema", "llm_usage")
     @classmethod
     def validate_schema_configs(cls, v: dict[str, Any] | None, info):
-        return _normalize_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+        return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
 
 
 class ToolPersistenceRequest(BaseModel):
@@ -1169,7 +1312,7 @@ class SystemPromptPreviewRequest(BaseModel):
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
     artifacts: list[str] | None = None
-    context_refs: list[dict[str, str]] | None = None
+    context_refs: list[dict[str, Any]] | None = None
     model: SupportedModelId | None = None
     image_detail: str | None = "auto"
     client_timezone: str | None = None
@@ -1184,8 +1327,8 @@ class SystemPromptPreviewRequest(BaseModel):
 
     @field_validator("context_refs")
     @classmethod
-    def validate_context_refs(cls, v: list[dict[str, str]] | None):
-        return _normalize_context_refs(v)
+    def validate_context_refs(cls, v: list[dict[str, Any]] | None):
+        return _validate_context_refs(v)
 
     @field_validator("prompt_blocks")
     @classmethod

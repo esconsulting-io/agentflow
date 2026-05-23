@@ -91,12 +91,12 @@ usage_rows AS (
 
     SELECT
         em.timestamp AT TIME ZONE 'UTC' AS created_at,
-        c.user_id,
+        c.owner_user_id AS user_id,
         CASE
             WHEN legacy_principal.raw_principal_type IN ('service', 'machine', 'm2m') THEN 'service'
             WHEN legacy_principal.raw_principal_type IN ('human', 'user') THEN 'human'
             WHEN legacy_principal.raw_principal_type = 'system' THEN 'system'
-            WHEN c.user_id IS NULL THEN 'system'
+            WHEN c.owner_user_id IS NULL THEN 'system'
             ELSE 'human'
         END AS principal_type,
         c.agent_id,
@@ -1256,17 +1256,17 @@ async def get_usage_metrics(
     )
     conversations_by_user_sql = sa.text(
         """
-        SELECT user_id, COUNT(*) AS conversations
+        SELECT owner_user_id AS user_id, COUNT(*) AS conversations
         FROM conversations
-        WHERE user_id IS NOT NULL
+        WHERE owner_user_id IS NOT NULL
           AND created_at >= :legacy_since
-        GROUP BY user_id
+        GROUP BY owner_user_id
         """
     )
     tools_by_user_sql = sa.text(
         f"""
         SELECT
-            c.user_id,
+            c.owner_user_id AS user_id,
             COUNT(*) AS tool_calls,
             COALESCE(
                 SUM({_failed_tool_call_case("cp")}),
@@ -1276,14 +1276,14 @@ async def get_usage_metrics(
         JOIN conversations c ON c.id = cp.conversation_id
         WHERE cp.part_type = 'tool_request'
           AND cp.started_at >= :legacy_since
-          AND c.user_id IS NOT NULL
-        GROUP BY c.user_id
+          AND c.owner_user_id IS NOT NULL
+        GROUP BY c.owner_user_id
         """
     )
     sub_agents_by_user_sql = sa.text(
         f"""
         SELECT
-            c.user_id,
+            c.owner_user_id AS user_id,
             COUNT(*) AS sub_agent_calls,
             COALESCE(
                 SUM({_failed_tool_call_case("cp")}),
@@ -1293,14 +1293,14 @@ async def get_usage_metrics(
         JOIN conversations c ON c.id = cp.conversation_id
         WHERE cp.part_type = 'sub_agent_request'
           AND cp.started_at >= :legacy_since
-          AND c.user_id IS NOT NULL
-        GROUP BY c.user_id
+          AND c.owner_user_id IS NOT NULL
+        GROUP BY c.owner_user_id
         """
     )
     feedback_by_user_sql = sa.text(
         """
         SELECT
-            c.user_id,
+            c.owner_user_id AS user_id,
             COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS feedback_thumbs_up,
             COUNT(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS feedback_thumbs_down
         FROM conversation_parts cp
@@ -1309,8 +1309,8 @@ async def get_usage_metrics(
           AND cp.parent_call_id IS NULL
           AND cp.feedback IS NOT NULL
           AND cp.feedback_updated_at >= :legacy_since
-          AND c.user_id IS NOT NULL
-        GROUP BY c.user_id
+          AND c.owner_user_id IS NOT NULL
+        GROUP BY c.owner_user_id
         """
     )
     usage_by_agent_sql = _usage_query(

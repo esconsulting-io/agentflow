@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import os
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -108,11 +109,13 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         current_user,
         agent_id,
         title="New Conversation",
-        agent_config=None,
         metadata=None,
-        source=None,
-        source_id=None,
-        source_metadata=None,
+        origin_type=None,
+        origin_id=None,
+        origin_metadata=None,
+        access_grants=None,
+        context_refs=None,
+        managed_access_grant_sources=None,
     ):
         from types import SimpleNamespace
 
@@ -121,16 +124,21 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             current_user,
             agent_id,
             title,
-            agent_config,
             metadata,
-            source,
-            source_id,
-            source_metadata,
+            origin_type,
+            origin_id,
+            origin_metadata,
+            access_grants,
+            context_refs,
+            managed_access_grant_sources,
         )
-        return True, SimpleNamespace(id=requested_conversation_id or "conv_test", source=source, metadata={})
+        return True, SimpleNamespace(id=requested_conversation_id or "conv_test", origin_type=origin_type, metadata={})
 
     async def _fake_fetch_user_profile():
         return {}
+
+    async def _noop_title_background(*_args, **_kwargs):
+        return None
 
     def _fake_build_request_context(**_kwargs):
         return {}
@@ -146,6 +154,9 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
+    monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)

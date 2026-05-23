@@ -1,4 +1,5 @@
 from app.endpoints.usage import (
+    _USAGE_ROWS_CTE,
     _failed_tool_call_case,
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
@@ -44,3 +45,8 @@ def test_usage_rows_by_agent_select_prefers_conversation_agent() -> None:
     assert "COALESCE(c.agent_id, usage_rows.agent_id) AS agent_id" in sql
     assert "GROUP BY" in sql
     assert "COALESCE(c.agent_id, usage_rows.agent_id, usage_rows.agent_name, 'unattributed')" in sql
+
+
+def test_usage_rows_cte_uses_conversation_owner_user_id() -> None:
+    assert "c.owner_user_id AS user_id" in _USAGE_ROWS_CTE
+    assert "c.user_id" not in _USAGE_ROWS_CTE

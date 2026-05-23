@@ -673,7 +673,7 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
             _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
-        ),
+        ) as access_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -718,6 +718,7 @@ def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
         )
 
     assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     payload = response.json()
     assert payload["success"] is True
     assert payload["scheduled_task_uuid"] == "sched_abc123"
@@ -767,7 +768,7 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
             _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
-        ),
+        ) as access_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -806,6 +807,7 @@ def test_toggle_scheduled_task_from_artifact_updates_active_state():
         )
 
     assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     payload = response.json()
     assert payload["success"] is True
     assert payload["active"] is False
@@ -839,7 +841,7 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
             _artifact_scheduled_task,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
-        ),
+        ) as access_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -859,6 +861,7 @@ def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
         response = client.delete("/artifacts/art_sched_delete/scheduled-task")
 
     assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     payload = response.json()
     assert payload["success"] is True
     execute_graphql_mock.assert_awaited_once_with(
@@ -901,7 +904,7 @@ def test_create_agent_automation_from_artifact_persists_automation_state_and_omi
             _artifact_agent_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
-        ),
+        ) as access_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state",
@@ -916,47 +919,19 @@ def test_create_agent_automation_from_artifact_persists_automation_state_and_omi
             _artifact_agent_automation,
             "execute_graphql",
             new=AsyncMock(
-                side_effect=[
-                    {"journeys": []},
-                    {
-                        "createJourneyWithGraph": {
-                            "uuid": "journey_auto_123",
-                            "name": "Daily summary",
-                            "status": "DRAFT",
-                            "activeVersion": 0,
-                            "metadata": {"source_artifact_id": "art_auto_new"},
-                        }
-                    },
-                    {
-                        "upsertEntryTrigger": {
-                            "uuid": "trigger_auto_123",
-                            "key": "agent-automation-schedule",
-                            "type": "SCHEDULE",
-                            "active": True,
-                            "nextExecutionAt": None,
-                        }
-                    },
-                    {
-                        "publishJourney": {
-                            "uuid": "journey_auto_123",
-                            "name": "Daily summary",
-                            "status": "ACTIVE",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_new"},
-                        }
-                    },
-                    {
-                        "entryTriggers": [
-                            {
-                                "uuid": "trigger_auto_123",
-                                "key": "agent-automation-schedule",
-                                "type": "SCHEDULE",
-                                "active": True,
-                                "nextExecutionAt": "2026-03-09T13:00:00Z",
-                            }
-                        ]
-                    },
-                ]
+                return_value={
+                    "createAgentAutomationFromArtifact": {
+                        "success": True,
+                        "message": "Automation created successfully",
+                        "journeyUuid": "journey_auto_123",
+                        "triggerUuid": "trigger_auto_123",
+                        "active": True,
+                        "nextExecutionAt": "2026-03-09T13:00:00Z",
+                        "route": "/agentic-playbooks/journey_auto_123",
+                        "status": "ACTIVE",
+                        "activeVersion": 1,
+                    }
+                }
             ),
         ) as execute_graphql_mock,
         patch.object(
@@ -979,81 +954,27 @@ def test_create_agent_automation_from_artifact_persists_automation_state_and_omi
         )
 
     assert response.status_code == 200
+    assert access_mock.await_count == 2
+    for access_call in access_mock.await_args_list:
+        assert access_call.args == ("conv_123", "auth0|user_123")
+        assert access_call.kwargs == {"required_access_level": "editor"}
     payload = response.json()
     assert payload["success"] is True
     assert payload["journey_uuid"] == "journey_auto_123"
-    assert execute_graphql_mock.await_count == 5
-    create_call = execute_graphql_mock.await_args_list[1]
+    execute_graphql_mock.assert_awaited_once()
+    create_call = execute_graphql_mock.await_args
+    assert create_call.args[0] == "CreateAgentAutomationFromArtifact"
     create_input = create_call.args[2]["input"]
-    node_config = create_input["nodes"][0]["config"]
-    assert "selected_tools" not in node_config
+    assert "selectedTools" not in create_input
     assert create_input == {
+        "sourceArtifactId": "art_auto_new",
+        "sourceConversationId": "conv_123",
         "name": "Daily summary",
-        "objectType": "schedule",
-        "workflowType": "AGENTIC_PLAYBOOK",
-        "metadata": {
-            "automation_source": "agentflow_artifact",
-            "source_conversation_id": "conv_123",
-            "source_artifact_id": "art_auto_new",
-            "bootstrapNodeKey": "agent_chat",
-            "bootstrapNodeType": "agentflow_chat",
-            "workflowType": "AGENTIC_PLAYBOOK",
-            "graphMode": "single_hidden_node",
-        },
-        "nodes": [
-            {
-                "key": "agent_chat",
-                "nodeType": "agentflow_chat",
-                "name": "Agent Request",
-                "description": "Runs the agent request",
-                "icon": "forum",
-                "config": {
-                    "prompt_template": "Summarize my day.",
-                    "voice": "default",
-                    "style": "default",
-                    "title_template": "Daily summary",
-                    "type": "agentic_playbook",
-                    "user_id": "auth0|user_123",
-                    "source_ref": {
-                        "automationSource": "agentflow_artifact",
-                        "playbookName": "Daily summary",
-                        "sourceConversationId": "conv_123",
-                        "sourceArtifactId": "art_auto_new",
-                        "workflowType": "AGENTIC_PLAYBOOK",
-                    },
-                    "knowledge_bases": ["kb_sales"],
-                },
-            }
-        ],
-        "edges": [],
-    }
-    trigger_input = execute_graphql_mock.await_args_list[2].args[2]["input"]
-    publish_variables = execute_graphql_mock.await_args_list[3].args[2]
-    assert publish_variables == {
-        "uuid": "journey_auto_123",
-        "throwOnTriggerSyncError": True,
-    }
-    assert trigger_input == {
-        "journeyUuid": "journey_auto_123",
-        "key": "agent-automation-schedule",
-        "name": "Schedule",
-        "type": "SCHEDULE",
-        "active": True,
-        "triggerConfig": {
-            "runImmediately": True,
-            "userId": "auth0|user_123",
-            "sourceRef": {
-                "automationSource": "agentflow_artifact",
-                "playbookName": "Daily summary",
-                "sourceConversationId": "conv_123",
-                "sourceArtifactId": "art_auto_new",
-                "workflowType": "AGENTIC_PLAYBOOK",
-                "playbookUuid": "journey_auto_123",
-            },
-        },
-        "deduplication": "always",
+        "instructions": "Summarize my day.",
         "schedule": "0 8 * * 1-5",
         "timezone": "America/New_York",
+        "runImmediately": True,
+        "knowledgeBases": ["kb_sales"],
     }
     assert update_state_mock.await_count == 2
     assert update_state_mock.await_args_list[0].args[0] == "art_auto_new"
@@ -1207,7 +1128,7 @@ def test_create_agent_automation_surfaces_backend_validation_error_without_state
     assert clear_state_mock.await_args.args[1]["automation_creating"] is False
 
 
-def test_create_agent_automation_cleans_up_journey_when_publish_trigger_sync_fails():
+def test_create_agent_automation_surfaces_syncly_api_error_and_clears_creation_state():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     draft = _artifact(
@@ -1241,50 +1162,7 @@ def test_create_agent_automation_cleans_up_journey_when_publish_trigger_sync_fai
         patch.object(
             _artifact_agent_automation,
             "execute_graphql",
-            new=AsyncMock(
-                side_effect=[
-                    {"journeys": []},
-                    {
-                        "createJourneyWithGraph": {
-                            "uuid": "journey_auto_publish_fail",
-                            "name": "Daily summary",
-                            "status": "DRAFT",
-                            "activeVersion": 0,
-                            "metadata": {"source_artifact_id": "art_auto_publish_fail"},
-                        }
-                    },
-                    {
-                        "upsertEntryTrigger": {
-                            "uuid": "trigger_auto_publish_fail",
-                            "key": "agent-automation-schedule",
-                            "type": "SCHEDULE",
-                            "active": True,
-                            "nextExecutionAt": None,
-                        }
-                    },
-                    ToolError("Redis unavailable", tool_name="graphql_client"),
-                    {
-                        "journey": {
-                            "uuid": "journey_auto_publish_fail",
-                            "name": "Daily summary",
-                            "objectType": "schedule",
-                            "workflowType": "AGENTIC_PLAYBOOK",
-                            "status": "ACTIVE",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_publish_fail"},
-                        }
-                    },
-                    {
-                        "archiveJourney": {
-                            "uuid": "journey_auto_publish_fail",
-                            "name": "Daily summary",
-                            "status": "ARCHIVED",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_publish_fail"},
-                        }
-                    },
-                ]
-            ),
+            new=AsyncMock(side_effect=ToolError("Redis unavailable", tool_name="graphql_client")),
         ) as execute_graphql_mock,
     ):
         response = client.post(
@@ -1304,11 +1182,8 @@ def test_create_agent_automation_cleans_up_journey_when_publish_trigger_sync_fai
     assert payload["error"] == "Redis unavailable"
     update_state_mock.assert_awaited_once()
     assert update_state_mock.await_args.args[1]["automation_creating"] is True
-    assert execute_graphql_mock.await_args_list[3].args[2] == {
-        "uuid": "journey_auto_publish_fail",
-        "throwOnTriggerSyncError": True,
-    }
-    assert execute_graphql_mock.await_args_list[5].args[0] == "ArchiveJourney"
+    execute_graphql_mock.assert_awaited_once()
+    assert execute_graphql_mock.await_args.args[0] == "CreateAgentAutomationFromArtifact"
     clear_state_mock.assert_awaited_once()
     assert clear_state_mock.await_args.args[1]["automation_creating"] is False
 
@@ -1448,7 +1323,7 @@ def test_create_agent_automation_returns_in_progress_when_atomic_mark_sees_fresh
     execute_graphql_mock.assert_not_awaited()
 
 
-def test_create_agent_automation_discards_stale_draft_playbook_before_retrying_create():
+def test_create_agent_automation_allows_stale_local_creation_claim_to_retry():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     draft = _artifact(
@@ -1486,61 +1361,19 @@ def test_create_agent_automation_discards_stale_draft_playbook_before_retrying_c
             _artifact_agent_automation,
             "execute_graphql",
             new=AsyncMock(
-                side_effect=[
-                    {
-                        "journeys": [
-                            {
-                                "uuid": "journey_stale_draft",
-                                "name": "Daily summary",
-                                "objectType": "schedule",
-                                "workflowType": "AGENTIC_PLAYBOOK",
-                                "status": "DRAFT",
-                                "activeVersion": 0,
-                                "metadata": {"source_artifact_id": "art_auto_stale_draft"},
-                            }
-                        ]
-                    },
-                    {"entryTriggers": []},
-                    {"deleteJourney": True},
-                    {
-                        "createJourneyWithGraph": {
-                            "uuid": "journey_retry",
-                            "name": "Daily summary",
-                            "status": "DRAFT",
-                            "activeVersion": 0,
-                            "metadata": {"source_artifact_id": "art_auto_stale_draft"},
-                        }
-                    },
-                    {
-                        "upsertEntryTrigger": {
-                            "uuid": "trigger_retry",
-                            "key": "agent-automation-schedule",
-                            "type": "SCHEDULE",
-                            "active": True,
-                            "nextExecutionAt": None,
-                        }
-                    },
-                    {
-                        "publishJourney": {
-                            "uuid": "journey_retry",
-                            "name": "Daily summary",
-                            "status": "ACTIVE",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_stale_draft"},
-                        }
-                    },
-                    {
-                        "entryTriggers": [
-                            {
-                                "uuid": "trigger_retry",
-                                "key": "agent-automation-schedule",
-                                "type": "SCHEDULE",
-                                "active": True,
-                                "nextExecutionAt": "2026-03-09T13:00:00Z",
-                            }
-                        ]
-                    },
-                ]
+                return_value={
+                    "createAgentAutomationFromArtifact": {
+                        "success": True,
+                        "message": "Automation created successfully",
+                        "journeyUuid": "journey_retry",
+                        "triggerUuid": "trigger_retry",
+                        "active": True,
+                        "nextExecutionAt": "2026-03-09T13:00:00Z",
+                        "route": "/agentic-playbooks/journey_retry",
+                        "status": "ACTIVE",
+                        "activeVersion": 1,
+                    }
+                }
             ),
         ) as execute_graphql_mock,
         patch.object(
@@ -1563,152 +1396,13 @@ def test_create_agent_automation_discards_stale_draft_playbook_before_retrying_c
     payload = response.json()
     assert payload["success"] is True
     assert payload["journey_uuid"] == "journey_retry"
-    assert execute_graphql_mock.await_args_list[2].args[0] == "DeleteJourney"
-    assert execute_graphql_mock.await_args_list[3].args[0] == "CreateJourneyWithGraph"
+    execute_graphql_mock.assert_awaited_once()
+    assert execute_graphql_mock.await_args.args[0] == "CreateAgentAutomationFromArtifact"
     assert update_state_mock.await_count == 2
     clear_state_mock.assert_not_awaited()
 
 
-def test_create_agent_automation_archives_active_playbook_without_owned_trigger_before_retrying_create():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_active_missing_trigger",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_creating": True,
-            "automation_creating_at": "2026-01-01T00:00:00+00:00",
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state",
-            new=AsyncMock(),
-        ) as clear_state_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_with_previous",
-            new=AsyncMock(side_effect=[(draft, draft.state), (draft, {})]),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                side_effect=[
-                    {
-                        "journeys": [
-                            {
-                                "uuid": "journey_missing_trigger",
-                                "name": "Daily summary",
-                                "objectType": "schedule",
-                                "workflowType": "AGENTIC_PLAYBOOK",
-                                "status": "ACTIVE",
-                                "activeVersion": 1,
-                                "metadata": {"source_artifact_id": "art_auto_active_missing_trigger"},
-                            }
-                        ]
-                    },
-                    {
-                        "entryTriggers": [
-                            {
-                                "uuid": "trigger_unowned",
-                                "key": "manual-schedule",
-                                "type": "SCHEDULE",
-                                "active": True,
-                                "nextExecutionAt": "2026-03-09T13:00:00Z",
-                            }
-                        ]
-                    },
-                    {
-                        "archiveJourney": {
-                            "uuid": "journey_missing_trigger",
-                            "name": "Daily summary",
-                            "status": "ARCHIVED",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_active_missing_trigger"},
-                        }
-                    },
-                    {
-                        "createJourneyWithGraph": {
-                            "uuid": "journey_retry",
-                            "name": "Daily summary",
-                            "status": "DRAFT",
-                            "activeVersion": 0,
-                            "metadata": {"source_artifact_id": "art_auto_active_missing_trigger"},
-                        }
-                    },
-                    {
-                        "upsertEntryTrigger": {
-                            "uuid": "trigger_retry",
-                            "key": "agent-automation-schedule",
-                            "type": "SCHEDULE",
-                            "active": True,
-                            "nextExecutionAt": None,
-                        }
-                    },
-                    {
-                        "publishJourney": {
-                            "uuid": "journey_retry",
-                            "name": "Daily summary",
-                            "status": "ACTIVE",
-                            "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_active_missing_trigger"},
-                        }
-                    },
-                    {
-                        "entryTriggers": [
-                            {
-                                "uuid": "trigger_retry",
-                                "key": "agent-automation-schedule",
-                                "type": "SCHEDULE",
-                                "active": True,
-                                "nextExecutionAt": "2026-03-09T13:00:00Z",
-                            }
-                        ]
-                    },
-                ]
-            ),
-        ) as execute_graphql_mock,
-        patch.object(
-            artifacts,
-            "_write_action_context_if_transitioned",
-            new=AsyncMock(),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_auto_active_missing_trigger/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["journey_uuid"] == "journey_retry"
-    assert execute_graphql_mock.await_args_list[2].args[0] == "ArchiveJourney"
-    assert execute_graphql_mock.await_args_list[3].args[0] == "CreateJourneyWithGraph"
-    assert update_state_mock.await_count == 2
-    clear_state_mock.assert_not_awaited()
-
-
-def test_toggle_agent_automation_does_not_fall_back_to_unowned_schedule_trigger():
+def test_toggle_agent_automation_surfaces_backend_schedule_missing_error():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     draft = _artifact(
@@ -1734,15 +1428,10 @@ def test_toggle_agent_automation_does_not_fall_back_to_unowned_schedule_trigger(
             "execute_graphql",
             new=AsyncMock(
                 return_value={
-                    "entryTriggers": [
-                        {
-                            "uuid": "other_schedule_trigger",
-                            "key": "someone-elses-schedule",
-                            "type": "SCHEDULE",
-                            "active": True,
-                            "nextExecutionAt": "2026-03-09T13:00:00Z",
-                        }
-                    ]
+                    "toggleAgentAutomationFromArtifact": {
+                        "success": False,
+                        "error": "Automation schedule was not found",
+                    }
                 }
             ),
         ) as execute_graphql_mock,
@@ -1820,7 +1509,7 @@ def test_toggle_and_delete_agent_automation_from_artifact():
             _artifact_agent_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
-        ),
+        ) as access_mock,
         patch.object(
             artifacts.ArtifactService,
             "update_artifact_state_with_previous",
@@ -1832,44 +1521,28 @@ def test_toggle_and_delete_agent_automation_from_artifact():
             new=AsyncMock(
                 side_effect=[
                     {
-                        "entryTriggers": [
-                            {
-                                "uuid": "trigger_auto_123",
-                                "key": "agent-automation-schedule",
-                                "type": "SCHEDULE",
-                                "active": True,
-                                "nextExecutionAt": "2026-03-09T13:00:00Z",
-                            }
-                        ]
-                    },
-                    {
-                        "toggleTriggerActive": {
-                            "uuid": "trigger_auto_123",
-                            "key": "agent-automation-schedule",
-                            "type": "SCHEDULE",
+                        "toggleAgentAutomationFromArtifact": {
+                            "success": True,
+                            "message": "Automation updated successfully",
+                            "journeyUuid": "journey_auto_123",
+                            "triggerUuid": "trigger_auto_123",
                             "active": False,
                             "nextExecutionAt": None,
-                        }
-                    },
-                    {
-                        "journey": {
-                            "uuid": "journey_auto_123",
-                            "name": "Daily summary",
-                            "objectType": "schedule",
-                            "workflowType": "AGENTIC_PLAYBOOK",
                             "status": "ACTIVE",
                             "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_existing"},
-                        }
+                            "route": "/agentic-playbooks/journey_auto_123",
+                        },
                     },
                     {
-                        "archiveJourney": {
-                            "uuid": "journey_auto_123",
-                            "name": "Daily summary",
+                        "deleteAgentAutomationFromArtifact": {
+                            "success": True,
+                            "message": "Automation deleted successfully",
+                            "journeyUuid": "journey_auto_123",
+                            "active": False,
                             "status": "ARCHIVED",
                             "activeVersion": 1,
-                            "metadata": {"source_artifact_id": "art_auto_existing"},
-                        }
+                            "route": "/agentic-playbooks/journey_auto_123",
+                        },
                     },
                 ]
             ),
@@ -1887,15 +1560,21 @@ def test_toggle_and_delete_agent_automation_from_artifact():
         delete_response = client.delete("/artifacts/art_auto_existing/agent-automation")
 
     assert toggle_response.status_code == 200
+    assert access_mock.await_count == 2
+    for access_call in access_mock.await_args_list:
+        assert access_call.args == ("conv_123", "auth0|user_123")
+        assert access_call.kwargs == {"required_access_level": "editor"}
     assert toggle_response.json()["active"] is False
     assert delete_response.status_code == 200
     assert delete_response.json()["success"] is True
-    assert execute_graphql_mock.await_count == 4
-    assert execute_graphql_mock.await_args_list[1].args[2] == {
-        "triggerId": "trigger_auto_123",
-        "active": False,
+    assert execute_graphql_mock.await_count == 2
+    assert execute_graphql_mock.await_args_list[0].args[2] == {
+        "input": {
+            "journeyUuid": "journey_auto_123",
+            "active": False,
+        }
     }
-    assert execute_graphql_mock.await_args_list[3].args[2] == {"uuid": "journey_auto_123"}
+    assert execute_graphql_mock.await_args_list[1].args[2] == {"journeyUuid": "journey_auto_123"}
     update_state_calls = [call.args for call in update_state_mock.await_args_list]
     assert update_state_calls[0][1]["active"] is False
     assert update_state_calls[0][1]["status"] == "paused"
@@ -2153,7 +1832,7 @@ def test_record_artifact_action_writes_per_event_system_event_part():
         "part_id": "ctx_action_art_tt_1_task_updated_evt_42",
         "triggers_follow_up": False,
     }
-    acl_mock.assert_awaited_once_with("conv_123", "auth0|user_123")
+    acl_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     write_mock.assert_awaited_once()
     kwargs = write_mock.await_args.kwargs
     assert kwargs["artifact_id"] == "art_tt_1"

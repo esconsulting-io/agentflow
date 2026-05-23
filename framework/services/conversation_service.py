@@ -3,7 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 import uuid
@@ -13,17 +13,25 @@ from sqlalchemy.exc import IntegrityError
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
+    CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
     CONVERSATION_MARKER_SEVERITIES,
     CONVERSATION_MARKER_STATES,
+    CONVERSATION_ORIGIN_TYPES,
+    CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
+    ConversationContextRefData,
     ConversationData,
+    ConversationGrantData,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRecallMatch,
     ConversationRunData,
+    dedupe_conversation_context_refs,
+    validate_conversation_grant_source,
+    validate_conversation_grant_values,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -35,7 +43,25 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
-DAY_AT_A_GLANCE_SOURCE = "day-at-a-glance"
+SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
+_ACCESS_GRANT_INPUT_FIELDS = frozenset(
+    {
+        "grantee_type",
+        "grantee_id",
+        "access_level",
+        "grant_source",
+    }
+)
+_CONTEXT_REF_INPUT_FIELDS = frozenset(
+    {
+        "ref_system",
+        "ref_type",
+        "ref_id",
+        "relationship",
+        "label",
+        "metadata",
+    }
+)
 
 
 def is_duplicate_conversation_part_error(exc: Exception) -> bool:
@@ -82,108 +108,152 @@ class ConversationService:
 
     @staticmethod
     async def create_conversation(
-        user_id: str | None = None,
+        owner_user_id: str | None = None,
         title: str | None = None,
         agent_id: str | None = None,
-        agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
-        source: str | None = None,
-        source_id: str | None = None,
-        source_metadata: dict[str, Any] | None = None,
+        origin_type: str | None = "user_chat",
+        origin_id: str | None = None,
+        origin_metadata: dict[str, Any] | None = None,
+        access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
+        context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
     ) -> ConversationData:
         """Create a new conversation with a server-generated opaque id.
 
-        The id format is ``conv_<uuid12>``; callers never supply it. Dedup
-        for source-bound conversations (e.g. day-at-a-glance) lives in
-        ``get_or_create_conversation_by_source``.
+        Origin-based dedup lives in ``get_or_create_conversation_by_origin``.
         """
+        if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         now = utc_now_naive()
+        conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
         conversation = ConversationData(
-            id=f"conv_{uuid.uuid4().hex[:12]}",
-            user_id=user_id,  # Auth0 user ID string
+            id=conversation_id,
+            owner_user_id=owner_user_id,
             title=title or "New Conversation",
             agent_id=agent_id,
-            agent_config=agent_config,
             metadata=metadata or {},
-            source=source,
-            source_id=source_id,
-            source_metadata=source_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
             created_at=now,
             updated_at=now,
             is_active=True,
+            access_grants=ConversationService._build_access_grant_rows(conversation_id, access_grants),
+            context_refs=ConversationService._build_context_ref_rows(conversation_id, context_refs),
         )
         db = await get_database()
         return await db.create_conversation(conversation)
 
     @staticmethod
-    async def get_or_create_conversation_by_source(
+    def _build_access_grant_rows(
+        conversation_id: str,
+        access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None,
+    ) -> list[ConversationGrantData]:
+        prepared: list[ConversationGrantData] = []
+        for grant in access_grants or ():
+            if isinstance(grant, ConversationGrantData):
+                prepared.append(grant.model_copy(update={"conversation_id": conversation_id}))
+                continue
+            if isinstance(grant, Mapping):
+                unknown_fields = set(grant) - _ACCESS_GRANT_INPUT_FIELDS
+                if unknown_fields:
+                    raise ValueError(f"Conversation access grant contains unsupported keys: {sorted(unknown_fields)}")
+                prepared.append(
+                    ConversationGrantData(
+                        conversation_id=conversation_id,
+                        **dict(grant),
+                    )
+                )
+                continue
+            raise ValueError("Conversation access_grants entries must be objects")
+        return prepared
+
+    @staticmethod
+    def _build_context_ref_rows(
+        conversation_id: str,
+        context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None,
+    ) -> list[ConversationContextRefData]:
+        prepared: list[ConversationContextRefData] = []
+        for ref in context_refs or ():
+            if isinstance(ref, ConversationContextRefData):
+                prepared.append(ref.model_copy(update={"conversation_id": conversation_id}))
+                continue
+            if isinstance(ref, Mapping):
+                unknown_fields = set(ref) - _CONTEXT_REF_INPUT_FIELDS
+                if unknown_fields:
+                    raise ValueError(f"Conversation context ref contains unsupported keys: {sorted(unknown_fields)}")
+                prepared.append(
+                    ConversationContextRefData(
+                        conversation_id=conversation_id,
+                        **dict(ref),
+                    )
+                )
+                continue
+            raise ValueError("Conversation context_refs entries must be objects")
+        return dedupe_conversation_context_refs(prepared)
+
+    @staticmethod
+    async def get_or_create_conversation_by_origin(
         *,
-        user_id: str,
-        source: str,
-        source_id: str | None,
+        owner_user_id: str,
+        origin_type: str,
+        origin_id: str | None,
         title: str | None = None,
         agent_id: str | None = None,
-        agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
-        source_metadata: dict[str, Any] | None = None,
+        origin_metadata: dict[str, Any] | None = None,
+        access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
+        context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
     ) -> tuple[ConversationData, bool]:
-        """Look up an existing conversation by ``(user_id, source, source_id)`` or create one.
-
-        Returns ``(conversation, was_created)``. When ``source_id`` is ``None`` the
-        method always creates a fresh conversation — there is nothing to dedup
-        against. A ``user_id`` is required so the partial unique index on
-        ``(user_id, source, source_id)`` cannot match across users.
-
-        Handles the race where two concurrent requests both miss the lookup and
-        both attempt to insert: the loser catches ``IntegrityError`` from the
-        partial unique index and falls back to the now-existing row.
-        """
-        if source_id is not None:
+        """Look up an existing conversation by ``(owner_user_id, origin_type, origin_id)`` or create one."""
+        if origin_type not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
+        if origin_id is not None:
             db = await get_database()
-            existing = await db.find_conversation_by_source(
-                user_id=user_id,
-                source=source,
-                source_id=source_id,
+            existing = await db.find_conversation_by_origin(
+                owner_user_id=owner_user_id,
+                origin_type=origin_type,
+                origin_id=origin_id,
             )
             if existing is not None:
                 return existing, False
 
         try:
             conv = await ConversationService.create_conversation(
-                user_id=user_id,
+                owner_user_id=owner_user_id,
                 title=title,
                 agent_id=agent_id,
-                agent_config=agent_config,
                 metadata=metadata,
-                source=source,
-                source_id=source_id,
-                source_metadata=source_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
             )
             return conv, True
         except IntegrityError:
-            if source_id is None:
+            if origin_id is None:
                 raise
             db = await get_database()
-            existing = await db.find_conversation_by_source(
-                user_id=user_id,
-                source=source,
-                source_id=source_id,
+            existing = await db.find_conversation_by_origin(
+                owner_user_id=owner_user_id,
+                origin_type=origin_type,
+                origin_id=origin_id,
             )
             if existing is None:
                 raise
             return existing, False
 
     @staticmethod
-    async def get_conversation(conversation_id: str) -> ConversationData | None:
+    async def get_conversation(conversation_id: str, user_id: str | None = None) -> ConversationData | None:
         """Get a conversation by ID."""
         db = await get_database()
-        return await db.get_conversation(conversation_id)
+        return await db.get_conversation(conversation_id, user_id=user_id)
 
     @staticmethod
     async def update_conversation(
         conversation_id: str,
         title: str | None = None,
-        agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         is_active: bool | None = None,
     ) -> ConversationData | None:
@@ -199,8 +269,6 @@ class ConversationService:
         scalar_updates: dict[str, Any] = {}
         if title is not None:
             scalar_updates["title"] = title
-        if agent_config is not None:
-            scalar_updates["agent_config"] = agent_config
         if is_active is not None:
             scalar_updates["is_active"] = is_active
 
@@ -220,9 +288,9 @@ class ConversationService:
         limit: int = 50,
         offset: int = 0,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> list[ConversationData]:
@@ -236,9 +304,9 @@ class ConversationService:
             limit=limit,
             offset=offset,
             agent_id=agent_id,
-            source_ref_id=source_ref_id,
-            source=source,
-            exclude_source=exclude_source,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=resolved_attention_user_id,
         )
@@ -247,9 +315,9 @@ class ConversationService:
     async def count_conversations(
         user_id: str | None = None,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> int:
@@ -261,9 +329,9 @@ class ConversationService:
         return await db.count_conversations(
             user_id=user_id,
             agent_id=agent_id,
-            source_ref_id=source_ref_id,
-            source=source,
-            exclude_source=exclude_source,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=resolved_attention_user_id,
         )
@@ -278,13 +346,137 @@ class ConversationService:
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
+    async def list_grants(conversation_id: str) -> list[ConversationGrantData]:
+        """List active access grants for a conversation."""
+        db = await get_database()
+        return await db.list_conversation_grants(conversation_id)
+
+    @staticmethod
+    async def upsert_grant(
+        *,
+        conversation_id: str,
+        grantee_type: str,
+        grantee_id: str,
+        access_level: str,
+        grant_source: str | None = None,
+        granted_by_user_id: str | None = None,
+    ) -> ConversationGrantData:
+        """Create or update an active access grant."""
+        db = await get_database()
+        return await db.upsert_conversation_grant(
+            ConversationGrantData(
+                conversation_id=conversation_id,
+                grantee_type=grantee_type,
+                grantee_id=grantee_id,
+                access_level=access_level,
+                grant_source=grant_source,
+                granted_by_user_id=granted_by_user_id,
+            )
+        )
+
+    @staticmethod
+    async def revoke_grant(conversation_id: str, grant_id: str) -> bool:
+        """Soft-revoke an active conversation access grant."""
+        db = await get_database()
+        return await db.revoke_conversation_grant(conversation_id, grant_id)
+
+    @staticmethod
+    async def sync_managed_access_grants(
+        *,
+        conversation_id: str,
+        access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None,
+        managed_sources: frozenset[str],
+    ) -> None:
+        """Make managed visibility/share grants match the latest boundary policy.
+
+        Owner grants and direct shares are user-controlled, so this only
+        reconciles rows whose source belongs to the API-managed access policy.
+        """
+        managed_source_set = {
+            source
+            for source in (validate_conversation_grant_source(source) for source in managed_sources)
+            if source is not None
+        }
+        if not managed_source_set:
+            return
+
+        db = await get_database()
+        existing_grants = await db.list_conversation_grants(conversation_id)
+        protected_keys: set[tuple[str, str]] = set()
+        existing_managed: dict[tuple[str, str], ConversationGrantData] = {}
+
+        for grant in existing_grants:
+            grant_source = validate_conversation_grant_source(grant.grant_source)
+            grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+                grant.grantee_type,
+                grant.grantee_id,
+                grant.access_level,
+                allow_owner_grant=grant_source == CONVERSATION_OWNER_GRANT_SOURCE and grant.access_level == "owner",
+            )
+            grant_key = (grantee_type, grantee_id)
+            if (
+                grant_source == CONVERSATION_OWNER_GRANT_SOURCE
+                or access_level == "owner"
+                or grant_source not in managed_source_set
+            ):
+                protected_keys.add(grant_key)
+                continue
+            existing_managed[grant_key] = grant
+
+        desired: dict[tuple[str, str], ConversationGrantData] = {}
+        for grant in ConversationService._build_access_grant_rows(conversation_id, access_grants):
+            grant_source = validate_conversation_grant_source(grant.grant_source)
+            if grant_source not in managed_source_set:
+                continue
+            grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+                grant.grantee_type,
+                grant.grantee_id,
+                grant.access_level,
+            )
+            grant_key = (grantee_type, grantee_id)
+            if grant_key in protected_keys:
+                continue
+            current = desired.get(grant_key)
+            if (
+                current
+                and CONVERSATION_GRANT_ACCESS_ORDER[current.access_level]
+                >= CONVERSATION_GRANT_ACCESS_ORDER[access_level]
+            ):
+                continue
+            desired[grant_key] = grant.model_copy(
+                update={
+                    "conversation_id": conversation_id,
+                    "grantee_type": grantee_type,
+                    "grantee_id": grantee_id,
+                    "access_level": access_level,
+                    "grant_source": grant_source,
+                }
+            )
+
+        for grant_key, existing in existing_managed.items():
+            if grant_key not in desired and existing.id:
+                await db.revoke_conversation_grant(conversation_id, existing.id)
+        for grant in desired.values():
+            await db.upsert_conversation_grant(grant)
+
+    @staticmethod
+    async def sync_context_refs(
+        *,
+        conversation_id: str,
+        context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None,
+    ) -> None:
+        """Make context refs on an existing origin-deduped conversation match the provided set."""
+        refs = ConversationService._build_context_ref_rows(conversation_id, context_refs)
+        db = await get_database()
+        await db.replace_conversation_context_refs(conversation_id, refs)
+
+    @staticmethod
     async def mark_read(conversation_id: str, user_id: str) -> datetime | None:
         """Mark a conversation as read by ``user_id`` (now()).
 
         Returns the new ``last_read_at`` timestamp, or ``None`` if the
         conversation is missing or not accessible to the caller. The endpoint
-        layer maps ``None`` to a 404. Scoping (owner vs. trigger actor) lives
-        in the database adapter — same rules as ``verify_conversation_access``.
+        layer maps ``None`` to a 404.
         """
         db = await get_database()
         return await db.mark_conversation_read(conversation_id, user_id)
@@ -296,7 +488,7 @@ class ConversationService:
         user_id: str | None = None,
         agent_id: str | None = None,
         attention_user_id: str | None = None,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
         min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content (PG FTS-ranked).
@@ -314,7 +506,7 @@ class ConversationService:
             limit,
             user_id=user_id,
             agent_id=agent_id,
-            exclude_source=exclude_source,
+            exclude_origin_type=exclude_origin_type,
             attention_user_id=resolved_attention_user_id,
             min_score=min_score,
         )
@@ -327,7 +519,7 @@ class ConversationService:
         agent_id: str,
         limit: int = 5,
         min_score: float = 0.0,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank past conversations for the recall tool layer.
 
@@ -342,7 +534,7 @@ class ConversationService:
             agent_id=agent_id,
             limit=limit,
             min_score=min_score,
-            exclude_source=exclude_source,
+            exclude_origin_type=exclude_origin_type,
         )
 
     @staticmethod
@@ -500,7 +692,6 @@ class ConversationService:
         source_id: str | None = None,
         severity: str | None = None,
         value: dict[str, Any] | None = None,
-        expires_at: datetime | None = None,
         marker_id: str | None = None,
     ) -> ConversationMarkerData:
         """Create a filterable conversation marker."""
@@ -520,7 +711,6 @@ class ConversationService:
                 value=value or {},
                 created_at=now,
                 updated_at=now,
-                expires_at=expires_at,
             )
         )
 
@@ -538,7 +728,6 @@ class ConversationService:
         state: str | None = None,
         severity: str | None = None,
         value: dict[str, Any] | None = None,
-        expires_at: datetime | None = None,
         resolved_at: datetime | None = None,
         clear_resolved_at: bool = False,
     ) -> ConversationMarkerData | None:
@@ -554,8 +743,6 @@ class ConversationService:
             updates["severity"] = severity
         if value is not None:
             updates["value"] = value
-        if expires_at is not None:
-            updates["expires_at"] = expires_at
         if resolved_at is not None:
             updates["resolved_at"] = resolved_at
         if clear_resolved_at:
@@ -592,7 +779,6 @@ class ConversationService:
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        include_expired: bool = False,
         limit: int = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
@@ -607,7 +793,6 @@ class ConversationService:
             user_id=user_id,
             kind=kind,
             state=state,
-            include_expired=include_expired,
             limit=limit,
             offset=offset,
         )
@@ -619,7 +804,6 @@ class ConversationService:
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        include_expired: bool = False,
     ) -> int:
         """Count conversation markers matching the same filters as ``list_markers``."""
         if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
@@ -632,7 +816,6 @@ class ConversationService:
             user_id=user_id,
             kind=kind,
             state=state,
-            include_expired=include_expired,
         )
 
     @staticmethod

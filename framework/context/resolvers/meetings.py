@@ -184,8 +184,8 @@ def _format_meeting_context(meeting: dict[str, Any], *, fallback_id: str, fallba
 
 
 async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
-    ref_type = _clean(ref.get("type")).replace("-", "_").lower()
-    meeting_id = _clean(ref.get("id"))
+    ref_type = _clean(ref.get("ref_type")).replace("-", "_").lower()
+    meeting_id = _clean(ref.get("ref_id"))
     if ref_type not in {"meeting", "calendar_event"}:
         logger.warning(f"Unknown meetings entity type for context resolution: {ref_type}")
         return None
@@ -205,7 +205,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
         resolved_id, name, content = _format_meeting_context(
             meeting,
             fallback_id=meeting_id,
-            fallback_name=_clean(ref.get("name")),
+            fallback_name=_clean(ref.get("label")),
         )
         return {
             "system": "meetings",

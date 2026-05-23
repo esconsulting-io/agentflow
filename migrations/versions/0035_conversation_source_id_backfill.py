@@ -1,8 +1,8 @@
 """Re-run the ``conversations.source_id`` backfill on the correct JSON path.
 
 ``0034_conversation_origin_columns`` backfilled ``source_id`` from
-``extra_metadata->'source_ref'->>'instance_uuid'``. The journey webhook
-writer (``app/endpoints/journey_webhook.py``) actually stores
+``extra_metadata->'source_ref'->>'instance_uuid'``. The historical journey
+writer actually stored
 ``instance_uuid`` as a **top-level** key on ``extra_metadata`` —
 ``source_ref`` is a separate, config-provided dict whose schema carries
 ``playbookUuid``. The original backfill matched no rows, leaving every

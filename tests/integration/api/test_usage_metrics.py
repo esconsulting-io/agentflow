@@ -123,7 +123,7 @@ async def _insert_conversation(
     db = await get_database()
     sql = sa.text(
         """
-        INSERT INTO conversations (id, user_id, title, agent_id, is_active, created_at, updated_at)
+        INSERT INTO conversations (id, owner_user_id, title, agent_id, is_active, created_at, updated_at)
         VALUES (:conversation_id, :user_id, 'Usage metrics test', :agent_id, true, :created_at, :created_at)
         """
     )

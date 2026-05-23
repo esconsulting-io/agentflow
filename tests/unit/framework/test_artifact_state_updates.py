@@ -43,14 +43,20 @@ class _FakeArtifactDatabase:
         )
         self.get_calls = 0
         self.update_states: list[dict[str, Any]] = []
-        self.verify_calls: list[tuple[str, str]] = []
+        self.verify_calls: list[tuple[str, str, str]] = []
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
         self.get_calls += 1
         return self.artifact if artifact_id == self.artifact.id else None
 
-    async def verify_conversation_access(self, conversation_id: str, user_id: str) -> bool:
-        self.verify_calls.append((conversation_id, user_id))
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        self.verify_calls.append((conversation_id, user_id, required_access_level))
         return True
 
     async def update_artifact_state_with_previous(
@@ -94,7 +100,7 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     await ArtifactService.update_artifact_state_for_user_with_previous("art_1", {"active": True}, "user_1")
 
     assert db.get_calls == 1
-    assert db.verify_calls == [("conv_1", "user_1")]
+    assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.update_states == [{"active": True}]
 
 
@@ -120,7 +126,7 @@ async def test_artifact_service_user_state_update_rejects_server_managed_linkage
 
     assert exc_info.value.artifact_type == artifact_type
     assert exc_info.value.forbidden_keys == forbidden_keys
-    assert db.verify_calls == [("conv_1", "user_1")]
+    assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.update_states == []
 
 
@@ -130,11 +136,19 @@ class _FakeContentDatabase:
     def __init__(self, artifact: ArtifactData) -> None:
         self.artifact = artifact
         self.persisted_content: dict[str, Any] | None = None
+        self.verify_calls: list[tuple[str, str, str]] = []
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
         return self.artifact if artifact_id == self.artifact.id else None
 
-    async def verify_conversation_access(self, conversation_id: str, user_id: str) -> bool:
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        self.verify_calls.append((conversation_id, user_id, required_access_level))
         return True
 
     async def update_artifact_content(
@@ -200,6 +214,7 @@ async def test_user_content_update_rejects_server_managed_content_keys(
         )
 
     assert exc_info.value.forbidden_keys == ["audio_file_id"]
+    assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.persisted_content is None
 
 
@@ -219,6 +234,7 @@ async def test_user_content_update_preserves_unspecified_server_managed_keys(
     )
 
     assert db.persisted_content is not None
+    assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.persisted_content["title"] == "Ep 1 (edited)"
     assert db.persisted_content["audio_file_id"] == "att_real"
 

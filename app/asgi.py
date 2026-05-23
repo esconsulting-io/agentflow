@@ -28,7 +28,6 @@ from app.endpoints import (
     execution_router,
     files_router,
     internal_execution_router,
-    journey_webhook_router,
     knowledge_bases_catalog_router,
     llm_internal_router,
     llm_router,
@@ -497,7 +496,6 @@ _V1_ROUTERS = (
 _INTERNAL_ROUTERS = (
     internal_execution_router,
     llm_internal_router,
-    journey_webhook_router,
     vapi_webhook_router,
 )
 

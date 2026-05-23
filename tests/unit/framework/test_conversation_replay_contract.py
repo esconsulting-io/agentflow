@@ -126,7 +126,7 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
 
 
 @pytest.mark.asyncio
-async def test_verify_conversation_access_scopes_to_owner_or_trigger_actor_when_user_id_provided():
+async def test_verify_conversation_access_scopes_to_viewer_grants_when_user_id_provided():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
@@ -138,8 +138,10 @@ async def test_verify_conversation_access_scopes_to_owner_or_trigger_actor_when_
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     where_clause = compiled.split("WHERE", 1)[1]
     assert "conversations.id = 'conv_test'" in where_clause
-    assert "user_id = 'auth0|viewer'" in where_clause
-    assert "triggered_by_user_id" in where_clause
+    assert "conversation_grants" in where_clause
+    assert "conversation_grants.grantee_id = 'auth0|viewer'" in where_clause
+    assert "conversation_grants.grantee_id = '*'" in where_clause
+    assert "conversation_grants.access_level IN ('viewer', 'editor', 'owner')" in where_clause
     assert " OR " in where_clause
 
 
@@ -156,5 +158,5 @@ async def test_verify_conversation_access_without_user_id_checks_existence_only(
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     where_clause = compiled.split("WHERE", 1)[1]
     assert "conversations.id = 'conv_test'" in where_clause
-    assert "triggered_by_user_id" not in where_clause
-    assert "user_id =" not in where_clause
+    assert "conversation_grants" not in where_clause
+    assert "grantee_id =" not in where_clause

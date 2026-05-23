@@ -291,7 +291,7 @@ async def _gather_recipient_context(
     if not recipient_email:
         return ""
 
-    from tools.records.records_tools import (
+    from tools.records.queries import (
         GET_ACCOUNT_QUERY,
         GET_CONTACT_QUERY,
         SEARCH_SYNCLY_CONTACTS_QUERY,

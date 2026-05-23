@@ -42,10 +42,31 @@ CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
 CONVERSATION_ATTENTION_PRIORITIES = ("needs_approval", "needs_reply", "needs_review")
 CONVERSATION_ATTENTION_STATUSES = frozenset((*CONVERSATION_ATTENTION_PRIORITIES, "none"))
+CONVERSATION_ORIGIN_TYPES = frozenset(
+    {
+        "user_chat",
+        "embedded_chat",
+        "workflow_chat",
+        "system_chat",
+        "direct_tool_chat",
+        "direct_sub_agent_chat",
+    }
+)
+CONVERSATION_GRANT_GRANTEE_TYPES = frozenset({"user", "tenant"})
+# ``owner`` is an access-check level and response value, not a shareable API
+# grant level. Owner rows are lifecycle-owned by conversation creation.
+CONVERSATION_GRANT_ACCESS_LEVELS = frozenset({"owner", "editor", "viewer"})
+CONVERSATION_GRANT_ACCESS_ORDER = {"viewer": 0, "editor": 1, "owner": 2}
+CONVERSATION_TENANT_GRANTEE_ID = "*"
+CONVERSATION_OWNER_GRANT_SOURCE = "owner"
+CONVERSATION_DIRECT_SHARE_GRANT_SOURCE = "direct_share"
+CONVERSATION_ORIGIN_TYPE_MAX_CHARS = 64
+CONVERSATION_ORIGIN_ID_MAX_CHARS = 255
+CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS = 255
+CONVERSATION_GRANT_SOURCE_MAX_CHARS = 64
 
 CONVERSATION_MARKER_KINDS = frozenset(
     {
-        "read_cursor",
         "pinned",
         "archived",
         "muted",
@@ -65,6 +86,72 @@ CONVERSATION_MARKER_KINDS = frozenset(
 )
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
 CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
+
+
+def conversation_access_satisfies(access_level: str | None, required_access_level: str = "viewer") -> bool:
+    """Return whether a grant level satisfies a requested conversation action."""
+    if required_access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+        raise ValueError(f"Unsupported conversation access level: {required_access_level}")
+    if access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+        return False
+    return CONVERSATION_GRANT_ACCESS_ORDER[access_level] >= CONVERSATION_GRANT_ACCESS_ORDER[required_access_level]
+
+
+def validate_conversation_grant_values(
+    grantee_type: str,
+    grantee_id: str,
+    access_level: str,
+    *,
+    allow_owner_grant: bool = False,
+) -> tuple[str, str, str]:
+    """Validate the exact conversation grant tuple shared by API and DB paths."""
+    if not isinstance(grantee_type, str) or not grantee_type:
+        raise ValueError("Conversation grant grantee_type must be 'user' or 'tenant'")
+    if not isinstance(grantee_id, str):
+        raise ValueError("Conversation grant grantee_id is required")
+    if not isinstance(access_level, str) or not access_level:
+        raise ValueError("Conversation grant access_level must be 'owner', 'editor', or 'viewer'")
+    if grantee_type != grantee_type.strip():
+        raise ValueError("Conversation grant grantee_type cannot include leading or trailing whitespace")
+    if grantee_id != grantee_id.strip():
+        raise ValueError("Conversation grant grantee_id cannot include leading or trailing whitespace")
+    if access_level != access_level.strip():
+        raise ValueError("Conversation grant access_level cannot include leading or trailing whitespace")
+
+    if grantee_type not in CONVERSATION_GRANT_GRANTEE_TYPES:
+        raise ValueError("Conversation grant grantee_type must be 'user' or 'tenant'")
+    if access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+        raise ValueError("Conversation grant access_level must be 'owner', 'editor', or 'viewer'")
+    if access_level == "owner" and not allow_owner_grant:
+        raise ValueError("Owner grants are reserved for the conversation owner")
+    if grantee_type == "tenant":
+        if access_level != "viewer":
+            raise ValueError("Tenant-wide grants must be viewer access")
+        if grantee_id != CONVERSATION_TENANT_GRANTEE_ID:
+            raise ValueError("Tenant-wide grants must use grantee_id '*'")
+        return grantee_type, grantee_id, access_level
+    if not grantee_id:
+        raise ValueError("Conversation grant grantee_id is required")
+    if len(grantee_id) > CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS:
+        raise ValueError(
+            f"Conversation grant grantee_id cannot exceed {CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS} characters"
+        )
+    return grantee_type, grantee_id, access_level
+
+
+def validate_conversation_grant_source(grant_source: str | None) -> str | None:
+    """Validate optional grant source labels before DB writes."""
+    if grant_source is None:
+        return None
+    if not isinstance(grant_source, str):
+        raise ValueError("Conversation grant_source must be a string")
+    if not grant_source:
+        raise ValueError("Conversation grant_source cannot be empty")
+    if grant_source != grant_source.strip():
+        raise ValueError("Conversation grant_source cannot include leading or trailing whitespace")
+    if len(grant_source) > CONVERSATION_GRANT_SOURCE_MAX_CHARS:
+        raise ValueError(f"Conversation grant_source cannot exceed {CONVERSATION_GRANT_SOURCE_MAX_CHARS} characters")
+    return grant_source
 
 
 def with_pgbouncer_dialect_args(url: str) -> str:
@@ -97,17 +184,13 @@ class ConversationData(BaseModel):
     """Data structure for conversation records."""
 
     id: str
-    user_id: str | None = None  # Auth0 user ID string
+    owner_user_id: str | None = None  # Auth0 user ID string
     title: str | None = None
     agent_id: str | None = None
-    agent_config: dict[str, Any] | None = None
     metadata: dict[str, Any] | None = None
-    # Origin signals — promoted out of ``metadata`` JSON for filterable
-    # access. Free-form for now; the source vocabulary is still settling
-    # and the SPA author needs flexibility to pass any value.
-    source: str | None = None
-    source_id: str | None = None
-    source_metadata: dict[str, Any] | None = None
+    origin_type: str | None = None
+    origin_id: str | None = None
+    origin_metadata: dict[str, Any] | None = None
     last_read_at: datetime | None = None
     # Bumped only by user-visible parts (see ``is_user_visible_part``). The
     # SPA's unread-dot compares ``last_read_at`` against this — not
@@ -121,6 +204,63 @@ class ConversationData(BaseModel):
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: str | None = None
+    access_level: str | None = None
+    access_grants: list["ConversationGrantData"] = Field(default_factory=list)
+    context_refs: list["ConversationContextRefData"] = Field(default_factory=list)
+
+
+class ConversationGrantData(BaseModel):
+    """A generic access grant for a conversation."""
+
+    id: str | None = None
+    conversation_id: str
+    grantee_type: str
+    grantee_id: str
+    access_level: str
+    grant_source: str | None = None
+    granted_by_user_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+
+class ConversationContextRefData(BaseModel):
+    """A generic external object reference associated with a conversation."""
+
+    id: str | None = None
+    conversation_id: str
+    ref_system: str
+    ref_type: str
+    ref_id: str
+    relationship: str = "related"
+    label: str | None = None
+    metadata: dict[str, Any] | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+def dedupe_conversation_context_refs(
+    refs: Sequence[ConversationContextRefData] | None,
+) -> list[ConversationContextRefData]:
+    """Merge duplicate refs by their DB uniqueness key, preserving useful metadata."""
+    deduped: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
+    for ref in refs or ():
+        relationship = ref.relationship or "related"
+        ref_key = (ref.ref_system, ref.ref_type, ref.ref_id, relationship)
+        existing = deduped.get(ref_key)
+        if existing is None:
+            deduped[ref_key] = ref.model_copy(update={"relationship": relationship})
+            continue
+        merged_metadata = dict(existing.metadata or {})
+        if ref.metadata:
+            merged_metadata.update(ref.metadata)
+        updates: dict[str, Any] = {"metadata": merged_metadata or None}
+        if not existing.id and ref.id:
+            updates["id"] = ref.id
+        if not existing.label and ref.label:
+            updates["label"] = ref.label
+        deduped[ref_key] = existing.model_copy(update=updates)
+    return list(deduped.values())
 
 
 class ConversationRecallMatch(BaseModel):
@@ -158,8 +298,9 @@ class ConversationRunData(BaseModel):
 class ConversationMarkerData(BaseModel):
     """Data structure for user/system-facing conversation markers.
 
-    Markers are the filterable inbox layer: read cursors, pins, snoozes,
-    action-required flags, active-work flags, and terminal status tags.
+    Markers are the filterable inbox layer: pins, snoozes, action-required
+    flags, active-work flags, and terminal status tags. Per-user read cursors
+    live in ``conversation_user_state``.
     """
 
     id: str
@@ -174,7 +315,6 @@ class ConversationMarkerData(BaseModel):
     created_at: datetime
     updated_at: datetime
     resolved_at: datetime | None = None
-    expires_at: datetime | None = None
 
 
 class PartExtraMetadata(BaseModel):
@@ -472,19 +612,19 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_conversation(self, conversation_id: str) -> ConversationData | None:
+    async def get_conversation(self, conversation_id: str, user_id: str | None = None) -> ConversationData | None:
         """Get a conversation by ID."""
         pass
 
     @abstractmethod
-    async def find_conversation_by_source(
+    async def find_conversation_by_origin(
         self,
         *,
-        user_id: str,
-        source: str,
-        source_id: str,
+        owner_user_id: str,
+        origin_type: str,
+        origin_id: str,
     ) -> ConversationData | None:
-        """Return the conversation matching ``(user_id, source, source_id)`` if any."""
+        """Return the conversation matching ``(owner_user_id, origin_type, origin_id)`` if any."""
         pass
 
     @abstractmethod
@@ -499,9 +639,9 @@ class DatabaseInterface(ABC):
         limit: int = 50,
         offset: int = 0,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> list[ConversationData]:
@@ -513,9 +653,9 @@ class DatabaseInterface(ABC):
         self,
         user_id: str | None = None,
         agent_id: str | None = None,
-        source_ref_id: str | None = None,
-        source: str | None = None,
-        exclude_source: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
     ) -> int:
@@ -540,6 +680,30 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def delete_conversation(self, conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
+        pass
+
+    @abstractmethod
+    async def list_conversation_grants(self, conversation_id: str) -> list[ConversationGrantData]:
+        """List active access grants for a conversation."""
+        pass
+
+    @abstractmethod
+    async def upsert_conversation_grant(self, grant: ConversationGrantData) -> ConversationGrantData:
+        """Create or update an active access grant for a conversation grantee."""
+        pass
+
+    @abstractmethod
+    async def replace_conversation_context_refs(
+        self,
+        conversation_id: str,
+        refs: Sequence[ConversationContextRefData],
+    ) -> list[ConversationContextRefData]:
+        """Replace a conversation's context references with the provided exact set."""
+        pass
+
+    @abstractmethod
+    async def revoke_conversation_grant(self, conversation_id: str, grant_id: str) -> bool:
+        """Soft-revoke an active conversation access grant."""
         pass
 
     @abstractmethod
@@ -620,7 +784,6 @@ class DatabaseInterface(ABC):
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        include_expired: bool = False,
         limit: int = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
@@ -789,6 +952,16 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_conversation_attachments(
+        self,
+        conversation_id: str,
+        file_type: str | None = None,
+        limit: int = 100,
+    ) -> list[AttachmentData]:
+        """Get attachments for a conversation with optional filtering."""
+        pass
+
+    @abstractmethod
     async def update_attachment_part(
         self, attachment_id: str, part_id: str, conversation_id: str | None = None
     ) -> bool:
@@ -819,7 +992,7 @@ class DatabaseInterface(ABC):
         user_id: str | None = None,
         agent_id: str | None = None,
         attention_user_id: str | None = None,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
         min_score: float = 0.0,
     ) -> list[ConversationData]:
         """Search conversations by content."""
@@ -834,7 +1007,7 @@ class DatabaseInterface(ABC):
         agent_id: str,
         limit: int = 5,
         min_score: float = 0.0,
-        exclude_source: str | None = None,
+        exclude_origin_type: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """Rank conversations by part-level FTS for the recall tool layer."""
         pass
@@ -999,18 +1172,22 @@ class DatabaseInterface(ABC):
 
     # Access control operations
     @abstractmethod
-    async def verify_conversation_access(self, conversation_id: str, user_id: str | None = None) -> bool:
-        """Verify user has access to conversation within this tenant's database."""
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        """Verify tenant-local conversation existence or user grant access."""
         pass
 
     @abstractmethod
     async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
-        """Stamp ``last_read_at`` on a conversation owned by ``user_id``.
+        """Stamp ``last_read_at`` in per-user conversation state.
 
         Returns the new ``last_read_at`` timestamp on success, or ``None`` if the
-        conversation does not exist or is not owned by the caller. The check is
-        scoped the same way ``verify_conversation_access`` is — owner OR the
-        workflow trigger actor stamped in ``extra_metadata.triggered_by_user_id``.
+        conversation does not exist or is not grant-visible to the caller.
         """
         pass
 

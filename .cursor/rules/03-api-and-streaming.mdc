@@ -48,8 +48,8 @@ app/endpoints/
   _artifact_agent_automation.py # Private helper for /artifacts/{id}/agent-automation endpoints
   _artifact_scheduled_task.py   # Private helper for /artifacts/{id}/scheduled-task endpoints
   context_blocks.py      # Runtime context block introspection, build, and preload
+  internal_scheduled_tasks.py # Machine-only scheduled agent task execution
   vapi_webhook.py        # VAPI voice AI webhook
-  journey_webhook.py     # Customer journey webhook
   knowledge_base_scope.py # Agent-scoped KB request validation
   knowledge_bases/       # KB sub-package (21 files: browse, create, delete, filter, preview, search, etc.)
   shared.py              # Shared helpers (get_agent_by_id, etc.)
@@ -74,7 +74,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,emails,files,knowledge-bases,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
-- `/internal/evals/*`, `/internal/llm/*`, `/internal/journey/*` — server-to-server contracts
+- `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
 - `/api/vapi/webhook`, `/api/calls/*` — Vapi calls URLs we registered upstream; versioning would desync
 
 **Infra (root, unversioned — ALB/k8s hit these):**

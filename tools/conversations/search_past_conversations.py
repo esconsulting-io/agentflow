@@ -8,7 +8,7 @@ from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import DAY_AT_A_GLANCE_SOURCE, ConversationService
+from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     render_conversation_recall,
@@ -79,7 +79,7 @@ async def search_past_conversations(query: str) -> str:
         user_id=user_id,
         agent_id=agent_id,
         limit=_SEARCH_LIMIT,
-        exclude_source=DAY_AT_A_GLANCE_SOURCE,
+        exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
     )
     if not matches:
         return _EMPTY_CONTEXT
