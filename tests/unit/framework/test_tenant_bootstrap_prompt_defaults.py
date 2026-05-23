@@ -177,6 +177,10 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
         "framework.prompts.agent_blocks.get_agent_blocks",
         lambda agent_name: [f"{agent_name.lower()}-role", "shared-capabilities"],
     )
+    monkeypatch.setattr(
+        "framework.prompts.runtime_blocks.get_default_dynamic_block_ids",
+        lambda agent_name: [f"{agent_name.lower()}-catalog"],
+    )
 
     seeded = await _sync_prompt_defaults(fake_db)
 
@@ -186,7 +190,8 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
     assert fake_session.execute_calls[0]["params"] == {"names": ["MainAgent", "GhostAgent"]}
     assert fake_session.execute_calls[1]["params"] == {
         "agent_id": "agent-main-1",
-        "block_ids": '["mainagent-role", "shared-capabilities"]',
+        "static_block_ids": '["mainagent-role", "shared-capabilities"]',
+        "dynamic_block_ids": '["mainagent-catalog"]',
     }
 
 

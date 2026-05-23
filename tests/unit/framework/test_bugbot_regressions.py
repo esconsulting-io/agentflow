@@ -687,6 +687,7 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
     seen_context: dict[str, object] = {}
 
     class _FakeAgent:
+        name = "MainAgent"
         _db_agent_id = "agent-db-1"
         config = SimpleNamespace(id="agent-config-1")
 
@@ -701,16 +702,18 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
     monkeypatch.setattr(capabilities, "get_agent_by_id", AsyncMock(return_value=_FakeAgent()))
     monkeypatch.setattr(capabilities, "_load_capability_history", AsyncMock(return_value=[]))
 
-    class _FakeDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-1"
-            return ["550e8400-e29b-41d4-a716-446655440000"]
-
-    monkeypatch.setattr(capabilities, "get_database", AsyncMock(return_value=_FakeDb()))
     monkeypatch.setattr(
         capabilities,
-        "resolve_agent_knowledge_base_scope",
+        "resolve_requested_agent_knowledge_base_scope",
         AsyncMock(return_value=["550e8400-e29b-41d4-a716-446655440000"]),
+    )
+    resolve_scope = capabilities.resolve_requested_agent_knowledge_base_scope
+    current_user = SimpleNamespace(
+        auth0_user_id="auth0|user",
+        tenant_name="tenant-a",
+        principal_type="user",
+        token_scopes=[],
+        raw_token=None,
     )
 
     try:
@@ -719,6 +722,57 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
                 query="refund policy",
                 knowledge_bases=["550e8400-e29b-41d4-a716-446655440000"],
             ),
+            id="agent-db-1",
+            current_user=current_user,
+            credentials=SimpleNamespace(credentials="token"),
+        )
+    finally:
+        clear_context()
+
+    assert response == {"result": {"total_results": 0}}
+    resolve_scope.assert_awaited_once_with(
+        agent_db_id="agent-db-1",
+        agent_name="MainAgent",
+        requested_kb_ids=["550e8400-e29b-41d4-a716-446655440000"],
+        current_user=current_user,
+    )
+    assert seen_context == {
+        "agent_id": "agent-db-1",
+        "knowledge_bases": ["550e8400-e29b-41d4-a716-446655440000"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_direct_retrieval_capability_binds_empty_kb_scope(monkeypatch: pytest.MonkeyPatch):
+    import app.endpoints.capabilities as capabilities
+    from framework.context.tool_context import clear_context, get_knowledge_bases
+
+    clear_context()
+    seen_context: dict[str, object] = {}
+
+    class _FakeAgent:
+        name = "MainAgent"
+        _db_agent_id = "agent-db-1"
+        config = SimpleNamespace(id="agent-config-1")
+
+        def retrieve(self, **kwargs):  # noqa: ANN001
+            async def _events():
+                seen_context["knowledge_bases"] = get_knowledge_bases()
+                seen_context["retrieve_arg"] = kwargs.get("knowledge_bases")
+                yield Event.end(call_id="retrieve_agent-db-1", result={"total_results": 0})
+
+            return _events()
+
+    monkeypatch.setattr(capabilities, "get_agent_by_id", AsyncMock(return_value=_FakeAgent()))
+    monkeypatch.setattr(capabilities, "_load_capability_history", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.get_database",
+        AsyncMock(side_effect=AssertionError("empty scope needs no DB")),
+    )
+
+    try:
+        response = await capabilities.call_retrieval_capability(
+            capabilities.CapabilityRequest(query="refund policy", knowledge_bases=[]),
             id="agent-db-1",
             current_user=SimpleNamespace(
                 auth0_user_id="auth0|user",
@@ -733,10 +787,7 @@ async def test_direct_retrieval_capability_binds_agent_kb_scope(monkeypatch: pyt
         clear_context()
 
     assert response == {"result": {"total_results": 0}}
-    assert seen_context == {
-        "agent_id": "agent-db-1",
-        "knowledge_bases": ["550e8400-e29b-41d4-a716-446655440000"],
-    }
+    assert seen_context == {"knowledge_bases": [], "retrieve_arg": []}
 
 
 @pytest.mark.asyncio

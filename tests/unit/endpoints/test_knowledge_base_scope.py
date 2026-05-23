@@ -30,7 +30,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
         await knowledge_base_scope.resolve_agent_knowledge_base_scope(
             db=_FakeDb(),
             agent_db_id="agent-db-id",
-            agent_label="MainAgent",
+            agent_name="MainAgent",
             requested_kb_ids=["private-kb"],
             current_user=_user("auth0|not-owner"),
         )
@@ -48,10 +48,43 @@ async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
     assert await knowledge_base_scope.resolve_agent_knowledge_base_scope(
         db=_FakeDb(),
         agent_db_id="agent-db-id",
-        agent_label="MainAgent",
+        agent_name="MainAgent",
         requested_kb_ids=["private-kb"],
         current_user=_user(),
     ) == ["private-kb"]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_scope_empty_list_is_authoritative():
+    assert (
+        await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+            db=_FakeDb(),
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=[],
+            current_user=_user(),
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch):
+    monkeypatch.setattr(
+        knowledge_base_scope,
+        "get_database",
+        pytest.fail,
+    )
+
+    assert (
+        await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=None,
+            current_user=_user(),
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -76,10 +109,37 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
     result = await knowledge_base_scope.resolve_agent_knowledge_base_scope(
         db=MultiKbDb(),
         agent_db_id="agent-db-id",
-        agent_label="MainAgent",
+        agent_name="MainAgent",
         requested_kb_ids=["kb-1", "kb-2", "kb-3"],
         current_user=_user(),
     )
 
     assert result == ["kb-1", "kb-2", "kb-3"]
     assert started == ["kb-1", "kb-2", "kb-3"]
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_scope_dedupes_before_authorization(monkeypatch):
+    class MultiKbDb:
+        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+            assert agent_id == "agent-db-id"
+            return ["kb-1", "kb-2"]
+
+    authorized: list[str] = []
+
+    async def allow_public_kb(kb_id: str, _current_user: Auth0User):
+        authorized.append(kb_id)
+        return None
+
+    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
+
+    result = await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+        db=MultiKbDb(),
+        agent_db_id="agent-db-id",
+        agent_name="MainAgent",
+        requested_kb_ids=["kb-1", "kb-1", "kb-2"],
+        current_user=_user(),
+    )
+
+    assert result == ["kb-1", "kb-2"]
+    assert authorized == ["kb-1", "kb-2"]

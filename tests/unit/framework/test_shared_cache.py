@@ -26,6 +26,7 @@ from framework.utils.shared_cache import (
     SharedCache,
     _emit_metric,
     _InProcessTTLLRU,
+    close_shared_cache_clients,
 )
 
 pytestmark = pytest.mark.unit
@@ -387,6 +388,20 @@ async def test_shared_cache_malformed_redis_json_falls_through_to_local(_mock_me
 
     result = await cache.get("k1")
     assert result == {"value": 99}
+
+
+@pytest.mark.asyncio
+async def test_close_shared_cache_clients_closes_open_redis_clients():
+    cache = SharedCache(cache_name="profile", ttl_sec=60)
+    mock_redis = AsyncMock()
+    cache._redis = mock_redis
+    cache._redis_checked = True
+
+    await close_shared_cache_clients()
+
+    mock_redis.aclose.assert_awaited_once()
+    assert cache._redis is None
+    assert cache._redis_checked is False
 
 
 # ---------------------------------------------------------------------------

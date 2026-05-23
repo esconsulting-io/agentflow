@@ -53,6 +53,10 @@ async def list_agents() -> list[dict]:
     response_agents: list[dict] = []
 
     agent_configs = await registry.list_active_agents()
+    if not agent_configs:
+        logger.info("Returning 0 agents via /agents endpoint")
+        return []
+
     loaded_agents = await asyncio.gather(
         *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,

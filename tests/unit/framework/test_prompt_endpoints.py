@@ -11,13 +11,15 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.prompts import (
-    _get_default_blocks,
     _get_default_config,
+    _get_default_prompt_config,
     _load_config,
     _validate_prompt_config,
+    get_prompt_block_details,
     get_prompt_blocks,
     get_prompt_configuration,
     get_prompt_preview,
+    get_subagent_prompt_block_details,
     get_subagent_prompt_blocks,
     reset_prompt_configuration,
     save_prompt_configuration,
@@ -81,37 +83,43 @@ class TestPromptConfigurationEndpoints:
                     "preview": "Use XML tags for formatting...",
                 },
             ],
-            "agent_defaults": ["role", "ui"],
+            "static_block_ids": ["role", "ui"],
+            "dynamic_block_ids": ["catalog_context"],
             "available_categories": ["core", "capabilities"],
         }
 
     @pytest.fixture
     def sample_configuration_request(self):
         return PromptConfigurationRequest(
-            block_ids=["role", "ui"],
+            static_block_ids=["role", "ui"],
+            dynamic_block_ids=["catalog_context"],
             custom_instructions="Test instructions",
         )
 
-    def test_get_default_blocks(self):
+    def test_get_default_prompt_config(self):
         with patch("app.endpoints.prompts.get_agent_defaults") as mock_get_defaults:
             mock_get_defaults.return_value = {
-                "all_blocks": ["role", "background", "ui", "planning", "datetime"],
+                "static_block_ids": ["role", "background", "ui", "planning", "datetime"],
+                "dynamic_block_ids": ["catalog_context"],
             }
 
-            result = _get_default_blocks("TestAgent")
+            result = _get_default_prompt_config("TestAgent")
 
-            expected = ["role", "background", "ui", "planning", "datetime"]
-            assert result == expected
+            assert result == {
+                "static_block_ids": ["role", "background", "ui", "planning", "datetime"],
+                "dynamic_block_ids": ["catalog_context"],
+            }
             mock_get_defaults.assert_called_once_with("TestAgent")
 
     def test_get_default_config(self):
-        with patch("app.endpoints.prompts._get_default_blocks") as mock_defaults:
-            mock_defaults.return_value = ["role", "background"]
+        with patch("app.endpoints.prompts._get_default_prompt_config") as mock_defaults:
+            mock_defaults.return_value = {"static_block_ids": ["role", "background"], "dynamic_block_ids": []}
             result = _get_default_config("TestAgent")
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.block_ids == ["role", "background"]
+            assert result.static_block_ids == ["role", "background"]
+            assert result.dynamic_block_ids == []
             assert result.custom_instructions is None
 
     @pytest.mark.asyncio
@@ -125,13 +133,17 @@ class TestPromptConfigurationEndpoints:
 
         with (
             patch("app.endpoints.prompts.get_prompt_config_service", return_value=mock_prompt_config_svc),
-            patch("app.endpoints.prompts._get_default_blocks", return_value=["role", "background"]),
+            patch(
+                "app.endpoints.prompts._get_default_prompt_config",
+                return_value={"static_block_ids": ["role", "background"], "dynamic_block_ids": []},
+            ),
         ):
             result = await _load_config("agent123", "TestAgent", mock_user)
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.block_ids == ["role", "background"]
+            assert result.static_block_ids == ["role", "background"]
+            assert result.dynamic_block_ids == []
 
     @pytest.mark.asyncio
     async def test_load_config_with_saved(self):
@@ -141,7 +153,8 @@ class TestPromptConfigurationEndpoints:
 
         mock_prompt_config_svc = AsyncMock()
         mock_prompt_config_svc.get_effective_prompt_config.return_value = {
-            "block_ids": ["role", "ui"],
+            "static_block_ids": ["role", "ui"],
+            "dynamic_block_ids": ["catalog_context"],
             "custom_instructions": "Saved instructions",
             "last_updated": "2024-01-15T10:30:00Z",
         }
@@ -151,7 +164,8 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.block_ids == ["role", "ui"]
+            assert result.static_block_ids == ["role", "ui"]
+            assert result.dynamic_block_ids == ["catalog_context"]
             assert result.custom_instructions == "Saved instructions"
 
     def test_validate_prompt_config_success(self, sample_configuration_request):
@@ -191,15 +205,53 @@ class TestPromptConfigurationEndpoints:
                 block.category = sample_blocks_data["blocks"][i]["category"]
 
             mock_list_blocks.return_value = mock_blocks
-            mock_get_defaults.return_value = {"all_blocks": ["role"]}
+            mock_get_defaults.return_value = {"static_block_ids": ["role"], "dynamic_block_ids": ["catalog_context"]}
 
             result = await get_prompt_blocks("agent123")
 
             assert isinstance(result, PromptBlocksResponse)
             assert len(result.blocks) == 2
-            assert result.agent_defaults == ["role"]
+            assert result.static_block_ids == ["role"]
+            assert result.dynamic_block_ids == ["catalog_context"]
             assert "core" in result.available_categories
             assert "capabilities" in result.available_categories
+
+    @pytest.mark.asyncio
+    async def test_get_prompt_block_details_uses_dynamic_overrides(self, mock_agent):
+        prompt_block_overrides = {"available_skills": {"description": "DB override"}}
+
+        with (
+            patch("app.endpoints.prompts.get_agent_by_id", return_value=mock_agent),
+            patch("app.endpoints.prompts._load_prompt_block_overrides", return_value=prompt_block_overrides),
+            patch("app.endpoints.prompts.get_block_details", return_value={"id": "available_skills"}) as mock_details,
+        ):
+            result = await get_prompt_block_details("agent123", "available_skills")
+
+        assert result == {"id": "available_skills"}
+        mock_details.assert_called_once_with(
+            "available_skills",
+            "TestAgent",
+            prompt_block_overrides=prompt_block_overrides,
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_subagent_prompt_block_details_uses_dynamic_overrides(self, mock_agent, mock_sub_agent):
+        prompt_block_overrides = {"available_skills": {"description": "DB override"}}
+
+        with (
+            patch("app.endpoints.prompts.get_agent_by_id", return_value=mock_agent),
+            patch("app.endpoints.prompts.require_sub_agent", return_value=mock_sub_agent),
+            patch("app.endpoints.prompts._load_prompt_block_overrides", return_value=prompt_block_overrides),
+            patch("app.endpoints.prompts.get_block_details", return_value={"id": "available_skills"}) as mock_details,
+        ):
+            result = await get_subagent_prompt_block_details("agent123", "subagent123", "available_skills")
+
+        assert result == {"id": "available_skills"}
+        mock_details.assert_called_once_with(
+            "available_skills",
+            "TestSubAgent",
+            prompt_block_overrides=prompt_block_overrides,
+        )
 
     @pytest.mark.asyncio
     async def test_get_prompt_configuration_success(self, mock_agent):
@@ -210,7 +262,8 @@ class TestPromptConfigurationEndpoints:
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                block_ids=["role", "background"],
+                static_block_ids=["role", "background"],
+                dynamic_block_ids=[],
                 custom_instructions=None,
                 last_updated=None,
             )
@@ -230,7 +283,8 @@ class TestPromptConfigurationEndpoints:
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                block_ids=["role", "ui"],
+                static_block_ids=["role", "ui"],
+                dynamic_block_ids=["catalog_context"],
                 custom_instructions="Test instructions",
                 last_updated="2024-01-15T10:30:00Z",
             )
@@ -266,10 +320,11 @@ class TestPromptConfigurationEndpoints:
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts.list_prompt_blocks") as mock_list_blocks,
-            patch("app.endpoints.prompts._get_default_blocks") as mock_get_defaults,
+            patch("app.endpoints.prompts._get_default_prompt_config") as mock_get_defaults,
+            patch("app.endpoints.prompts.require_sub_agent") as mock_require_sub_agent,
         ):
             mock_get_agent.return_value = mock_agent
-            mock_agent.get_sub_agent.return_value = mock_sub_agent
+            mock_require_sub_agent.return_value = mock_sub_agent
 
             mock_blocks = [Mock() for _ in sample_blocks_data["blocks"]]
             for i, block in enumerate(mock_blocks):
@@ -277,19 +332,25 @@ class TestPromptConfigurationEndpoints:
                 block.category = sample_blocks_data["blocks"][i]["category"]
 
             mock_list_blocks.return_value = mock_blocks
-            mock_get_defaults.return_value = ["role", "ui"]
+            mock_get_defaults.return_value = {"static_block_ids": ["role", "ui"], "dynamic_block_ids": []}
 
             result = await get_subagent_prompt_blocks("agent123", "subagent456")
 
             assert isinstance(result, PromptBlocksResponse)
             assert len(result.blocks) == 2
-            mock_agent.get_sub_agent.assert_called_once_with("subagent456")
+            mock_require_sub_agent.assert_awaited_once_with(mock_agent, "subagent456")
 
     @pytest.mark.asyncio
     async def test_subagent_not_found(self, mock_agent):
-        with patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent:
+        with (
+            patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
+            patch("app.endpoints.prompts.require_sub_agent") as mock_require_sub_agent,
+        ):
             mock_get_agent.return_value = mock_agent
-            mock_agent.get_sub_agent.return_value = None
+            mock_require_sub_agent.side_effect = HTTPException(
+                status_code=404,
+                detail="Sub-agent 'nonexistent' not found",
+            )
 
             with pytest.raises(HTTPException) as exc_info:
                 await get_subagent_prompt_blocks("agent123", "nonexistent")
@@ -318,7 +379,8 @@ class TestPromptConfigurationEndpoints:
             mock_reset.return_value = None
             mock_load.return_value = PromptConfigurationResponse(
                 agent_name="TestAgent",
-                block_ids=["role", "background"],
+                static_block_ids=["role", "background"],
+                dynamic_block_ids=[],
                 custom_instructions=None,
                 last_updated=None,
             )
@@ -329,4 +391,5 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            assert result.block_ids == ["role", "background"]
+            assert result.static_block_ids == ["role", "background"]
+            assert result.dynamic_block_ids == []

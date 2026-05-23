@@ -7,7 +7,6 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import FileType
 from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
@@ -19,6 +18,17 @@ from framework.vision.models import supports_vision_model
 from framework.vision.types import VISION_FILE_TYPES, ImageContentPart, TextContentPart, VisionMessageContent
 
 logger = get_logger()
+
+
+def _normalized_file_type(file_content: dict[str, Any]) -> str:
+    metadata = file_content.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return ""
+    return str(metadata.get("file_type") or "").lower()
+
+
+def _is_vision_file(file_content: dict[str, Any]) -> bool:
+    return _normalized_file_type(file_content) in VISION_FILE_TYPES
 
 
 class VisionMessageFormatter:
@@ -87,16 +97,7 @@ def create_vision_message(
         String for fallback or list of content parts for vision
     """
     # Check if we have images and can use vision
-    has_images = any(
-        content.get("metadata", {}).get("file_type")
-        in [
-            FileType.JPG.value,
-            FileType.JPEG.value,
-            FileType.PNG.value,
-            FileType.WEBP.value,
-        ]
-        for content in file_contents
-    )
+    has_images = any(_is_vision_file(content) for content in file_contents)
 
     if not has_vision_model or not has_images:
         # Fallback to text-based formatting for non-vision models or no images
@@ -115,15 +116,7 @@ def create_vision_message(
     text_attachments = []
 
     for file_content in file_contents:
-        metadata = file_content.get("metadata", {})
-        file_type = metadata.get("file_type", "")
-
-        if file_type in [
-            FileType.JPG.value,
-            FileType.JPEG.value,
-            FileType.PNG.value,
-            FileType.WEBP.value,
-        ]:
+        if _is_vision_file(file_content):
             image_attachments.append(file_content)
         else:
             text_attachments.append(file_content)
@@ -210,7 +203,7 @@ def supports_image_formats(file_types: list[str]) -> bool:
     Returns:
         True if all file types are supported
     """
-    return all(ft.lower() in VISION_FILE_TYPES for ft in file_types)
+    return all(str(ft or "").lower() in VISION_FILE_TYPES for ft in file_types)
 
 
 def get_image_count(file_contents: list[dict[str, Any]]) -> int:
@@ -223,13 +216,7 @@ def get_image_count(file_contents: list[dict[str, Any]]) -> int:
     Returns:
         Number of image files
     """
-    return len(
-        [
-            content
-            for content in file_contents
-            if content.get("metadata", {}).get("file_type", "").lower() in VISION_FILE_TYPES
-        ]
-    )
+    return sum(1 for content in file_contents if _is_vision_file(content))
 
 
 def should_use_vision_model(file_contents: list[dict[str, Any]], current_model: str | None = None) -> bool:

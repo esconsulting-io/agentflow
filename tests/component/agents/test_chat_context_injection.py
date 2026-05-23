@@ -6,6 +6,7 @@ import pytest
 
 from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge import kb_registry
+from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
     KnowledgeBase,
@@ -25,7 +26,7 @@ class _DeterministicTestEmbedder:
     provider key, so this embedder supplies stable vectors in-process.
     """
 
-    dimension = 8
+    dimension = DEFAULT_EMBEDDING_DIMENSION
 
     async def initialize(self) -> None:
         return None
@@ -43,7 +44,7 @@ class _DeterministicTestEmbedder:
         slots = [0.0] * self.dimension
         for token in str(text).lower().split():
             digest = hashlib.sha256(token.encode()).digest()
-            slots[digest[0] % self.dimension] += 1.0
+            slots[int.from_bytes(digest[:4], "big") % self.dimension] += 1.0
 
         norm = sum(value * value for value in slots) ** 0.5
         if norm == 0:
@@ -137,7 +138,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     async def _fake_reserve_seq(**_kwargs):
         return 0
 
-    async def _fake_resolve_agent_knowledge_base_scope(**kwargs):
+    async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
         return kwargs.get("requested_kb_ids")
 
     async def _fake_load_prompt_configs(_user_id):
@@ -148,7 +149,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
-    monkeypatch.setattr(exec_mod, "resolve_agent_knowledge_base_scope", _fake_resolve_agent_knowledge_base_scope)
+    monkeypatch.setattr(
+        exec_mod,
+        "resolve_requested_agent_knowledge_base_scope",
+        _fake_resolve_requested_agent_knowledge_base_scope,
+    )
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
 
 

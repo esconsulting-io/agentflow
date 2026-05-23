@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from framework import tool
-from framework.context.tool_context import get_agent_id
+from framework.context.tool_context import get_agent_id, get_skills
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.skills import list_skills
@@ -62,7 +62,11 @@ async def load_skill(
     # can't probe other agents' skills by guessing kebab-case names like
     # "brand" or "email-composition".
     skill = next(
-        (s for s in await list_skills(db=db, agent_id=agent_id) if s.name == skill_name or s.id == skill_name),
+        (
+            s
+            for s in await list_skills(db=db, agent_id=agent_id, scope=get_skills())
+            if s.name == skill_name or s.id == skill_name
+        ),
         None,
     )
     if skill is None:

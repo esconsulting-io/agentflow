@@ -416,6 +416,18 @@ def _get_budget_redis() -> Any:
     return _budget_redis
 
 
+async def close_budget_redis() -> None:
+    """Close the Redis client used for budget/rate-limit counters."""
+    global _budget_redis, _budget_redis_checked
+    redis_client = _budget_redis
+    _budget_redis = None
+    _budget_redis_checked = False
+    if redis_client is not None:
+        from framework.utils.redis_pool import close_redis_client
+
+        await close_redis_client(redis_client)
+
+
 def _budget_no_client_fallback_reason() -> str:
     """Reason tag for in-memory fallback when no Redis client is available."""
     return "redis_error" if REDIS_URL else "no_redis"

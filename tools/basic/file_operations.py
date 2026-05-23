@@ -14,7 +14,13 @@ from fastapi import HTTPException
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
-from framework.context.tool_context import get_agent_id, get_is_tenant_admin, get_tenant_id, get_user_id
+from framework.context.tool_context import (
+    get_agent_id,
+    get_is_tenant_admin,
+    get_knowledge_bases,
+    get_tenant_id,
+    get_user_id,
+)
 from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
@@ -177,6 +183,10 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
     agent_id = get_agent_id()
     if not agent_id:
         raise ToolError(tool_name="read_file", message="Agent context required for KB document access")
+
+    scoped_kb_ids = get_knowledge_bases()
+    if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
+        raise ToolError(tool_name="read_file", message="KB document not found")
 
     db = await get_database()
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)

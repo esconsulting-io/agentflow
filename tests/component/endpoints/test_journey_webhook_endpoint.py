@@ -368,6 +368,25 @@ def test_build_agent_run_kwargs_preserves_nonempty_selected_tools():
     }
 
 
+def test_bind_journey_resource_scopes_treats_empty_lists_as_authoritative():
+    with (
+        patch.object(journey_webhook, "set_knowledge_bases") as set_knowledge_bases_mock,
+        patch.object(journey_webhook, "set_skills") as set_skills_mock,
+        patch.object(journey_webhook, "set_artifacts") as set_artifacts_mock,
+    ):
+        journey_webhook._bind_journey_resource_scopes(
+            {
+                "knowledge_bases": [],
+                "skills": [],
+                "artifacts": [],
+            }
+        )
+
+    set_knowledge_bases_mock.assert_called_once_with([])
+    set_skills_mock.assert_called_once_with([])
+    set_artifacts_mock.assert_called_once_with([])
+
+
 def test_extract_configured_response_preferences_normalizes_non_default_options():
     preferences = journey_webhook._extract_configured_response_preferences(
         {"voice": "Friendly", "style": "step_by_step"}

@@ -222,6 +222,30 @@ def _patch_direct_subagent_lock_dependencies(
     return try_lock_mock, release_lock_mock, resolve_mock
 
 
+def _patch_prompt_config_failure_with_pending_attachments(monkeypatch, exec_mod):
+    attachment_task_started = asyncio.Event()
+    attachment_task_cancelled = asyncio.Event()
+
+    async def _pending_attachment_contents(_attachment_ids, _current_user):  # noqa: ANN001, ARG001
+        attachment_task_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            attachment_task_cancelled.set()
+            raise
+
+    async def _failing_load_prompt_configs(_user_id):  # noqa: ANN001, ARG001
+        for _ in range(10):
+            if attachment_task_started.is_set():
+                break
+            await asyncio.sleep(0)
+        raise RuntimeError("prompt configs unavailable")
+
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _pending_attachment_contents)
+    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _failing_load_prompt_configs)
+    return attachment_task_started, attachment_task_cancelled
+
+
 @pytest.mark.asyncio
 async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch):
     from app.endpoints import execution as exec_mod
@@ -309,6 +333,143 @@ async def test_direct_subagent_new_thread_skips_request_lock_before_server_gener
 
 
 @pytest.mark.asyncio
+async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
+
+    class _FakeSubAgent:
+        name = "TestSubAgent"
+        _db_agent_id = "sub-agent-db-id"
+
+        def execute_as_tool(self, **_kwargs):  # noqa: ANN001
+            async def _events():
+                if False:
+                    yield None
+
+            return _events()
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, SimpleNamespace(name="ParentAgent")
+
+    async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
+        return _FakeSubAgent()
+
+    async def _fake_resolve_or_create_conversation(**kwargs):
+        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+
+    async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
+        requested = kwargs.get("requested_kb_ids")
+        return None if requested is None else list(requested)
+
+    observed: dict[str, object] = {}
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ANN001
+        observed["skills"] = get_skills()
+        observed["artifacts"] = get_artifacts()
+        observed["knowledge_bases"] = get_knowledge_bases()
+        return {}, []
+
+    async def _fake_collect(_event_generator):  # noqa: ANN001
+        return []
+
+    clear_context()
+    try:
+        monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+        monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
+        monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+        monkeypatch.setattr(
+            exec_mod,
+            "resolve_requested_agent_knowledge_base_scope",
+            _fake_resolve_requested_agent_knowledge_base_scope,
+        )
+        monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+        monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+        monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+        monkeypatch.setattr(exec_mod, "_fetch_user_profile", AsyncMock(return_value={}))
+        monkeypatch.setattr(exec_mod, "_load_prompt_configs", AsyncMock(return_value={}))
+        monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+        monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+        monkeypatch.setattr(exec_mod, "build_context_snapshot_map", Mock(return_value={}))
+        monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=0))
+        monkeypatch.setattr(exec_mod, "_ensure_runtime_call_id_available", AsyncMock(return_value=None))
+        monkeypatch.setattr(exec_mod, "_start_conversation_run_best_effort", AsyncMock(return_value=(None, None)))
+        monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
+        monkeypatch.setattr(exec_mod, "_finish_conversation_run_best_effort", AsyncMock(return_value=None))
+
+        response = await exec_mod.run_sub_agent_directly(
+            exec_mod.SubAgentCallRequest(
+                message="Need earlier context",
+                message_id="msg-scope",
+                stream=False,
+                skills=["skill-1"],
+                artifacts=["artifact-1"],
+                knowledge_bases=[],
+            ),
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    finally:
+        clear_context()
+
+    assert response == {"events": [], "conversation_id": "conv-server-generated", "message_id": "msg-scope"}
+    assert observed == {
+        "skills": ["skill-1"],
+        "artifacts": ["artifact-1"],
+        "knowledge_bases": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _FakeSubAgent:
+        name = "TestSubAgent"
+        _db_agent_id = "sub-agent-db-id"
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, SimpleNamespace(name="ParentAgent")
+
+    async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
+        return _FakeSubAgent()
+
+    async def _fake_resolve_or_create_conversation(**kwargs):
+        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "_fetch_user_profile", AsyncMock(return_value={}))
+    attachment_task_started, attachment_task_cancelled = _patch_prompt_config_failure_with_pending_attachments(
+        monkeypatch,
+        exec_mod,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.run_sub_agent_directly(
+            exec_mod.SubAgentCallRequest(
+                message="Need earlier context",
+                message_id="msg-scope",
+                stream=False,
+                attachment_ids=["file-1"],
+            ),
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 500
+    assert attachment_task_started.is_set()
+    assert attachment_task_cancelled.is_set()
+
+
+@pytest.mark.asyncio
 async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -328,6 +489,30 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    attachment_task_started, attachment_task_cancelled = _patch_prompt_config_failure_with_pending_attachments(
+        monkeypatch,
+        exec_mod,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, attachment_ids=["file-1"]),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 500
+    assert attachment_task_started.is_set()
+    assert attachment_task_cancelled.is_set()
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 

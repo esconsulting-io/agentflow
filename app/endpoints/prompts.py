@@ -6,14 +6,14 @@ modular prompt system.
 """
 
 import asyncio
-from typing import Any
+from typing import Any, Awaitable, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import litellm
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
     PromptBlocksResponse,
@@ -39,7 +39,16 @@ from config.settings import (
     MAIN_AGENT_NAME,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_agent_id, set_memory_policy, set_personalization
+from framework.context.tool_context import (
+    set_agent_id,
+    set_agent_name,
+    set_artifacts,
+    set_knowledge_bases,
+    set_memory_policy,
+    set_personalization,
+    set_skills,
+)
+from framework.database.base import ConversationRecallMatch
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -48,9 +57,8 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
-from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
-from framework.models.enums import FileType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
     build_prompt_preview,
@@ -61,14 +69,22 @@ from framework.prompts.builder import (
 )
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
-from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
+from framework.prompts.db_blocks import (
+    build_registered_prompt_blocks,
+    dynamic_prompt_block_overrides,
+    load_db_prompt_blocks,
+)
 from framework.prompts.runtime_blocks import (
+    add_registered_prompt_block_groups_to_request_context,
     add_system_blocks_to_request_context,
     add_user_blocks_to_request_context,
+    get_default_dynamic_block_ids,
+    route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.vision import get_default_vision_model
+from framework.vision import get_default_vision_model, supports_vision_model
+from framework.vision.message_formatter import get_image_count
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
@@ -88,28 +104,58 @@ _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
 # =============================================================================
 
 
-IMAGE_FILE_TYPES = FileType.image_types()
+async def _load_prompt_block_overrides(agent_name: str) -> dict[str, dict[str, Any]]:
+    return dynamic_prompt_block_overrides(await load_db_prompt_blocks(agent_name, include_disabled=True))
 
 
-def _get_default_blocks(agent_name: str) -> list[str]:
-    """Get default blocks for an agent from registry."""
+def _get_default_prompt_config(
+    agent_name: str,
+    *,
+    prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """Get default static and dynamic block selections for an agent."""
     defaults_data = get_agent_defaults(agent_name)
-    return defaults_data.get("all_blocks", [])
+    static_block_ids = defaults_data.get("static_block_ids", [])
+    if prompt_block_overrides:
+        dynamic_block_ids = get_default_dynamic_block_ids(
+            agent_name,
+            prompt_block_overrides=prompt_block_overrides,
+        )
+    else:
+        dynamic_block_ids = defaults_data.get("dynamic_block_ids", [])
+    return {
+        "static_block_ids": list(static_block_ids) if isinstance(static_block_ids, list) else [],
+        "dynamic_block_ids": list(dynamic_block_ids) if isinstance(dynamic_block_ids, list) else [],
+    }
 
 
 def _get_default_config(agent_name: str) -> PromptConfigurationResponse:
     """Return the code-defined default configuration for an agent."""
+    defaults = _get_default_prompt_config(agent_name)
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        block_ids=_get_default_blocks(agent_name),
+        static_block_ids=defaults["static_block_ids"],
+        dynamic_block_ids=defaults["dynamic_block_ids"],
         custom_instructions=None,
         last_updated=None,
     )
 
 
-def _validate_prompt_config(agent_name: str, request: PromptConfigurationRequest) -> None:
+def _validate_prompt_config(
+    agent_name: str,
+    request: PromptConfigurationRequest,
+    *,
+    prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+) -> None:
     """Validate prompt configuration request payload."""
-    validation = validate_prompt_configuration(agent_name, {"block_ids": request.block_ids})
+    validation = validate_prompt_configuration(
+        agent_name,
+        {
+            "static_block_ids": request.static_block_ids,
+            "dynamic_block_ids": request.dynamic_block_ids,
+            "prompt_block_overrides": prompt_block_overrides or {},
+        },
+    )
 
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail=f"Invalid configuration: {validation['errors']}")
@@ -123,15 +169,33 @@ async def _load_config(config_key: str, agent_name: str, current_user: Auth0User
         user_id=current_user.auth0_user_id,
     )
     if not isinstance(saved, dict):
-        return _get_default_config(agent_name)
+        prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
+        defaults = _get_default_prompt_config(agent_name, prompt_block_overrides=prompt_block_overrides)
+        return PromptConfigurationResponse(
+            agent_name=agent_name,
+            static_block_ids=defaults["static_block_ids"],
+            dynamic_block_ids=defaults["dynamic_block_ids"],
+            custom_instructions=None,
+            last_updated=None,
+        )
 
-    block_ids = saved.get("block_ids")
-    if not isinstance(block_ids, list):
-        return _get_default_config(agent_name)
+    static_block_ids = saved.get("static_block_ids")
+    dynamic_block_ids = saved.get("dynamic_block_ids")
+    if not isinstance(static_block_ids, list) or not isinstance(dynamic_block_ids, list):
+        prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
+        defaults = _get_default_prompt_config(agent_name, prompt_block_overrides=prompt_block_overrides)
+        return PromptConfigurationResponse(
+            agent_name=agent_name,
+            static_block_ids=defaults["static_block_ids"],
+            dynamic_block_ids=defaults["dynamic_block_ids"],
+            custom_instructions=None,
+            last_updated=None,
+        )
 
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        block_ids=block_ids,
+        static_block_ids=static_block_ids,
+        dynamic_block_ids=dynamic_block_ids,
         custom_instructions=saved.get("custom_instructions"),
         last_updated=saved.get("last_updated"),
     )
@@ -147,11 +211,13 @@ async def _persist_config(
     persisted = await prompt_config_service.upsert_user_prompt_config(
         agent_id=config_key,
         user_id=current_user.auth0_user_id,
-        block_ids=request.block_ids,
+        static_block_ids=request.static_block_ids,
+        dynamic_block_ids=request.dynamic_block_ids,
         custom_instructions=request.custom_instructions,
     )
     return {
-        "block_ids": list(persisted.block_ids),
+        "static_block_ids": list(persisted.static_block_ids),
+        "dynamic_block_ids": list(persisted.dynamic_block_ids),
         "custom_instructions": persisted.custom_instructions,
         "last_updated": persisted.updated_at.isoformat(),
     }
@@ -172,11 +238,13 @@ async def _save_and_persist(
     request: PromptConfigurationRequest,
     current_user: Auth0User,
 ) -> PromptConfigurationResponse:
-    _validate_prompt_config(agent_name, request)
+    prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
+    _validate_prompt_config(agent_name, request, prompt_block_overrides=prompt_block_overrides)
     persisted = await _persist_config(config_key, request, current_user)
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        block_ids=persisted["block_ids"],
+        static_block_ids=persisted["static_block_ids"],
+        dynamic_block_ids=persisted["dynamic_block_ids"],
         custom_instructions=persisted.get("custom_instructions"),
         last_updated=persisted.get("last_updated"),
     )
@@ -194,14 +262,18 @@ async def get_prompt_blocks(
 ):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
-    blocks_metadata = list_prompt_blocks(agent.name)
-    blocks_dict = [block.dict() for block in blocks_metadata]
-    categories = list({block.category for block in blocks_metadata})
+    prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
+    blocks_dict = [
+        block.dict() for block in list_prompt_blocks(agent.name, prompt_block_overrides=prompt_block_overrides)
+    ]
+    categories = sorted({category for block in blocks_dict if isinstance(category := block.get("category"), str)})
+    defaults = _get_default_prompt_config(agent.name, prompt_block_overrides=prompt_block_overrides)
 
     return PromptBlocksResponse(
         blocks=blocks_dict,
-        agent_defaults=_get_default_blocks(agent.name),
-        available_categories=sorted(categories),
+        static_block_ids=defaults["static_block_ids"],
+        dynamic_block_ids=defaults["dynamic_block_ids"],
+        available_categories=categories,
     )
 
 
@@ -260,7 +332,7 @@ async def get_prompt_preview(
     agent = await get_agent_by_id(id)
     return build_prompt_preview(
         agent_name=agent.name,
-        block_ids=request.block_ids,
+        static_block_ids=request.static_block_ids,
         custom_instructions=request.custom_instructions,
     )
 
@@ -291,7 +363,22 @@ async def preview_system_prompt(
         # during the gather() below; without it the catalog comes back empty.
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
+        set_agent_name(agent.name)
         agent_db_id = _resolve_agent_db_id(agent, id)
+
+        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+            agent_db_id=agent._db_agent_id,
+            agent_name=agent.name,
+            requested_kb_ids=request.knowledge_bases,
+            current_user=current_user,
+        )
+
+        if request.skills is not None:
+            set_skills(request.skills)
+        if request.artifacts is not None:
+            set_artifacts(request.artifacts)
+        if allowed_kb_ids is not None:
+            set_knowledge_bases(allowed_kb_ids)
 
         async def _resolve_context_refs() -> list[dict[str, Any]]:
             if not request.context_refs:
@@ -303,7 +390,7 @@ async def preview_system_prompt(
                 return []
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not request.knowledge_bases:
+            if not allowed_kb_ids:
                 return None
             try:
                 search_params = SearchParams(
@@ -313,11 +400,8 @@ async def preview_system_prompt(
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=False,
                 )
-                knowledge_bases = await asyncio.gather(
-                    *(get_authorized_kb_from_database(kb_id, current_user) for kb_id in request.knowledge_bases)
-                )
-                search_result = await search_multiple_kbs(
-                    knowledge_bases=knowledge_bases,
+                search_result = await search_knowledge_bases_by_ids(
+                    kb_ids=allowed_kb_ids,
                     params=search_params,
                     limit=DEFAULT_RETRIEVAL_TOP_K,
                 )
@@ -330,20 +414,15 @@ async def preview_system_prompt(
                 return search_result
             return None
 
-        (
-            file_contents,
-            all_entities,
-            kb_results,
-            prompt_block_sources,
-            archival_recall_results,
-            conversation_recall_matches,
-            user_profile,
-            prompt_configs,
-        ) = await asyncio.gather(
-            gather_authorized_attachment_contents(request.attachment_ids, current_user),
-            _resolve_context_refs(),
-            _search_kb(),
-            build_registered_prompt_blocks(agent.name, registry=prompt_block_registry),
+        prompt_configs = await _load_prompt_configs(current_user.auth0_user_id)
+        prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
+
+        file_contents_task = asyncio.create_task(
+            gather_authorized_attachment_contents(request.attachment_ids, current_user)
+        )
+        context_refs_task = asyncio.create_task(_resolve_context_refs())
+        kb_results_task = asyncio.create_task(_search_kb())
+        archival_recall_task = asyncio.create_task(
             recall_archival_for_memory_policy(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
@@ -351,7 +430,9 @@ async def preview_system_prompt(
                 agent_id=agent_db_id,
                 timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
                 label="prompt_preview archival_recall",
-            ),
+            )
+        )
+        conversation_recall_task = asyncio.create_task(
             recall_conversations_for_memory_policy(
                 memory_policy=request.memory_policy,
                 user_id=current_user.auth0_user_id,
@@ -359,11 +440,36 @@ async def preview_system_prompt(
                 query=request.message or "",
                 timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
                 label="prompt_preview conversation_recall",
+            )
+        )
+        user_profile_task = asyncio.create_task(_fetch_user_profile())
+
+        preview_results = await asyncio.gather(
+            cast(Awaitable[Any], file_contents_task),
+            cast(Awaitable[Any], context_refs_task),
+            cast(Awaitable[Any], kb_results_task),
+            cast(
+                Awaitable[Any],
+                build_registered_prompt_blocks(
+                    agent.name,
+                    registry=prompt_block_registry,
+                    prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+                ),
             ),
-            _fetch_user_profile(),
-            _load_prompt_configs(current_user.auth0_user_id),
-        )  # type: ignore[assignment]  # pyright can't narrow asyncio.gather tuple elements
-        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+            cast(Awaitable[Any], archival_recall_task),
+            cast(Awaitable[Any], conversation_recall_task),
+            cast(Awaitable[Any], user_profile_task),
+        )
+        file_contents = cast(list[dict[str, Any]], preview_results[0])
+        all_entities = cast(list[dict[str, Any]], preview_results[1])
+        kb_results = cast(dict[str, Any] | None, preview_results[2])
+        context_blocks_snapshot, db_prompt_blocks = cast(
+            tuple[dict[str, str], list[dict[str, Any]]],
+            preview_results[3],
+        )
+        archival_recall_results = cast(list[str] | None, preview_results[4])
+        conversation_recall_matches = cast(list[ConversationRecallMatch] | None, preview_results[5])
+        user_profile = cast(dict[str, Any] | None, preview_results[6])
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -371,10 +477,8 @@ async def preview_system_prompt(
         message_text = request.message or ""
         model = request.model
 
-        has_images = bool(file_contents) and any(
-            fc.get("metadata", {}).get("file_type") in IMAGE_FILE_TYPES for fc in file_contents
-        )
-        if has_images and not model:
+        has_images = get_image_count(file_contents) > 0
+        if has_images and (not model or not supports_vision_model(model)):
             model = get_default_vision_model()
 
         llm_input = message_text
@@ -436,14 +540,20 @@ async def preview_system_prompt(
                 await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
             )
         runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+        registered_prompt_groups = route_configured_registered_prompt_blocks(
+            context_blocks_snapshot,
+            agent_name=agent.name,
+            prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+            prompt_block_overrides=prompt_block_overrides,
+        )
         add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
         add_user_blocks_to_request_context(
             request_context,
             prefixes=runtime_prompt_groups.sorted_user_prefixes(),
             reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
         )
-        if context_blocks_snapshot:
-            request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
+        add_registered_prompt_block_groups_to_request_context(request_context, registered_prompt_groups)
+        request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
 
         messages = agent._build_system_messages(request_context=request_context)
         if user_message_content:
@@ -484,7 +594,15 @@ async def validate_prompt_config(
 ):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
-    return validate_prompt_configuration(agent.name, {"block_ids": request.block_ids})
+    prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
+    return validate_prompt_configuration(
+        agent.name,
+        {
+            "static_block_ids": request.static_block_ids,
+            "dynamic_block_ids": request.dynamic_block_ids,
+            "prompt_block_overrides": prompt_block_overrides,
+        },
+    )
 
 
 @router.get("/{id}/prompts/blocks/{block_id}", include_in_schema=False)
@@ -495,7 +613,8 @@ async def get_prompt_block_details(
 ):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
-    details = get_block_details(block_id, agent.name)
+    prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
+    details = get_block_details(block_id, agent.name, prompt_block_overrides=prompt_block_overrides)
     if not details:
         raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
     return details
@@ -520,14 +639,18 @@ async def get_subagent_prompt_blocks(
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
 
-    blocks_metadata = list_prompt_blocks(sub_agent.name)
-    blocks_dict = [block.dict() for block in blocks_metadata]
-    categories = list({block.category for block in blocks_metadata})
+    prompt_block_overrides = await _load_prompt_block_overrides(sub_agent.name)
+    blocks_dict = [
+        block.dict() for block in list_prompt_blocks(sub_agent.name, prompt_block_overrides=prompt_block_overrides)
+    ]
+    categories = sorted({category for block in blocks_dict if isinstance(category := block.get("category"), str)})
+    defaults = _get_default_prompt_config(sub_agent.name, prompt_block_overrides=prompt_block_overrides)
 
     return PromptBlocksResponse(
         blocks=blocks_dict,
-        agent_defaults=_get_default_blocks(sub_agent.name),
-        available_categories=sorted(categories),
+        static_block_ids=defaults["static_block_ids"],
+        dynamic_block_ids=defaults["dynamic_block_ids"],
+        available_categories=categories,
     )
 
 
@@ -542,7 +665,8 @@ async def get_subagent_prompt_block_details(
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
 
-    details = get_block_details(block_id, sub_agent.name)
+    prompt_block_overrides = await _load_prompt_block_overrides(sub_agent.name)
+    details = get_block_details(block_id, sub_agent.name, prompt_block_overrides=prompt_block_overrides)
     if not details:
         raise HTTPException(
             status_code=404,
@@ -635,6 +759,6 @@ async def get_subagent_prompt_preview(
 
     return build_prompt_preview(
         agent_name=sub_agent.name,
-        block_ids=request.block_ids,
+        static_block_ids=request.static_block_ids,
         custom_instructions=request.custom_instructions,
     )

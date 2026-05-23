@@ -314,10 +314,12 @@ async def _sync_prompt_defaults(db: Any) -> int:
 
     For each system agent, upserts the tenant-default prompt_config row
     (``user_id IS NULL``) with the current ``get_agent_blocks(agent_name)``
-    output. Re-bootstrap propagates code-side block changes; per-user
-    overrides (``user_id`` non-null) are untouched.
+    and configurable dynamic context defaults. Re-bootstrap propagates
+    code-side block changes; per-user overrides (``user_id`` non-null)
+    are untouched.
     """
     from framework.prompts.agent_blocks import get_agent_blocks
+    from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 
     agent_names = list(AgentFactory.list_implementations().keys())
     if not agent_names:
@@ -341,13 +343,20 @@ async def _sync_prompt_defaults(db: Any) -> int:
             result = await session.execute(
                 text(
                     "INSERT INTO prompt_configs "
-                    "(id, agent_id, user_id, block_ids, created_at, updated_at) "
+                    "(id, agent_id, user_id, static_block_ids, dynamic_block_ids, created_at, updated_at) "
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
-                    "CAST(:block_ids AS jsonb), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
+                    "CAST(:static_block_ids AS jsonb), CAST(:dynamic_block_ids AS jsonb), "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                     "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
-                    "block_ids = EXCLUDED.block_ids, updated_at = CURRENT_TIMESTAMP"
+                    "static_block_ids = EXCLUDED.static_block_ids, "
+                    "dynamic_block_ids = EXCLUDED.dynamic_block_ids, "
+                    "updated_at = CURRENT_TIMESTAMP"
                 ),
-                {"agent_id": agent_id, "block_ids": json.dumps(get_agent_blocks(agent_name))},
+                {
+                    "agent_id": agent_id,
+                    "static_block_ids": json.dumps(get_agent_blocks(agent_name)),
+                    "dynamic_block_ids": json.dumps(get_default_dynamic_block_ids(agent_name)),
+                },
             )
             seeded += result.rowcount or 0
 

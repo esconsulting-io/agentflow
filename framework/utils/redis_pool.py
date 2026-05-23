@@ -22,7 +22,7 @@ _redis_checked = False
 _redis_loop: asyncio.AbstractEventLoop | None = None
 
 
-async def _close_redis_client(client: Any) -> None:
+async def close_redis_client(client: Any) -> None:
     close = getattr(client, "aclose", None) or getattr(client, "close", None)
     if close is None:
         return
@@ -30,6 +30,15 @@ async def _close_redis_client(client: Any) -> None:
         result = close()
         if inspect.isawaitable(result):
             await result
+
+
+def _close_redis_client_sync(client: Any) -> None:
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(close_redis_client(client))
+        return
+    running_loop.create_task(close_redis_client(client))
 
 
 async def get_shared_redis() -> Any | None:
@@ -43,7 +52,7 @@ async def get_shared_redis() -> Any | None:
         # other embedded ASGI runners may create multiple loops in one
         # process; reusing the old client makes later lock releases fail
         # and leaves Redis keys stuck until TTL.
-        await _close_redis_client(_redis_client)
+        await close_redis_client(_redis_client)
         _redis_client = None
         _redis_checked = False
         _redis_loop = None
@@ -67,6 +76,17 @@ async def get_shared_redis() -> Any | None:
     return _redis_client
 
 
+async def close_shared_redis() -> None:
+    """Close and drop the cached Redis client."""
+    global _redis_client, _redis_checked, _redis_loop
+    client = _redis_client
+    _redis_client = None
+    _redis_checked = False
+    _redis_loop = None
+    if client is not None:
+        await close_redis_client(client)
+
+
 def reset_shared_redis() -> None:
     """Drop the cached client so the next call rebuilds it.
 
@@ -79,6 +99,10 @@ def reset_shared_redis() -> None:
     compare-and-delete that frees ``agentflow_request_lock:*`` keys).
     Resetting per test forces a rebuild on the current loop.
     """
-    global _redis_client, _redis_checked
+    global _redis_client, _redis_checked, _redis_loop
+    client = _redis_client
     _redis_client = None
     _redis_checked = False
+    _redis_loop = None
+    if client is not None:
+        _close_redis_client_sync(client)

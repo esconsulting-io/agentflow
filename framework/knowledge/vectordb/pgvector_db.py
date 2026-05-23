@@ -80,11 +80,11 @@ def _document_uuid_for_source(
 ) -> str:
     if chunks:
         metadata = chunks[0].metadata or {}
-        document_uuid = metadata.get("document_uuid")
-        if document_uuid:
-            cleaned_document_uuid = str(document_uuid).strip()
-            if cleaned_document_uuid:
-                return cleaned_document_uuid
+        if "document_uuid" in metadata:
+            document_uuid = metadata["document_uuid"]
+            if not isinstance(document_uuid, str) or not document_uuid or document_uuid != document_uuid.strip():
+                raise ValueError("document_uuid metadata must be a non-empty, trimmed string")
+            return document_uuid
 
     canonical_source = _canonical_document_uuid_source(source_file, document_id)
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex

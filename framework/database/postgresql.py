@@ -3883,7 +3883,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         *,
         agent_id: str,
         user_id: str | None,
-        block_ids: list[str],
+        static_block_ids: list[str],
+        dynamic_block_ids: list[str],
         custom_instructions: str | None,
         created_by_user_id: str | None,
     ) -> PromptConfigData:
@@ -3900,7 +3901,8 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 now = utc_now_naive()
                 if db_config:
-                    db_config.block_ids = block_ids
+                    db_config.static_block_ids = static_block_ids
+                    db_config.dynamic_block_ids = dynamic_block_ids
                     db_config.custom_instructions = custom_instructions
                     db_config.created_by_user_id = created_by_user_id
                     db_config.updated_at = now
@@ -3910,7 +3912,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     db_config = PromptConfig(
                         agent_id=agent_id,
                         user_id=user_id,
-                        block_ids=block_ids,
+                        static_block_ids=static_block_ids,
+                        dynamic_block_ids=dynamic_block_ids,
                         custom_instructions=custom_instructions,
                         created_by_user_id=created_by_user_id,
                         created_at=now,
@@ -4441,7 +4444,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             id=str(db_config.id),
             agent_id=db_config.agent_id,
             user_id=db_config.user_id,
-            block_ids=list(db_config.block_ids or []),
+            static_block_ids=list(db_config.static_block_ids or []),
+            dynamic_block_ids=list(db_config.dynamic_block_ids or []),
             custom_instructions=db_config.custom_instructions,
             created_by_user_id=db_config.created_by_user_id,
             created_at=db_config.created_at,

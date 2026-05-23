@@ -244,6 +244,28 @@ class TestSubAgentCapabilityParameters:
         assert '"temperature"' not in captured["input"]
 
     @pytest.mark.asyncio
+    async def test_sub_agent_do_preserves_multipart_message_content(self, monkeypatch):
+        """Direct vision calls pass content parts through without JSON-string coercion."""
+        captured = {}
+        content_parts = [
+            {"type": "text", "text": "Review this image"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/chart.png"}},
+        ]
+
+        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
+            captured["input"] = input
+            if False:
+                yield
+
+        monkeypatch.setattr(Agent, "_do", fake_do)
+        sub = TypedHandoffSubAgentForTest()
+
+        events = [event async for event in sub._do(content_parts, ExecutionContext(call_id="call_1"))]
+
+        assert events == []
+        assert captured["input"] is content_parts
+
+    @pytest.mark.asyncio
     async def test_execute_as_tool_rejects_empty_message_and_kwargs(self):
         """Calling `execute_as_tool` with no `message` and no payload kwargs
         used to JSON-serialize the empty kwargs dict, sending the LLM the
@@ -253,3 +275,44 @@ class TestSubAgentCapabilityParameters:
         with pytest.raises(ValueError, match="payload kwargs"):
             async for _ in sub.execute_as_tool(message=None):
                 pass
+
+    @pytest.mark.asyncio
+    async def test_execute_as_tool_forwards_preloaded_history_controls(self, monkeypatch):
+        """Preloaded-history controls are runtime flags, never prompt payload."""
+        sub = TypedHandoffSubAgentForTest()
+        captured_run_kwargs = {}
+        content_parts = [{"type": "text", "text": "Review this image"}]
+        history = [{"role": "user", "content": "Previous turn"}]
+
+        async def fake_run(**kwargs):
+            captured_run_kwargs.update(kwargs)
+            if False:
+                yield
+
+        monkeypatch.setattr(sub, "run", fake_run)
+
+        events = [
+            event
+            async for event in sub.execute_as_tool(
+                message=content_parts,
+                conversation_history=history,
+                conversation_history_seq_map=[12],
+                history_preloaded=True,
+                max_turns=3,
+                selected_tools=["lookup"],
+                enable_planning=True,
+                enable_reflection=False,
+                reasoning_summary="auto",
+            )
+        ]
+
+        assert events == []
+        assert captured_run_kwargs["input"] == content_parts
+        assert captured_run_kwargs["conversation_history"] == history
+        assert captured_run_kwargs["conversation_history_seq_map"] == [12]
+        assert captured_run_kwargs["history_preloaded"] is True
+        assert captured_run_kwargs["max_turns"] == 3
+        assert captured_run_kwargs["selected_tools"] == ["lookup"]
+        assert captured_run_kwargs["enable_planning"] is True
+        assert captured_run_kwargs["enable_reflection"] is False
+        assert captured_run_kwargs["reasoning_summary"] == "auto"

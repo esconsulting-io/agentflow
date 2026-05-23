@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, set_full_context, set_knowledge_bases
 from tools.internal import retrieval as retrieval_module
 
 pytestmark = pytest.mark.unit
@@ -71,3 +71,25 @@ async def test_retrieval_kb_discovery_does_not_fallback_to_public_kbs_for_unassi
     )
 
     assert await retrieval_module._get_available_kbs(agent_id="agent-without-kbs") == []
+
+
+@pytest.mark.asyncio
+async def test_retrieval_empty_run_scope_disables_kbs(monkeypatch):
+    class _Db:
+        async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
+            return ["public-kb"]
+
+    async def _unexpected_list_registered_kbs(**_kwargs):
+        raise AssertionError("Empty run-scoped KB allowlist must not fetch assigned KBs")
+
+    monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _unexpected_list_registered_kbs)
+    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db()))
+    set_full_context(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id="auth0|reader",
+        agent_id="agent-with-kbs",
+    )
+    set_knowledge_bases([])
+
+    assert await retrieval_module._get_available_kbs(agent_id="agent-with-kbs") == []

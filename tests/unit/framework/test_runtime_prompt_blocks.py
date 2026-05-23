@@ -4,10 +4,15 @@ import pytest
 
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_blocks import (
+    RuntimePromptBlockGroups,
+    add_registered_prompt_block_groups_to_request_context,
     add_system_blocks_to_request_context,
     add_user_blocks_to_request_context,
     build_user_turn_input_with_runtime_context,
+    configured_dynamic_block_names,
     extract_runtime_user_context_blocks,
+    get_default_dynamic_block_ids,
+    route_configured_registered_prompt_blocks,
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
@@ -83,6 +88,157 @@ def test_route_registered_prompt_blocks_uses_registry_metadata():
     assert groups.sorted_user_reminders() == ["<turn_memory>Remember Apollo</turn_memory>"]
 
 
+def test_configured_dynamic_block_names_treats_empty_selection_as_authoritative():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(name="optional_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
+    )
+    registry._register(
+        PromptBlockRegistration(
+            name="automatic_context", agents=["TestAgent"], builder=lambda: None, configurable=False
+        )
+    )
+
+    assert get_default_dynamic_block_ids("TestAgent", registry=registry) == ["optional_context"]
+    assert configured_dynamic_block_names("TestAgent", None, registry=registry) is None
+    assert configured_dynamic_block_names("TestAgent", {}, registry=registry) is None
+    assert configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": None}, registry=registry) is None
+    assert (
+        configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": "optional_context"}, registry=registry)
+        is None
+    )
+    assert configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": []}, registry=registry) == [
+        "automatic_context"
+    ]
+
+
+def test_configured_dynamic_block_names_honors_metadata_override_targeting():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="retargeted_context",
+            agents=["OtherAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+    registry._register(
+        PromptBlockRegistration(
+            name="disabled_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+
+    assert configured_dynamic_block_names(
+        "TestAgent",
+        {"dynamic_block_ids": ["retargeted_context", "disabled_context"]},
+        prompt_block_overrides={
+            "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 5},
+            "disabled_context": {"enabled": False},
+        },
+        registry=registry,
+    ) == ["retargeted_context"]
+
+
+def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="shared_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+
+    assert configured_dynamic_block_names(
+        "TestAgent",
+        {"dynamic_block_ids": ["shared_context"]},
+        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+        registry=registry,
+    ) == ["shared_context"]
+
+
+def test_default_dynamic_block_ids_honor_metadata_override_targeting():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="retargeted_context",
+            agents=["OtherAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+    registry._register(
+        PromptBlockRegistration(
+            name="disabled_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+
+    assert get_default_dynamic_block_ids(
+        "TestAgent",
+        prompt_block_overrides={
+            "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 5},
+            "disabled_context": {"enabled": False},
+        },
+        registry=registry,
+    ) == ["retargeted_context"]
+
+
+def test_default_dynamic_block_ids_ignores_non_targeted_disabled_override():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="shared_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+
+    assert get_default_dynamic_block_ids(
+        "TestAgent",
+        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+        registry=registry,
+    ) == ["shared_context"]
+
+
+def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_configurable():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(name="optional_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
+    )
+    registry._register(
+        PromptBlockRegistration(name="selected_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
+    )
+    registry._register(
+        PromptBlockRegistration(
+            name="automatic_context", agents=["TestAgent"], builder=lambda: None, configurable=False
+        )
+    )
+
+    groups = route_configured_registered_prompt_blocks(
+        {
+            "optional_context": "<optional_context>optional</optional_context>",
+            "selected_context": "<selected_context>selected</selected_context>",
+            "automatic_context": "<automatic_context>automatic</automatic_context>",
+        },
+        agent_name="TestAgent",
+        prompt_config={"dynamic_block_ids": ["selected_context"]},
+        registry=registry,
+    )
+
+    assert groups.sorted_system() == [
+        "<automatic_context>automatic</automatic_context>",
+        "<selected_context>selected</selected_context>",
+    ]
+
+
 def test_add_prompt_block_groups_to_request_context():
     request_context = {"runtime_prompt_blocks": {"existing": "<existing>x</existing>"}}
 
@@ -99,6 +255,24 @@ def test_add_prompt_block_groups_to_request_context():
     }
     assert request_context["_user_prompt_prefix_blocks"] == ["<evidence>facts</evidence>"]
     assert request_context["_user_prompt_reminder_blocks"] == ["<reminder>now</reminder>"]
+
+
+def test_add_registered_prompt_block_groups_to_request_context_routes_all_placements():
+    groups = RuntimePromptBlockGroups(
+        system_blocks=[(10, "stable_context", "<stable_context>stable</stable_context>")],
+        user_prefix_blocks=[(20, "turn_context", "<turn_context>turn</turn_context>")],
+        user_reminder_blocks=[(30, "turn_reminder", "<turn_reminder>remember</turn_reminder>")],
+    )
+    request_context: dict[str, object] = {"runtime_prompt_blocks": {"existing": "<existing>x</existing>"}}
+
+    add_registered_prompt_block_groups_to_request_context(request_context, groups)
+
+    assert request_context["runtime_prompt_blocks"] == {
+        "existing": "<existing>x</existing>",
+        "stable_context": "<stable_context>stable</stable_context>",
+    }
+    assert request_context["_user_prompt_prefix_blocks"] == ["<turn_context>turn</turn_context>"]
+    assert request_context["_user_prompt_reminder_blocks"] == ["<turn_reminder>remember</turn_reminder>"]
 
 
 def test_build_user_turn_input_with_runtime_context_persists_model_only_context():

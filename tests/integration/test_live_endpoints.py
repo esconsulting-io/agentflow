@@ -191,7 +191,7 @@ class TestPromptEndpoints:
         data = resp.json()
         validate_response_structure(
             data,
-            ["blocks", "agent_defaults"],
+            ["blocks", "static_block_ids", "dynamic_block_ids"],
             context="prompt_blocks",
         )
 
@@ -215,17 +215,19 @@ class TestPromptEndpoints:
         data = resp.json()
         validate_response_structure(
             data,
-            ["agent_name", "block_ids"],
+            ["agent_name", "static_block_ids", "dynamic_block_ids"],
             context="prompt_config",
         )
-        assert isinstance(data["block_ids"], list)
+        assert isinstance(data["static_block_ids"], list)
+        assert isinstance(data["dynamic_block_ids"], list)
 
     def test_prompt_preview(self, agent_id):
         """Should generate a prompt preview."""
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/preview",
             json={
-                "block_ids": ["role", "communication", "instructions"],
+                "static_block_ids": ["role", "communication", "instructions"],
+                "dynamic_block_ids": [],
                 "custom_instructions": "Test custom instructions",
             },
         )
@@ -251,7 +253,7 @@ class TestPromptEndpoints:
         """Should validate prompt configuration."""
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/validate",
-            json={"block_ids": ["role", "communication"]},
+            json={"static_block_ids": ["role", "communication"], "dynamic_block_ids": []},
         )
         assert resp.status_code == 200
 
@@ -263,17 +265,17 @@ class TestPromptEndpoints:
         )
         assert data["valid"] is True
 
-    def test_validate_empty_blocks_fails(self, agent_id):
-        """Empty blocks should fail validation."""
+    def test_validate_empty_blocks_warns(self, agent_id):
+        """Empty static blocks are valid but should warn about missing recommendations."""
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/validate",
-            json={"block_ids": []},
+            json={"static_block_ids": [], "dynamic_block_ids": []},
         )
         assert resp.status_code == 200
 
         data = resp.json()
-        # Empty blocks should not be valid
-        assert data["valid"] is False or len(data.get("warnings", [])) > 0
+        assert data["valid"] is True
+        assert len(data.get("warnings", [])) > 0
 
 
 class TestPromptBlockDetails:
@@ -399,7 +401,8 @@ class TestResponseQuality:
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/preview",
             json={
-                "block_ids": ["role", "communication", "instructions", "tool_guidance"],
+                "static_block_ids": ["role", "communication", "instructions", "tool_guidance"],
+                "dynamic_block_ids": [],
             },
         )
         assert resp.status_code == 200

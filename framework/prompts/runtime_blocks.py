@@ -7,6 +7,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry, wrap_prompt_block
+from framework.prompts.configuration import normalize_prompt_block_ids
+from framework.prompts.metadata_overrides import (
+    effective_prompt_block_override,
+    prompt_block_enabled,
+    prompt_block_order,
+    prompt_block_targets_agent,
+)
 from framework.prompts.system_context import wrap_system_context, wrap_system_reminders
 
 # Runtime prompt blocks whose content varies within a conversation and therefore
@@ -101,11 +108,8 @@ def route_registered_prompt_blocks(
         if not isinstance(content, str) or not content.strip():
             continue
         reg = registry.get_block(name)
-        override = overrides.get(name)
+        override = effective_prompt_block_override(agent_name, overrides.get(name))
         if override and override.get("enabled") is False:
-            continue
-        override_agents = override.get("agents") if override else None
-        if isinstance(override_agents, list) and override_agents and agent_name not in override_agents:
             continue
 
         message = override.get("message") if override else None
@@ -131,6 +135,112 @@ def route_registered_prompt_blocks(
         else:
             groups.system_blocks.append(entry)
     return groups
+
+
+def get_default_dynamic_block_ids(
+    agent_name: str,
+    *,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    registry: PromptBlockRegistry = prompt_block_registry,
+) -> list[str]:
+    """Return configurable dynamic block defaults for ``agent_name``."""
+    overrides = prompt_block_overrides or {}
+    registrations = []
+    for reg in registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True):
+        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
+        if (
+            reg.configurable
+            and prompt_block_enabled(reg, override)
+            and prompt_block_targets_agent(reg, agent_name, override)
+        ):
+            registrations.append(reg)
+    registrations.sort(
+        key=lambda reg: (
+            prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
+            reg.name,
+        )
+    )
+    return [reg.name for reg in registrations]
+
+
+def configured_dynamic_block_names(
+    agent_name: str,
+    prompt_config: Mapping[str, Any] | None,
+    *,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    registry: PromptBlockRegistry = prompt_block_registry,
+) -> list[str] | None:
+    """Return dynamic block names selected by prompt config.
+
+    ``None`` means there is no saved config, so runtime should use registry
+    defaults. A list, including ``[]``, is authoritative.
+    """
+    if not isinstance(prompt_config, Mapping):
+        return None
+
+    raw_dynamic_ids = prompt_config.get("dynamic_block_ids")
+    if not isinstance(raw_dynamic_ids, list):
+        return None
+    selected = set(normalize_prompt_block_ids(raw_dynamic_ids))
+    overrides = prompt_block_overrides or {}
+    registrations = []
+    for reg in registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True):
+        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
+        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
+            registrations.append(reg)
+    registrations.sort(
+        key=lambda reg: (
+            prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
+            reg.name,
+        )
+    )
+    return [reg.name for reg in registrations if not reg.configurable or reg.name in selected]
+
+
+def route_configured_registered_prompt_blocks(
+    blocks: Mapping[str, str] | None,
+    *,
+    agent_name: str,
+    prompt_config: Mapping[str, Any] | None = None,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    registry: PromptBlockRegistry = prompt_block_registry,
+) -> RuntimePromptBlockGroups:
+    """Filter and route rendered dynamic blocks using prompt config semantics."""
+    selected_names = configured_dynamic_block_names(
+        agent_name,
+        prompt_config,
+        prompt_block_overrides=prompt_block_overrides,
+        registry=registry,
+    )
+    filtered_blocks = blocks
+    if selected_names is not None and blocks:
+        allowed = set(selected_names)
+        filtered_blocks = {name: content for name, content in blocks.items() if name in allowed}
+    return route_registered_prompt_blocks(
+        filtered_blocks,
+        agent_name=agent_name,
+        prompt_block_overrides=prompt_block_overrides,
+        registry=registry,
+    )
+
+
+def add_registered_prompt_block_groups_to_request_context(
+    request_context: dict[str, Any],
+    groups: RuntimePromptBlockGroups,
+) -> None:
+    """Add routed registered dynamic blocks to request context."""
+    add_user_blocks_to_request_context(
+        request_context,
+        prefixes=groups.sorted_user_prefixes(),
+        reminders=groups.sorted_user_reminders(),
+    )
+    system_blocks = request_context.setdefault("runtime_prompt_blocks", {})
+    if not isinstance(system_blocks, dict):
+        system_blocks = {}
+        request_context["runtime_prompt_blocks"] = system_blocks
+    for _, block_name, content in sorted(groups.system_blocks):
+        if block_name not in system_blocks:
+            system_blocks[block_name] = content
 
 
 def add_system_blocks_to_request_context(request_context: dict[str, Any], blocks: list[str]) -> None:
@@ -251,12 +361,16 @@ __all__ = [
     "RUNTIME_USER_CONTEXT_BLOCK_KEYS",
     "RuntimePromptBlockGroups",
     "add_system_blocks_to_request_context",
+    "add_registered_prompt_block_groups_to_request_context",
     "add_user_blocks_to_request_context",
     "append_to_user_content",
     "build_user_turn_input_with_runtime_context",
     "compose_user_content_with_runtime_context",
+    "configured_dynamic_block_names",
     "extract_runtime_user_context_blocks",
+    "get_default_dynamic_block_ids",
     "prepend_to_user_content",
+    "route_configured_registered_prompt_blocks",
     "route_registered_prompt_blocks",
     "route_prompt_blocks",
 ]

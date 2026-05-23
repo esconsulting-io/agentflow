@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 import app.endpoints.prompt_blocks as prompt_blocks_endpoint
@@ -29,6 +30,7 @@ pytestmark = pytest.mark.unit
 class _FakePromptBlockDB:
     def __init__(self):
         self.rows: dict[str, PromptBlockData] = {}
+        self.missing_agent_names: set[str] = set()
 
     async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
         rows = list(self.rows.values())
@@ -38,6 +40,11 @@ class _FakePromptBlockDB:
 
     async def get_prompt_block(self, name: str) -> PromptBlockData | None:
         return self.rows.get(name)
+
+    async def get_agent_by_name(self, name: str) -> SimpleNamespace | None:
+        if name in self.missing_agent_names:
+            return None
+        return SimpleNamespace(id=f"agent-{name}", name=name)
 
     async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
         row = _make_prompt_block(
@@ -237,6 +244,14 @@ async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
     assert fake_db.rows["dynamic_context"].body is None
 
 
+def test_prompt_block_update_rejects_malformed_agent_targets():
+    with pytest.raises(ValidationError, match="agent name at index 0 cannot contain leading or trailing whitespace"):
+        PromptBlockUpdateRequest(agents=[" MainAgent "])
+
+    with pytest.raises(ValidationError, match="duplicate agent name 'MainAgent'"):
+        PromptBlockUpdateRequest(agents=["MainAgent", "MainAgent"])
+
+
 @pytest.mark.asyncio
 async def test_update_dynamic_prompt_block_type_only_is_noop(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
@@ -288,6 +303,55 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
     assert result["status"] == "ok"
     assert result["wrapped"] == "<dynamic_context>\nruntime body\n</dynamic_context>"
+
+
+def test_preview_prompt_block_request_rejects_blank_agent_name():
+    with pytest.raises(ValidationError, match="agent_name cannot be blank"):
+        PromptBlockPreviewRequest(agent_name=" ")
+
+
+def test_preview_prompt_block_request_rejects_whitespace_repair():
+    with pytest.raises(ValidationError, match="agent_name cannot contain leading or trailing whitespace"):
+        PromptBlockPreviewRequest(agent_name=" MainAgent ")
+
+
+@pytest.mark.asyncio
+async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
+    fake_db.missing_agent_names.add("MissingAgent")
+
+    with pytest.raises(HTTPException) as exc:
+        await preview_prompt_block(
+            "dynamic_context",
+            PromptBlockPreviewRequest(agent_name="MissingAgent"),
+            current_user=_user(),
+            credentials=None,
+        )
+
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "Agent 'MissingAgent' not found"
+
+
+@pytest.mark.asyncio
+async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
+    from framework.context.tool_context import clear_context, get_agent_id, get_agent_name
+
+    @prompt_block(name="dynamic_context", agents=["MainAgent"])
+    async def dynamic_context() -> str:
+        return f"agent_id={get_agent_id()} agent_name={get_agent_name()}"
+
+    clear_context()
+    try:
+        result = await preview_prompt_block(
+            "dynamic_context",
+            PromptBlockPreviewRequest(agent_name="MainAgent"),
+            current_user=_user(),
+            credentials=None,
+        )
+    finally:
+        clear_context()
+
+    assert result["status"] == "ok"
+    assert result["wrapped"] == "<dynamic_context>\nagent_id=agent-MainAgent agent_name=MainAgent\n</dynamic_context>"
 
 
 @pytest.mark.asyncio

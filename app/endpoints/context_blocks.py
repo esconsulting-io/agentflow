@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -16,6 +17,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.context.tool_context import (
     set_agent_id,
+    set_agent_name,
     set_artifacts,
     set_knowledge_bases,
     set_personalization,
@@ -24,6 +26,14 @@ from framework.context.tool_context import (
 from framework.execution.request_preparation import _extract_personalization, _load_user_settings
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_is_preloadable, prompt_block_registry
 from framework.prompts.db_blocks import dynamic_prompt_block_overrides, load_db_prompt_blocks
+from framework.prompts.metadata_overrides import (
+    effective_prompt_block_override,
+    prompt_block_agents,
+    prompt_block_enabled,
+    prompt_block_order,
+    prompt_block_targets_agent,
+    prompt_block_ttl,
+)
 
 router = APIRouter(
     prefix="/agent",
@@ -52,67 +62,33 @@ class ContextBlocksBuildRequest(BaseModel):
 
     @field_validator("names", "skills", "artifacts", "knowledge_bases", mode="before")
     @classmethod
-    def _normalize_string_list(cls, value: Any) -> list[str] | None:
+    def _validate_string_list(cls, value: Any) -> list[str] | None:
         if value is None:
             return None
         if not isinstance(value, list):
             raise ValueError("must be a list of strings")
 
-        normalized: list[str] = []
-        for item in value:
+        seen: set[str] = set()
+        for index, item in enumerate(value):
             if not isinstance(item, str):
                 raise ValueError("must be a list of strings")
-            stripped = item.strip()
-            if stripped:
-                normalized.append(stripped)
-        return normalized
-
-
-def _override_for(
-    reg: PromptBlockRegistration,
-    prompt_block_overrides: dict[str, dict[str, Any]] | None,
-) -> dict[str, Any] | None:
-    return prompt_block_overrides.get(reg.name) if prompt_block_overrides else None
-
-
-def _override_order(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int | None:
-    value = override.get("order") if isinstance(override, dict) else None
-    if isinstance(value, int) and not isinstance(value, bool):
+            if not item:
+                raise ValueError(f"value at index {index} cannot be blank")
+            if item != item.strip():
+                raise ValueError(f"value at index {index} cannot contain leading or trailing whitespace")
+            if item in seen:
+                raise ValueError(f"duplicate value {item!r}")
+            seen.add(item)
         return value
-    return reg.order
-
-
-def _override_ttl(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int | None:
-    value = override.get("ttl") if isinstance(override, dict) else None
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return reg.ttl
-
-
-def _override_agents(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> list[str]:
-    value = override.get("agents") if isinstance(override, dict) else None
-    if isinstance(value, list):
-        return [agent.strip() for agent in value if isinstance(agent, str) and agent.strip()]
-    return list(reg.agents)
-
-
-def _override_targets_agent(reg: PromptBlockRegistration, agent_name: str, override: dict[str, Any] | None) -> bool:
-    agents = _override_agents(reg, override)
-    return not agents or agent_name in agents
-
-
-def _override_enabled(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> bool:
-    if isinstance(override, dict) and override.get("enabled") is False:
-        return False
-    return reg.enabled
 
 
 def _registration_sort_key(
     reg: PromptBlockRegistration,
+    agent_name: str,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[int, str]:
-    order = _override_order(reg, _override_for(reg, prompt_block_overrides))
-    return (order if order is not None else 10_000, reg.name)
+    override = effective_prompt_block_override(agent_name, (prompt_block_overrides or {}).get(reg.name))
+    return (prompt_block_order(reg, override), reg.name)
 
 
 def _block_type(reg: PromptBlockRegistration) -> str:
@@ -126,20 +102,21 @@ def _block_type(reg: PromptBlockRegistration) -> str:
 def _registration_metadata(
     reg: PromptBlockRegistration,
     *,
+    agent_name: str,
     include_static_content: bool = False,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    override = _override_for(reg, prompt_block_overrides)
+    override = effective_prompt_block_override(agent_name, (prompt_block_overrides or {}).get(reg.name))
     metadata: dict[str, Any] = {
         "name": reg.name,
         "description": reg.description,
         "category": reg.category,
-        "agents": _override_agents(reg, override),
-        "ttl": _override_ttl(reg, override),
-        "order": _override_order(reg, override),
+        "agents": prompt_block_agents(reg, override),
+        "ttl": prompt_block_ttl(reg, override),
+        "order": prompt_block_order(reg, override),
         "configurable": reg.configurable,
         "type": _block_type(reg),
-        "enabled": _override_enabled(reg, override),
+        "enabled": prompt_block_enabled(reg, override),
         "preloadable": prompt_block_is_preloadable(reg, override),
         "cache": {
             "enabled": not reg.no_cache,
@@ -165,13 +142,14 @@ def _session_registrations(
         block_type="dynamic",
         renderable_only=True,
     )
-    registrations = [
-        reg
-        for reg in registrations
-        if _override_enabled(reg, _override_for(reg, prompt_block_overrides))
-        and _override_targets_agent(reg, agent_name, _override_for(reg, prompt_block_overrides))
-    ]
-    registrations.sort(key=lambda reg: _registration_sort_key(reg, prompt_block_overrides))
+    filtered_registrations = []
+    overrides = prompt_block_overrides or {}
+    for reg in registrations:
+        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
+        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
+            filtered_registrations.append(reg)
+    registrations = filtered_registrations
+    registrations.sort(key=lambda reg: _registration_sort_key(reg, agent_name, prompt_block_overrides))
     if names is None:
         return registrations
 
@@ -188,10 +166,6 @@ def _missing_block_statuses(
         return []
 
     found = {reg.name for reg in registrations}
-    # Dedupe while preserving the client-sent order — _session_registrations
-    # already collapses duplicates via set(names), so the missing-names path
-    # has to do the same to stay consistent.
-    unique_names = list(dict.fromkeys(requested_names))
     return [
         {
             "name": name,
@@ -201,7 +175,7 @@ def _missing_block_statuses(
             "content_redacted": False,
             "content_length": 0,
         }
-        for name in unique_names
+        for name in requested_names
         if name not in found
     ]
 
@@ -209,6 +183,7 @@ def _missing_block_statuses(
 def _non_preloadable_block_statuses(
     *,
     requested_names: list[str] | None,
+    agent_name: str,
     registrations: list[PromptBlockRegistration],
     preloadable_registrations: list[PromptBlockRegistration],
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
@@ -218,16 +193,19 @@ def _non_preloadable_block_statuses(
 
     found = {reg.name: reg for reg in registrations}
     preloadable = {reg.name for reg in preloadable_registrations}
-    unique_names = list(dict.fromkeys(requested_names))
     return [
         {
-            **_registration_metadata(found[name], prompt_block_overrides=prompt_block_overrides),
+            **_registration_metadata(
+                found[name],
+                agent_name=agent_name,
+                prompt_block_overrides=prompt_block_overrides,
+            ),
             "status": "not_preloadable",
             "content_included": False,
             "content_redacted": False,
             "content_length": 0,
         }
-        for name in unique_names
+        for name in requested_names
         if name in found and name not in preloadable
     ]
 
@@ -247,12 +225,19 @@ async def _bind_context_block_runtime(
 
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
     if request.skills is not None:
         set_skills(request.skills)
     if request.artifacts is not None:
         set_artifacts(request.artifacts)
-    if request.knowledge_bases is not None:
-        set_knowledge_bases(request.knowledge_bases)
+    allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+        agent_db_id=agent._db_agent_id,
+        agent_name=agent.name,
+        requested_kb_ids=request.knowledge_bases,
+        current_user=current_user,
+    )
+    if allowed_kb_ids is not None:
+        set_knowledge_bases(allowed_kb_ids)
 
 
 async def _build_one_block(
@@ -262,7 +247,11 @@ async def _build_one_block(
     include_content: bool,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    metadata = _registration_metadata(registration, prompt_block_overrides=prompt_block_overrides)
+    metadata = _registration_metadata(
+        registration,
+        agent_name=agent_name,
+        prompt_block_overrides=prompt_block_overrides,
+    )
     try:
         rendered = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
@@ -370,13 +359,18 @@ async def _build_context_blocks_response(
     missing_status_registrations = registrations
     non_preloadable_statuses: list[dict[str, Any]] = []
     if preload_only:
+        overrides = prompt_block_overrides or {}
         preloadable_registrations = [
             registration
             for registration in registrations
-            if prompt_block_is_preloadable(registration, _override_for(registration, prompt_block_overrides))
+            if prompt_block_is_preloadable(
+                registration,
+                effective_prompt_block_override(agent.name, overrides.get(registration.name)),
+            )
         ]
         non_preloadable_statuses = _non_preloadable_block_statuses(
             requested_names=request.names,
+            agent_name=agent.name,
             registrations=registrations,
             preloadable_registrations=preloadable_registrations,
             prompt_block_overrides=prompt_block_overrides,
@@ -426,6 +420,7 @@ async def list_context_blocks(
         "blocks": [
             _registration_metadata(
                 registration,
+                agent_name=agent.name,
                 include_static_content=include_content,
                 prompt_block_overrides=prompt_block_overrides,
             )

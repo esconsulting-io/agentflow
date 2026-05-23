@@ -32,10 +32,13 @@ from collections import OrderedDict
 import json
 import time
 from typing import Any
+from weakref import WeakSet
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.redis_pool import close_redis_client
 
 logger = get_logger()
+_shared_cache_instances: WeakSet[SharedCache] = WeakSet()
 
 
 class _InProcessTTLLRU:
@@ -115,6 +118,7 @@ class SharedCache:
         self._local = _InProcessTTLLRU(max_size=max_local_entries, ttl_sec=ttl_sec)
         self._redis: Any | None = None
         self._redis_checked = False
+        _shared_cache_instances.add(self)
 
     @property
     def cache_name(self) -> str:
@@ -243,6 +247,20 @@ class SharedCache:
             await redis_client.delete(self._redis_key(key))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}")
+
+    async def aclose(self) -> None:
+        """Close this cache's Redis client, if one was opened."""
+        redis_client = self._redis
+        self._redis = None
+        self._redis_checked = False
+        if redis_client is not None:
+            await close_redis_client(redis_client)
+
+
+async def close_shared_cache_clients() -> None:
+    """Close Redis clients owned by all live SharedCache instances."""
+    for cache in list(_shared_cache_instances):
+        await cache.aclose()
 
 
 def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:

@@ -63,7 +63,10 @@ def test_retrieval_capability_endpoint_passes_search_options():
 
     with (
         patch.object(capabilities, "get_agent_by_id", new=AsyncMock(return_value=agent)),
-        patch.object(capabilities, "get_database", new=AsyncMock(return_value=_CapabilityDatabase(["kb_123"]))),
+        patch(
+            "app.endpoints.knowledge_base_scope.get_database",
+            new=AsyncMock(return_value=_CapabilityDatabase(["kb_123"])),
+        ),
         patch.object(capabilities, "_load_capability_history", new=AsyncMock(return_value=[])),
         patch(
             "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
@@ -102,7 +105,10 @@ def test_retrieval_capability_rejects_unassigned_knowledge_base():
 
     with (
         patch.object(capabilities, "get_agent_by_id", new=AsyncMock(return_value=agent)),
-        patch.object(capabilities, "get_database", new=AsyncMock(return_value=_CapabilityDatabase(["allowed-kb"]))),
+        patch(
+            "app.endpoints.knowledge_base_scope.get_database",
+            new=AsyncMock(return_value=_CapabilityDatabase(["allowed-kb"])),
+        ),
         patch.object(capabilities, "_load_capability_history", new=AsyncMock(return_value=[])),
     ):
         response = client.post(

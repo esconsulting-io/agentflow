@@ -5,6 +5,7 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
+import asyncio
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -148,6 +149,7 @@ from framework.database import connection as _db_connection  # noqa: E402 — mu
 from framework.utils import (  # noqa: E402 — must follow sys.path setup above
     redis_pool as _redis_pool,
     request_dedup as _request_dedup,
+    shared_cache as _shared_cache,
 )
 
 
@@ -495,6 +497,19 @@ def pytest_sessionstart(session):  # noqa: ARG001
 
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
+
+    async def _close_async_clients() -> None:
+        await _redis_pool.close_shared_redis()
+        await _shared_cache.close_shared_cache_clients()
+        litellm_service = sys.modules.get("framework.llm.litellm_service")
+        if litellm_service is not None:
+            close_budget_redis = getattr(litellm_service, "close_budget_redis", None)
+            if close_budget_redis is not None:
+                await close_budget_redis()
+
+    with contextlib.suppress(Exception):
+        asyncio.run(_close_async_clients())
+
     print("\n" + "=" * 60)
     if exitstatus == 0:
         print("✅ All tests passed!")

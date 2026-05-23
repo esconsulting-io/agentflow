@@ -166,6 +166,52 @@ async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is
 
 
 @pytest.mark.asyncio
+async def test_build_registered_prompt_blocks_applies_config_after_metadata_overrides(monkeypatch):
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    registry._register(
+        PromptBlockRegistration(
+            name="retargeted_context",
+            agents=["OtherAgent"],
+            builder=_builder("retargeted_context"),
+            configurable=True,
+        )
+    )
+    registry._register(
+        PromptBlockRegistration(
+            name="unselected_context",
+            agents=["Agent"],
+            builder=_builder("unselected_context"),
+            configurable=True,
+        )
+    )
+
+    async def _load_db_prompt_blocks(_agent_name: str, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+        assert include_disabled is True
+        return [
+            {
+                "name": "retargeted_context",
+                "type": "dynamic",
+                "agents": ["Agent"],
+                "enabled": True,
+            }
+        ]
+
+    monkeypatch.setattr(db_blocks, "load_db_prompt_blocks", _load_db_prompt_blocks)
+
+    context_blocks, _db_rows = await db_blocks.build_registered_prompt_blocks(
+        "Agent",
+        registry=registry,
+        prompt_config={"dynamic_block_ids": ["retargeted_context"]},
+    )
+
+    assert context_blocks == {
+        "retargeted_context": "<retargeted_context>\nretargeted_context body\n</retargeted_context>"
+    }
+
+
+@pytest.mark.asyncio
 async def test_build_blocks_empty_names_builds_nothing():
     registry = PromptBlockRegistry()
 
@@ -175,6 +221,20 @@ async def test_build_blocks_empty_names_builds_nothing():
     registry._register(PromptBlockRegistration(name="cached_context", agents=["Agent"], builder=_unexpected_builder))
 
     assert await registry.build_blocks("Agent", names=[]) == {}
+
+
+@pytest.mark.asyncio
+async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    registry._register(PromptBlockRegistration(name="shared_context", agents=["Agent"], builder=_builder("shared")))
+
+    result = await registry.build_blocks(
+        "Agent",
+        metadata_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+    )
+
+    assert result == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
 
 
 @pytest.mark.asyncio

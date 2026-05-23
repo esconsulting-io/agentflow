@@ -10,9 +10,7 @@ pytestmark = pytest.mark.unit
 
 
 def _reset_pool_state() -> None:
-    redis_pool._redis_client = None
-    redis_pool._redis_checked = False
-    redis_pool._redis_loop = None
+    redis_pool.reset_shared_redis()
 
 
 def test_shared_redis_client_is_rebuilt_when_event_loop_changes(monkeypatch):
@@ -50,3 +48,4 @@ def test_shared_redis_client_is_rebuilt_when_event_loop_changes(monkeypatch):
     assert first is clients[0]
     assert second is clients[1]
     assert clients[0].closed is True
+    assert clients[1].closed is True

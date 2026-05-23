@@ -115,6 +115,58 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
     @pytest.mark.asyncio
+    async def test_tenant_bootstrap_error_propagates(self, registry):
+        """Fatal tenant bootstrap failures must not silently seed a registry cache."""
+        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+
+        db = AsyncMock()
+        db.list_agents = AsyncMock(return_value=[])
+        bootstrap_error = TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"]))
+
+        async def fake_get_database():
+            return db
+
+        with (
+            patch("framework.agents.database_registry.get_database", fake_get_database),
+            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch(
+                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                AsyncMock(side_effect=bootstrap_error),
+            ),
+            pytest.raises(TenantBootstrapError),
+        ):
+            await registry._ensure_tenant_initialized()
+
+        db.list_agents.assert_not_awaited()
+        assert "tenant_a" not in registry._name_to_id_cache
+        assert "tenant_a" not in registry._bootstrapped_tenants
+
+    @pytest.mark.asyncio
+    async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
+        """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
+        db = AsyncMock()
+        db.list_agents = AsyncMock(return_value=[])
+        bootstrap_error = RuntimeError("tenant scope missing")
+
+        async def fake_get_database():
+            return db
+
+        with (
+            patch("framework.agents.database_registry.get_database", fake_get_database),
+            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch(
+                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                AsyncMock(side_effect=bootstrap_error),
+            ),
+            pytest.raises(RuntimeError, match="tenant scope missing"),
+        ):
+            await registry._ensure_tenant_initialized()
+
+        db.list_agents.assert_not_awaited()
+        assert "tenant_a" not in registry._name_to_id_cache
+        assert "tenant_a" not in registry._bootstrapped_tenants
+
+    @pytest.mark.asyncio
     async def test_invalidate_cache_scoped_to_tenant(self, registry):
         """invalidate_cache() without global flag only clears current tenant."""
 

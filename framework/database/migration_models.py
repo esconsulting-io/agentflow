@@ -738,7 +738,8 @@ class PromptConfig(Base):
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(String(255), nullable=True)  # NULL means tenant default
-    block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    static_block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    dynamic_block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     custom_instructions = Column(Text, nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

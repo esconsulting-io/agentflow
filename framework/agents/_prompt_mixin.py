@@ -20,11 +20,13 @@ from framework.personalization import (
     voice_label,
 )
 from framework.prompts import PromptBuilder, build_prompt
-from framework.prompts.configuration import normalize_prompt_block_ids
+from framework.prompts.configuration import static_block_ids_with_custom_instructions
 from framework.prompts.runtime_blocks import (
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
+    add_registered_prompt_block_groups_to_request_context,
     compose_user_content_with_runtime_context,
-    route_registered_prompt_blocks,
+    configured_dynamic_block_names,
+    route_configured_registered_prompt_blocks,
 )
 from framework.utils.datetime_utils import format_datetime_block
 
@@ -63,50 +65,30 @@ class PromptMixin:
         config = prompt_configs.get(self._db_agent_id)
         return config if isinstance(config, dict) else None
 
-    def _configured_session_block_names(self, prompt_config: dict[str, Any] | None) -> list[str] | None:
-        """Return dynamic block names allowed by a saved prompt config.
-
-        ``prompt_configs.block_ids`` may include configurable dynamic blocks.
-        Default configs often contain only static block IDs, so absence of any
-        dynamic block IDs means "use dynamic defaults" rather than "disable
-        every configurable dynamic block."
-        """
-        if not isinstance(prompt_config, dict):
-            return None
-
-        raw_block_ids = prompt_config.get("block_ids")
-        if not isinstance(raw_block_ids, list):
-            return None
-
-        from framework.prompts.block_registry import prompt_block_registry
-
-        registrations = prompt_block_registry.list(self.name, block_type="dynamic", renderable_only=True)
-        if not any(reg.configurable for reg in registrations):
-            return None
-
-        selected = set(normalize_prompt_block_ids(raw_block_ids))
-        configurable_names = {reg.name for reg in registrations if reg.configurable}
-        if selected.isdisjoint(configurable_names):
-            return None
-
-        return [reg.name for reg in registrations if not reg.configurable or reg.name in selected]
-
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
 
     def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
-        block_ids = prompt_config.get("block_ids")
-        if not isinstance(block_ids, list) or not block_ids:
+        static_block_ids = prompt_config.get("static_block_ids")
+        if not isinstance(static_block_ids, list):
             return None
+        custom_instructions = prompt_config.get("custom_instructions")
+        custom_instruction_text: str | None = None
+        if isinstance(custom_instructions, str):
+            custom_instruction_text = custom_instructions
+        elif isinstance(self.config.custom_instructions, str):
+            custom_instruction_text = self.config.custom_instructions
+        static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instruction_text)
 
-        # Cache keyed on the canonical JSON encoding of prompt_config. The
-        # encoding is stable (sort_keys) so structurally equal configs map to
-        # the same key; strings are natively hashable so no separate digest
-        # is needed. prompt_config is stable within a conversation, but a
-        # dynamic @prompt_block builder's output can evolve without the
-        # config changing, so entries carry a TTL and stale renders get
-        # rebuilt.
-        cache_key = json.dumps(prompt_config, sort_keys=True)
+        # Cache only on fields that affect the static base prompt; dynamic
+        # block selections are rendered separately per request.
+        cache_key = json.dumps(
+            {
+                "custom_instructions": custom_instruction_text,
+                "static_block_ids": static_block_ids,
+            },
+            sort_keys=True,
+        )
         now = time.monotonic()
         cached = self._configured_prompt_cache.get(cache_key)
         if cached is not None:
@@ -120,13 +102,10 @@ class PromptMixin:
 
         try:
             builder = PromptBuilder(self.name)
-            builder.set_enabled_blocks(block_ids)
+            builder.set_enabled_blocks(static_block_ids)
 
-            custom_instructions = prompt_config.get("custom_instructions")
-            if isinstance(custom_instructions, str):
-                builder.set_custom_instructions(custom_instructions)
-            elif isinstance(self.config.custom_instructions, str):
-                builder.set_custom_instructions(self.config.custom_instructions)
+            if custom_instruction_text is not None:
+                builder.set_custom_instructions(custom_instruction_text)
 
             result = builder.build()
             if len(self._configured_prompt_cache) >= 100:
@@ -151,9 +130,15 @@ class PromptMixin:
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
-        base_prompt = (request_context or {}).get("system_prompt_override") or configured_prompt or self.system_prompt
+        system_prompt_override = (request_context or {}).get("system_prompt_override")
+        if isinstance(system_prompt_override, str):
+            base_prompt = system_prompt_override
+        elif configured_prompt is not None:
+            base_prompt = configured_prompt
+        else:
+            base_prompt = self.system_prompt
 
-        parts: list[str] = [base_prompt]
+        parts: list[str] = [base_prompt] if base_prompt.strip() else []
 
         session_context = self._build_session_context_block(request_context)
         if session_context:
@@ -256,10 +241,13 @@ class PromptMixin:
 
         cache_hit = False
         prompt_config = self._get_runtime_prompt_configuration(ctx)
-        session_block_names = self._configured_session_block_names(prompt_config)
-        session_block_name_set = set(session_block_names) if session_block_names is not None else None
         raw_prompt_block_overrides = ctx.get("_prompt_block_overrides")
         prompt_block_overrides = raw_prompt_block_overrides if isinstance(raw_prompt_block_overrides, dict) else {}
+        session_block_names = configured_dynamic_block_names(
+            self.name,
+            prompt_config,
+            prompt_block_overrides=prompt_block_overrides,
+        )
         try:
             from framework.prompts.block_registry import prompt_block_registry
 
@@ -274,10 +262,6 @@ class PromptMixin:
                 snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             if isinstance(snapshot, dict):
                 registry_blocks = dict(snapshot)
-                if session_block_name_set is not None:
-                    registry_blocks = {
-                        key: value for key, value in registry_blocks.items() if key in session_block_name_set
-                    }
                 cache_hit = True
             elif snapshot is None:
                 # Sentinel: endpoint attempted build_blocks but got empty/timeout.
@@ -298,22 +282,16 @@ class PromptMixin:
                 )
                 all_snapshots[snapshot_key] = registry_blocks
 
-            routed_blocks = route_registered_prompt_blocks(
+            routed_blocks = route_configured_registered_prompt_blocks(
                 registry_blocks,
                 agent_name=self.name,
+                prompt_config=prompt_config,
                 prompt_block_overrides=prompt_block_overrides,
             )
-            for value in routed_blocks.sorted_user_prefixes():
-                target = ctx.setdefault("_user_prompt_prefix_blocks", [])
-                if isinstance(target, list):
-                    target.append(value)
-            for value in routed_blocks.sorted_user_reminders():
-                target = ctx.setdefault("_user_prompt_reminder_blocks", [])
-                if isinstance(target, list):
-                    target.append(value)
-            for _, block_name, content in sorted(routed_blocks.system_blocks):
-                if block_name not in blocks:
-                    blocks[block_name] = content
+            ctx["runtime_prompt_blocks"] = blocks
+            add_registered_prompt_block_groups_to_request_context(ctx, routed_blocks)
+            runtime_blocks = ctx.get("runtime_prompt_blocks")
+            blocks = runtime_blocks if isinstance(runtime_blocks, dict) else blocks
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
@@ -322,7 +300,7 @@ class PromptMixin:
 
         ctx["runtime_prompt_blocks"] = blocks
 
-        # Surface which context blocks were injected — useful for debugging
+        # Surface which dynamic blocks were injected — useful for debugging
         # "why doesn't the agent know about X?" Persisted via execution metrics.
         ctx["_context_blocks_injected"] = list(blocks.keys())
 
@@ -403,7 +381,7 @@ class PromptMixin:
         include_datetime: bool = True,
     ) -> list[str]:
         """
-        Build composable LLM-only context blocks injected into the active user turn.
+        Build composable LLM-only dynamic blocks injected into the active user turn.
 
         Returns a list so new context types can be appended here without changing
         the injection contract in _inject_runtime_context_into_messages.
@@ -482,7 +460,7 @@ class PromptMixin:
         avoid a double-wrap. Page / selection context still applies.
 
         ``request_context`` is fixed for the whole ``_do()`` run, so the
-        prefixes, reminders, and non-datetime context blocks derive from it
+        prefixes, reminders, and non-datetime dynamic blocks derive from it
         and are invariant for the run: resolved once into ``invariants`` and
         reused every turn so the provider prompt-cache prefix stays stable.
 

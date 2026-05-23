@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import context_blocks
@@ -26,6 +27,14 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
 async def _builder() -> str:
     return "unused"
+
+
+async def test_context_blocks_request_rejects_malformed_runtime_scope_values():
+    with pytest.raises(ValidationError, match="cannot contain leading or trailing whitespace"):
+        context_blocks.ContextBlocksBuildRequest(names=[" personalization "])
+
+    with pytest.raises(ValidationError, match="duplicate value 'kb-a'"):
+        context_blocks.ContextBlocksBuildRequest(knowledge_bases=["kb-a", "kb-a"])
 
 
 def _agent() -> SimpleNamespace:
@@ -181,8 +190,17 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         )
         return {block_name: f"{block_name} rendered secret"}
 
+    async def _resolve_requested_agent_knowledge_base_scope(**kwargs):
+        requested = kwargs.get("requested_kb_ids")
+        return None if requested is None else list(requested)
+
     monkeypatch.setattr(context_blocks, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(context_blocks, "_load_user_settings", _load_user_settings)
+    monkeypatch.setattr(
+        context_blocks,
+        "resolve_requested_agent_knowledge_base_scope",
+        _resolve_requested_agent_knowledge_base_scope,
+    )
     monkeypatch.setattr(context_blocks.prompt_block_registry, "list", _list)
     monkeypatch.setattr(context_blocks.prompt_block_registry, "build_blocks", _build_blocks)
 

@@ -637,6 +637,20 @@ def _build_agent_run_kwargs(config: dict[str, Any]) -> dict[str, Any]:
     return run_kwargs
 
 
+def _bind_journey_resource_scopes(config: dict[str, Any]) -> None:
+    kb_ids = config.get("knowledge_bases")
+    if isinstance(kb_ids, list):
+        set_knowledge_bases(kb_ids)
+
+    skill_names = config.get("skills")
+    if isinstance(skill_names, list):
+        set_skills(skill_names)
+
+    artifact_names = config.get("artifacts")
+    if isinstance(artifact_names, list):
+        set_artifacts(artifact_names)
+
+
 @router.post("/chat", response_model=NodeExecutionResponse)
 async def execute_journey_agentflow_chat(
     payload: NodeExecutionPayload,
@@ -852,17 +866,7 @@ async def execute_journey_agentflow_chat(
 
         request_context = _build_journey_request_context(payload)
 
-        kb_ids = config.get("knowledge_bases")
-        if isinstance(kb_ids, list) and kb_ids:
-            set_knowledge_bases(kb_ids)
-
-        skill_names = config.get("skills")
-        if isinstance(skill_names, list) and skill_names:
-            set_skills(skill_names)
-
-        artifact_names = config.get("artifacts")
-        if isinstance(artifact_names, list) and artifact_names:
-            set_artifacts(artifact_names)
+        _bind_journey_resource_scopes(config)
 
         run_kwargs = _build_agent_run_kwargs(config)
         selected_tools = run_kwargs.get("selected_tools")

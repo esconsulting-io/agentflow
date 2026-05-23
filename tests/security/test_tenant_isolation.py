@@ -720,7 +720,8 @@ async def _seed_prompt_config(
     agent_id: str,
     user_id: str | None,
     custom_instructions: str,
-    block_ids: list[str] | None = None,
+    static_block_ids: list[str] | None = None,
+    dynamic_block_ids: list[str] | None = None,
 ) -> None:
     """Seed a ``prompt_configs`` row in the given tenant.
 
@@ -736,13 +737,17 @@ async def _seed_prompt_config(
             await session.execute(
                 sa.text(
                     "INSERT INTO prompt_configs "
-                    "(agent_id, user_id, block_ids, custom_instructions) "
-                    "VALUES (:agent_id, :user_id, CAST(:block_ids AS jsonb), :custom_instructions)"
+                    "(agent_id, user_id, static_block_ids, dynamic_block_ids, custom_instructions) "
+                    "VALUES ("
+                    ":agent_id, :user_id, CAST(:static_block_ids AS jsonb), "
+                    "CAST(:dynamic_block_ids AS jsonb), :custom_instructions"
+                    ")"
                 ),
                 {
                     "agent_id": agent_id,
                     "user_id": user_id,
-                    "block_ids": json.dumps(block_ids or []),
+                    "static_block_ids": json.dumps(static_block_ids or []),
+                    "dynamic_block_ids": json.dumps(dynamic_block_ids or []),
                     "custom_instructions": custom_instructions,
                 },
             )
@@ -844,7 +849,7 @@ class TestPromptConfigIsolation:
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.put(
             f"/api/v1/agent/{agent_id}/prompts/config",
-            json={"block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
+            json={"static_block_ids": [], "dynamic_block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
         )
         assert resp.status_code < 500, f"Tenant B PUT returned 5xx ({resp.status_code}) body={resp.text!r}"
 

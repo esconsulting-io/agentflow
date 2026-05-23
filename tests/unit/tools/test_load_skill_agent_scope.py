@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, set_full_context, set_skills
 from framework.exceptions import ToolError
 from framework.skills import Skill
 from tools.internal import load_skill as load_skill_module
@@ -51,6 +51,24 @@ async def test_load_skill_returns_body_for_bound_skill():
         result = await load_skill_module.load_skill("account-magazine")
 
     assert result == "playbook body"
+
+
+async def test_load_skill_respects_empty_run_scope():
+    async def _list_skills(*, db, agent_id, scope=None):
+        assert agent_id == "agent-main"
+        assert scope == []
+        return []
+
+    set_skills([])
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("account-magazine")
+
+    assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
+    assert "not found in this agent's catalog" in str(exc_info.value)
 
 
 async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():

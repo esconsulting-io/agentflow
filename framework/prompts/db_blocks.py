@@ -8,6 +8,8 @@ from framework.database.base import PromptBlockData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_is_preloadable, prompt_block_registry
+from framework.prompts.metadata_overrides import effective_prompt_block_override
+from framework.prompts.runtime_blocks import configured_dynamic_block_names
 
 logger = get_logger()
 
@@ -65,19 +67,29 @@ async def build_registered_prompt_blocks(
     *,
     registry: PromptBlockRegistry = prompt_block_registry,
     preload_only: bool = False,
+    names: list[str] | None = None,
+    prompt_config: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
     db_prompt_blocks = await load_db_prompt_blocks(agent_name, include_disabled=True)
     metadata_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
-    names: list[str] | None = None
     if preload_only:
         names = [
             reg.name
             for reg in registry.list(None if metadata_overrides else agent_name, block_type="dynamic")
-            if prompt_block_is_preloadable(reg, metadata_overrides.get(reg.name))
+            if prompt_block_is_preloadable(
+                reg, effective_prompt_block_override(agent_name, metadata_overrides.get(reg.name))
+            )
         ]
         if not names:
             return {}, db_prompt_blocks
+    elif names is None and prompt_config is not None:
+        names = configured_dynamic_block_names(
+            agent_name,
+            prompt_config,
+            prompt_block_overrides=metadata_overrides,
+            registry=registry,
+        )
     context_blocks = await registry.build_blocks(
         agent_name,
         block_type="dynamic",

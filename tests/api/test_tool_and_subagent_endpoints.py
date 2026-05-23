@@ -1,5 +1,6 @@
 import asyncio
 import types
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from httpx import ASGITransport, AsyncClient
@@ -69,6 +70,23 @@ def test_registry(monkeypatch):
     async def _mock_load_prompt_configs(_user_id: str):
         return {}
 
+    async def _mock_fetch_user_profile():
+        return {}
+
+    async def _mock_build_registered_prompt_blocks(*_args, **_kwargs):
+        return None, []
+
+    async def _mock_rebuild_llm_history_from_parts(
+        _conversation_id: str,
+        _parent_call_id: str | None = None,
+        include_seq_map: bool = False,
+        *_args,
+        **_kwargs,
+    ):
+        if include_seq_map:
+            return [], []
+        return []
+
     async def _mock_get_conversation(conversation_id: str):
         return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0)
 
@@ -78,6 +96,13 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _mock_fetch_user_profile)
+    monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks)
+    monkeypatch.setattr(
+        Agent,
+        "_rebuild_llm_history_from_parts",
+        staticmethod(_mock_rebuild_llm_history_from_parts),
+    )
     monkeypatch.setattr(
         execution_endpoints,
         "prime_tenant_artifact_types_best_effort",
@@ -118,8 +143,11 @@ class MinimalSubAgent(SubAgent):
 
 
 class InputCapturingSubAgent(SubAgent):
-    captured_input: str | None = None
+    captured_input: Any | None = None
     captured_request_context: dict[str, object] | None = None
+    captured_kwargs: dict[str, object] = {}
+    captured_context_history: list[dict[str, object]] = []
+    captured_context_seq_map: list[int | None] | None = None
 
     def __init__(self):
         super().__init__(name="MemoryMini", description="Capture enriched input")
@@ -128,6 +156,9 @@ class InputCapturingSubAgent(SubAgent):
         InputCapturingSubAgent.captured_input = _input
         request_context = kwargs.get("request_context")
         InputCapturingSubAgent.captured_request_context = request_context if isinstance(request_context, dict) else None
+        InputCapturingSubAgent.captured_kwargs = kwargs
+        InputCapturingSubAgent.captured_context_history = context.conversation_history
+        InputCapturingSubAgent.captured_context_seq_map = context.conversation_history_seq_map
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -360,6 +391,252 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert "What should I do about Acme?" in persisted_turn_input
     assert "<archival_memory>" in persisted_turn_input
     assert "Acme renewal deadline is May 12." in persisted_turn_input
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent context parity")
+    sub = InputCapturingSubAgent()
+    sub._db_agent_id = "db-sub-agent-context"
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+    user_parts: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return types.SimpleNamespace(id=conversation_id, metadata={}, replay_version=0, source=None)
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+        return None
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    async def _mock_rebuild_llm_history_from_parts(
+        conversation_id: str,
+        parent_call_id: str | None = None,
+        include_seq_map: bool = False,
+        *_args,
+        **_kwargs,
+    ):
+        assert conversation_id == "c_direct_context"
+        assert parent_call_id is None
+        assert include_seq_map is True
+        return [{"role": "user", "content": "previous turn"}], [7]
+
+    attachment_payload = [
+        {
+            "metadata": {
+                "file_id": "file-1",
+                "original_name": "brief.txt",
+                "file_type": "text/plain",
+            },
+            "content": {"text": "Attachment body"},
+        }
+    ]
+    entity_payload = [
+        {
+            "system": "crm",
+            "type": "account",
+            "id": "acct-1",
+            "name": "Acme",
+            "content": "CRM context body",
+        }
+    ]
+    kb_payload = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "Sales KB",
+                "chunk": {
+                    "id": "chunk-1",
+                    "source_file": "kb.txt",
+                    "chunk_index": 0,
+                    "content": "Knowledge base body",
+                },
+            }
+        ],
+    }
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(
+        Agent,
+        "_rebuild_llm_history_from_parts",
+        staticmethod(_mock_rebuild_llm_history_from_parts),
+    )
+    monkeypatch.setattr(
+        execution_endpoints,
+        "resolve_requested_agent_knowledge_base_scope",
+        AsyncMock(return_value=["kb-1"]),
+    )
+    monkeypatch.setattr(
+        execution_endpoints,
+        "gather_authorized_attachment_contents",
+        AsyncMock(return_value=attachment_payload),
+    )
+    monkeypatch.setattr(execution_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
+    monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
+
+    InputCapturingSubAgent.captured_input = None
+    InputCapturingSubAgent.captured_request_context = None
+    InputCapturingSubAgent.captured_kwargs = {}
+    InputCapturingSubAgent.captured_context_history = []
+    InputCapturingSubAgent.captured_context_seq_map = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        payload = {
+            "message": "Summarize this",
+            "conversation_id": "c_direct_context",
+            "message_id": "m_direct_context",
+            "stream": False,
+            "verbose": True,
+            "attachment_ids": ["file-1"],
+            "context_refs": [{"system": "crm", "type": "account", "id": "acct-1"}],
+            "knowledge_bases": ["kb-1"],
+        }
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            json=payload,
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert InputCapturingSubAgent.captured_input is not None
+    assert "Summarize this" in InputCapturingSubAgent.captured_input
+    assert "<resolved_mention" in InputCapturingSubAgent.captured_input
+    assert "<retrieved_knowledge" in InputCapturingSubAgent.captured_input
+    assert "<attached_document" in InputCapturingSubAgent.captured_input
+    assert "CRM context body" in InputCapturingSubAgent.captured_input
+    assert "Knowledge base body" in InputCapturingSubAgent.captured_input
+    assert "Attachment body" in InputCapturingSubAgent.captured_input
+
+    assert InputCapturingSubAgent.captured_context_history == [{"role": "user", "content": "previous turn"}]
+    assert InputCapturingSubAgent.captured_kwargs["conversation_history_seq_map"] == [7]
+    assert InputCapturingSubAgent.captured_context_seq_map is None
+    assert InputCapturingSubAgent.captured_kwargs["history_preloaded"] is True
+
+    assert len(user_parts) == 1
+    assert user_parts[0]["content"] == "Summarize this"
+    assert user_parts[0]["enrichment_data"] == {
+        "attachments": [{"file_id": "file-1", "filename": "brief.txt", "file_type": "text/plain"}],
+        "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
+        "kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1},
+    }
+    persisted_turn_input = user_parts[0]["turn_input"]["content"]
+    assert "<resolved_mention" in persisted_turn_input
+    assert "<retrieved_knowledge" in persisted_turn_input
+    assert "<attached_document" in persisted_turn_input
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_image_attachment_overrides_text_only_model(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent image model parity")
+    sub = InputCapturingSubAgent()
+    sub._db_agent_id = "db-sub-agent-image"
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+    user_parts: list[dict[str, object]] = []
+
+    async def _mock_get_conversation(conversation_id: str):
+        return types.SimpleNamespace(id=conversation_id, agent_id="db-sub-agent-image", metadata={}, replay_version=0)
+
+    async def _mock_add_user_message_part(**kwargs):
+        user_parts.append(kwargs)
+        return None
+
+    image_payload = [
+        {
+            "metadata": {
+                "file_id": "img-1",
+                "original_name": "chart.png",
+                "file_type": ".PNG",
+                "url": "https://example.com/chart.png",
+            },
+            "content": {"text": "Chart OCR fallback"},
+        }
+    ]
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(
+        execution_endpoints,
+        "gather_authorized_attachment_contents",
+        AsyncMock(return_value=image_payload),
+    )
+
+    InputCapturingSubAgent.captured_input = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            json={
+                "message": "What is in this chart?",
+                "conversation_id": "c_direct_image",
+                "message_id": "m_direct_image",
+                "stream": False,
+                "attachment_ids": ["img-1"],
+                "model": "xai/grok-4.3",
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert isinstance(InputCapturingSubAgent.captured_input, list)
+    assert InputCapturingSubAgent.captured_input[0]["type"] == "text"
+    assert any(part.get("type") == "image_url" for part in InputCapturingSubAgent.captured_input)
+    assert len(user_parts) == 1
+    turn_input = user_parts[0]["turn_input"]
+    assert turn_input["kind"] == "parts"
+    assert any(part.get("type") == "image_url" for part in turn_input["content"])
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_rejects_regenerate_marker(test_registry):
+    master = Agent(name="MainAgent", description="direct sub-agent regenerate guard")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            json={
+                "message": "redo that",
+                "conversation_id": "c_direct_regen",
+                "message_id": "m_direct_regen",
+                "regenerate_after_user_part_id": "part-user-1",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 400
+    assert "main chat endpoint" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -611,6 +888,59 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     assert user_parts[0]["seq"] == 88
 
     assert SeqCapturingSubAgent.seen_initial_seq == 89
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_direct_rejects_existing_conversation_for_different_agent(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent owner guard")
+    sub = SeqCapturingSubAgent()
+    sub._db_agent_id = "db-sub-seqmini-owner"
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+    add_user_message_part = AsyncMock(return_value=None)
+    reserve_seq_block = AsyncMock(return_value=88)
+
+    async def _mock_get_conversation(conversation_id: str):
+        return types.SimpleNamespace(
+            id=conversation_id,
+            agent_id="db-other-agent",
+            metadata={},
+            replay_version=0,
+            source=None,
+        )
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str):
+        return None
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", add_user_message_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", reserve_seq_block)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            json={
+                "message": "hello wrong thread",
+                "conversation_id": "c_wrong_owner",
+                "message_id": "m_wrong_owner",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    assert "different agent" in resp.json()["detail"]
+    reserve_seq_block.assert_not_awaited()
+    add_user_message_part.assert_not_awaited()
 
 
 @pytest.mark.asyncio

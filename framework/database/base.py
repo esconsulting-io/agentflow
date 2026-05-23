@@ -378,7 +378,8 @@ class PromptConfigData(BaseModel):
     id: str
     agent_id: str
     user_id: str | None = None
-    block_ids: list[str]
+    static_block_ids: list[str]
+    dynamic_block_ids: list[str]
     custom_instructions: str | None = None
     created_by_user_id: str | None = None
     created_at: datetime
@@ -941,7 +942,8 @@ class DatabaseInterface(ABC):
         *,
         agent_id: str,
         user_id: str | None,
-        block_ids: list[str],
+        static_block_ids: list[str],
+        dynamic_block_ids: list[str],
         custom_instructions: str | None,
         created_by_user_id: str | None,
     ) -> PromptConfigData:

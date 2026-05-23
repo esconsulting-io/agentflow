@@ -74,8 +74,18 @@ def _reset_stub_builder() -> Iterator[None]:
     _StubBuilder.instances = []
 
 
-def _config(block_ids: list[str], **extra: Any) -> dict[str, Any]:
-    return {"block_ids": block_ids, **extra}
+def _config(static_block_ids: list[str], **extra: Any) -> dict[str, Any]:
+    return {"static_block_ids": static_block_ids, **extra}
+
+
+def _cache_key(static_block_ids: list[str], custom_instructions: str | None = None) -> str:
+    return json.dumps(
+        {
+            "custom_instructions": custom_instructions,
+            "static_block_ids": static_block_ids,
+        },
+        sort_keys=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -83,12 +93,20 @@ def _config(block_ids: list[str], **extra: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_returns_none_when_block_ids_missing_or_empty():
+def test_returns_none_when_static_block_ids_missing_or_malformed():
     host = _MixinHost()
     assert host._build_configured_system_prompt({}) is None
-    assert host._build_configured_system_prompt({"block_ids": []}) is None
-    assert host._build_configured_system_prompt({"block_ids": "not-a-list"}) is None
+    assert host._build_configured_system_prompt({"static_block_ids": "not-a-list"}) is None
     assert _StubBuilder.instances == []
+
+
+def test_empty_static_block_ids_is_authoritative():
+    host = _MixinHost()
+    rendered = host._build_configured_system_prompt({"static_block_ids": []})
+
+    assert rendered is not None
+    assert len(_StubBuilder.instances) == 1
+    assert _StubBuilder.instances[0].enabled_blocks == []
 
 
 def test_first_call_builds_and_caches():
@@ -99,8 +117,7 @@ def test_first_call_builds_and_caches():
 
     assert rendered is not None
     assert len(_StubBuilder.instances) == 1
-    # The cache key is the canonical JSON encoding of the full config.
-    expected_key = json.dumps(cfg, sort_keys=True)
+    expected_key = _cache_key(["role", "communication"])
     assert expected_key in host._configured_prompt_cache
     cached_prompt, _ = host._configured_prompt_cache[expected_key]
     assert cached_prompt == rendered
@@ -123,8 +140,8 @@ def test_key_ordering_does_not_affect_cache_lookup():
     cache entry — ``json.dumps(..., sort_keys=True)`` canonicalises ordering.
     """
     host = _MixinHost()
-    cfg_ab = {"block_ids": ["role"], "custom_instructions": "be terse"}
-    cfg_ba = {"custom_instructions": "be terse", "block_ids": ["role"]}
+    cfg_ab = {"static_block_ids": ["role"], "custom_instructions": "be terse"}
+    cfg_ba = {"custom_instructions": "be terse", "static_block_ids": ["role"]}
 
     first = host._build_configured_system_prompt(cfg_ab)
     second = host._build_configured_system_prompt(cfg_ba)
@@ -132,6 +149,19 @@ def test_key_ordering_does_not_affect_cache_lookup():
     assert first == second
     assert len(_StubBuilder.instances) == 1
     assert len(host._configured_prompt_cache) == 1
+
+
+def test_context_config_does_not_affect_static_prompt_cache_key():
+    host = _MixinHost()
+    cfg_a = _config(["role"], dynamic_block_ids=["available_skills"], last_updated="first")
+    cfg_b = _config(["role"], dynamic_block_ids=[], last_updated="second")
+
+    first = host._build_configured_system_prompt(cfg_a)
+    second = host._build_configured_system_prompt(cfg_b)
+
+    assert first == second
+    assert len(_StubBuilder.instances) == 1
+    assert list(host._configured_prompt_cache) == [_cache_key(["role"])]
 
 
 def test_distinct_configs_occupy_distinct_cache_slots():
@@ -204,7 +234,7 @@ def test_cache_hit_promotes_entry_to_most_recently_used():
     host._build_configured_system_prompt(cfg_a)
 
     keys = list(host._configured_prompt_cache.keys())
-    assert keys[-1] == json.dumps(cfg_a, sort_keys=True)
+    assert keys[-1] == _cache_key(["a"])
 
 
 def test_cache_evicts_least_recently_used_when_full():
@@ -218,5 +248,5 @@ def test_cache_evicts_least_recently_used_when_full():
     host._build_configured_system_prompt(cfg_new)
 
     assert "prefilled-0" not in host._configured_prompt_cache
-    assert json.dumps(cfg_new, sort_keys=True) in host._configured_prompt_cache
+    assert _cache_key(["fresh-config"]) in host._configured_prompt_cache
     assert len(host._configured_prompt_cache) == 100

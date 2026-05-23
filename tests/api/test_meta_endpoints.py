@@ -14,6 +14,7 @@ import pytest
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.database.connection import set_current_tenant
 from framework.services.tenant_llm_service import TenantModelPolicy
 
 pytestmark = [pytest.mark.api]
@@ -45,6 +46,7 @@ def client_with_stub_registry(monkeypatch):
     # reset the tenant registry to None (tests/api/ has no autouse
     # fixture that does this — tests/unit/conftest.py does).
     set_agent_registry(_StubRegistry())
+    set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
         auth0_user_id="auth0|test",
@@ -55,6 +57,7 @@ def client_with_stub_registry(monkeypatch):
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        set_current_tenant(None)
         set_agent_registry(None)
 
 

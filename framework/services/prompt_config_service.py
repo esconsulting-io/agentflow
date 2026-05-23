@@ -9,7 +9,11 @@ from typing import Any
 
 from framework.database.base import PromptConfigData
 from framework.database.connection import get_database
-from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
+from framework.prompts.configuration import (
+    normalize_prompt_block_ids,
+    normalize_prompt_custom_instructions,
+    static_block_ids_with_custom_instructions,
+)
 
 
 class PromptConfigService:
@@ -49,15 +53,20 @@ class PromptConfigService:
         *,
         agent_id: str,
         user_id: str,
-        block_ids: list[str],
+        static_block_ids: list[str],
+        dynamic_block_ids: list[str],
         custom_instructions: str | None,
     ) -> PromptConfigData:
         db = await get_database()
+        normalized_custom_instructions = normalize_prompt_custom_instructions(custom_instructions)
         return await db.upsert_prompt_config(
             agent_id=agent_id,
             user_id=user_id,
-            block_ids=normalize_prompt_block_ids(block_ids),
-            custom_instructions=normalize_prompt_custom_instructions(custom_instructions),
+            static_block_ids=static_block_ids_with_custom_instructions(
+                static_block_ids, normalized_custom_instructions
+            ),
+            dynamic_block_ids=normalize_prompt_block_ids(dynamic_block_ids),
+            custom_instructions=normalized_custom_instructions,
             created_by_user_id=user_id,
         )
 
@@ -67,7 +76,11 @@ class PromptConfigService:
 
     def _to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
         return {
-            "block_ids": list(config.block_ids),
+            "static_block_ids": static_block_ids_with_custom_instructions(
+                config.static_block_ids,
+                config.custom_instructions,
+            ),
+            "dynamic_block_ids": list(config.dynamic_block_ids),
             "custom_instructions": config.custom_instructions,
             "last_updated": config.updated_at.isoformat(),
         }

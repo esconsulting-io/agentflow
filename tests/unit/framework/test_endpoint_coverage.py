@@ -84,6 +84,10 @@ class TestRemovedFieldsRejected:
                 reset_conversation_history=True,
             )
 
+    def test_system_prompt_preview_rejects_unknown_fields(self):
+        with pytest.raises(ValidationError, match="block_ids"):
+            SystemPromptPreviewRequest(message="Preview this", block_ids=["role"])
+
     def test_sub_agent_request_accepts_response_preference_overrides(self):
         request = SubAgentCallRequest(
             message="Run sub-agent",

@@ -82,7 +82,7 @@ def build_user_content(
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]
     for fc in file_contents:
-        file_type = (fc.get("metadata") or {}).get("file_type", "")
+        file_type = str((fc.get("metadata") or {}).get("file_type", "")).lower()
         if file_type not in VISION_FILE_TYPES:
             continue
         image_part = create_image_content(fc, image_detail or "auto")

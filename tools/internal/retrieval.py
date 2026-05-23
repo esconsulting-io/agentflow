@@ -43,6 +43,9 @@ async def _get_available_kbs(
     from framework.knowledge.access_policy import filter_readable_knowledge_bases
 
     scoped_ids = get_knowledge_bases()
+    if scoped_ids is not None and not scoped_ids:
+        return []
+
     assigned_kb_ids: list[str] = []
     if agent_id:
         from framework.database.connection import get_database
@@ -53,7 +56,7 @@ async def _get_available_kbs(
         if not assigned_kb_ids:
             return []
         all_kbs = await list_registered_knowledge_bases(kb_ids=assigned_kb_ids, limit=len(assigned_kb_ids))
-    elif scoped_ids or kb_filter:
+    elif scoped_ids is not None or kb_filter:
         # `list_knowledge_bases(kb_ids=...)` matches BOTH the `id` (UUID) and
         # `name` columns via OR — see `framework/knowledge/kb_lookup.py`. So
         # mixed UUIDs and names in `kb_filter` resolve correctly in the same
@@ -74,7 +77,7 @@ async def _get_available_kbs(
         is_tenant_admin=get_is_tenant_admin(),
     )
 
-    if scoped_ids:
+    if scoped_ids is not None:
         all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]
 
     if kb_filter:

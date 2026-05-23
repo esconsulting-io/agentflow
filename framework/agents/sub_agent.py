@@ -244,10 +244,13 @@ class SubAgent(Agent):
         """Return a defensive copy of the OpenAI function-calling definition."""
         return copy.deepcopy(self._tool_definition)
 
-    def _extract_message_from_tool_input(self, input_text: str) -> str:
-        args = safe_json_loads(input_text, fallback=None, context="sub_agent_input")
+    def _extract_message_from_tool_input(self, input_value: Any) -> Any:
+        if not isinstance(input_value, str):
+            return input_value
+
+        args = safe_json_loads(input_value, fallback=None, context="sub_agent_input")
         if not isinstance(args, dict):
-            return input_text
+            return input_value
 
         # Strip this schema's active control fields; custom handoff fields with
         # the same names remain payload and reach the sub-agent prompt.
@@ -257,7 +260,7 @@ class SubAgent(Agent):
         has_message = isinstance(message, str) and message.strip()
 
         if not payload_fields:
-            return message if has_message else input_text
+            return message if has_message else input_value
 
         structured = json.dumps(payload_fields, ensure_ascii=False, sort_keys=True)
         if has_message:
@@ -266,12 +269,13 @@ class SubAgent(Agent):
 
     async def execute_as_tool(
         self,
-        message: str | None = None,
+        message: Any | None = None,
         conversation_id: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
         blocking: bool = True,
         reasoning_effort: str | None = None,
+        reasoning_summary: str | None = None,
         voice: str | None = None,
         style: str | None = None,
         parent_call_id: str | None = None,
@@ -286,8 +290,14 @@ class SubAgent(Agent):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        max_turns: int | None = None,
+        selected_tools: list[str] | None = None,
+        enable_planning: bool | None = None,
+        enable_reflection: bool | None = None,
         request_context: dict[str, Any] | None = None,
         initial_seq: int | None = None,
+        conversation_history_seq_map: list[int | None] | None = None,
+        history_preloaded: bool = False,
         depth: int = 0,
         **kwargs,
     ) -> AsyncIterator[Event]:
@@ -354,6 +364,8 @@ class SubAgent(Agent):
             "conversation_id": conversation_id,
             "message_id": message_id,
             "conversation_history": conversation_history,
+            "conversation_history_seq_map": conversation_history_seq_map,
+            "history_preloaded": history_preloaded,
             "initial_seq": initial_seq,
             "model": model,
             "temperature": temperature,
@@ -362,6 +374,11 @@ class SubAgent(Agent):
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
             "reasoning_effort": reasoning_effort,
+            "reasoning_summary": reasoning_summary,
+            "max_turns": max_turns,
+            "selected_tools": selected_tools,
+            "enable_planning": enable_planning,
+            "enable_reflection": enable_reflection,
             "request_context": run_request_context,
             "blocking": blocking,
             "cancellation_token": cancellation_token,
@@ -370,7 +387,7 @@ class SubAgent(Agent):
         async for event in self.run(**run_kwargs):
             yield event
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+    async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to handle JSON input and emit declared progress.
 
         Sub-agents that declare ``progress_updates`` on ``@sub_agent`` get an

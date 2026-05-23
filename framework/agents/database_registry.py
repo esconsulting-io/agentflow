@@ -72,6 +72,14 @@ class DatabaseBackedRegistry:
         """Get the current tenant key for cache scoping."""
         return get_current_tenant() or "_default"
 
+    def _cache_agent_name(self, tenant_key: str, agent: Any) -> None:
+        name = getattr(agent, "name", None)
+        agent_id = getattr(agent, "id", None)
+        if not isinstance(name, str) or not name.strip() or not isinstance(agent_id, str) or not agent_id.strip():
+            logger.warning(f"Skipping invalid agent row while building registry cache for tenant '{tenant_key}'")
+            return
+        self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
+
     async def _ensure_tenant_initialized(self) -> None:
         """
         Lazily initialize name-to-id mappings for the current tenant.
@@ -97,19 +105,23 @@ class DatabaseBackedRegistry:
                 raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
 
             if tenant_key not in self._bootstrapped_tenants:
-                try:
-                    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+                from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
 
+                try:
                     await bootstrap_tenant(db)
                     self._bootstrapped_tenants.add(tenant_key)
-                except (ImportError, RuntimeError, ValueError, OSError) as e:
-                    logger.warning(f"Tenant bootstrap failed for '{tenant_key}': {e}")
+                except TenantBootstrapError:
+                    logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
+                    raise
+                except Exception as e:
+                    logger.error(f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {e}")
+                    raise
 
             try:
                 agents = await db.list_agents()
                 self._name_to_id_cache[tenant_key] = {}
                 for agent in agents:
-                    self._name_to_id_cache[tenant_key][agent.name] = agent.id
+                    self._cache_agent_name(tenant_key, agent)
 
                 agent_count = len(self._name_to_id_cache[tenant_key])
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
@@ -228,7 +240,10 @@ class DatabaseBackedRegistry:
                 db = await get_database()
                 agent_data = await db.get_agent_by_name(name)
                 if agent_data:
-                    agent_id = agent_data.id
+                    agent_id = getattr(agent_data, "id", None)
+                    if not isinstance(agent_id, str) or not agent_id.strip():
+                        logger.warning(f"Agent with name '{name}' has no valid id")
+                        return None
                     self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
                 else:
                     logger.debug(f"Agent with name '{name}' not found in database")
@@ -317,7 +332,7 @@ class DatabaseBackedRegistry:
             agents = await db.list_agents()
             self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
-                self._name_to_id_cache[tenant_key][agent.name] = agent.id
+                self._cache_agent_name(tenant_key, agent)
             logger.info(
                 f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
             )

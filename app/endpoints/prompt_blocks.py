@@ -14,7 +14,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from config.settings import MAIN_AGENT_NAME
-from framework.content_layout import normalize_agents
+from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
@@ -34,6 +34,23 @@ security = HTTPBearer(auto_error=False)
 _PREVIEW_TIMEOUT_SEC = 8.0
 _NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl"})
 _ADMIN_DETAIL = "This endpoint requires a tenant admin principal."
+
+
+def _validate_agent_names(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("agents must be a list")
+    seen: set[str] = set()
+    for index, agent_name in enumerate(value):
+        if not isinstance(agent_name, str):
+            raise ValueError(f"agent name at index {index} must be a string")
+        if not agent_name:
+            raise ValueError(f"agent name at index {index} cannot be blank")
+        if agent_name != agent_name.strip():
+            raise ValueError(f"agent name at index {index} cannot contain leading or trailing whitespace")
+        if agent_name in seen:
+            raise ValueError(f"duplicate agent name {agent_name!r}")
+        seen.add(agent_name)
+    return value
 
 
 class PromptBlockCreateRequest(BaseModel):
@@ -62,10 +79,10 @@ class PromptBlockCreateRequest(BaseModel):
     def validate_tags(cls, value: list[str]) -> list[str]:
         return normalize_prompt_tags(value)
 
-    @field_validator("agents")
+    @field_validator("agents", mode="before")
     @classmethod
-    def validate_agents(cls, value: list[str]) -> list[str]:
-        return normalize_agents(value)
+    def validate_agents(cls, value: Any) -> list[str]:
+        return _validate_agent_names(value)
 
     @field_validator("description", "body")
     @classmethod
@@ -104,10 +121,10 @@ class PromptBlockUpdateRequest(BaseModel):
     def validate_tags(cls, value: list[str] | None) -> list[str] | None:
         return normalize_prompt_tags(value) if value is not None else None
 
-    @field_validator("agents")
+    @field_validator("agents", mode="before")
     @classmethod
-    def validate_agents(cls, value: list[str] | None) -> list[str] | None:
-        return normalize_agents(value) if value is not None else None
+    def validate_agents(cls, value: Any) -> list[str] | None:
+        return _validate_agent_names(value) if value is not None else None
 
     @field_validator("description", "body")
     @classmethod
@@ -125,8 +142,19 @@ class PromptBlockUpdateRequest(BaseModel):
 class PromptBlockPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    agent_name: str | None = MAIN_AGENT_NAME
+    agent_name: str = MAIN_AGENT_NAME
     body: str | None = None
+
+    @field_validator("agent_name", mode="before")
+    @classmethod
+    def validate_agent_name(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("agent_name must be a string")
+        if not value or not value.strip():
+            raise ValueError("agent_name cannot be blank")
+        if value != value.strip():
+            raise ValueError("agent_name cannot contain leading or trailing whitespace")
+        return value
 
 
 def _registry_block_to_dict(name: str, *, include_body: bool = False) -> dict[str, Any] | None:
@@ -199,6 +227,16 @@ def _all_registry_block_dicts() -> list[dict[str, Any]]:
 async def _db_prompt_block(name: str):
     db = await get_database()
     return await db.get_prompt_block(name)
+
+
+async def _bind_preview_agent_context(agent_name: str, db: Any) -> None:
+    agent = await db.get_agent_by_name(agent_name)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_name!r} not found")
+    agent_id = getattr(agent, "id", None)
+    if agent_id:
+        set_agent_id(str(agent_id))
+    set_agent_name(agent_name)
 
 
 async def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
@@ -372,7 +410,10 @@ async def preview_prompt_block(
     await _set_request_tool_context(current_user=current_user, credentials=credentials)
     block_name = validate_prompt_block_name(name)
     preview_request = request or PromptBlockPreviewRequest()
-    db_row = await _db_prompt_block(block_name)
+    preview_agent_name = preview_request.agent_name
+    db = await get_database()
+    await _bind_preview_agent_context(preview_agent_name, db)
+    db_row = await db.get_prompt_block(block_name)
     if db_row is not None and db_row.type == "static":
         body = preview_request.body if preview_request.body is not None else db_row.body
         try:
@@ -400,7 +441,7 @@ async def preview_prompt_block(
         )
         built = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
-                preview_request.agent_name or MAIN_AGENT_NAME,
+                preview_agent_name,
                 names=[block_name],
                 metadata_overrides=metadata_overrides,
                 raise_on_error=True,

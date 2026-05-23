@@ -170,7 +170,9 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         host = _MixinHost()
         prepared = await host._prepare_request_context(
             {
-                "prompt_configs": {"agent-db-id": {"block_ids": ["selected_context"]}},
+                "prompt_configs": {
+                    "agent-db-id": {"static_block_ids": ["role"], "dynamic_block_ids": ["selected_context"]}
+                },
                 "_context_snapshots": {
                     "PromptAgent": {
                         "optional_context": "<optional>enabled by config</optional>",
@@ -191,7 +193,7 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_keeps_session_defaults_for_agent_tier_only_prompt_config():
+async def test_prepare_request_context_empty_dynamic_block_ids_disables_configurable_session_blocks():
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
@@ -217,7 +219,53 @@ async def test_prepare_request_context_keeps_session_defaults_for_agent_tier_onl
         host = _MixinHost()
         prepared = await host._prepare_request_context(
             {
-                "prompt_configs": {"agent-db-id": {"block_ids": ["role", "communication"]}},
+                "prompt_configs": {
+                    "agent-db-id": {"static_block_ids": ["role", "communication"], "dynamic_block_ids": []}
+                },
+                "_context_snapshots": {
+                    "PromptAgent": {
+                        "catalog_context": "<catalog>default enabled</catalog>",
+                        "automatic_context": "<automatic>always included</automatic>",
+                    }
+                },
+            },
+            ExecutionContext(call_id="call-1"),
+        )
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    assert prepared["runtime_prompt_blocks"] == {
+        "automatic_context": "<automatic>always included</automatic>",
+    }
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_uses_context_defaults_when_no_prompt_config_exists():
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        prompt_block_registry._register(
+            PromptBlockRegistration(
+                name="catalog_context",
+                agents=["PromptAgent"],
+                builder=_stub_builder,
+                configurable=True,
+            )
+        )
+        prompt_block_registry._register(
+            PromptBlockRegistration(
+                name="automatic_context",
+                agents=["PromptAgent"],
+                builder=_stub_builder,
+                configurable=False,
+            )
+        )
+
+        host = _MixinHost()
+        prepared = await host._prepare_request_context(
+            {
                 "_context_snapshots": {
                     "PromptAgent": {
                         "catalog_context": "<catalog>default enabled</catalog>",

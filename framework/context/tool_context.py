@@ -292,6 +292,15 @@ def get_memory_policy() -> dict[str, Any] | None:
     return current_memory_policy.get()
 
 
+def _clear_request_scoped_state() -> None:
+    """Reset data that must not leak between request roots."""
+    current_agent_name.set(None)
+    # Includes run-scoped KB, skill, artifact, and approval-bypass filters.
+    current_request_cache.set(None)
+    current_personalization.set(None)
+    current_memory_policy.set(None)
+
+
 def clear_context() -> None:
     """Clear all context variables (useful for testing)."""
     from framework.database.connection import set_current_tenant
@@ -300,11 +309,8 @@ def clear_context() -> None:
     current_tenant_id.set(None)
     current_user_id.set(None)
     current_agent_id.set(None)
-    current_agent_name.set(None)
     current_is_tenant_admin.set(False)
-    current_request_cache.set(None)
-    current_personalization.set(None)
-    current_memory_policy.set(None)
+    _clear_request_scoped_state()
     set_current_tenant(None)
 
 
@@ -334,3 +340,4 @@ def set_full_context(
     current_user_id.set(normalized_user_id)
     current_agent_id.set(normalized_agent_id)
     current_is_tenant_admin.set(bool(is_tenant_admin))
+    _clear_request_scoped_state()

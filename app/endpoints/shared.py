@@ -23,7 +23,7 @@ from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import normalize_style, normalize_voice
 from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
-from framework.prompts.configuration import normalize_prompt_block_ids, normalize_prompt_custom_instructions
+from framework.prompts.configuration import normalize_prompt_custom_instructions
 from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
 
 logger = get_logger()
@@ -1119,13 +1119,29 @@ class AgentConfigUpdate(BaseModel):
 class PromptConfigurationRequest(BaseModel):
     """Request model for saving prompt configuration."""
 
-    block_ids: list[str]
+    model_config = ConfigDict(extra="forbid")
+
+    static_block_ids: list[str]
+    dynamic_block_ids: list[str]
     custom_instructions: str | None = None
 
-    @field_validator("block_ids")
+    @field_validator("static_block_ids", "dynamic_block_ids", mode="before")
     @classmethod
-    def normalize_block_ids(cls, value: list[str]) -> list[str]:
-        return normalize_prompt_block_ids(value)
+    def validate_block_ids(cls, value: Any) -> list[str]:
+        if not isinstance(value, list):
+            raise ValueError("block IDs must be a list")
+        seen: set[str] = set()
+        for index, block_id in enumerate(value):
+            if not isinstance(block_id, str):
+                raise ValueError(f"block ID at index {index} must be a string")
+            if not block_id:
+                raise ValueError(f"block ID at index {index} cannot be blank")
+            if block_id != block_id.strip():
+                raise ValueError(f"block ID at index {index} cannot contain leading or trailing whitespace")
+            if block_id in seen:
+                raise ValueError(f"duplicate block ID {block_id!r}")
+            seen.add(block_id)
+        return value
 
     @field_validator("custom_instructions")
     @classmethod
@@ -1137,7 +1153,8 @@ class PromptConfigurationResponse(BaseModel):
     """Response model for prompt configuration."""
 
     agent_name: str
-    block_ids: list[str]
+    static_block_ids: list[str]
+    dynamic_block_ids: list[str]
     custom_instructions: str | None = None
     last_updated: str | None = None
 
@@ -1145,9 +1162,13 @@ class PromptConfigurationResponse(BaseModel):
 class SystemPromptPreviewRequest(BaseModel):
     """Request model for previewing the full system prompt."""
 
+    model_config = ConfigDict(extra="forbid")
+
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
+    skills: list[str] | None = None
+    artifacts: list[str] | None = None
     context_refs: list[dict[str, str]] | None = None
     model: SupportedModelId | None = None
     image_detail: str | None = "auto"
@@ -1156,7 +1177,7 @@ class SystemPromptPreviewRequest(BaseModel):
     memory_policy: MemoryPolicy | None = None
     prompt_blocks: list[InlinePromptBlock] | None = None
 
-    @field_validator("attachment_ids", "knowledge_bases")
+    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         return _normalize_optional_id_list(v, info.field_name)
@@ -1195,7 +1216,8 @@ class PromptBlocksResponse(BaseModel):
     """Response model for listing prompt blocks."""
 
     blocks: list[dict[str, Any]]  # Will contain PromptBlockMetadata serialized
-    agent_defaults: list[str]
+    static_block_ids: list[str]
+    dynamic_block_ids: list[str]
     available_categories: list[str]
 
 

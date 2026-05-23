@@ -8,38 +8,74 @@ from fastapi import HTTPException
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import Auth0User
+from framework.database.connection import get_database
+
+
+def _dedupe_requested_kb_ids(requested_kb_ids: list[str] | None) -> list[str] | None:
+    if requested_kb_ids is None:
+        return None
+    return list(dict.fromkeys(requested_kb_ids))
+
+
+async def resolve_requested_agent_knowledge_base_scope(
+    *,
+    db: Any | None = None,
+    agent_db_id: str | None,
+    agent_name: str,
+    requested_kb_ids: list[str] | None,
+    current_user: Auth0User,
+) -> list[str] | None:
+    """Resolve a request KB scope while preserving allowlist semantics.
+
+    None means "use all assigned KBs"; [] means "disable KBs for this run".
+    """
+    requested = _dedupe_requested_kb_ids(requested_kb_ids)
+    if requested is None:
+        return None
+    if not requested:
+        return []
+    return await resolve_agent_knowledge_base_scope(
+        db=db or await get_database(),
+        agent_db_id=agent_db_id,
+        agent_name=agent_name,
+        requested_kb_ids=requested,
+        current_user=current_user,
+    )
 
 
 async def resolve_agent_knowledge_base_scope(
     *,
     db: Any,
     agent_db_id: str | None,
-    agent_label: str,
+    agent_name: str,
     requested_kb_ids: list[str] | None,
     current_user: Auth0User,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access."""
-    if not requested_kb_ids:
+    requested = _dedupe_requested_kb_ids(requested_kb_ids)
+    if requested is None:
         return None
+    if not requested:
+        return []
 
     if not agent_db_id:
-        logger.warning(f"Run-scoped KB search denied because agent '{agent_label}' has no database id")
+        logger.warning(f"Run-scoped KB search denied because agent '{agent_name}' has no database id")
         raise HTTPException(
             status_code=403,
             detail="No requested knowledge bases are assigned to this agent.",
         )
 
     assigned_kb_ids = set(await db.get_knowledge_bases(agent_db_id))
-    denied_kb_ids = [kb_id for kb_id in requested_kb_ids if kb_id not in assigned_kb_ids]
+    denied_kb_ids = [kb_id for kb_id in requested if kb_id not in assigned_kb_ids]
     if denied_kb_ids:
-        logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{agent_label}'")
+        logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{agent_name}'")
         denied_ids = ", ".join(denied_kb_ids)
-        if len(denied_kb_ids) == len(requested_kb_ids):
+        if len(denied_kb_ids) == len(requested):
             detail = "No requested knowledge bases are assigned to this agent."
         else:
             detail = "One or more requested knowledge bases are not assigned to this agent."
         raise HTTPException(status_code=403, detail=f"{detail} Denied knowledge base IDs: {denied_ids}")
 
-    await asyncio.gather(*(get_authorized_kb_from_database(kb_id, current_user) for kb_id in requested_kb_ids))
+    await asyncio.gather(*(get_authorized_kb_from_database(kb_id, current_user) for kb_id in requested))
 
-    return list(requested_kb_ids)
+    return requested

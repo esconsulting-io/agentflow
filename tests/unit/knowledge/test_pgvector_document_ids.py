@@ -39,3 +39,14 @@ def test_document_uuid_honors_upstream_chunk_metadata() -> None:
         )
         == "upstream-document-uuid"
     )
+
+
+@pytest.mark.parametrize("document_uuid", [" upstream-document-uuid ", "", None])
+def test_document_uuid_rejects_dirty_upstream_chunk_metadata(document_uuid: str | None) -> None:
+    with pytest.raises(ValueError, match="document_uuid metadata must be a non-empty, trimmed string"):
+        _document_uuid_for_source(
+            kb_id="kb-1",
+            source_file="https://example.test/docs/pricing",
+            document_id="doc-1",
+            chunks=[Document(content="pricing", metadata={"document_uuid": document_uuid})],
+        )

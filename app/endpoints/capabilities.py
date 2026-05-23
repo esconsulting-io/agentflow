@@ -13,13 +13,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
+from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.agent import Agent
-from framework.context.tool_context import set_agent_id, set_knowledge_bases
-from framework.database.connection import get_database
+from framework.context.tool_context import set_agent_id, set_agent_name, set_knowledge_bases
 from framework.models.executable import EventType
 from framework.services.access_control_service import require_conversation_access
 
@@ -57,7 +56,9 @@ async def _bind_capability_context(
     agent_id = getattr(agent, "_db_agent_id", None) or getattr(agent.config, "id", None)
     if agent_id:
         set_agent_id(agent_id)
-    if knowledge_bases:
+    if getattr(agent, "name", None):
+        set_agent_name(agent.name)
+    if knowledge_bases is not None:
         set_knowledge_bases(knowledge_bases)
 
 
@@ -147,22 +148,15 @@ async def call_retrieval_capability(
 ):
     """Call the retrieval capability of an agent."""
     agent = await get_agent_by_id(id)
-    allowed_kb_ids: list[str] | None = None
-    if request.knowledge_bases:
-        db = await get_database()
-        allowed_kb_ids = await resolve_agent_knowledge_base_scope(
-            db=db,
-            agent_db_id=getattr(agent, "_db_agent_id", None),
-            agent_label=id,
-            requested_kb_ids=request.knowledge_bases,
-            current_user=current_user,
-        )
-    await _bind_capability_context(
-        agent=agent,
+    await _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
+    allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+        agent_db_id=getattr(agent, "_db_agent_id", None),
+        agent_name=agent.name,
+        requested_kb_ids=request.knowledge_bases,
         current_user=current_user,
-        credentials=credentials,
-        knowledge_bases=allowed_kb_ids,
     )
+    if allowed_kb_ids is not None:
+        set_knowledge_bases(allowed_kb_ids)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
         user_id=current_user.auth0_user_id,

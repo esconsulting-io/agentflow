@@ -23,7 +23,7 @@ Empty-state convention:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +34,13 @@ from typing import Any, Literal, get_args
 
 from framework.content_layout import normalize_agents
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.metadata_overrides import (
+    effective_prompt_block_override,
+    prompt_block_enabled,
+    prompt_block_order,
+    prompt_block_targets_agent,
+    prompt_block_ttl,
+)
 
 logger = get_logger()
 
@@ -175,7 +182,7 @@ def wrap_prompt_block(name: str, body: str | None) -> str:
 
 def prompt_block_is_preloadable(
     reg: PromptBlockRegistration,
-    metadata_override: dict[str, Any] | None = None,
+    metadata_override: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return True when a dynamic block is safe to precompute before a turn.
 
@@ -185,15 +192,15 @@ def prompt_block_is_preloadable(
     """
     if reg.builder is None or reg.no_cache:
         return False
-    if isinstance(metadata_override, dict) and metadata_override.get("enabled") is False:
+    if isinstance(metadata_override, Mapping) and metadata_override.get("enabled") is False:
         return False
 
     scope = reg.scope or "conversation"
-    if isinstance(metadata_override, dict) and metadata_override.get("scope") in _VALID_SCOPES:
+    if isinstance(metadata_override, Mapping) and metadata_override.get("scope") in _VALID_SCOPES:
         scope = metadata_override["scope"]  # type: ignore[assignment]
 
     mode = reg.mode or ("real_time" if scope == "turn" else "cached")
-    if isinstance(metadata_override, dict) and isinstance(metadata_override.get("mode"), str):
+    if isinstance(metadata_override, Mapping) and isinstance(metadata_override.get("mode"), str):
         try:
             mode = normalize_prompt_mode(metadata_override["mode"], default=mode)
         except ValueError:
@@ -625,12 +632,12 @@ class PromptBlockRegistry:
         overrides = metadata_overrides or {}
         candidates = self.list(None if overrides else agent_name, block_type=block_type)
         if overrides:
-            candidates = [
-                reg
-                for reg in candidates
-                if _metadata_override_enabled(reg, overrides.get(reg.name))
-                and _metadata_override_targets_agent(reg, agent_name, overrides.get(reg.name))
-            ]
+            filtered_candidates = []
+            for reg in candidates:
+                override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
+                if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
+                    filtered_candidates.append(reg)
+            candidates = filtered_candidates
         if names is not None:
             name_set = set(names)
             candidates = [c for c in candidates if c.name in name_set]
@@ -640,7 +647,10 @@ class PromptBlockRegistry:
 
         candidates = sorted(
             candidates,
-            key=lambda reg: (_metadata_override_order(reg, overrides.get(reg.name)), reg.name),
+            key=lambda reg: (
+                prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
+                reg.name,
+            ),
         )
 
         content_by_name: dict[str, str] = {}
@@ -649,7 +659,7 @@ class PromptBlockRegistry:
         now = time.monotonic()
 
         for reg in candidates:
-            override = overrides.get(reg.name)
+            override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
             if reg.content is not None and reg.builder is None:
                 wrapped = _wrap_prompt_block_output(reg, reg.content, raise_on_error=raise_on_error)
                 if wrapped:
@@ -671,7 +681,7 @@ class PromptBlockRegistry:
                 cached = self._cache.get(cache_key)
                 if cached is not None:
                     content, write_ts, _ = cached
-                    effective_ttl = _metadata_override_ttl(reg, override)
+                    effective_ttl = prompt_block_ttl(reg, override)
                     block_ttl = effective_ttl if effective_ttl is not None else self.DEFAULT_TTL_SEC
                     if now - write_ts < block_ttl:
                         self._cache[cache_key] = (content, write_ts, now)
@@ -720,7 +730,7 @@ class PromptBlockRegistry:
                     raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
                 logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
                 continue
-            override = overrides.get(reg.name)
+            override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
             effective_mode = _metadata_override_mode(reg, override)
             if reg.no_cache or effective_mode == "real_time":
                 if isinstance(content, str) and content.strip():
@@ -791,49 +801,13 @@ def _builder_takes_prompt_context(fn: Callable[..., Any]) -> bool:
     return "ctx" in sig.parameters or "context" in sig.parameters
 
 
-def _metadata_override_enabled(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> bool:
-    if isinstance(override, dict) and override.get("enabled") is False:
-        return False
-    return reg.enabled
-
-
-def _metadata_override_targets_agent(
-    reg: PromptBlockRegistration,
-    agent_name: str,
-    override: dict[str, Any] | None,
-) -> bool:
-    if isinstance(override, dict) and isinstance(override.get("agents"), list):
-        agents = [agent.strip() for agent in override["agents"] if isinstance(agent, str) and agent.strip()]
-        return not agents or agent_name in agents
-    return not reg.agents or agent_name in reg.agents
-
-
-def _metadata_override_mode(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> PromptMode:
-    if isinstance(override, dict) and isinstance(override.get("mode"), str):
+def _metadata_override_mode(reg: PromptBlockRegistration, override: Mapping[str, Any] | None) -> PromptMode:
+    if isinstance(override, Mapping) and isinstance(override.get("mode"), str):
         return normalize_prompt_mode(
             override["mode"],
             default=reg.mode or ("real_time" if reg.scope == "turn" else "cached"),
         )
     return reg.mode or ("real_time" if reg.scope == "turn" else "cached")
-
-
-def _metadata_override_ttl(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int | None:
-    if isinstance(override, dict) and isinstance(override.get("ttl"), int) and not isinstance(override["ttl"], bool):
-        return override["ttl"]
-    return reg.ttl
-
-
-def _metadata_override_order(reg: PromptBlockRegistration, override: dict[str, Any] | None) -> int:
-    if (
-        isinstance(override, dict)
-        and isinstance(override.get("order"), int)
-        and not isinstance(
-            override["order"],
-            bool,
-        )
-    ):
-        return override["order"]
-    return reg.order if reg.order is not None else 10_000
 
 
 def _wrap_prompt_block_output(
