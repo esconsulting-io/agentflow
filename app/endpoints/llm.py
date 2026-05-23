@@ -4,12 +4,12 @@ import contextlib
 import json
 import os
 import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.principal_guards import (
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -47,8 +47,10 @@ from framework.services.tenant_external_api_key_service import (
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     TenantModelPolicyError,
+    byo_model_category,
     get_supported_byo_model_ids,
     get_tenant_llm_service,
+    is_byo_embedding_model,
 )
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
@@ -63,6 +65,7 @@ internal_router = APIRouter(
     tags=["llm"],
 )
 logger = get_logger()
+API_KEY_TEST_MAX_MODELS = 2
 
 
 class LLMChatRequest(BaseModel):
@@ -664,7 +667,7 @@ class LLMConfigListResponse(BaseModel):
 
 
 class LLMKeyModeRequest(BaseModel):
-    mode: str = Field(..., description="Tenant LLM key mode: platform or byo")
+    mode: Literal["platform", "byo"] = Field(..., description="Tenant LLM key mode: platform or byo")
 
 
 class LLMKeyModeResponse(BaseModel):
@@ -687,8 +690,11 @@ class BYOModelOptionsResponse(BaseModel):
 class TestAPIKeyRequest(BaseModel):
     """Request to test API key validity"""
 
+    model_config = ConfigDict(extra="forbid")
+
     provider: str = Field(..., description="LLM provider")
     api_key: str = Field(..., description="API key to test")
+    models: list[str] | None = Field(None, description="Optional provider model ids to test")
 
 
 def _provider_type(provider: str) -> str:
@@ -740,7 +746,7 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
-        has_custom_key=config.key_source == "tenant",
+        has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=config.model_preferences,
         allowed_models=list(getattr(config, "allowed_models", None) or []),
         default_models=dict(getattr(config, "default_models", None) or {}),
@@ -759,6 +765,58 @@ def _sanitize_provider_error(error: Exception) -> str:
     if "timeout" in lowered or "timed out" in lowered:
         return "The provider key test timed out."
     return "API key validation failed."
+
+
+def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
+    test_models = {
+        "openai": "openai/gpt-5.4-nano",
+        "anthropic": "anthropic/claude-haiku-4-5-20251101",
+        "google": "gemini/gemini-2.5-flash",
+        "xai": "xai/grok-4.3",
+    }
+    if models is None:
+        default_model = test_models.get(provider)
+        candidates = [default_model] if default_model else []
+    else:
+        if not models:
+            raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
+        candidates = models
+
+    supported = set(get_supported_byo_model_ids(provider))
+    validated: list[str] = []
+    for raw_model in candidates:
+        model = raw_model
+        if not model:
+            raise ValueError("Model id cannot be empty.")
+        if model != model.strip():
+            raise ValueError("Model id cannot include leading or trailing whitespace.")
+        if model not in supported or get_model_provider(model, default="") != provider:
+            raise ValueError(f"Model {model!r} is not supported for provider {provider!r}.")
+        if model in validated:
+            raise ValueError(f"Duplicate model id: {model!r}.")
+        validated.append(model)
+    if len(validated) > API_KEY_TEST_MAX_MODELS:
+        raise ValueError(f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check.")
+    return validated
+
+
+async def _test_litellm_api_key_model(*, model: str, api_key: str) -> None:
+    if is_byo_embedding_model(model):
+        await litellm.aembedding(
+            model=model,
+            input=["test"],
+            api_key=api_key,
+            timeout=10,
+        )
+        return
+    await litellm.acompletion(
+        model=model,
+        messages=[{"role": "user", "content": "test"}],
+        max_tokens=5,
+        api_key=api_key,
+        timeout=10,
+        drop_params=True,
+    )
 
 
 async def _resolve_request_model(
@@ -903,7 +961,7 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
     try:
         mode = await get_tenant_llm_service().set_llm_key_mode(
             current_user.tenant_name,
-            request.mode.strip().lower(),  # type: ignore[arg-type]
+            request.mode,
             updated_by=current_user.auth0_user_id,
         )
     except ValueError as e:
@@ -921,13 +979,12 @@ async def get_llm_model_options(current_user: Auth0User = Depends(get_current_pr
     for model_id in get_supported_byo_model_ids():
         provider = get_model_provider(model_id, default="unknown")
         spec = get_model_spec(model_id)
-        category = "embedding" if "embedding" in model_id else "chat"
         options.append(
             BYOModelOption(
                 id=model_id,
                 provider=provider,
                 name=spec.name if spec else model_id.split("/", 1)[-1],
-                category=category,
+                category=byo_model_category(model_id),
                 supports_vision=supports_vision(model_id),
             )
         )
@@ -954,16 +1011,15 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
-    # Map provider to a test model
-    test_models = {
-        "openai": "openai/gpt-5.4-nano",
-        "anthropic": "anthropic/claude-haiku-4-5-20251101",
-        "google": "gemini/gemini-2.5-flash",
-        "xai": "xai/grok-4.3",
-    }
+    api_key = request.api_key.strip()
+    if not api_key:
+        return {"valid": False, "error": "API key cannot be empty."}
+    try:
+        test_models = _models_to_test(request.models, provider)
+    except ValueError as e:
+        return {"valid": False, "error": str(e)}
 
-    test_model = test_models.get(provider)
-    if not test_model:
+    if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 
     try:
@@ -972,14 +1028,8 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         # heal) and goes straight to ``litellm.acompletion``, so we
         # need to install/refresh the shared client here too.
         install_shared_http_client(litellm)
-        # Make minimal test call via LiteLLM
-        await litellm.acompletion(
-            model=test_model,
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=5,
-            api_key=request.api_key,
-            timeout=10,  # Short timeout for testing
-        )
+        for test_model in test_models:
+            await _test_litellm_api_key_model(model=test_model, api_key=api_key)
         return {"valid": True, "error": None}
     except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
         logger.debug(f"API key test failed for {provider}: {type(e).__name__}")
@@ -1013,6 +1063,8 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
         return SuccessResponse(success=True)
     except HTTPException:
         raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Failed to delete LLM configuration: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete configuration") from e

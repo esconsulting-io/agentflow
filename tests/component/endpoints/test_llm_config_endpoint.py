@@ -128,6 +128,7 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         uuid="cfg-created",
         provider="openai",
         key_source="tenant",
+        encrypted_api_key="encrypted-openai",
         model_preferences={},
         allowed_models=["openai/gpt-5.4-mini"],
         default_models={"chat": "openai/gpt-5.4-mini"},
@@ -184,6 +185,28 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     }
 
 
+def test_configuration_response_does_not_claim_missing_tenant_key():
+    config = SimpleNamespace(
+        uuid="cfg-corrupt",
+        provider="openai",
+        key_source="tenant",
+        encrypted_api_key=None,
+        model_preferences={},
+        allowed_models=["openai/gpt-5.4-mini"],
+        default_models={"chat": "openai/gpt-5.4-mini"},
+        key_last_four=None,
+        is_active=True,
+    )
+
+    assert llm._configuration_response(config).has_custom_key is False
+
+
+def test_byo_model_category_distinguishes_provider_locked_models():
+    assert llm.byo_model_category("openai/gpt-5.4-mini") == "chat"
+    assert llm.byo_model_category("openai/text-embedding-3-small") == "embedding"
+    assert llm.byo_model_category("cohere/rerank-english-v3.0") == "rerank"
+
+
 def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
@@ -236,6 +259,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         uuid="cfg-created",
         provider="openai",
         key_source="tenant",
+        encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
         default_models={"chat": "openai/gpt-5.4-mini"},
@@ -289,6 +313,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         uuid="cfg-existing",
         provider="OPENAI",
         key_source="tenant",
+        encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "old"},
         allowed_models=[],
         default_models={},
@@ -303,8 +328,9 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         uuid="cfg-existing",
         provider="OPENAI",
         key_source="tenant",
+        encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "new"},
-        allowed_models=[],
+        allowed_models=["openai/gpt-5.4-mini"],
         default_models={"tool": "openai/gpt-5.4-mini"},
         key_last_four=None,
         is_active=True,
@@ -317,6 +343,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         json={
             "provider": "openai",
             "model_preferences": {"chat": "new"},
+            "allowed_models": ["openai/gpt-5.4-mini"],
             "default_models": {"tool": "openai/gpt-5.4-mini"},
         },
     )
@@ -328,7 +355,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         "provider_type": "llm",
         "has_custom_key": True,
         "model_preferences": {"chat": "new"},
-        "allowed_models": [],
+        "allowed_models": ["openai/gpt-5.4-mini"],
         "default_models": {"tool": "openai/gpt-5.4-mini"},
         "key_last_four": None,
         "is_active": True,
@@ -338,7 +365,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         provider="openai",
         model_preferences={"chat": "new"},
         user_id="auth0|user_123",
-        allowed_models=None,
+        allowed_models=["openai/gpt-5.4-mini"],
         default_models={"tool": "openai/gpt-5.4-mini"},
     )
     tenant_service.save_tenant_key.assert_not_called()
@@ -356,6 +383,7 @@ def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
         uuid="cfg-perplexity",
         provider="perplexity",
         key_source="tenant",
+        encrypted_api_key="encrypted-perplexity",
         model_preferences=None,
         allowed_models=[],
         default_models={},
@@ -438,6 +466,43 @@ def test_set_llm_key_mode_for_admin_user(monkeypatch):
     )
 
 
+def test_set_llm_key_mode_returns_validation_error(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_llm_key_mode = AsyncMock(side_effect=ValueError("Save at least one tenant LLM provider key."))
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put("/llm/config/mode", json={"mode": "byo"})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Save at least one tenant LLM provider key."}
+
+
+def test_delete_llm_configuration_returns_validation_error(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.delete_tenant_key = AsyncMock(
+        side_effect=ValueError("BYO mode requires at least one OpenAI embedding model.")
+    )
+    external_service = MagicMock()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
+
+    response = client.delete("/llm/config/config-123")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "BYO mode requires at least one OpenAI embedding model."}
+    external_service.invalidate_tenant_cache.assert_not_called()
+
+
 def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
@@ -462,3 +527,177 @@ def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
     assert response.json() == {"valid": True, "error": None}
     assert captured["model"] == "xai/grok-4.3"
     assert captured["api_key"] == "xai-test"
+
+
+def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    completions = []
+    embeddings = []
+
+    async def fake_completion(**kwargs):
+        completions.append(kwargs)
+        return SimpleNamespace()
+
+    async def fake_embedding(**kwargs):
+        embeddings.append(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(llm.litellm, "acompletion", fake_completion)
+    monkeypatch.setattr(llm.litellm, "aembedding", fake_embedding)
+    monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "models": ["openai/gpt-5.4-mini", "openai/text-embedding-3-small"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "error": None}
+    assert [call["model"] for call in completions] == ["openai/gpt-5.4-mini"]
+    assert [call["model"] for call in embeddings] == ["openai/text-embedding-3-small"]
+    assert completions[0]["api_key"] == "sk-test"
+    assert embeddings[0]["api_key"] == "sk-test"
+
+
+def test_test_api_key_limits_requested_model_count(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    completion = AsyncMock()
+    embedding = AsyncMock()
+    monkeypatch.setattr(llm.litellm, "acompletion", completion)
+    monkeypatch.setattr(llm.litellm, "aembedding", embedding)
+    monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "models": [
+                "openai/gpt-5.4",
+                "openai/gpt-5.4-mini",
+                "openai/text-embedding-3-small",
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": False,
+        "error": "Test at most 2 models per API key check.",
+    }
+    completion.assert_not_awaited()
+    embedding.assert_not_awaited()
+
+
+def test_test_api_key_rejects_model_outside_provider(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "models": ["anthropic/claude-haiku-4-5-20251101"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": False,
+        "error": "Model 'anthropic/claude-haiku-4-5-20251101' is not supported for provider 'openai'.",
+    }
+
+
+def test_test_api_key_rejects_legacy_singular_model_field(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "model": "openai/gpt-5.4-mini",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_test_api_key_rejects_blank_requested_model(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "models": [""],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": False, "error": "Model id cannot be empty."}
+
+
+def test_test_api_key_rejects_duplicate_requested_model(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "models": ["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": False,
+        "error": "Duplicate model id: 'openai/gpt-5.4-mini'.",
+    }
+
+
+def test_test_api_key_rejects_blank_api_key(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    completion = AsyncMock()
+    monkeypatch.setattr(llm.litellm, "acompletion", completion)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={"provider": "openai", "api_key": "  "},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": False, "error": "API key cannot be empty."}
+    completion.assert_not_awaited()

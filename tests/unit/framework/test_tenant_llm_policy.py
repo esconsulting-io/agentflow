@@ -103,16 +103,16 @@ async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
         )
 
 
-def test_normalize_default_models_rejects_provider_locked_chat_model() -> None:
-    with pytest.raises(ValueError, match="provider-locked"):
-        TenantLLMService._normalize_default_models(
+def test_validate_default_models_rejects_non_embedding_model_for_embedding_use_case() -> None:
+    with pytest.raises(ValueError, match="not valid for use case"):
+        TenantLLMService._validate_default_models(
             {"embedding": "anthropic/claude-haiku-4-5-20251101"},
             {"anthropic/claude-haiku-4-5-20251101"},
         )
 
 
-def test_normalize_default_models_allows_provider_locked_embedding_model() -> None:
-    defaults = TenantLLMService._normalize_default_models(
+def test_validate_default_models_allows_provider_locked_embedding_model() -> None:
+    defaults = TenantLLMService._validate_default_models(
         {"embedding": "openai/text-embedding-3-small"},
         {"openai/text-embedding-3-small"},
     )
@@ -120,9 +120,191 @@ def test_normalize_default_models_allows_provider_locked_embedding_model() -> No
     assert defaults == {"embedding": "openai/text-embedding-3-small"}
 
 
-def test_normalize_model_list_rejects_old_google_gemini_model_ids() -> None:
+def test_validate_default_models_rejects_openai_chat_model_for_embedding_use_case() -> None:
+    with pytest.raises(ValueError, match="not valid for use case"):
+        TenantLLMService._validate_default_models(
+            {"embedding": "openai/gpt-5.4-mini"},
+            {"openai/gpt-5.4-mini"},
+        )
+
+
+def test_build_model_policy_never_assigns_embedding_model_to_chat_defaults() -> None:
+    service = TenantLLMService()
+
+    policy = service._build_model_policy_from_configs(
+        "byo",
+        [
+            SimpleNamespace(
+                key_source="tenant",
+                provider="anthropic",
+                encrypted_api_key="encrypted-anthropic",
+                allowed_models=["anthropic/claude-haiku-4-5-20251101"],
+                default_models={},
+                model_preferences=None,
+            ),
+            SimpleNamespace(
+                key_source="tenant",
+                provider="openai",
+                encrypted_api_key="encrypted-openai",
+                allowed_models=["openai/text-embedding-3-small"],
+                default_models={},
+                model_preferences=None,
+            ),
+        ],
+    )
+
+    assert policy.default_models["chat"] == "anthropic/claude-haiku-4-5-20251101"
+    assert policy.default_models["embedding"] == "openai/text-embedding-3-small"
+
+
+def test_validate_model_list_rejects_old_google_gemini_model_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
-        TenantLLMService._normalize_model_list(["google/gemini-2.5-flash"], "google")
+        TenantLLMService._validate_model_list(["google/gemini-2.5-flash"], "google")
+
+
+def test_validate_model_list_rejects_whitespace_repair() -> None:
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        TenantLLMService._validate_model_list([" openai/gpt-5.4-mini "], "openai")
+
+
+def test_validate_model_list_rejects_duplicates() -> None:
+    with pytest.raises(ValueError, match="Duplicate BYO model id"):
+        TenantLLMService._validate_model_list(["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"], "openai")
+
+
+def test_validate_default_models_rejects_unknown_use_case() -> None:
+    with pytest.raises(ValueError, match="Unsupported default model use case"):
+        TenantLLMService._validate_default_models(
+            {"unknown": "openai/gpt-5.4-mini"},
+            {"openai/gpt-5.4-mini"},
+        )
+
+
+def test_validate_default_models_rejects_whitespace_repair() -> None:
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        TenantLLMService._validate_default_models(
+            {"chat": " openai/gpt-5.4-mini "},
+            {"openai/gpt-5.4-mini"},
+        )
+
+
+def test_validate_byo_policy_ready_rejects_no_configured_providers() -> None:
+    service = TenantLLMService()
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        default_models={},
+    )
+
+    with pytest.raises(ValueError, match="at least one tenant LLM provider key"):
+        service._validate_byo_policy_ready(policy)
+
+
+def test_build_model_policy_ignores_configs_without_encrypted_keys() -> None:
+    service = TenantLLMService()
+    policy = service._build_model_policy_from_configs(
+        "byo",
+        [
+            SimpleNamespace(
+                key_source="tenant",
+                provider="openai",
+                encrypted_api_key=None,
+                allowed_models=["openai/gpt-5.4-mini", "openai/text-embedding-3-small"],
+                default_models={"chat": "openai/gpt-5.4-mini"},
+                model_preferences=None,
+            )
+        ],
+    )
+
+    assert policy.configured_providers == frozenset()
+    assert policy.allowed_models == frozenset()
+
+
+def test_build_model_policy_requires_explicit_allowed_models() -> None:
+    service = TenantLLMService()
+    policy = service._build_model_policy_from_configs(
+        "byo",
+        [
+            SimpleNamespace(
+                key_source="tenant",
+                provider="openai",
+                encrypted_api_key="encrypted-openai",
+                allowed_models=[],
+                default_models={},
+                model_preferences=None,
+            )
+        ],
+    )
+
+    assert policy.configured_providers == frozenset({"openai"})
+    assert policy.allowed_models == frozenset()
+    assert policy.default_models == {}
+    with pytest.raises(ValueError, match="at least one chat model"):
+        service._validate_byo_policy_ready(policy)
+
+
+def test_build_model_policy_rejects_non_list_allowed_models() -> None:
+    service = TenantLLMService()
+
+    with pytest.raises(ValueError, match="allowed_models"):
+        service._build_model_policy_from_configs(
+            "byo",
+            [
+                SimpleNamespace(
+                    key_source="tenant",
+                    provider="openai",
+                    encrypted_api_key="encrypted-openai",
+                    allowed_models=(),
+                    default_models={},
+                    model_preferences=None,
+                )
+            ],
+        )
+
+
+def test_build_model_policy_rejects_non_mapping_default_models() -> None:
+    service = TenantLLMService()
+
+    with pytest.raises(ValueError, match="default_models"):
+        service._build_model_policy_from_configs(
+            "byo",
+            [
+                SimpleNamespace(
+                    key_source="tenant",
+                    provider="openai",
+                    encrypted_api_key="encrypted-openai",
+                    allowed_models=[],
+                    default_models=[],
+                    model_preferences=None,
+                )
+            ],
+        )
+
+
+def test_validate_default_models_rejects_defaults_without_allowed_models() -> None:
+    with pytest.raises(ValueError, match="must also be in allowed_models"):
+        TenantLLMService._validate_default_models({"chat": "openai/gpt-5.4-mini"}, set())
+
+
+def test_validate_byo_policy_ready_rejects_embedding_only_policy() -> None:
+    service = TenantLLMService()
+
+    with pytest.raises(ValueError, match="at least one chat model"):
+        service._validate_byo_policy_ready(_byo_policy(allowed={"openai/text-embedding-3-small"}))
+
+
+def test_validate_byo_policy_ready_rejects_missing_openai_embedding_model() -> None:
+    service = TenantLLMService()
+
+    with pytest.raises(ValueError, match="OpenAI embedding model"):
+        service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini"}))
+
+
+def test_validate_byo_policy_ready_accepts_chat_and_openai_embedding_models() -> None:
+    service = TenantLLMService()
+
+    service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini", "openai/text-embedding-3-small"}))
 
 
 def test_xai_byo_model_options_include_current_grok_models() -> None:
@@ -155,6 +337,7 @@ async def test_get_model_policy_picks_default_chat_model_deterministically() -> 
     config = SimpleNamespace(
         key_source="tenant",
         provider="openai",
+        encrypted_api_key="encrypted-openai",
         allowed_models=allowed_openai_models,
         default_models={},
         model_preferences=None,
@@ -184,6 +367,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
             SimpleNamespace(
                 key_source="tenant",
                 provider="perplexity",
+                encrypted_api_key="encrypted-perplexity",
                 allowed_models=[],
                 default_models={},
                 model_preferences=None,

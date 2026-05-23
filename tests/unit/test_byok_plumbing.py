@@ -231,6 +231,7 @@ class TestKeyCaching:
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = None  # No existing config
         mock_session.execute = AsyncMock(return_value=mock_result)
+        mock_session.flush = AsyncMock()
         mock_session.commit = AsyncMock()
         mock_session.refresh = AsyncMock()
 

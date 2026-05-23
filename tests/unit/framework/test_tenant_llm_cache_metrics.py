@@ -238,6 +238,12 @@ async def test_update_model_preferences_filters_to_active_configuration():
         def scalar_one_or_none(self):
             return config
 
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [config]
+
     class _FakeSession:
         def __init__(self):
             self.statement = None
@@ -250,12 +256,16 @@ async def test_update_model_preferences_filters_to_active_configuration():
         async def __aexit__(self, exc_type, exc, tb):
             return None
 
-        async def execute(self, statement):
-            self.statement = statement
+        async def execute(self, statement, *_args, **_kwargs):
+            if self.statement is None and "llm_configurations" in str(statement):
+                self.statement = statement
             return _FakeResult()
 
         async def commit(self):
             self.committed = True
+
+        async def flush(self):
+            return None
 
         async def refresh(self, refreshed_config):
             self.refreshed = refreshed_config
