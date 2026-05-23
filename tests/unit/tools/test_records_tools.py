@@ -7,10 +7,11 @@ from framework.exceptions import ToolError
 from tools.records.records_tools import (
     _days_from_date_preset,
     _field_options_from_mapping,
-    _normalize_limit,
-    _normalize_offset,
+    _require_limit,
+    _require_offset,
     _validate_temporal_value,
     create_contact,
+    describe_picklist,
     get_record,
     get_record_fields,
     get_view,
@@ -39,6 +40,65 @@ def _tool_required_fields(tool_func) -> set[str]:
         schema = schema_model.model_json_schema()
         return set(schema.get("required", []))
     return set(getattr(schema_model, "required", []))
+
+
+def _collect_schema_enums(node) -> list[list[str]]:
+    if isinstance(node, list):
+        enums = []
+        for item in node:
+            enums.extend(_collect_schema_enums(item))
+        return enums
+    if not isinstance(node, dict):
+        return []
+    enums = [node["enum"]] if isinstance(node.get("enum"), list) else []
+    for value in node.values():
+        enums.extend(_collect_schema_enums(value))
+    return enums
+
+
+def test_records_tool_schema_has_specific_param_descriptions():
+    tool_funcs = [
+        search_records,
+        list_records,
+        get_record_fields,
+        get_record,
+        list_views,
+        get_view,
+        record_metric_drilldown,
+        update_record_field,
+        update_account_owner,
+        update_contact_account,
+        create_contact,
+        describe_picklist,
+        list_custom_object_schemas,
+        search_custom_objects,
+    ]
+
+    generic_descriptions = []
+    for tool_func in tool_funcs:
+        properties = tool_func._tool.input_schema_openai["properties"]
+        for param_name, param_schema in properties.items():
+            if param_name == "blocking":
+                continue
+            description = param_schema.get("description", "")
+            if description.startswith("Parameter "):
+                generic_descriptions.append(f"{tool_func._tool.name}.{param_name}")
+
+    assert generic_descriptions == []
+
+
+def test_describe_picklist_object_type_schema_uses_record_object_enum():
+    object_type_schema = describe_picklist._tool.input_schema_openai["properties"]["object_type"]
+    enum_values = {value for enum in _collect_schema_enums(object_type_schema) for value in enum}
+
+    assert {
+        "account",
+        "accounts",
+        "contact",
+        "contacts",
+        "opportunity",
+        "opportunities",
+    }.issubset(enum_values)
 
 
 @pytest.mark.asyncio
@@ -89,16 +149,21 @@ def test_search_records_schema_requires_objects():
 
 def test_records_pagination_helpers_reject_bool_values():
     with pytest.raises(ToolError, match="limit must be an integer"):
-        _normalize_limit(True, tool_name="list_records")
+        _require_limit(True, tool_name="list_records")
 
     with pytest.raises(ToolError, match="offset must be an integer"):
-        _normalize_offset(False, tool_name="list_records")
+        _require_offset(False, tool_name="list_records")
 
 
-def test_records_pagination_helpers_clamp_bounds():
-    assert _normalize_limit(500, tool_name="list_records", max_limit=100) == 100
-    assert _normalize_limit(0, tool_name="list_records", max_limit=100) == 1
-    assert _normalize_offset(-5, tool_name="list_records") == 0
+def test_records_pagination_helpers_reject_out_of_range_bounds():
+    with pytest.raises(ToolError, match="limit must be between 1 and 100"):
+        _require_limit(500, tool_name="list_records", max_limit=100)
+
+    with pytest.raises(ToolError, match="limit must be between 1 and 100"):
+        _require_limit(0, tool_name="list_records", max_limit=100)
+
+    with pytest.raises(ToolError, match="offset must be between 0 and 10000"):
+        _require_offset(-5, tool_name="list_records")
 
 
 def test_records_temporal_validation_normalizes_only_utc_suffix():
@@ -222,6 +287,47 @@ async def test_search_records_omits_object_type_for_mixed_results():
     assert "object_type" not in result
     assert result["object_types"] == ["accounts", "opportunities"]
     assert result["counts_by_object"] == {"accounts": 1, "opportunities": 1}
+
+
+@pytest.mark.asyncio
+async def test_search_records_balances_mixed_object_results_before_truncating():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "searchSynclyAccounts": {
+                    "data": [{"accountId": f"acct-{index}", "accountName": f"Acme {index}"} for index in range(1, 6)],
+                    "pagination": {"offset": 0, "limit": 3, "total": 5},
+                }
+            },
+            {
+                "searchSynclyContacts": {
+                    "data": [{"contactId": "contact-1", "firstName": "Ada", "lastName": "Acme"}],
+                    "pagination": {"offset": 0, "limit": 3, "total": 1},
+                }
+            },
+            {
+                "searchSynclyOpportunities": {
+                    "data": [{"opportunityId": "opp-1", "name": "Acme Renewal"}],
+                    "pagination": {"offset": 0, "limit": 3, "total": 1},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await search_records(
+            query="acme",
+            objects=["accounts", "contacts", "opportunities"],
+            limit=3,
+        )
+
+    assert [record["object_type"] for record in result["records"]] == [
+        "accounts",
+        "contacts",
+        "opportunities",
+    ]
+    assert result["counts_by_object"] == {"accounts": 1, "contacts": 1, "opportunities": 1}
+    assert result["totals_by_object"] == {"accounts": 5, "contacts": 1, "opportunities": 1}
 
 
 @pytest.mark.asyncio
@@ -379,6 +485,48 @@ async def test_list_records_rejects_empty_eq_list_with_operator_specific_message
     assert mock_execute.await_count == 1
 
 
+@pytest.mark.parametrize(
+    "field_filter, message",
+    [
+        ({"field": "industry", "comparison": "eq", "value": "Healthcare"}, "Unsupported field filter key"),
+        ({"field": "industry", "operator": "equals", "value": "Healthcare"}, "Unsupported filter operator"),
+        (
+            {"field": "industry", "operator": "eq", "value": "Healthcare", "second_value": "Enterprise"},
+            "Unsupported field filter key",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_list_records_rejects_non_canonical_filter_shapes(field_filter, message):
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "17",
+                        "name": "industry",
+                        "label": "Industry",
+                        "type": "text",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {"searchSynclyAccounts": {"data": [], "pagination": {"offset": 0, "limit": 25, "total": 0}}},
+        ]
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match=message),
+    ):
+        await list_records(object_type="accounts", field_filters=[field_filter])
+
+    assert mock_execute.await_count == 1
+
+
 @pytest.mark.asyncio
 async def test_list_records_routes_category_metric_fields_to_metrics_paths():
     mock_execute = AsyncMock(
@@ -432,7 +580,7 @@ async def test_list_records_routes_category_metric_fields_to_metrics_paths():
     with patch("tools.records.records_tools.execute_graphql", mock_execute):
         result = await list_records(
             object_type="accounts",
-            field_filters=[{"field": {"id": "99"}, "comparison": "gt", "value": 0}],
+            field_filters=[{"field": {"id": "99"}, "operator": "gt", "value": 0}],
             sort_field="activeAgenticDeployments",
             sort_field_kind="metric",
             sort_order="desc",
@@ -1038,6 +1186,19 @@ async def test_update_record_field_supports_explicit_clear_with_none():
 
 
 @pytest.mark.asyncio
+async def test_create_contact_rejects_malformed_email_before_graphql():
+    mock_execute = AsyncMock()
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="email must be a valid email address"),
+    ):
+        await create_contact(first_name="Ada", last_name="Lovelace", email="ada-at-example")
+
+    assert mock_execute.await_count == 0
+
+
+@pytest.mark.asyncio
 async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_options():
     mock_execute = AsyncMock(
         return_value={
@@ -1135,6 +1296,39 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
     detail_query = mock_execute.await_args.args[1]
     assert "customSynclyFields" not in detail_query
+
+
+@pytest.mark.asyncio
+async def test_describe_picklist_normalizes_singular_object_type_alias():
+    mock_execute = AsyncMock(
+        return_value={
+            "fieldByName": {
+                "name": "healthFlag",
+                "label": "Health Flag",
+                "fieldOptions": [{"value": "green", "label": "Green", "isActive": True}],
+            }
+        }
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        result = await describe_picklist(field_name="healthFlag", object_type="account")
+
+    assert result["object_type"] == "accounts"
+    assert result["values"] == [{"value": "green", "label": "Green"}]
+    assert mock_execute.await_args.args[2] == {"name": "healthFlag", "objectType": "accounts"}
+
+
+@pytest.mark.asyncio
+async def test_describe_picklist_rejects_invalid_object_type_before_graphql():
+    mock_execute = AsyncMock()
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="object_type must be one of"),
+    ):
+        await describe_picklist(field_name="healthFlag", object_type="meeting")
+
+    assert mock_execute.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -1447,6 +1641,19 @@ async def test_list_custom_object_schemas_returns_queryable_fields():
 
 
 @pytest.mark.asyncio
+async def test_list_custom_object_schemas_rejects_non_boolean_include_fields():
+    mock_execute = AsyncMock()
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="include_fields must be a boolean"),
+    ):
+        await list_custom_object_schemas(include_fields="false")  # type: ignore[arg-type]
+
+    assert mock_execute.await_count == 0
+
+
+@pytest.mark.asyncio
 async def test_search_custom_objects_resolves_schema_slug_validates_and_projects_fields():
     schema_payload = {
         "uuid": "schema-1",
@@ -1518,7 +1725,6 @@ async def test_search_custom_objects_resolves_schema_slug_validates_and_projects
         "offset": 0,
         "limit": 5,
         "status": "success",
-        "clamped": False,
         "fields": ["subject"],
     }
     search_variables = mock_execute.await_args_list[1].args[2]
@@ -1529,6 +1735,178 @@ async def test_search_custom_objects_resolves_schema_slug_validates_and_projects
         "filters": filters,
         "sorting": {"subject": "asc"},
     }
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_requires_exact_schema_slug():
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchemas": [
+                {
+                    "uuid": "schema-1",
+                    "name": "Intercom Conversations",
+                    "slug": "intercom-conversations",
+                    "uploadType": "zero-copy",
+                    "parentSchema": None,
+                    "hidden": False,
+                    "settings": {"fields": [{"id": "subject", "name": "Subject"}]},
+                    "childSchemas": [],
+                }
+            ]
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="No custom object schema found for schema_slug"),
+    ):
+        await search_custom_objects(schema_slug="Intercom Conversations")
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_accepts_canonical_single_filter():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {"fields": [{"id": "status", "name": "Status"}]},
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"entitySchema": schema_payload},
+            {
+                "entityUploads": {
+                    "status": "success",
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 20, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={"field": "status", "operator": "equals", "value": "open"},
+        )
+
+    search_variables = mock_execute.await_args_list[1].args[2]
+    assert search_variables["input"]["filters"] == {
+        "join": "and",
+        "filters": [{"field": "status", "operator": "equals", "value": "open"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_accepts_canonical_group_filter_shape():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {"fields": [{"id": "subject", "name": "Subject"}, {"id": "status", "name": "Status"}]},
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"entitySchema": schema_payload},
+            {
+                "entityUploads": {
+                    "status": "success",
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 20, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={
+                "join": "or",
+                "filters": [
+                    {"field": "status", "operator": "is", "value": "open"},
+                    {"field": "subject", "operator": "startswith", "value": "Renewal"},
+                ],
+            },
+        )
+
+    search_variables = mock_execute.await_args_list[1].args[2]
+    assert search_variables["input"]["filters"] == {
+        "join": "or",
+        "filters": [
+            {"field": "status", "operator": "is", "value": "open"},
+            {"field": "subject", "operator": "startswith", "value": "Renewal"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_filter_aliases():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {"fields": [{"id": "status", "name": "Status"}]},
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(return_value={"entitySchema": schema_payload})
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="Unsupported custom object filter key"),
+    ):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={"field": "status", "comparison": "is", "value": "open"},
+        )
+
+
+@pytest.mark.parametrize(
+    "sorting, message",
+    [
+        ({"field": "subject", "direction": "desc"}, "Unsupported custom object sorting key"),
+        ({"subject": "asc"}, "Unsupported custom object sorting key"),
+        ({"field": "subject"}, "sorting.order must be 'asc' or 'desc'"),
+        ({"field": "subject", "order": "ascending"}, "sorting.order must be 'asc' or 'desc'"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_non_canonical_sorting(sorting, message):
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchema": {
+                "uuid": "schema-1",
+                "name": "Intercom Conversations",
+                "slug": "intercom-conversations",
+                "uploadType": "zero-copy",
+                "parentSchema": None,
+                "hidden": False,
+                "settings": {"fields": [{"id": "subject", "name": "Subject"}]},
+                "childSchemas": [],
+            }
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match=message),
+    ):
+        await search_custom_objects(entity_uuid="schema-1", sorting=sorting)
+
+    assert mock_execute.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -1581,6 +1959,161 @@ async def test_search_custom_objects_rejects_unknown_projection_field():
         await search_custom_objects(entity_uuid="schema-1", fields=["missing"])
 
     assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_malformed_upload_payload():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "entitySchema": {
+                    "uuid": "schema-1",
+                    "name": "Intercom Conversations",
+                    "slug": "intercom-conversations",
+                    "uploadType": "zero-copy",
+                    "parentSchema": None,
+                    "hidden": False,
+                    "settings": {"fields": [{"id": "subject", "name": "Subject"}]},
+                    "childSchemas": [],
+                }
+            },
+            {"entityUploads": {"status": "success", "data": None, "pagination": {"offset": 0, "limit": 20}}},
+        ]
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="Expected entityUploads.data to be a list"),
+    ):
+        await search_custom_objects(entity_uuid="schema-1")
+
+
+@pytest.mark.parametrize(
+    "filters, message",
+    [
+        ({"script": {"source": "return true"}}, "Unsupported custom object filter key"),
+        ({"wildcard": {"data.subject": "*renewal*"}}, "Unsupported custom object filter key"),
+        ({"field": "status", "operator": "regexp", "value": "open.*"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "not_contains", "value": "open"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "is_empty"}, "Unsupported custom object filter operator"),
+        ({"field": "missing", "operator": "equals", "value": "open"}, "Unknown custom object filter field"),
+        ({"operator": "equals", "value": "open"}, "must include a field"),
+        ({"field": "status", "operator": "equals"}, "operator `equals` requires value"),
+        ({"field": "status", "operator": "between", "value": "a"}, "operator `between` requires value2"),
+        (
+            {"field": "status", "operator": "equals", "value": "open", "value2": "closed"},
+            "operator `equals` does not accept value2",
+        ),
+        ({"field": "status", "operator": "empty", "value": "open"}, "operator `empty` does not accept value or value2"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_unsafe_or_unknown_filter_shapes(filters, message):
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchema": {
+                "uuid": "schema-1",
+                "name": "Intercom Conversations",
+                "slug": "intercom-conversations",
+                "uploadType": "zero-copy",
+                "parentSchema": None,
+                "hidden": False,
+                "settings": {"fields": [{"id": "subject", "name": "Subject"}, {"id": "status", "name": "Status"}]},
+                "childSchemas": [],
+            }
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match=message),
+    ):
+        await search_custom_objects(entity_uuid="schema-1", filters=filters)
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_filters_for_non_zero_copy_schemas():
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchema": {
+                "uuid": "schema-1",
+                "name": "Uploaded CSV",
+                "slug": "uploaded-csv",
+                "uploadType": "csv",
+                "parentSchema": None,
+                "hidden": False,
+                "settings": {"fields": [{"id": "status", "name": "Status"}]},
+                "childSchemas": [],
+            }
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="zero-copy or hotglue"),
+    ):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={"field": "status", "operator": "equals", "value": "open"},
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_unknown_group_filter_keys():
+    mock_execute = AsyncMock(
+        return_value={
+            "entitySchema": {
+                "uuid": "schema-1",
+                "name": "Intercom Conversations",
+                "slug": "intercom-conversations",
+                "uploadType": "zero-copy",
+                "parentSchema": None,
+                "hidden": False,
+                "settings": {"fields": [{"id": "subject", "name": "Subject"}]},
+                "childSchemas": [],
+            }
+        }
+    )
+
+    with (
+        patch("tools.records.records_tools.execute_graphql", mock_execute),
+        pytest.raises(ToolError, match="Unsupported custom object filter group key"),
+    ):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={
+                "join": "and",
+                "minimum_should_match": 1,
+                "filters": [{"field": "subject", "operator": "contains", "value": "renewal"}],
+            },
+        )
+
+    assert mock_execute.await_count == 1
+
+
+def test_search_custom_objects_filter_schema_is_structured():
+    filters_schema = search_custom_objects._tool.input_schema_openai["properties"]["filters"]
+    serialized = str(filters_schema)
+
+    assert "field" in serialized
+    assert "operator" in serialized
+    assert "join" in serialized
+    assert "field_id" not in serialized
+    assert "values" not in serialized
+    assert "Raw Elasticsearch DSL" in filters_schema["description"]
+
+
+def test_search_custom_objects_sorting_schema_is_structured():
+    sorting_schema = search_custom_objects._tool.input_schema_openai["properties"]["sorting"]
+    serialized = str(sorting_schema)
+
+    assert "field" in serialized
+    assert "order" in serialized
+    assert "direction" not in serialized
 
 
 @pytest.mark.parametrize("field_source", ["salesforce", ["a", "b"], 7])

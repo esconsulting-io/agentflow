@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import logging
 from typing import Any
 
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from tools.records.queries import (
@@ -27,7 +27,7 @@ from tools.records.queries import (
 )
 from tools.records.validation import require_non_empty_string as _require_non_empty_string
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 ENGAGEMENT_EMAILS_QUERY = """\
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
@@ -87,7 +87,15 @@ def _warn_if_failed(
         return value
 
     message = _safe_error_message(value)
-    logger.warning(f"{tool_name}: {label} sub-query failed for {entity_id}: {message}")
+    logger.warning(
+        "Entity information sub-query failed",
+        data={
+            "tool_name": tool_name,
+            "entity_id": entity_id,
+            "label": label,
+            "error": message,
+        },
+    )
     warnings.append(f"{label} query failed: {message}")
     return None
 

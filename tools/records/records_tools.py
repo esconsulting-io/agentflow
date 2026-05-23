@@ -12,7 +12,9 @@ from collections.abc import AsyncIterator
 from datetime import date, datetime
 import json
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
@@ -47,10 +49,67 @@ RecordObjectTypeInput = Literal[
 FieldKind = Literal["builtin", "custom", "metric"]
 SortOrder = Literal["asc", "desc"]
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+CustomObjectFilterOperator = Literal[
+    "any",
+    "between",
+    "contains",
+    "empty",
+    "endswith",
+    "equals",
+    "gt",
+    "gte",
+    "is",
+    "is_false",
+    "is_true",
+    "isnot",
+    "lt",
+    "lte",
+    "notcontain",
+    "startswith",
+]
+CustomObjectFilterJoin = Literal["and", "or"]
+
+
+class CustomObjectFilterNode(BaseModel):
+    """Structured custom-object filter node exposed in the tool schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str | None = Field(
+        default=None,
+        description="Custom object field id from list_custom_object_schemas.",
+    )
+    operator: CustomObjectFilterOperator | None = Field(
+        default=None,
+        description="Filter operator, such as equals, contains, startswith, gt, gte, lt, lte, any, or empty.",
+    )
+    value: Any = Field(default=None, description="Filter value for operators that require one.")
+    value2: Any = Field(default=None, description="Upper-bound value for between filters.")
+    join: CustomObjectFilterJoin | None = Field(default=None, description="Nested filter join, either and or or.")
+    filters: list[CustomObjectFilterNode] | None = Field(
+        default=None,
+        description="Nested custom object filters joined by the join value.",
+    )
+
+
+CustomObjectFilterNode.model_rebuild()
+
+
+class CustomObjectSorting(BaseModel):
+    """Structured custom-object sorting spec exposed in the tool schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(description="Custom object field id from list_custom_object_schemas.")
+    order: SortOrder = Field(description="Sort order, either asc or desc.")
+
 
 logger = get_logger()
 
 RECORD_OFFSET_MAX = 10_000
+RecordSearchLimit = Annotated[int, Field(ge=1, le=50)]
+RecordPageLimit = Annotated[int, Field(ge=1, le=100)]
+RecordOffset = Annotated[int, Field(ge=0, le=RECORD_OFFSET_MAX)]
 
 SEARCH_BUILTIN_FIELD_METADATA: dict[RecordObjectType, list[dict[str, Any]]] = {
     "accounts": [
@@ -434,21 +493,16 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
 }
 
 
-def _clamp_pagination_int(value: Any, *, field_name: str, tool_name: str, minimum: int, maximum: int) -> int:
-    """Saturating-clamp a bounded pagination knob.
-
-    Non-integer / boolean inputs are a caller mistake and fail loudly; an
-    integer outside ``[minimum, maximum]`` is clamped to the nearest bound
-    so an over-eager ``limit``/``offset`` returns a valid page instead of
-    erroring. Callers echo the applied value back to the LLM.
-    """
+def _require_pagination_int(value: Any, *, field_name: str, tool_name: str, minimum: int, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ToolError(f"{field_name} must be an integer", tool_name=tool_name)
-    return min(max(value, minimum), maximum)
+    if not minimum <= value <= maximum:
+        raise ToolError(f"{field_name} must be between {minimum} and {maximum}", tool_name=tool_name)
+    return value
 
 
-def _normalize_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
-    return _clamp_pagination_int(
+def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
+    return _require_pagination_int(
         limit,
         field_name="limit",
         tool_name=tool_name,
@@ -457,23 +511,14 @@ def _normalize_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int
     )
 
 
-def _normalize_offset(offset: int, *, tool_name: str) -> int:
-    return _clamp_pagination_int(
+def _require_offset(offset: int, *, tool_name: str) -> int:
+    return _require_pagination_int(
         offset,
         field_name="offset",
         tool_name=tool_name,
         minimum=0,
         maximum=RECORD_OFFSET_MAX,
     )
-
-
-def _pagination_clamped(*, raw_limit: int, applied_limit: int, raw_offset: int, applied_offset: int) -> bool:
-    """True when normalization changed the requested limit/offset.
-
-    Surfaced alongside the applied page so the LLM reasons over the real
-    page size instead of the value it asked for.
-    """
-    return raw_limit != applied_limit or raw_offset != applied_offset
 
 
 def _coerce_record_object_type_or_none(value: Any) -> RecordObjectType | None:
@@ -538,6 +583,19 @@ def _infer_unambiguous_record_object_type(
     return None
 
 
+def _balanced_merge_search_records(results: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+    buckets = [list(result.get("records") or []) for result in results]
+    merged: list[dict[str, Any]] = []
+    while len(merged) < limit and any(buckets):
+        for bucket in buckets:
+            if not bucket:
+                continue
+            merged.append(bucket.pop(0))
+            if len(merged) >= limit:
+                break
+    return merged
+
+
 def _ensure_metadata_cache() -> dict[RecordObjectType, RecordMetadata]:
     request_cache = ensure_request_cache()
     cache = request_cache.get("records_metadata")
@@ -561,6 +619,14 @@ def _normalize_rep_ids(
     for rep_id in rep_ids:
         normalized.append(_require_non_empty_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
     return normalized
+
+
+def _validate_email(value: str, *, field_name: str, tool_name: str) -> str:
+    email = _require_non_empty_string(value, field_name=field_name, tool_name=tool_name)
+    local, separator, domain = email.partition("@")
+    if not local or separator != "@" or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        raise ToolError(f"{field_name} must be a valid email address", tool_name=tool_name)
+    return email
 
 
 def _normalize_optional_field_kind(
@@ -710,11 +776,9 @@ def _custom_field_value_path(field_name: str, field_metadata: dict[str, Any] | N
 
 def _field_name_from_filter(raw_filter: dict[str, Any], *, tool_name: str) -> str:
     raw_field = raw_filter.get("field")
-    if raw_field is None:
-        raw_field = raw_filter.get("field_name", raw_filter.get("fieldName"))
 
     if isinstance(raw_field, dict):
-        for key in ("name", "fieldName", "id", "field_id", "fieldId", "label"):
+        for key in ("name", "id"):
             value = raw_field.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
@@ -728,50 +792,38 @@ def _field_name_from_filter(raw_filter: dict[str, Any], *, tool_name: str) -> st
 
 
 def _field_kind_from_filter(raw_filter: dict[str, Any]) -> Any:
-    field_kind = raw_filter.get("field_kind", raw_filter.get("fieldKind"))
-    if field_kind is not None:
-        return field_kind
-
-    raw_field = raw_filter.get("field")
-    if isinstance(raw_field, dict):
-        for key in ("field_kind", "fieldKind", "kind"):
-            value = raw_field.get(key)
-            if value is not None:
-                return value
-    return None
+    return raw_filter.get("field_kind")
 
 
-def _normalize_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
-    raw_operator = raw_filter.get("operator", raw_filter.get("comparison"))
-    if raw_operator is True:
-        return "eq"
-    if raw_operator is False:
-        return "eq"
-
-    normalized = _require_non_empty_string(raw_operator, field_name="operator", tool_name=tool_name).lower()
-    aliases = {
-        "equals": "eq",
-        "equal": "eq",
-        "not_equals": "neq",
-        "not_equal": "neq",
-        "isnot": "is_not",
-        "notcontain": "not_contains",
-        "notcontains": "not_contains",
-        "startswith": "starts_with",
-        "starts_with": "starts_with",
-        "endswith": "ends_with",
-        "ends_with": "ends_with",
-        "any": "is_not_empty",
-        "not_empty": "is_not_empty",
-        "is_not_blank": "is_not_empty",
-        "empty": "is_empty",
-        "is_blank": "is_empty",
-        "greater_than": "gt",
-        "greater_than_or_equal": "gte",
-        "less_than": "lt",
-        "less_than_or_equal": "lte",
+FIELD_FILTER_OPERATORS = frozenset(
+    {
+        "between",
+        "contains",
+        "ends_with",
+        "eq",
+        "gt",
+        "gte",
+        "in",
+        "is",
+        "is_empty",
+        "is_not",
+        "is_not_empty",
+        "lt",
+        "lte",
+        "neq",
+        "not_contains",
+        "not_in",
+        "starts_with",
     }
-    return aliases.get(normalized, normalized)
+)
+FIELD_FILTER_KEYS = frozenset({"field", "field_kind", "operator", "value", "value2"})
+
+
+def _validate_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
+    operator = _require_non_empty_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
+    if operator not in FIELD_FILTER_OPERATORS:
+        raise ToolError(f"Unsupported filter operator: {operator}", tool_name=tool_name)
+    return operator
 
 
 def _resolve_filter_path(
@@ -837,9 +889,13 @@ def _translate_field_filter(
             "Each field filter must be an object",
             tool_name=tool_name,
         )
+    unknown_keys = set(raw_filter) - FIELD_FILTER_KEYS
+    if unknown_keys:
+        formatted_keys = ", ".join(sorted(unknown_keys))
+        raise ToolError(f"Unsupported field filter key(s): {formatted_keys}", tool_name=tool_name)
 
     field_name = _field_name_from_filter(raw_filter, tool_name=tool_name)
-    operator = _normalize_filter_operator(raw_filter, tool_name=tool_name)
+    operator = _validate_filter_operator(raw_filter, tool_name=tool_name)
     resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         field_name,
         _field_kind_from_filter(raw_filter),
@@ -855,9 +911,7 @@ def _translate_field_filter(
         tool_name=tool_name,
     )
     value = raw_filter.get("value")
-    if value is None and (raw_filter.get("comparison") is True or raw_filter.get("comparison") is False):
-        value = raw_filter.get("comparison")
-    second_value = raw_filter.get("value2", raw_filter.get("second_value"))
+    second_value = raw_filter.get("value2")
 
     if operator in {"eq", "is"}:
         if value is None:
@@ -1076,8 +1130,8 @@ async def _build_search_input(
     tool_name: str,
 ) -> dict[str, Any]:
     search_input: dict[str, Any] = {
-        "limit": _normalize_limit(limit, tool_name=tool_name),
-        "offset": _normalize_offset(offset, tool_name=tool_name),
+        "limit": _require_limit(limit, tool_name=tool_name),
+        "offset": _require_offset(offset, tool_name=tool_name),
     }
     field_mappings: list[dict[str, Any]] = []
     object_definition: list[dict[str, Any]] = []
@@ -2005,7 +2059,7 @@ async def _search_records_impl(
     tool_name: str,
 ) -> dict[str, Any]:
     normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
-    normalized_limit = _normalize_limit(limit, tool_name=tool_name, max_limit=50)
+    normalized_limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
     object_types = _normalize_object_types(objects, tool_name=tool_name)
     normalized_rep_ids = _normalize_rep_ids(rep_ids, tool_name=tool_name)
 
@@ -2027,29 +2081,26 @@ async def _search_records_impl(
         ]
     )
 
-    merged_records: list[dict[str, Any]] = []
-    for result in results:
-        merged_records.extend(result["records"])
-
-    truncated = merged_records[:normalized_limit]
+    truncated = _balanced_merge_search_records(results, limit=normalized_limit)
 
     counts_by_object: dict[str, int] = {}
     for record in truncated:
         obj_type = record.get("object_type", "unknown")
         counts_by_object[obj_type] = counts_by_object.get(obj_type, 0) + 1
 
+    totals_by_object = {
+        result["object_type"]: total
+        for result in results
+        if isinstance(total := result.get("pagination", {}).get("total"), int)
+    }
+
     response: dict[str, Any] = {
         "records": truncated,
         "count": len(truncated),
         "counts_by_object": counts_by_object,
+        "totals_by_object": totals_by_object,
         "object_types": object_types,
         "applied_limit": normalized_limit,
-        "clamped": _pagination_clamped(
-            raw_limit=limit,
-            applied_limit=normalized_limit,
-            raw_offset=0,
-            applied_offset=0,
-        ),
     }
     inferred_object_type = _infer_unambiguous_record_object_type(object_types, truncated)
     if inferred_object_type is not None:
@@ -2070,6 +2121,8 @@ async def _list_records_impl(
     offset: int,
     tool_name: str,
 ) -> dict[str, Any]:
+    normalized_limit = _require_limit(limit, tool_name=tool_name)
+    normalized_offset = _require_offset(offset, tool_name=tool_name)
     result = await _search_object(
         object_type,
         query=query,
@@ -2078,8 +2131,8 @@ async def _list_records_impl(
         sort_field=sort_field,
         sort_field_kind=sort_field_kind,
         sort_order=sort_order,
-        limit=limit,
-        offset=offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
         tool_name=tool_name,
     )
     pagination = result["pagination"]
@@ -2098,12 +2151,6 @@ async def _list_records_impl(
         "total": total,
         "hasMore": has_more,
         "pagination": pagination,
-        "clamped": _pagination_clamped(
-            raw_limit=limit,
-            applied_limit=_normalize_limit(limit, tool_name=tool_name),
-            raw_offset=offset,
-            applied_offset=_normalize_offset(offset, tool_name=tool_name),
-        ),
     }
 
 
@@ -2536,7 +2583,7 @@ async def search_records(
     query: str,
     objects: list[RecordObjectTypeInput],
     rep_ids: list[str] | None = None,
-    limit: int = 10,
+    limit: RecordSearchLimit = 10,
 ) -> dict[str, Any]:
     """
     Search across warehouse-backed account, opportunity, and contact records.
@@ -2547,8 +2594,7 @@ async def search_records(
             lookups, or multiple types when the category is unknown.
         rep_ids: Scope to records owned by these reps.
             Pass ["self"] for the current user.
-        limit: Max records to return across all requested object types.
-            Values outside 1-50 are clamped to that range.
+        limit: Max records to return across all requested object types (1-50).
     """
     return await _search_records_impl(
         query=query,
@@ -2583,8 +2629,8 @@ def list_records(
     sort_field: str | None = None,
     sort_field_kind: FieldKind | None = None,
     sort_order: SortOrder | None = None,
-    limit: int = 25,
-    offset: int = 0,
+    limit: RecordPageLimit = 25,
+    offset: RecordOffset = 0,
 ) -> AwaitableToolStream:
     """
     Search or filter records for one object type.
@@ -2603,8 +2649,8 @@ def list_records(
         sort_field_kind: Set to "custom" or "metric" when sorting on
             a non-builtin field. Defaults to builtin if omitted.
         sort_order: Sort direction.
-        limit: Max records to return. Values outside 1-100 are clamped to that range.
-        offset: Pagination offset. Negative values are clamped to 0.
+        limit: Max records to return (1-100).
+        offset: Pagination offset (0-10000).
 
     Returns:
         Records, total count, and pagination metadata.
@@ -2679,6 +2725,9 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     Accepted object_type values: account/accounts, contact/contacts,
     opportunity/opportunities. The API contract is canonicalized to the
     plural forms: accounts, contacts, opportunities.
+
+    Args:
+        object_type: Record type whose field catalog should be loaded.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="get_record_fields")
     field_mappings, object_definition = await _load_record_metadata(
@@ -2731,7 +2780,13 @@ async def get_record(
     object_type: RecordObjectTypeInput,
     record_id: str,
 ) -> dict[str, Any]:
-    """Load one record detail payload by object type and record ID."""
+    """
+    Load one record detail payload by object type and record ID.
+
+    Args:
+        object_type: Record type to load.
+        record_id: Warehouse record ID from search_records or list_records.
+    """
     normalized_object_type = _normalize_object_type(object_type, tool_name="get_record")
     return {
         "object_type": normalized_object_type,
@@ -2762,7 +2817,12 @@ async def get_record(
 async def list_views(
     object_type: RecordObjectTypeInput | None = None,
 ) -> dict[str, Any]:
-    """List saved records views and return compact view summaries."""
+    """
+    List saved records views and return compact view summaries.
+
+    Args:
+        object_type: Optional record type filter. Omit to list views across all record types.
+    """
     normalized_object_type: RecordObjectType | None = None
     if object_type is not None:
         normalized_object_type = _normalize_object_type(object_type, tool_name="list_views")
@@ -2820,7 +2880,12 @@ async def list_views(
     source_type="records",
 )
 async def get_view(view_uuid: str) -> dict[str, Any]:
-    """Load one saved records view by UUID."""
+    """
+    Load one saved records view by UUID.
+
+    Args:
+        view_uuid: Saved view UUID from list_views.
+    """
     normalized_view_uuid = _require_non_empty_string(view_uuid, field_name="view_uuid", tool_name="get_view")
     response = await execute_graphql(
         "GetView",
@@ -2899,8 +2964,8 @@ async def record_metric_drilldown(
     record_id: str,
     field_name: str | None = None,
     field_id: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
+    limit: RecordPageLimit = 20,
+    offset: RecordOffset = 0,
     thread_id: str | None = None,
     meeting_uuid: str | None = None,
 ) -> dict[str, Any]:
@@ -2912,8 +2977,8 @@ async def record_metric_drilldown(
         record_id: Record to drill down on.
         field_name: Metric field name to expand. Use values from get_record_fields. Provide field_name or field_id.
         field_id: Metric field ID to expand. Use IDs from get_record_fields. Provide field_name or field_id.
-        limit: Max evidence items to return. Values outside 1-100 are clamped to that range.
-        offset: Pagination offset. Negative values are clamped to 0.
+        limit: Max evidence items to return (1-100).
+        offset: Pagination offset (0-10000).
         thread_id: Narrow results to a specific email thread.
         meeting_uuid: Narrow results to a specific meeting.
     """
@@ -2921,8 +2986,8 @@ async def record_metric_drilldown(
     normalized_record_id = _require_non_empty_string(
         record_id, field_name="record_id", tool_name="record_metric_drilldown"
     )
-    normalized_limit = _normalize_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
-    normalized_offset = _normalize_offset(offset, tool_name="record_metric_drilldown")
+    normalized_limit = _require_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
+    normalized_offset = _require_offset(offset, tool_name="record_metric_drilldown")
 
     field_mappings, _ = await _load_record_metadata(
         normalized_object_type,
@@ -2991,12 +3056,6 @@ async def record_metric_drilldown(
         "pagination": payload.get("pagination"),
         "applied_limit": normalized_limit,
         "applied_offset": normalized_offset,
-        "clamped": _pagination_clamped(
-            raw_limit=limit,
-            applied_limit=normalized_limit,
-            raw_offset=offset,
-            applied_offset=normalized_offset,
-        ),
     }
 
 
@@ -3103,7 +3162,13 @@ async def update_record_field(
     require_approval=True,
 )
 async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str, Any]:
-    """Update an account owner."""
+    """
+    Update an account owner.
+
+    Args:
+        account_id: Account ID from search_records, list_records, or get_record.
+        owner_user_id: Syncly userId. Use resolve_users first when starting from a name or email.
+    """
     normalized_account_id = _require_non_empty_string(
         account_id, field_name="account_id", tool_name="update_account_owner"
     )
@@ -3157,7 +3222,13 @@ async def update_contact_account(
     contact_id: str,
     account_id: str | None = None,
 ) -> dict[str, Any]:
-    """Update the account assignment for a contact."""
+    """
+    Update the account assignment for a contact.
+
+    Args:
+        contact_id: Contact ID from search_records, list_records, or get_record.
+        account_id: Account ID to link. Omit only when intentionally clearing the contact's account.
+    """
     normalized_contact_id = _require_non_empty_string(
         contact_id, field_name="contact_id", tool_name="update_contact_account"
     )
@@ -3218,11 +3289,20 @@ async def create_contact(
     record_id: str | None = None,
     meeting_uuid: str | None = None,
 ) -> dict[str, Any]:
-    """Create a new contact."""
+    """
+    Create a new contact.
+
+    Args:
+        first_name: Contact first name.
+        last_name: Contact last name.
+        email: Contact email address.
+        record_id: Optional account or related record ID to associate with the new contact.
+        meeting_uuid: Optional meeting UUID to link the new contact to a meeting context.
+    """
     input_payload: dict[str, Any] = {
         "firstName": _require_non_empty_string(first_name, field_name="first_name", tool_name="create_contact"),
         "lastName": _require_non_empty_string(last_name, field_name="last_name", tool_name="create_contact"),
-        "email": _require_non_empty_string(email, field_name="email", tool_name="create_contact"),
+        "email": _validate_email(email, field_name="email", tool_name="create_contact"),
     }
     if record_id is not None:
         input_payload["recordId"] = _require_non_empty_string(
@@ -3284,7 +3364,7 @@ async def create_contact(
 )
 async def describe_picklist(
     field_name: str,
-    object_type: str,
+    object_type: RecordObjectTypeInput,
 ) -> dict[str, Any]:
     """
     Get active picklist values for a field.
@@ -3296,9 +3376,7 @@ async def describe_picklist(
     normalized_field_name = _require_non_empty_string(
         field_name, field_name="field_name", tool_name="describe_picklist"
     )
-    normalized_object_type = _require_non_empty_string(
-        object_type, field_name="object_type", tool_name="describe_picklist"
-    )
+    normalized_object_type = _normalize_object_type(object_type, tool_name="describe_picklist")
     response = await execute_graphql(
         "FieldByName",
         FIELD_BY_NAME_QUERY,
@@ -3314,6 +3392,7 @@ async def describe_picklist(
 
     options = field.get("fieldOptions") or []
     return {
+        "object_type": normalized_object_type,
         "field": field.get("name"),
         "label": field.get("label"),
         "type": field.get("type"),
@@ -3436,7 +3515,7 @@ async def _load_custom_object_schemas(
         if isinstance(schema_uuid, str):
             cache[f"uuid:{schema_uuid}"] = schema
         if isinstance(schema_slug, str):
-            cache[f"slug:{schema_slug.lower()}"] = schema
+            cache[f"slug:{schema_slug}"] = schema
     return schemas
 
 
@@ -3459,7 +3538,7 @@ async def _load_custom_object_schema_by_uuid(schema_uuid: str, *, tool_name: str
     cache[f"uuid:{schema_uuid}"] = payload
     schema_slug = payload.get("slug")
     if isinstance(schema_slug, str):
-        cache[f"slug:{schema_slug.lower()}"] = payload
+        cache[f"slug:{schema_slug}"] = payload
     return payload
 
 
@@ -3477,7 +3556,7 @@ async def _resolve_custom_object_schema(
     if schema_slug is None:
         raise ToolError("Provide entity_uuid or schema_slug", tool_name=tool_name)
 
-    normalized_slug = _require_non_empty_string(schema_slug, field_name="schema_slug", tool_name=tool_name).lower()
+    normalized_slug = _require_non_empty_string(schema_slug, field_name="schema_slug", tool_name=tool_name)
     cache = _ensure_custom_schema_cache()
     cached = cache.get(f"slug:{normalized_slug}")
     if isinstance(cached, dict):
@@ -3485,10 +3564,8 @@ async def _resolve_custom_object_schema(
 
     schemas = await _load_custom_object_schemas(parent_schema_uuid=None, tool_name=tool_name)
     for schema in _walk_custom_object_schemas(schemas):
-        for key in ("slug", "name"):
-            value = schema.get(key)
-            if isinstance(value, str) and value.strip().lower() == normalized_slug:
-                return schema
+        if schema.get("slug") == normalized_slug:
+            return schema
     raise ToolError(f"No custom object schema found for schema_slug `{schema_slug}`", tool_name=tool_name)
 
 
@@ -3509,78 +3586,165 @@ def _extract_custom_filter_field(raw_filter: dict[str, Any]) -> str | None:
     raw_field = raw_filter.get("field")
     if isinstance(raw_field, str):
         return raw_field
-    if isinstance(raw_field, dict):
-        for key in ("id", "name"):
-            value = raw_field.get(key)
-            if isinstance(value, str):
-                return value
     return None
 
 
-def _validate_custom_object_filters(filters: dict[str, Any] | None, schema: dict[str, Any], *, tool_name: str) -> None:
-    if filters is None:
+CUSTOM_OBJECT_FILTER_GROUP_KEYS = frozenset({"filters", "join"})
+CUSTOM_OBJECT_FILTER_LEAF_KEYS = frozenset(
+    {
+        "field",
+        "operator",
+        "value",
+        "value2",
+    }
+)
+CUSTOM_OBJECT_FILTER_OPERATORS = frozenset(get_args(CustomObjectFilterOperator))
+CUSTOM_OBJECT_FILTER_NO_VALUE_OPERATORS = frozenset({"any", "empty", "is_true", "is_false"})
+
+
+def _custom_object_filter_node_to_dict(node: Any) -> Any:
+    if isinstance(node, CustomObjectFilterNode):
+        return node.model_dump(exclude_none=True)
+    if isinstance(node, list):
+        return [_custom_object_filter_node_to_dict(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    return {key: _custom_object_filter_node_to_dict(value) for key, value in node.items() if value is not None}
+
+
+def _validate_custom_filter_operator(node: dict[str, Any], *, tool_name: str) -> str:
+    operator = _require_non_empty_string(node.get("operator"), field_name="operator", tool_name=tool_name)
+    if operator not in CUSTOM_OBJECT_FILTER_OPERATORS:
+        raise ToolError(
+            f"Unsupported custom object filter operator `{operator}`",
+            tool_name=tool_name,
+        )
+    return operator
+
+
+def _validate_custom_filter_values(node: dict[str, Any], *, operator: str, tool_name: str) -> None:
+    has_value = "value" in node
+    has_value2 = "value2" in node
+    if operator in CUSTOM_OBJECT_FILTER_NO_VALUE_OPERATORS:
+        if has_value or has_value2:
+            raise ToolError(f"operator `{operator}` does not accept value or value2", tool_name=tool_name)
         return
+    if "value" not in node:
+        raise ToolError(f"operator `{operator}` requires value", tool_name=tool_name)
+    if operator == "between":
+        if "value2" not in node:
+            raise ToolError("operator `between` requires value2", tool_name=tool_name)
+    elif has_value2:
+        raise ToolError(f"operator `{operator}` does not accept value2", tool_name=tool_name)
+
+
+def _custom_object_filters_supported(schema: dict[str, Any]) -> bool:
+    return schema.get("uploadType") in {"zero-copy", "hotglue"}
+
+
+def _build_custom_object_filters(
+    filters: CustomObjectFilterNode | dict[str, Any] | None,
+    schema: dict[str, Any],
+    *,
+    tool_name: str,
+) -> dict[str, Any] | None:
+    if filters is None:
+        return None
+    if not _custom_object_filters_supported(schema):
+        raise ToolError(
+            "filters are supported only for zero-copy or hotglue custom object schemas",
+            tool_name=tool_name,
+        )
+    filters = _custom_object_filter_node_to_dict(filters)
     if not isinstance(filters, dict):
         raise ToolError("filters must be an object", tool_name=tool_name)
     _require_json_compatible(filters, field_name="filters", tool_name=tool_name)
 
     valid_fields = _custom_object_field_ids(schema)
-    if not valid_fields:
-        return
 
-    def validate_node(node: Any) -> None:
+    def build_node(node: Any) -> dict[str, Any]:
+        node = _custom_object_filter_node_to_dict(node)
         if not isinstance(node, dict):
             raise ToolError("Each custom object filter must be an object", tool_name=tool_name)
-        raw_join = node.get("join") or node.get("joinMethod")
-        if raw_join is not None and str(raw_join).strip().lower() not in {"and", "or"}:
-            raise ToolError("filter join must be 'and' or 'or'", tool_name=tool_name)
+
         nested_filters = node.get("filters")
         if nested_filters is not None:
+            unknown_keys = set(node) - CUSTOM_OBJECT_FILTER_GROUP_KEYS
+            if unknown_keys:
+                formatted_keys = ", ".join(sorted(unknown_keys))
+                raise ToolError(
+                    f"Unsupported custom object filter group key(s): {formatted_keys}",
+                    tool_name=tool_name,
+                )
+            raw_join = node.get("join")
+            if raw_join is not None and raw_join not in {"and", "or"}:
+                raise ToolError("filter join must be 'and' or 'or'", tool_name=tool_name)
             if not isinstance(nested_filters, list):
                 raise ToolError("filters.filters must be a list", tool_name=tool_name)
-            for nested_filter in nested_filters:
-                validate_node(nested_filter)
-            return
+            if not nested_filters:
+                raise ToolError("filters.filters must not be empty", tool_name=tool_name)
+            return {
+                "join": raw_join or "and",
+                "filters": [build_node(nested_filter) for nested_filter in nested_filters],
+            }
+
+        unknown_keys = set(node) - CUSTOM_OBJECT_FILTER_LEAF_KEYS
+        if unknown_keys:
+            formatted_keys = ", ".join(sorted(unknown_keys))
+            raise ToolError(
+                f"Unsupported custom object filter key(s): {formatted_keys}",
+                tool_name=tool_name,
+            )
 
         field_id = _extract_custom_filter_field(node)
-        if field_id is not None and field_id not in valid_fields:
+        if field_id is None:
+            raise ToolError("Each custom object filter must include a field", tool_name=tool_name)
+        if valid_fields and field_id not in valid_fields:
             raise ToolError(f"Unknown custom object filter field `{field_id}`", tool_name=tool_name)
+        operator = _validate_custom_filter_operator(node, tool_name=tool_name)
+        _validate_custom_filter_values(node, operator=operator, tool_name=tool_name)
+        return {**node, "operator": operator}
 
-    validate_node(filters)
+    normalized = build_node(filters)
+    if "filters" not in normalized:
+        return {"join": "and", "filters": [normalized]}
+    return normalized
 
 
-def _normalize_custom_object_sorting(
-    sorting: dict[str, Any] | None,
+CUSTOM_OBJECT_SORTING_KEYS = frozenset({"field", "order"})
+
+
+def _build_custom_object_sorting(
+    sorting: CustomObjectSorting | dict[str, Any] | None,
     schema: dict[str, Any],
     *,
     tool_name: str,
 ) -> dict[str, str] | None:
     if sorting is None:
         return None
+    if isinstance(sorting, CustomObjectSorting):
+        sorting = sorting.model_dump()
     if not isinstance(sorting, dict):
         raise ToolError("sorting must be an object", tool_name=tool_name)
     _require_json_compatible(sorting, field_name="sorting", tool_name=tool_name)
 
+    unknown_keys = set(sorting) - CUSTOM_OBJECT_SORTING_KEYS
+    if unknown_keys:
+        formatted_keys = ", ".join(sorted(unknown_keys))
+        raise ToolError(f"Unsupported custom object sorting key(s): {formatted_keys}", tool_name=tool_name)
+
     valid_fields = _custom_object_field_ids(schema)
-    if "field" in sorting:
-        field_id = _extract_custom_filter_field(sorting)
-        direction = sorting.get("order", sorting.get("direction", "asc"))
-        entries = [(field_id, direction)]
-    else:
-        entries = list(sorting.items())
+    field_id = _require_non_empty_string(sorting.get("field"), field_name="sorting.field", tool_name=tool_name)
+    if valid_fields and field_id not in valid_fields:
+        raise ToolError(f"Unknown custom object sort field `{field_id}`", tool_name=tool_name)
 
-    normalized: dict[str, str] = {}
-    for raw_field_id, direction in entries:
-        field_id = _require_non_empty_string(raw_field_id, field_name="sorting field", tool_name=tool_name)
-        if valid_fields and field_id not in valid_fields:
-            raise ToolError(f"Unknown custom object sort field `{field_id}`", tool_name=tool_name)
-        if not isinstance(direction, str) or direction.strip().lower() not in {"asc", "desc"}:
-            raise ToolError("sorting directions must be 'asc' or 'desc'", tool_name=tool_name)
-        normalized[field_id] = direction.strip().lower()
-    return normalized or None
+    direction = sorting.get("order")
+    if not isinstance(direction, str) or direction not in {"asc", "desc"}:
+        raise ToolError("sorting.order must be 'asc' or 'desc'", tool_name=tool_name)
+    return {field_id: direction}
 
 
-def _normalize_custom_object_projection(
+def _validate_custom_object_projection(
     fields: list[str] | None,
     schema: dict[str, Any],
     *,
@@ -3592,12 +3756,15 @@ def _normalize_custom_object_projection(
         raise ToolError("fields must be a list of field IDs", tool_name=tool_name)
     valid_fields = _custom_object_field_ids(schema)
     normalized: list[str] = []
+    seen: set[str] = set()
     for raw_field in fields:
         field_id = _require_non_empty_string(raw_field, field_name="fields[]", tool_name=tool_name)
         if valid_fields and field_id not in valid_fields:
             raise ToolError(f"Unknown custom object projection field `{field_id}`", tool_name=tool_name)
-        if field_id not in normalized:
-            normalized.append(field_id)
+        if field_id in seen:
+            raise ToolError(f"fields contains duplicate field ID `{field_id}`", tool_name=tool_name)
+        seen.add(field_id)
+        normalized.append(field_id)
     if len(normalized) > 50:
         raise ToolError("fields must contain 50 or fewer field IDs", tool_name=tool_name)
     return normalized
@@ -3641,7 +3808,16 @@ async def list_custom_object_schemas(
     parent_schema_uuid: str | None = None,
     include_fields: bool = True,
 ) -> dict[str, Any]:
-    """List custom/zero-copy object schemas and their queryable fields."""
+    """
+    List custom/zero-copy object schemas and their queryable fields.
+
+    Args:
+        parent_schema_uuid: Optional parent schema UUID for discovering child custom object schemas.
+        include_fields: Whether to include queryable field ids and labels in each schema summary.
+    """
+    if not isinstance(include_fields, bool):
+        raise ToolError("include_fields must be a boolean", tool_name="list_custom_object_schemas")
+
     normalized_parent_schema_uuid = None
     if parent_schema_uuid is not None:
         normalized_parent_schema_uuid = _require_non_empty_string(
@@ -3655,7 +3831,7 @@ async def list_custom_object_schemas(
     )
     return {
         "schemas": [
-            _compact_custom_object_schema(schema, include_fields=bool(include_fields))
+            _compact_custom_object_schema(schema, include_fields=include_fields)
             for schema in schemas
             if isinstance(schema, dict)
         ],
@@ -3683,12 +3859,12 @@ async def search_custom_objects(
     schema_slug: str | None = None,
     account_id: str | None = None,
     parent_id: str | None = None,
-    filters: dict[str, Any] | None = None,
-    sorting: dict[str, Any] | None = None,
+    filters: CustomObjectFilterNode | None = None,
+    sorting: CustomObjectSorting | None = None,
     fields: list[str] | None = None,
     include_schema: bool = False,
-    offset: int = 0,
-    limit: int = 20,
+    offset: RecordOffset = 0,
+    limit: RecordPageLimit = 20,
 ) -> dict[str, Any]:
     """
     Query custom/zero-copy entity data (Intercom conversations, Hotglue objects, etc.).
@@ -3698,12 +3874,13 @@ async def search_custom_objects(
         schema_slug: Optional schema slug/name lookup when the UUID is not handy.
         account_id: Optional account ID to scope results to a specific account.
         parent_id: Optional parent record ID for child entity lookups.
-        filters: Optional ES filter JSON.
-        sorting: Optional sorting specification.
+        filters: Structured filter node. Use field/operator/value leaves and optional nested filters with join.
+            Field ids come from list_custom_object_schemas. Raw Elasticsearch DSL is not accepted.
+        sorting: Optional sorting specification {"field": "...", "order": "asc" | "desc"}.
         fields: Optional list of data field IDs to return in each record.
         include_schema: Include compact schema metadata in the response.
-        offset: Pagination offset. Negative values are clamped to 0.
-        limit: Max results. Values outside 1-100 are clamped to that range.
+        offset: Pagination offset (0-10000).
+        limit: Max results (1-100).
     """
     schema = await _resolve_custom_object_schema(
         entity_uuid=entity_uuid,
@@ -3715,11 +3892,11 @@ async def search_custom_objects(
         field_name="schema.uuid",
         tool_name="search_custom_objects",
     )
-    normalized_limit = _normalize_limit(limit, tool_name="search_custom_objects", max_limit=100)
-    normalized_offset = _normalize_offset(offset, tool_name="search_custom_objects")
-    projection_fields = _normalize_custom_object_projection(fields, schema, tool_name="search_custom_objects")
-    _validate_custom_object_filters(filters, schema, tool_name="search_custom_objects")
-    normalized_sorting = _normalize_custom_object_sorting(sorting, schema, tool_name="search_custom_objects")
+    normalized_limit = _require_limit(limit, tool_name="search_custom_objects", max_limit=100)
+    normalized_offset = _require_offset(offset, tool_name="search_custom_objects")
+    projection_fields = _validate_custom_object_projection(fields, schema, tool_name="search_custom_objects")
+    normalized_filters = _build_custom_object_filters(filters, schema, tool_name="search_custom_objects")
+    normalized_sorting = _build_custom_object_sorting(sorting, schema, tool_name="search_custom_objects")
 
     variables: dict[str, Any] = {
         "entityUuid": normalized_entity_uuid,
@@ -3734,8 +3911,8 @@ async def search_custom_objects(
         variables["parentId"] = _require_non_empty_string(
             parent_id, field_name="parent_id", tool_name="search_custom_objects"
         )
-    if filters is not None:
-        variables["filters"] = filters
+    if normalized_filters is not None:
+        variables["filters"] = normalized_filters
     if normalized_sorting is not None:
         variables["sorting"] = normalized_sorting
 
@@ -3749,8 +3926,12 @@ async def search_custom_objects(
     if not isinstance(payload, dict):
         raise ToolError("Expected entityUploads to return an object", tool_name="search_custom_objects")
 
-    records = payload.get("data") or []
-    pagination = payload.get("pagination") or {}
+    records = payload.get("data")
+    if not isinstance(records, list):
+        raise ToolError("Expected entityUploads.data to be a list", tool_name="search_custom_objects")
+    pagination = payload.get("pagination")
+    if not isinstance(pagination, dict):
+        raise ToolError("Expected entityUploads.pagination to be an object", tool_name="search_custom_objects")
 
     schema_result = (
         _compact_custom_object_schema(schema, include_fields=True)
@@ -3771,12 +3952,6 @@ async def search_custom_objects(
         "offset": pagination.get("offset", normalized_offset),
         "limit": pagination.get("limit", normalized_limit),
         "status": payload.get("status"),
-        "clamped": _pagination_clamped(
-            raw_limit=limit,
-            applied_limit=normalized_limit,
-            raw_offset=offset,
-            applied_offset=normalized_offset,
-        ),
     }
     if projection_fields is not None:
         result["fields"] = projection_fields
