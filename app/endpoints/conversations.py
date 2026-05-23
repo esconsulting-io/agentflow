@@ -35,6 +35,7 @@ from app.endpoints.shared import (
     _validate_json_object,
     _validate_origin_string,
     conversation_access_policy_to_grants,
+    require_conversation_agent_scope,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent import Agent
@@ -286,6 +287,13 @@ class ConversationCreateRequest(BaseModel):
     @classmethod
     def validate_context_refs(cls, v: list[dict[str, Any]] | None):
         return _validate_context_refs(v)
+
+    @field_validator("agent_id")
+    @classmethod
+    def validate_agent_id(cls, value: str) -> str:
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("'agent_id' must be a non-empty canonical id")
+        return value
 
 
 class ConversationMetadataResponse(BaseModel):
@@ -1215,11 +1223,7 @@ async def create_conversation(
                     current_user.auth0_user_id,
                     required_access_level=required_access_level,
                 )
-                if conversation.agent_id is not None and conversation.agent_id != payload.agent_id:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Conversation {conversation.id} belongs to agent {conversation.agent_id}",
-                    )
+                require_conversation_agent_scope(conversation, payload.agent_id)
                 if payload.conversation_access is not None:
                     await ConversationService.sync_managed_access_grants(
                         conversation_id=conversation.id,

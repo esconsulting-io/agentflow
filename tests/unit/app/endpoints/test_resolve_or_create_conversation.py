@@ -31,7 +31,7 @@ def _user() -> Auth0User:
 
 @pytest.mark.asyncio
 async def test_continuation_returns_existing_conversation(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice")
+    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id="MainAgent")
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -48,6 +48,94 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
 
     assert was_created is False
     assert conversation is existing
+
+
+@pytest.mark.asyncio
+async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
+    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id="OtherAgent")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert "belongs to agent OtherAgent" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monkeypatch):
+    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id=" MainAgent ")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert "belongs to agent  MainAgent " in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_continuation_rejects_unscoped_conversation(monkeypatch):
+    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id=None)
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert "is not associated with an agent" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch):
+    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert "is not associated with an agent" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -72,7 +160,7 @@ async def test_continuation_with_unknown_id_raises_404(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice")
+    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
     dedup_mock = AsyncMock(return_value=(dedup_result, False))
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -101,8 +189,31 @@ async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
+    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="OtherAgent")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_or_create_conversation_by_origin",
+        AsyncMock(return_value=(dedup_result, False)),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id=None,
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="system_chat",
+            origin_id="2026-05-12",
+        )
+
+    assert exc.value.status_code == 409
+    assert "belongs to agent OtherAgent" in exc.value.detail
+
+
+@pytest.mark.asyncio
 async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice")
+    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
     access_mock = AsyncMock(return_value=None)
     sync_mock = AsyncMock(return_value=None)
     sync_refs_mock = AsyncMock(return_value=None)
@@ -163,7 +274,7 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
 
 @pytest.mark.asyncio
 async def test_origin_dedup_syncs_empty_context_refs_when_explicit(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice")
+    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
     sync_refs_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -192,7 +303,7 @@ async def test_origin_dedup_syncs_empty_context_refs_when_explicit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_creation_without_origin_id_calls_plain_create(monkeypatch):
-    fresh = SimpleNamespace(id="conv_fresh123456", user_id="auth0|alice")
+    fresh = SimpleNamespace(id="conv_fresh123456", user_id="auth0|alice", agent_id="MainAgent")
     create_mock = AsyncMock(return_value=fresh)
     monkeypatch.setattr(execution_module.ConversationService, "create_conversation", create_mock)
 

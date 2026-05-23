@@ -98,7 +98,7 @@ def _make_conversation(
     *,
     conversation_id: str = "conv_1",
     title: str = "Test Conversation",
-    agent_id: str = "agent_1",
+    agent_id: str | None = "agent_1",
     owner_user_id: str = "auth0|user_test",
     is_active: bool = True,
     metadata: dict | None = None,
@@ -546,6 +546,18 @@ def test_create_conversation_returns_persisted_shell():
     assert create_mock.await_args.kwargs["agent_id"] == "agent_1"
 
 
+def test_create_conversation_rejects_agent_id_requiring_whitespace_repair():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/conversations",
+        json={"agent_id": " agent_1 ", "source": "sdk"},
+    )
+
+    assert response.status_code == 422
+
+
 def test_conversation_routes_reject_unscoped_machine_principal():
     app = _build_test_app(_test_machine_without_conversation_scope)
     client = TestClient(app)
@@ -961,6 +973,54 @@ def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_re
     assert response.status_code == 200
     access_mock.assert_awaited_once_with("conv_dedup", "auth0|user_test", required_access_level="editor")
     sync_refs_mock.assert_awaited_once_with(conversation_id="conv_dedup", context_refs=[])
+
+
+def test_create_conversation_rejects_deduped_wrong_agent_scope():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_other", origin_type="workflow_chat")
+    dedup_mock = AsyncMock(return_value=(conv, False))
+
+    with (
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
+        patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
+    ):
+        response = client.post(
+            "/conversations",
+            json={
+                "agent_id": "agent_42",
+                "origin_type": "workflow_chat",
+                "origin_id": "journey:node:record",
+            },
+        )
+
+    assert response.status_code == 409
+    assert "belongs to agent agent_other" in response.json()["detail"]
+
+
+def test_create_conversation_rejects_deduped_unscoped_conversation():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id=None, origin_type="workflow_chat")
+    dedup_mock = AsyncMock(return_value=(conv, False))
+
+    with (
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
+        patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
+    ):
+        response = client.post(
+            "/conversations",
+            json={
+                "agent_id": "agent_42",
+                "origin_type": "workflow_chat",
+                "origin_id": "journey:node:record",
+            },
+        )
+
+    assert response.status_code == 409
+    assert "is not associated with an agent" in response.json()["detail"]
 
 
 def test_list_conversation_messages_returns_flat_user_assistant_page():

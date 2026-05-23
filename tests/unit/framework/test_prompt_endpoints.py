@@ -45,6 +45,7 @@ class TestPromptConfigurationEndpoints:
     def mock_agent(self):
         agent = AsyncMock()
         agent.name = "TestAgent"
+        agent._db_agent_id = "agent123"
         agent.get_sub_agent.return_value = None
         return agent
 
@@ -52,6 +53,7 @@ class TestPromptConfigurationEndpoints:
     def mock_sub_agent(self):
         sub_agent = Mock()
         sub_agent.name = "TestSubAgent"
+        sub_agent._db_agent_id = "subagent123"
         return sub_agent
 
     @pytest.fixture

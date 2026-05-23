@@ -58,6 +58,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
     recall_conversations_for_memory_policy,
+    require_conversation_agent_scope,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
@@ -700,6 +701,7 @@ async def _resolve_or_create_conversation(
             current_user.auth0_user_id,
             required_access_level="editor",
         )
+        require_conversation_agent_scope(existing, agent_id)
         return False, existing
 
     if origin_id is not None:
@@ -716,6 +718,7 @@ async def _resolve_or_create_conversation(
         )
         if not was_created:
             await require_conversation_access(conv.id, current_user.auth0_user_id, required_access_level="editor")
+            require_conversation_agent_scope(conv, agent_id)
             if managed_access_grant_sources:
                 await ConversationService.sync_managed_access_grants(
                     conversation_id=conv.id,
@@ -1917,7 +1920,7 @@ async def chat_with_agent(
         is_new_conversation, conversation = await _resolve_or_create_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
-            agent_id=id,
+            agent_id=agent_db_id,
             title=request.title or "New Conversation",
             metadata=conv_metadata,
             origin_type=origin_type,
@@ -2334,7 +2337,7 @@ async def chat_with_agent(
             message_id=message_id,
             root_call_id=runtime_call_id,
             user_id=current_user.auth0_user_id,
-            agent_id=id,
+            agent_id=agent_db_id,
             stream=request.stream,
             origin_type=origin_type,
             client_call_id=request.call_id,
@@ -2740,6 +2743,7 @@ async def run_tool_directly(
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        agent_scope_id = _resolve_agent_db_id(agent, id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
         # leak into the tool's execution context. Same applies to the
@@ -2792,6 +2796,14 @@ async def run_tool_directly(
         # client disconnect) doesn't double-release.
         release_handled_by_stream = False
         try:
+            if request.stream:
+                if not await try_acquire_sse_slot(
+                    tenant_id=current_user.tenant_name,
+                    user_id=current_user.auth0_user_id,
+                ):
+                    raise HTTPException(status_code=503, detail="Server at streaming capacity")
+                _sse_slot_acquired = True
+
             # Resolve the conversation now that the duplicate dedup gate has
             # passed. With ``idempotency_key`` set we stamp ``origin_id`` so
             # the same idempotent retry maps onto the same conversation row
@@ -2819,7 +2831,7 @@ async def run_tool_directly(
             _, conversation = await _resolve_or_create_conversation(
                 requested_conversation_id=request.conversation_id,
                 current_user=current_user,
-                agent_id=id,
+                agent_id=agent_scope_id,
                 metadata=conv_metadata,
                 origin_type=origin_type,
                 origin_id=origin_id,
@@ -2878,13 +2890,6 @@ async def run_tool_directly(
             )
 
             if request.stream:
-                if not await try_acquire_sse_slot(
-                    tenant_id=current_user.tenant_name,
-                    user_id=current_user.auth0_user_id,
-                ):
-                    raise HTTPException(status_code=503, detail="Server at streaming capacity")
-                _sse_slot_acquired = True
-
                 # Register the idle watchdog before the relay so the relay's
                 # attach finds it and the never-attached fast path can never
                 # arm it (see _DetachedRunIdleWatchdog).
@@ -3055,6 +3060,14 @@ async def run_sub_agent_directly(
                 conversation_id=requested_conversation_id,
                 message_id=message_id,
             )
+
+        if request.stream:
+            if not await try_acquire_sse_slot(
+                tenant_id=current_user.tenant_name,
+                user_id=current_user.auth0_user_id,
+            ):
+                raise HTTPException(status_code=503, detail="Server at streaming capacity")
+            _sse_slot_acquired = True
 
         # New-thread requests skip the request lock because there is no stable
         # client conversation id to key on before the server-generated row
@@ -3379,12 +3392,6 @@ async def run_sub_agent_directly(
         )
 
         if request.stream:
-            if not await try_acquire_sse_slot(
-                tenant_id=current_user.tenant_name,
-                user_id=current_user.auth0_user_id,
-            ):
-                raise HTTPException(status_code=503, detail="Server at streaming capacity")
-            _sse_slot_acquired = True
             try:
                 # Register the idle watchdog before the relay so the relay's
                 # attach finds it and the never-attached fast path can never

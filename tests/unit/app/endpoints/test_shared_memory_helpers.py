@@ -5,6 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from fastapi import HTTPException
+import pytest
+
 from app.endpoints.shared import _inject_memory_reminders, _resolve_agent_db_id
 from tools.conversations._render import CONVERSATION_SECTION_HEADER_PREFIX
 
@@ -24,14 +27,16 @@ def test_resolve_agent_db_id_falls_back_when_attr_none():
     assert _resolve_agent_db_id(agent, fallback_id="fallback") == "fallback"
 
 
-def test_resolve_agent_db_id_falls_back_when_attr_empty_or_whitespace():
-    assert _resolve_agent_db_id(SimpleNamespace(_db_agent_id=""), "fallback") == "fallback"
-    assert _resolve_agent_db_id(SimpleNamespace(_db_agent_id="   "), "fallback") == "fallback"
+def test_resolve_agent_db_id_rejects_blank_or_repaired_db_attr():
+    with pytest.raises(HTTPException):
+        _resolve_agent_db_id(SimpleNamespace(_db_agent_id=""), "fallback")
+    with pytest.raises(HTTPException):
+        _resolve_agent_db_id(SimpleNamespace(_db_agent_id=" db-agent-123 "), "fallback")
 
 
-def test_resolve_agent_db_id_falls_back_when_attr_not_string():
-    # Pyright-clean type-narrowing means a non-str value should fall back too.
-    assert _resolve_agent_db_id(SimpleNamespace(_db_agent_id=123), "fallback") == "fallback"
+def test_resolve_agent_db_id_rejects_non_string_db_attr():
+    with pytest.raises(HTTPException):
+        _resolve_agent_db_id(SimpleNamespace(_db_agent_id=123), "fallback")
 
 
 def test_inject_memory_reminders_returns_none_when_no_results():

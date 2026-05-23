@@ -750,6 +750,27 @@ def test_derive_run_status_classifies_operation_cancelled():
 
 
 @pytest.mark.asyncio
+async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    fake_agent._db_agent_id = "agent-db-id"
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod),
+        id="RouteAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    start_run = exec_mod._start_conversation_run_best_effort
+    start_run.assert_awaited_once()
+    assert start_run.await_args.kwargs["agent_id"] == "agent-db-id"
+
+
+@pytest.mark.asyncio
 async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypatch):
     from app.endpoints import execution as exec_mod
 

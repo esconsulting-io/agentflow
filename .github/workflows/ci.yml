@@ -641,6 +641,10 @@ jobs:
                 console.log("Created new CI report comment");
               }
             } catch (error) {
+              if (error.status === 401 && error.message?.includes("Bad credentials")) {
+                core.warning("Skipping CI report PR comment because the workflow token was rejected by GitHub.");
+                return;
+              }
               if (error.status === 403 && error.message?.includes("Resource not accessible by integration")) {
                 core.warning("Skipping CI report PR comment because the workflow token cannot access issue comments.");
                 return;

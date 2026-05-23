@@ -442,9 +442,30 @@ def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
     persistence keys stable for fixtures that omit a DB id.
     """
     db_agent_id = getattr(agent, "_db_agent_id", None)
-    if isinstance(db_agent_id, str) and db_agent_id.strip():
-        return db_agent_id
-    return fallback_id
+    if db_agent_id is None:
+        return fallback_id
+    if not isinstance(db_agent_id, str) or not db_agent_id or db_agent_id != db_agent_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Agent database id must be a non-empty canonical string.",
+        )
+    return db_agent_id
+
+
+def require_conversation_agent_scope(conversation: Any, expected_agent_id: str) -> None:
+    """Require an existing conversation to belong to the expected agent."""
+    conversation_agent_id = getattr(conversation, "agent_id", None)
+    if not isinstance(conversation_agent_id, str) or not conversation_agent_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Conversation {conversation.id} is not associated with an agent",
+        )
+    if conversation_agent_id == expected_agent_id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"Conversation {conversation.id} belongs to agent {conversation_agent_id}",
+    )
 
 
 def _inject_memory_reminders(
