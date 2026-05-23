@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 
@@ -5,11 +7,14 @@ from tools.research.account_research.sources import (
     _utils,
     news_api,
     opencorporates,
+    reddit,
     sec_edgar,
     technology_checker,
     theirstack,
     x_api,
 )
+from tools.research.account_research.sources._utils import finite_json_number, json_int
+from tools.research.validation import require_domain
 
 
 class _FakeResponse:
@@ -40,11 +45,17 @@ class _FakeAsyncClient:
         return self._response
 
 
-def test_x_normalizes_handles_and_urls() -> None:
-    assert x_api._normalize_x_username("@OpenAI") == "OpenAI"
-    assert x_api._normalize_x_username("https://x.com/XDevelopers") == "XDevelopers"
-    assert x_api._normalize_x_username("twitter.com/syncly_us") == "syncly_us"
-    assert x_api._normalize_x_username("not a valid handle") is None
+def _http_status_error(status_code, payload):  # noqa: ANN001, ANN201
+    request = httpx.Request("GET", "https://provider.example/test")
+    response = httpx.Response(status_code, json=payload, request=request)
+    return httpx.HTTPStatusError("provider error", request=request, response=response)
+
+
+def test_x_extracts_username_from_handles_and_urls() -> None:
+    assert x_api._x_username_from_handle_or_url("@OpenAI") == "OpenAI"
+    assert x_api._x_username_from_handle_or_url("https://x.com/XDevelopers") == "XDevelopers"
+    assert x_api._x_username_from_handle_or_url("twitter.com/syncly_us") == "syncly_us"
+    assert x_api._x_username_from_handle_or_url("not a valid handle") is None
 
 
 def test_x_builds_default_recent_search_query() -> None:
@@ -56,6 +67,22 @@ def test_x_builds_default_recent_search_query() -> None:
     assert x_api._build_recent_search_query("", username="acme") == "from:acme -is:retweet lang:en"
     assert x_api._build_recent_search_query('"') == ""
     assert x_api._build_recent_search_query("Acme Corp", query="from:acme product launch") == "from:acme product launch"
+
+
+@pytest.mark.asyncio
+async def test_x_mentions_accepts_query_without_company_name(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> None:
+        return None
+
+    monkeypatch.setattr(x_api, "resolve_external_api_key", fake_resolve_external_api_key)
+
+    result = await x_api.search_company_x_mentions(query="from:acme product launch")
+
+    assert result == {
+        "success": False,
+        "error": "X bearer token is not configured",
+        "source": "X",
+    }
 
 
 def test_opencorporates_redacts_http_error_body() -> None:
@@ -80,6 +107,45 @@ def test_newsapi_redacts_http_error_body() -> None:
 
     assert "secret-value" not in message
     assert "[REDACTED]" in message
+
+
+def test_source_http_error_formatters_redact_provider_messages() -> None:
+    x_message = x_api._format_x_http_error(_http_status_error(400, {"detail": "bad request api_key=secret-value"}))
+    theirstack_message = theirstack._format_theirstack_http_error(
+        _http_status_error(400, {"detail": "bad request token=secret-value"})
+    )
+    technology_message = technology_checker._format_technologychecker_http_error(
+        _http_status_error(400, {"message": "bad request secret=secret-value"})
+    )
+
+    for message in (x_message, theirstack_message, technology_message):
+        assert "secret-value" not in message
+        assert "[REDACTED]" in message
+
+
+@pytest.mark.asyncio
+async def test_reddit_redacts_unexpected_exception_text(monkeypatch) -> None:
+    class FailingRedditClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args) -> None:
+            return None
+
+        async def get(self, *_args, **_kwargs):
+            raise RuntimeError("provider echoed api_key=secret-value")
+
+    monkeypatch.setattr(reddit, "_get_reddit_access_token", AsyncMock(return_value="reddit-token"))
+    monkeypatch.setattr(reddit.httpx, "AsyncClient", FailingRedditClient)
+
+    result = await reddit.search_company_reddit("Acme")
+
+    assert result["success"] is False
+    assert "secret-value" not in result["error"]
+    assert "[REDACTED]" in result["error"]
 
 
 def test_sec_name_matching_requires_strong_company_match() -> None:
@@ -169,10 +235,24 @@ async def test_opencorporates_ignores_malformed_rows_and_rate_limit_header(monke
     assert result["rate_limit_remaining"] is None
 
 
-def test_theirstack_normalizes_domains() -> None:
-    assert _utils.normalize_domain("https://www.example.com/careers") == "example.com"
-    assert _utils.normalize_domain("person@example.co") == "example.co"
-    assert _utils.normalize_domain("not a domain") is None
+def test_research_domain_validator_accepts_bare_domains_only() -> None:
+    assert require_domain("example.com") == "example.com"
+    assert require_domain("Example.COM") == "example.com"
+    with pytest.raises(ValueError, match="bare domain"):
+        require_domain("https://www.example.com/careers")
+    with pytest.raises(ValueError, match="bare domain"):
+        require_domain("example.com/careers")
+    with pytest.raises(ValueError, match="bare domain"):
+        require_domain("person@example.co")
+    with pytest.raises(ValueError, match="bare domain"):
+        require_domain("not a domain")
+
+
+def test_theirstack_extracts_source_domains_from_urls() -> None:
+    assert _utils.domain_from_url("https://www.example.com/careers") == "example.com"
+    assert _utils.domain_from_url("example.com/careers") == "example.com"
+    assert _utils.domain_from_url("person@example.co") is None
+    assert _utils.domain_from_url("not a domain") is None
 
 
 def test_source_utils_preview_text_collapses_and_truncates() -> None:
@@ -188,7 +268,7 @@ def test_theirstack_builds_jobs_payload_for_domain_search() -> None:
         keywords=["onboarding platform"],
         locations=["New York, NY"],
         posted_within_days=30,
-        limit=500,
+        limit=100,
     )
 
     assert payload["company_domain_or"] == ["acme.com"]
@@ -199,6 +279,30 @@ def test_theirstack_builds_jobs_payload_for_domain_search() -> None:
     assert payload["posted_at_max_age_days"] == 30
     assert "include_total_results" not in payload
     assert payload["limit"] == 100
+
+
+def test_theirstack_rejects_invalid_numeric_inputs() -> None:
+    with pytest.raises(ValueError, match="posted_within_days must be an integer"):
+        theirstack._build_jobs_payload(
+            company_name="Acme Corp",
+            domain=None,
+            job_titles=None,
+            keywords=None,
+            locations=None,
+            posted_within_days="not-a-number",
+            limit=25,
+        )
+
+    with pytest.raises(ValueError, match="limit must be between 1 and 100"):
+        theirstack._build_jobs_payload(
+            company_name="Acme Corp",
+            domain=None,
+            job_titles=None,
+            keywords=None,
+            locations=None,
+            posted_within_days=90,
+            limit=500,
+        )
 
 
 def test_theirstack_parses_and_summarizes_jobs() -> None:
@@ -260,11 +364,11 @@ def test_theirstack_parses_and_summarizes_jobs() -> None:
     assert summary["workplace_mix"] == {"hybrid": 1, "remote": 1}
 
 
-def test_technologychecker_normalizes_domains() -> None:
-    assert _utils.normalize_domain("https://www.example.com/path?utm=1") == "example.com"
-    assert _utils.normalize_domain("app.example.co:443") == "app.example.co"
-    assert _utils.normalize_domain("") is None
-    assert _utils.normalize_domain("not a domain") is None
+def test_technologychecker_extracts_domains_from_urls() -> None:
+    assert _utils.domain_from_url("https://www.example.com/path?utm=1") == "example.com"
+    assert _utils.domain_from_url("app.example.co:443") == "app.example.co"
+    assert _utils.domain_from_url("") is None
+    assert _utils.domain_from_url("not a domain") is None
 
 
 def test_technologychecker_extracts_cached_technologies() -> None:
@@ -349,3 +453,14 @@ def test_technologychecker_estimates_credits() -> None:
     assert technology_checker._credit_estimate(include_company_data=False, used_live_detection=False) == 1
     assert technology_checker._credit_estimate(include_company_data=True, used_live_detection=False) == 2
     assert technology_checker._credit_estimate(include_company_data=True, used_live_detection=True) == 6
+
+
+def test_provider_json_number_helpers_tolerate_malformed_values() -> None:
+    assert json_int(None) == 0
+    assert json_int(7) == 7
+    assert json_int("7") == 0
+    assert finite_json_number(0.98) == 0.98
+    assert finite_json_number("not-a-number") is None
+    assert reddit._format_created_utc("not-a-timestamp") is None
+    assert reddit._format_permalink(None) is None
+    assert reddit._format_permalink("/r/sales/comments/1") == "https://reddit.com/r/sales/comments/1"

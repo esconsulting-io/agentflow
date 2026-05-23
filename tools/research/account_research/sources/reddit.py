@@ -13,18 +13,26 @@ Setup:
 
 import base64
 from datetime import datetime, timezone
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
+from tools.research.account_research.sources._utils import finite_json_number, json_int
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 REDDIT_OAUTH_URL = "https://oauth.reddit.com"
 REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
+REDDIT_MAX_RESULTS = 100
+RedditTimeFilter = Literal["hour", "day", "week", "month", "year", "all"]
+RedditSort = Literal["relevance", "hot", "top", "new", "comments"]
+RedditResultLimit = Annotated[int, Field(ge=1, le=REDDIT_MAX_RESULTS)]
 
 
 @tool(
@@ -37,9 +45,9 @@ REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
 async def search_company_reddit(
     company_name: str,
     subreddits: list[str] | None = None,
-    time_filter: str = "month",  # hour, day, week, month, year, all
-    limit: int = 25,
-    sort: str = "relevance",  # relevance, hot, top, new, comments
+    time_filter: RedditTimeFilter = "month",
+    limit: RedditResultLimit = 25,
+    sort: RedditSort = "relevance",
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
@@ -48,15 +56,16 @@ async def search_company_reddit(
     Args:
         company_name: Company name to search for
         subreddits: Specific subreddits to search (e.g., ['investing', 'stocks'])
-        time_filter: Time period ('hour', 'day', 'week', 'month', 'year', 'all')
+        time_filter: Time period.
         limit: Maximum number of posts (max 100)
-        sort: Sort method ('relevance', 'hot', 'top', 'new', 'comments')
+        sort: Sort method.
         timeout: Request timeout in seconds
 
     Returns:
         dict with Reddit posts and metadata
     """
     start_time = datetime.now(timezone.utc)
+    result_limit = require_int_range(limit, minimum=1, maximum=REDDIT_MAX_RESULTS, field_name="limit")
 
     try:
         # Get OAuth token
@@ -84,7 +93,7 @@ async def search_company_reddit(
 
         params = {
             "q": query,
-            "limit": min(limit, 100),
+            "limit": result_limit,
             "sort": sort,
             "t": time_filter,
         }
@@ -101,7 +110,14 @@ async def search_company_reddit(
         # Parse posts
         posts = []
         for child in data.get("data", {}).get("children", []):
+            if not isinstance(child, dict):
+                continue
             post_data = child.get("data", {})
+            if not isinstance(post_data, dict):
+                continue
+            score = json_int(post_data.get("score"))
+            upvote_ratio = finite_json_number(post_data.get("upvote_ratio"))
+            num_comments = json_int(post_data.get("num_comments"))
 
             posts.append(
                 {
@@ -109,19 +125,20 @@ async def search_company_reddit(
                     "selftext": post_data.get("selftext"),
                     "subreddit": post_data.get("subreddit"),
                     "author": post_data.get("author"),
-                    "score": post_data.get("score"),
-                    "upvote_ratio": post_data.get("upvote_ratio"),
-                    "num_comments": post_data.get("num_comments"),
-                    "created_utc": datetime.fromtimestamp(post_data.get("created_utc", 0)).isoformat(),
-                    "permalink": f"https://reddit.com{post_data.get('permalink')}",
+                    "score": score,
+                    "upvote_ratio": upvote_ratio,
+                    "num_comments": num_comments,
+                    "created_utc": _format_created_utc(post_data.get("created_utc")),
+                    "permalink": _format_permalink(post_data.get("permalink")),
                     "url": post_data.get("url"),
                     "is_self": post_data.get("is_self"),
                 }
             )
 
         # Calculate sentiment indicators
-        total_score = sum(p["score"] for p in posts)
-        avg_upvote_ratio = sum(p["upvote_ratio"] for p in posts if p["upvote_ratio"]) / len(posts) if posts else 0
+        total_score = sum(post["score"] for post in posts)
+        upvote_ratios = [post["upvote_ratio"] for post in posts if post["upvote_ratio"] is not None]
+        avg_upvote_ratio = sum(upvote_ratios) / len(upvote_ratios) if upvote_ratios else 0
 
         return {
             "success": True,
@@ -132,7 +149,7 @@ async def search_company_reddit(
             "sentiment_indicators": {
                 "total_score": total_score,
                 "avg_upvote_ratio": round(avg_upvote_ratio, 2),
-                "total_comments": sum(p["num_comments"] for p in posts),
+                "total_comments": sum(post["num_comments"] for post in posts),
             },
             "subreddits_searched": subreddits or ["all"],
             "time_filter": time_filter,
@@ -155,13 +172,36 @@ async def search_company_reddit(
         }
 
     except Exception as e:
-        logger.error(f"Reddit search failed: {str(e)}", exc_info=True)
+        error_msg = redact_text(str(e), max_chars=500)
+        logger.error(f"Reddit search failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(e),
+            "error": error_msg,
             "source": "Reddit",
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
+
+
+def _format_created_utc(value: Any) -> str | None:
+    timestamp = finite_json_number(value)
+    if timestamp is None:
+        return None
+    try:
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _format_permalink(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    permalink = value.strip()
+    if permalink.startswith(("http://", "https://")):
+        return permalink
+    if not permalink.startswith("/"):
+        permalink = f"/{permalink}"
+    return f"https://reddit.com{permalink}"
 
 
 async def _get_reddit_access_token(timeout: float) -> str | None:

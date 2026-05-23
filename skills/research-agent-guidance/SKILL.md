@@ -66,7 +66,7 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
    - Requires a tenant or platform TechnologyChecker key; default lookup costs 2 credits with company data, and live fallback costs more.
 10. `search_company_job_postings(...)` fetches broad public job postings from TheirStack.
    - Use when the question involves hiring, expansion, open roles, department growth, customer capacity, or buying-intent signals.
-   - Prefer `domain_or_url` for precision. Requires a tenant or platform TheirStack key; each returned job costs 1 API credit.
+   - Prefer `domain` for precision. Requires a tenant or platform TheirStack key; each returned job costs 1 API credit.
 
 ## Decision Order
 
@@ -111,7 +111,7 @@ Preferred path:
 ### 4) Hiring and growth signals
 
 Preferred path:
-1. `search_company_job_postings(domain_or_url=...)` when a company domain is known.
+1. `search_company_job_postings(domain=...)` when a company domain is known.
 2. If a domain is unavailable, use `search_company_job_postings(company_name=...)` and treat name matches with more caution.
 3. Summarize open roles by role theme, location, source, seniority, workplace type, and technology mentions. Do not infer headcount growth without saying it is an inference from current postings.
 

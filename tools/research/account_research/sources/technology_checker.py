@@ -8,18 +8,21 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import normalize_domain
+from tools.research.account_research.sources._utils import redacted_http_error_message
+from tools.research.validation import ResearchDomain, require_domain
 
 logger = get_logger()
 
 TECHNOLOGYCHECKER_BASE_URL = "https://api.technologychecker.io"
+TechnologyLiveMode = Literal["fetch", "browser"]
 
 
 @tool(
@@ -30,10 +33,10 @@ TECHNOLOGYCHECKER_BASE_URL = "https://api.technologychecker.io"
     icon="cpu_chip",
 )
 async def get_company_technology_stack(
-    domain_or_url: str,
+    domain: ResearchDomain,
     include_company_data: bool = True,
     live_fallback: bool = False,
-    live_mode: str = "fetch",
+    live_mode: TechnologyLiveMode = "fetch",
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
@@ -46,7 +49,7 @@ async def get_company_technology_stack(
       pre-crawled domain lookup misses.
 
     Args:
-        domain_or_url: Company domain or URL.
+        domain: Company domain such as example.com.
         include_company_data: Also fetch firmographic company data by domain.
         live_fallback: Use live detection when the pre-crawled domain is not found.
         live_mode: Live detection mode, either "fetch" or "browser".
@@ -64,11 +67,12 @@ async def get_company_technology_stack(
             "source": "TechnologyChecker",
         }
 
-    domain = normalize_domain(domain_or_url)
-    if not domain:
+    try:
+        domain = require_domain(domain)
+    except ValueError as exc:
         return {
             "success": False,
-            "error": f"Could not resolve a domain from '{domain_or_url}'",
+            "error": str(exc),
             "source": "TechnologyChecker",
         }
 
@@ -135,10 +139,11 @@ async def get_company_technology_stack(
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
     except Exception as exc:
-        logger.error(f"TechnologyChecker lookup failed: {exc}", exc_info=True)
+        error_msg = redact_text(str(exc), max_chars=500)
+        logger.error(f"TechnologyChecker lookup failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(exc),
+            "error": error_msg,
             "source": "TechnologyChecker",
             "domain": domain,
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
@@ -263,12 +268,4 @@ def _format_technologychecker_http_error(exc: httpx.HTTPStatusError) -> str:
     elif status_code == 429:
         default = "TechnologyChecker rate limit or credit limit exceeded"
 
-    try:
-        payload = exc.response.json()
-    except ValueError:
-        return default
-
-    if not isinstance(payload, dict):
-        return default
-    message = payload.get("message") or payload.get("error")
-    return f"{default}: {message}" if message else default
+    return redacted_http_error_message(exc.response, default=default, message_keys=("message", "error", "detail"))

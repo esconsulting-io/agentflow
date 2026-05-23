@@ -705,6 +705,18 @@ class TestDeepResearchInitialQueriesFallback:
             got = await _generate_initial_queries(llm, "research topic")
         assert got == ["research topic"]
 
+    @pytest.mark.asyncio
+    async def test_strips_blank_and_duplicate_queries(self):
+        from tools.research.deep_research import _generate_initial_queries
+
+        llm = AsyncMock()
+        llm.create_chat_completion = AsyncMock(
+            return_value=_fake_completion(json.dumps({"queries": [" q1 ", "", "q1", "q2"]}))
+        )
+        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
+            got = await _generate_initial_queries(llm, "research topic")
+        assert got == ["q1", "q2"]
+
 
 class TestLLMStructuredJsonIntegration:
     """End-to-end of the deep_research helper + each phase schema."""
@@ -745,6 +757,21 @@ class TestLLMStructuredJsonIntegration:
         assert got == ["fallback topic"]
 
     @pytest.mark.asyncio
+    async def test_structured_json_rejects_non_object_payload(self):
+        from tools.research.deep_research import _PLANNING_SCHEMA, _llm_structured_json
+
+        with (
+            patch("tools.research.deep_research.get_tenant_id", return_value="t"),
+            pytest.raises(ValueError, match="JSON object"),
+        ):
+            await _llm_structured_json(
+                self._patch_llm(["not", "an", "object"]),
+                "topic",
+                {"model": "test-model"},
+                _PLANNING_SCHEMA,
+            )
+
+    @pytest.mark.asyncio
     async def test_gap_analysis_returns_dict(self):
         from tools.research.deep_research import ResearchState, _gap_analysis_phase
 
@@ -757,6 +784,22 @@ class TestLLMStructuredJsonIntegration:
         with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
             got = await _gap_analysis_phase(self._patch_llm(payload), state, "q")
         assert got == payload
+
+    @pytest.mark.asyncio
+    async def test_gap_analysis_falls_back_on_invalid_model_score(self):
+        from tools.research.deep_research import ResearchState, _gap_analysis_phase
+
+        state = ResearchState(query="q")
+        state.all_findings = [{"summary": "finding"} for _ in range(3)]
+        payload = {
+            "knowledge_gaps": [],
+            "quality_score": 85,
+            "assessment_notes": "note",
+        }
+        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
+            got = await _gap_analysis_phase(self._patch_llm(payload), state, "q")
+        assert got["quality_score"] == pytest.approx(0.3)
+        assert got["knowledge_gaps"] == ["Additional research needed"]
 
     @pytest.mark.asyncio
     async def test_quality_assessment_returns_dict(self):
@@ -774,3 +817,43 @@ class TestLLMStructuredJsonIntegration:
         with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
             got = await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
         assert got == payload
+
+    @pytest.mark.asyncio
+    async def test_quality_assessment_falls_back_on_invalid_score_fields(self):
+        from tools.research.deep_research import ResearchState, _quality_assessment_phase
+
+        state = ResearchState(query="q")
+        state.current_quality_score = 0.7
+        payload = {
+            "quality_score": 2,
+            "coverage_score": -1,
+            "depth_score": 0.5,
+            "reliability_score": 4,
+            "is_complete": True,
+            "assessment_reasoning": "solid",
+        }
+        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
+            got = await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
+        assert got["quality_score"] == 0.6
+        assert got["coverage_score"] == 0.6
+        assert got["depth_score"] == 0.6
+        assert got["reliability_score"] == 0.6
+        assert got["is_complete"] is False
+
+    @pytest.mark.asyncio
+    async def test_quality_assessment_does_not_complete_below_threshold(self):
+        from tools.research.deep_research import ResearchState, _quality_assessment_phase
+
+        state = ResearchState(query="q")
+        payload = {
+            "quality_score": 0.7,
+            "coverage_score": 1,
+            "depth_score": 1,
+            "reliability_score": 1,
+            "is_complete": True,
+            "assessment_reasoning": "solid",
+        }
+        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
+            got = await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
+        assert got["quality_score"] == 0.7
+        assert got["is_complete"] is False

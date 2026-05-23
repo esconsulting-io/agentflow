@@ -10,18 +10,24 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
+from tools.research.account_research.sources._utils import redacted_http_error_message
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 X_API_BASE_URL = "https://api.x.com/2"
+X_MAX_RESULTS = 100
+XResultLimit = Annotated[int, Field(ge=1, le=X_MAX_RESULTS)]
 
 
 @tool(
@@ -32,17 +38,17 @@ X_API_BASE_URL = "https://api.x.com/2"
     icon="chat_bubble_left_right",
 )
 async def search_company_x_mentions(
-    company_name: str,
+    company_name: str | None = None,
     username: str | None = None,
     query: str | None = None,
-    max_results: int = 10,
+    max_results: XResultLimit = 10,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
     Search X for recent company mentions and optionally fetch a public profile.
 
     Args:
-        company_name: Company name to search for.
+        company_name: Optional company name to search for.
         username: Optional X username/handle or profile URL.
         query: Optional raw X recent-search query. Overrides the default query.
         max_results: Maximum posts to return. X recent search accepts 10-100
@@ -62,22 +68,22 @@ async def search_company_x_mentions(
         }
 
     company = company_name.strip() if company_name else ""
-    normalized_username = _normalize_x_username(username)
-    if not company and not normalized_username and not (query and query.strip()):
+    x_username = _x_username_from_handle_or_url(username)
+    if not company and not x_username and not (query and query.strip()):
         return {
             "success": False,
             "error": "Provide company_name, username, or query",
             "source": "X",
         }
 
-    search_query = _build_recent_search_query(company_name=company, username=normalized_username, query=query)
+    search_query = _build_recent_search_query(company_name=company, username=x_username, query=query)
     if not search_query:
         return {
             "success": False,
             "error": "Provide a searchable company_name, username, or query",
             "source": "X",
         }
-    result_limit = min(max(max_results, 1), 100)
+    result_limit = require_int_range(max_results, minimum=1, maximum=X_MAX_RESULTS, field_name="max_results")
     request_limit = max(result_limit, 10)
 
     headers = {
@@ -86,13 +92,13 @@ async def search_company_x_mentions(
     }
 
     try:
-        logger.info(f"Searching X for company={company}, username={normalized_username}")
+        logger.info(f"Searching X for company={company}, username={x_username}")
 
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             profile = None
             profile_error = None
-            if normalized_username:
-                profile, profile_error = await _fetch_x_profile(client, normalized_username)
+            if x_username:
+                profile, profile_error = await _fetch_x_profile(client, x_username)
 
             response = await client.get(
                 f"{X_API_BASE_URL}/tweets/search/recent",
@@ -113,7 +119,7 @@ async def search_company_x_mentions(
             "source": "X",
             "query": search_query,
             "company_name": company,
-            "username": normalized_username,
+            "username": x_username,
             "profile": profile,
             "profile_error": profile_error,
             "posts": posts,
@@ -135,10 +141,11 @@ async def search_company_x_mentions(
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
     except Exception as exc:
-        logger.error(f"X search failed: {exc}", exc_info=True)
+        error_msg = redact_text(str(exc), max_chars=500)
+        logger.error(f"X search failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(exc),
+            "error": error_msg,
             "source": "X",
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
@@ -240,8 +247,8 @@ def _truncate_query(query: str) -> str:
     return query[:512]
 
 
-def _normalize_x_username(username: str | None) -> str | None:
-    """Normalize @handles and x.com/twitter.com profile URLs to a username."""
+def _x_username_from_handle_or_url(username: str | None) -> str | None:
+    """Return an X username from an @handle or profile URL."""
     if not username:
         return None
 
@@ -276,19 +283,4 @@ def _format_x_http_error(exc: httpx.HTTPStatusError) -> str:
     elif status_code == 429:
         default = "X API rate limit or credit limit exceeded"
 
-    try:
-        payload = exc.response.json()
-    except ValueError:
-        return default
-
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    errors = payload.get("errors") if isinstance(payload, dict) else None
-    if detail:
-        return f"{default}: {detail}"
-    if isinstance(errors, list) and errors:
-        first_error = errors[0]
-        if isinstance(first_error, dict):
-            message = first_error.get("message") or first_error.get("detail")
-            if message:
-                return f"{default}: {message}"
-    return default
+    return redacted_http_error_message(exc.response, default=default)

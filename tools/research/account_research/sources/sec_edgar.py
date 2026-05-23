@@ -304,15 +304,17 @@ def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_d
 # Rate limiting helper (SEC allows 10 requests/second)
 _last_request_time: float = 0.0
 _min_request_interval: float = 0.1  # 100ms = 10 requests/second
+_rate_limit_lock = asyncio.Lock()
 
 
 async def _rate_limit():
     """Enforce SEC rate limit of 10 requests per second."""
     global _last_request_time
-    now = datetime.now(timezone.utc).timestamp()
-    elapsed = now - _last_request_time
+    async with _rate_limit_lock:
+        now = datetime.now(timezone.utc).timestamp()
+        elapsed = now - _last_request_time
 
-    if elapsed < _min_request_interval:
-        await asyncio.sleep(_min_request_interval - elapsed)
+        if elapsed < _min_request_interval:
+            await asyncio.sleep(_min_request_interval - elapsed)
 
-    _last_request_time = datetime.now(timezone.utc).timestamp()
+        _last_request_time = datetime.now(timezone.utc).timestamp()

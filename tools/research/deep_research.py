@@ -9,8 +9,11 @@ import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 import json
+from math import isfinite
 import re
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from config.settings import (
     DEFAULT_ENABLE_PLANNING,
@@ -33,6 +36,7 @@ from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
 from tools.research.search_web import search_web_text
+from tools.research.validation import require_float_range, require_int_range
 
 logger = get_logger()
 
@@ -42,9 +46,12 @@ ANALYSIS_LIMIT = 150
 BRIEF_LIMIT = 100
 MAX_RECENT_FINDINGS = 10
 MAX_RECENT_QUERIES = 5
-MAX_DEEP_RESEARCH_ITERATIONS = 5  # Intentional latency/cost cap; inputs above this are clamped.
+MAX_DEEP_RESEARCH_ITERATIONS = 5
 MAX_SOURCES_PER_ITERATION = 5
 _URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
+DeepResearchIterations = Annotated[int, Field(ge=1, le=MAX_DEEP_RESEARCH_ITERATIONS)]
+DeepResearchSourcesPerIteration = Annotated[int, Field(ge=1, le=MAX_SOURCES_PER_ITERATION)]
+DeepResearchQualityThreshold = Annotated[float, Field(ge=0.0, le=1.0)]
 
 
 # Strict JSON schemas for each research-phase LLM call. Using structured
@@ -72,7 +79,7 @@ _GAP_ANALYSIS_SCHEMA = strict_json_schema(
     "gap_analysis",
     properties={
         "knowledge_gaps": {"type": "array", "items": {"type": "string"}},
-        "quality_score": {"type": "number"},
+        "quality_score": {"type": "number", "minimum": 0, "maximum": 1},
         "assessment_notes": {"type": "string"},
     },
     required=["knowledge_gaps", "quality_score", "assessment_notes"],
@@ -81,10 +88,10 @@ _GAP_ANALYSIS_SCHEMA = strict_json_schema(
 _QUALITY_ASSESSMENT_SCHEMA = strict_json_schema(
     "quality_assessment",
     properties={
-        "quality_score": {"type": "number"},
-        "coverage_score": {"type": "number"},
-        "depth_score": {"type": "number"},
-        "reliability_score": {"type": "number"},
+        "quality_score": {"type": "number", "minimum": 0, "maximum": 1},
+        "coverage_score": {"type": "number", "minimum": 0, "maximum": 1},
+        "depth_score": {"type": "number", "minimum": 0, "maximum": 1},
+        "reliability_score": {"type": "number", "minimum": 0, "maximum": 1},
         "is_complete": {"type": "boolean"},
         "assessment_reasoning": {"type": "string"},
     },
@@ -123,7 +130,10 @@ async def _llm_structured_json(
     content = response.choices[0].message.content
     if not content:
         raise ValueError("Empty LLM response")
-    return json.loads(content)
+    parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response must be a JSON object")
+    return parsed
 
 
 @dataclass
@@ -166,21 +176,33 @@ def _tool_progress(phase: str, status: str, state: ResearchState, **extra: Any) 
     )
 
 
-def _clamp_int(value: Any, *, minimum: int, maximum: int, default: int) -> int:
-    """Coerce an LLM-supplied bounded knob into an inclusive range.
+def _normalize_search_queries(values: Any, fallback: str, *, limit: int | None = None) -> list[str]:
+    """Return non-empty, de-duplicated search query strings."""
+    raw_values = values if isinstance(values, (list, tuple, set)) else [values]
+    queries: list[str] = []
+    seen: set[str] = set()
+    for value in raw_values:
+        query = str(value or "").strip()
+        if not query or query in seen:
+            continue
+        seen.add(query)
+        queries.append(query)
 
-    A non-coercible or boolean argument falls back to ``default`` rather
-    than erroring (the LLM should keep researching, not abort); an integer
-    outside the range is clamped to the nearest bound.
-    """
-    if isinstance(value, bool):
-        parsed = default
-    else:
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            parsed = default
-    return max(minimum, min(parsed, maximum))
+    if not queries:
+        fallback_query = fallback.strip()
+        if fallback_query:
+            queries = [fallback_query]
+
+    return queries[:limit] if limit is not None else queries
+
+
+def _require_score(value: Any, *, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a number")
+    parsed = float(value)
+    if not isfinite(parsed) or not 0.0 <= parsed <= 1.0:
+        raise ValueError(f"{field_name} must be between 0 and 1")
+    return parsed
 
 
 def _ordered_source_urls(values: Any, *, strip_trailing_punctuation: bool = False) -> list[str]:
@@ -240,6 +262,12 @@ def _source_title_for_finding(finding: dict[str, Any]) -> str:
     return ""
 
 
+def _dedupe_urls_for_result(content: Any, metadata: dict[str, Any]) -> list[str]:
+    if metadata.get("source_type") == "ai_synthesis":
+        return []
+    return _extract_result_urls(content, metadata)
+
+
 def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
     url = _first_source_url(finding)
     title = _source_title_for_finding(finding)
@@ -262,16 +290,14 @@ def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
 )
 async def deep_research(
     query: str,
-    max_iterations: int = DEFAULT_RESEARCH_MAX_ITERATIONS,
-    quality_threshold: float = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
-    sources_per_iteration: int = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
+    max_iterations: DeepResearchIterations = DEFAULT_RESEARCH_MAX_ITERATIONS,
+    quality_threshold: DeepResearchQualityThreshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
+    sources_per_iteration: DeepResearchSourcesPerIteration = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
     # Optional cognitive phases
     use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
     # Advanced options
     include_citations: bool = True,  # Include source citations
-    # Framework-injected context (automatically injected by base_tool.py)
-    **kwargs,  # Contains: conversation_id, message_id, invoking_agent_call_id, llm_tool_call_id, invoking_agent_name
 ) -> AsyncGenerator[Any, None]:
     """
     Performs comprehensive iterative web research with AI-driven cognitive phases.
@@ -291,15 +317,12 @@ async def deep_research(
 
     Args:
         query (str): The research question or topic to investigate thoroughly
-        max_iterations (int, optional): Maximum research cycles (1-5). Values above 5 are clamped to 5
-            to keep chat responses timely. Defaults to 3.
-        quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0). Defaults to 0.8.
-        sources_per_iteration (int, optional): Number of sources to gather per iteration. Defaults to 3.
+        max_iterations (int, optional): Maximum research cycles (1-5).
+        quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0).
+        sources_per_iteration (int, optional): Number of sources to gather per iteration (1-5).
 
-        use_planning (bool, optional): Enable AI-driven strategic research
-            planning. Defaults to True.
-        use_reflection (bool, optional): Enable AI-driven quality assessment
-            and completion evaluation. Defaults to True.
+        use_planning (bool, optional): Enable AI-driven strategic research planning.
+        use_reflection (bool, optional): Enable AI-driven quality assessment and completion evaluation.
 
         include_citations (bool, optional): Generate formatted citations for all sources. Defaults to True.
 
@@ -324,30 +347,28 @@ async def deep_research(
         ValueError: If parameters are outside valid ranges
         Exception: For other research execution errors
     """
-    # Extract framework-injected context from kwargs
-    kwargs.get("conversation_id")
-
-    logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
-
-    # Validate and clamp parameters
-    if not query or not query.strip():
+    if not isinstance(query, str) or not query.strip():
         raise ValueError("Query cannot be empty")
-    max_iterations = _clamp_int(
+    query = query.strip()
+    max_iterations = require_int_range(
         max_iterations,
         minimum=1,
         maximum=MAX_DEEP_RESEARCH_ITERATIONS,
-        default=DEFAULT_RESEARCH_MAX_ITERATIONS,
+        field_name="max_iterations",
     )
-    sources_per_iteration = _clamp_int(
+    sources_per_iteration = require_int_range(
         sources_per_iteration,
         minimum=1,
         maximum=MAX_SOURCES_PER_ITERATION,
-        default=DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
+        field_name="sources_per_iteration",
     )
-    try:
-        quality_threshold = max(0.0, min(float(quality_threshold), 1.0))
-    except (TypeError, ValueError):
-        quality_threshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD
+    quality_threshold = require_float_range(
+        quality_threshold,
+        minimum=0.0,
+        maximum=1.0,
+        field_name="quality_threshold",
+    )
+    logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
     # Initialize research state
     state = ResearchState(
@@ -413,9 +434,13 @@ async def deep_research(
 
             # Generate intelligent search queries based on planning and previous findings
             logger.info(f"Generating search queries for iteration {state.iterations_completed}")
-            if state.research_plan and state.research_plan.get("search_strategies"):
+            if iteration == 0 and state.research_plan and state.research_plan.get("search_strategies"):
                 # Use AI-generated search strategies from planning phase
-                search_queries = state.research_plan["search_strategies"][:sources_per_iteration]
+                search_queries = _normalize_search_queries(
+                    state.research_plan["search_strategies"],
+                    query,
+                    limit=sources_per_iteration,
+                )
             elif iteration == 0:
                 # First iteration: generate diverse initial queries
                 search_queries = await _generate_initial_queries(llm_service, query)
@@ -428,19 +453,20 @@ async def deep_research(
                     state.search_queries_tried,
                     state.knowledge_gaps,
                 )
+            search_queries = _normalize_search_queries(search_queries, query, limit=sources_per_iteration)
 
             logger.info(f"Generated {len(search_queries)} search queries: {search_queries}")
             yield _tool_progress(
                 phase="queries_generated",
-                status=f"Generated {len(search_queries[:sources_per_iteration])} search queries",
+                status=f"Generated {len(search_queries)} search queries",
                 state=state,
-                search_queries=search_queries[:sources_per_iteration],
+                search_queries=search_queries,
             )
 
             # Execute searches in parallel for this iteration
             # Prepare all search tasks
             search_tasks = []
-            limited_queries = search_queries[:sources_per_iteration]
+            limited_queries = search_queries
 
             for _i, search_query in enumerate(limited_queries):
                 logger.info(f"Preparing search task for: {search_query}")
@@ -460,7 +486,10 @@ async def deep_research(
             existing_urls = set()
             for existing_finding in state.all_findings:
                 existing_metadata = existing_finding.get("metadata", {})
-                existing_urls.update(_extract_result_urls(existing_finding.get("content", ""), existing_metadata))
+                if isinstance(existing_metadata, dict):
+                    existing_urls.update(
+                        _dedupe_urls_for_result(existing_finding.get("content", ""), existing_metadata)
+                    )
 
             # Process all search results together
             iteration_results_count = 0
@@ -497,6 +526,7 @@ async def deep_research(
                             result_rank = metadata.get("result_rank", rank + 1)
 
                             current_urls = _extract_result_urls(content, metadata)
+                            dedupe_urls = _dedupe_urls_for_result(content, metadata)
                             query_source_urls.extend(current_urls)
                             word_count = metadata.get("word_count", len(content.split()))
                             query_total_word_count += word_count
@@ -506,14 +536,15 @@ async def deep_research(
                             result_rank = rank + 1
 
                             current_urls = _extract_result_urls(content, metadata)
+                            dedupe_urls = current_urls
                             query_source_urls.extend(current_urls)
                             query_total_word_count += len(content.split())
 
                         # Check for duplicates based on URLs or content similarity
                         is_duplicate = False
-                        if current_urls:
+                        if dedupe_urls:
                             # Check if any URL already exists
-                            for url in current_urls:
+                            for url in dedupe_urls:
                                 if url in existing_urls:
                                     is_duplicate = True
                                     logger.debug(f"Skipping duplicate URL: {url}")
@@ -547,7 +578,7 @@ async def deep_research(
                             query_results_count += 1
 
                             # Add URLs to existing set
-                            existing_urls.update(current_urls)
+                            existing_urls.update(dedupe_urls)
                         else:
                             logger.debug(f"Skipped duplicate result from query: {search_query}")
 
@@ -598,10 +629,11 @@ async def deep_research(
                     total_findings=len(state.all_findings),
                 )
                 gap_analysis = await _gap_analysis_phase(llm_service, state, query)
+                state.gap_analysis = gap_analysis
 
                 # Update state with gap analysis results
                 state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
-                state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
+                state.current_quality_score = gap_analysis["quality_score"]
                 logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
                 yield _tool_progress(
                     phase="gap_analysis_complete",
@@ -635,14 +667,11 @@ async def deep_research(
                     completion_assessment = await _quality_assessment_phase(
                         llm_service, state, query, quality_threshold
                     )
+                    state.completion_assessment = completion_assessment
 
                     # Update state with quality assessment
-                    state.current_quality_score = completion_assessment.get(
-                        "quality_score", state.current_quality_score
-                    )
-                    is_complete = completion_assessment.get(
-                        "is_complete", state.current_quality_score >= quality_threshold
-                    )
+                    state.current_quality_score = completion_assessment["quality_score"]
+                    is_complete = completion_assessment["is_complete"]
                     completion_label = "complete" if is_complete else "continuing"
                     logger.info(f"Quality assessment: {state.current_quality_score:.1%} quality, {completion_label}")
                     yield _tool_progress(
@@ -813,7 +842,7 @@ Create queries that:
 
     try:
         result = await _llm_structured_json(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG, _QUERIES_SCHEMA)
-        return result.get("queries") or [query]
+        return _normalize_search_queries(result.get("queries"), query)
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         # Match the graceful-degradation pattern used by every other phase
         # in this file — a transient LLM hiccup on the FIRST iteration
@@ -848,7 +877,7 @@ Generate specific, targeted queries that will fill the identified gaps. Avoid re
 
     try:
         result = await _llm_structured_json(llm_service, prompt, DEFAULT_RESEARCH_PLANNING_LLM_CONFIG, _QUERIES_SCHEMA)
-        return result.get("queries") or [f"{original_query} additional information"]
+        return _normalize_search_queries(result.get("queries"), f"{original_query} additional information")
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Gap-targeted query generation failed: {e}")
         return [
@@ -875,13 +904,15 @@ Analyze what key information is missing to fully answer the query and rate \
 current research quality (0.0-1.0)."""
 
     try:
-        return await _llm_structured_json(
+        result = await _llm_structured_json(
             llm_service,
             prompt,
             DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
             _GAP_ANALYSIS_SCHEMA,
             model_use_case="research_reflection",
         )
+        result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
+        return result
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Gap analysis failed: {e}")
         return {
@@ -925,13 +956,19 @@ Evaluate each dimension on a 0.0-1.0 scale:
 Set is_complete=true iff quality_score >= the threshold AND coverage_score is high."""
 
     try:
-        return await _llm_structured_json(
+        result = await _llm_structured_json(
             llm_service,
             prompt,
             DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
             _QUALITY_ASSESSMENT_SCHEMA,
             model_use_case="research_reflection",
         )
+        for field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
+            result[field] = _require_score(result.get(field), field_name=field)
+        if not isinstance(result.get("is_complete"), bool):
+            raise ValueError("is_complete must be a boolean")
+        result["is_complete"] = result["is_complete"] and result["quality_score"] >= quality_threshold
+        return result
     except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
         logger.warning(f"Quality assessment failed: {e}")
         # More conservative fallback scoring

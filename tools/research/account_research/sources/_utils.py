@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
-import re
+from math import isfinite
 from typing import Any
 from urllib.parse import urlparse
 
-from framework.security.redaction import redact_value
+from framework.security.redaction import redact_text, redact_value
 
 
-def normalize_domain(value: str | None) -> str | None:
-    """Normalize a URL, domain, or email address into a bare domain."""
+def domain_from_url(value: str | None) -> str | None:
+    """Return a bare hostname from a URL-like value."""
     if not value:
         return None
 
@@ -24,32 +24,47 @@ def normalize_domain(value: str | None) -> str | None:
         candidate = f"https://{candidate}"
 
     parsed = urlparse(candidate)
-    domain = parsed.netloc or parsed.path
-    domain = domain.split("@")[-1].split(":")[0].strip(".")
+    if parsed.username or parsed.password:
+        return None
+
+    try:
+        hostname = parsed.hostname
+    except ValueError:
+        return None
+
+    domain = (hostname or "").strip(".")
     if domain.startswith("www."):
         domain = domain[4:]
 
-    if not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", domain):
+    labels = domain.split(".")
+    if (
+        len(labels) < 2
+        or not labels[-1].isalpha()
+        or len(labels[-1]) < 2
+        or any(
+            not label
+            or len(label) > 63
+            or label.startswith("-")
+            or label.endswith("-")
+            or not all(char.isalnum() or char == "-" for char in label)
+            for label in labels
+        )
+    ):
         return None
     return domain
 
 
-def clamp_int(value: Any, *, minimum: int, maximum: int, default: int) -> int:
-    """Coerce a provider-bound knob into an inclusive integer range.
+def json_int(value: Any, *, default: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return value
 
-    Source integrations get ``max_results`` / ``lookback_days`` straight
-    from LLM tool calls; a non-coercible or boolean argument falls back to
-    ``default`` instead of erroring, and an out-of-range integer is clamped
-    to the nearest bound so the upstream request stays valid.
-    """
-    if isinstance(value, bool):
-        parsed = default
-    else:
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            parsed = default
-    return max(minimum, min(parsed, maximum))
+
+def finite_json_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if isfinite(number) else None
 
 
 def preview_text(value: object, max_chars: int = 500) -> str | None:
@@ -80,3 +95,34 @@ def redacted_http_error(response: Any, redact_text_fn: Callable[[str], str]) -> 
         body_text = redact_text_fn(body_text)
 
     return f"HTTP {getattr(response, 'status_code', 'unknown')}: {body_text}"
+
+
+def redacted_http_error_message(
+    response: Any,
+    *,
+    default: str,
+    message_keys: tuple[str, ...] = ("detail", "message", "error"),
+) -> str:
+    """Append a redacted provider message from a JSON error body when present."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return default
+
+    if not isinstance(payload, dict):
+        return default
+
+    for key in message_keys:
+        message = payload.get(key)
+        if isinstance(message, str) and message.strip():
+            return f"{default}: {redact_text(str(message), max_chars=500)}"
+
+    errors = payload.get("errors")
+    if isinstance(errors, list) and errors:
+        first_error = errors[0]
+        if isinstance(first_error, dict):
+            message = first_error.get("message") or first_error.get("detail")
+            if isinstance(message, str) and message.strip():
+                return f"{default}: {redact_text(message, max_chars=500)}"
+
+    return default

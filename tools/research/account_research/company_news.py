@@ -32,7 +32,7 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.records.queries import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
-from tools.research.account_research.sources._utils import preview_text
+from tools.research.account_research.sources._utils import domain_from_url, preview_text
 from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
 from tools.research.account_research.sources.reddit import search_company_reddit
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
@@ -185,7 +185,7 @@ async def _company_news_stream(
     )
     account = (data or {}).get("synclyAccount") or {}
     company_name = str(account.get("accountName") or "").strip()
-    domain = str(account.get("website") or "").strip() or None
+    domain = domain_from_url(str(account.get("website") or "")) if account.get("website") else None
     if not company_name:
         raise ToolError(
             f"Could not resolve company name for account {account_id}.",
@@ -255,7 +255,7 @@ async def _company_news_stream(
     )
     content = response.choices[0].message.content or "" if response and response.choices else ""
     summary_text, sources = _parse_synthesis_response(content)
-    sources = _normalize_sources_with_freshness(sources, fresh_sources)
+    sources = _merge_sources_with_freshness(sources, fresh_sources)
 
     generated_at = datetime.now(timezone.utc).isoformat()
     try:
@@ -382,7 +382,7 @@ async def _fetch_company_news_sources(
         ),
         "job_postings": search_company_job_postings(
             company_name=company_name,
-            domain_or_url=domain,
+            domain=domain,
             posted_within_days=90,
             limit=COMPANY_NEWS_JOB_RESULTS,
         ),
@@ -459,7 +459,7 @@ async def _fetch_technology_signals(domain: str | None) -> dict[str, Any]:
             "error": "No company domain available",
         }
     return await get_company_technology_stack(
-        domain_or_url=domain,
+        domain=domain,
         include_company_data=False,
         live_fallback=False,
     )
@@ -768,47 +768,51 @@ def _dedupe_and_sort_fresh_sources(sources: list[dict[str, Any]]) -> list[dict[s
     )
 
 
-def _normalize_sources_with_freshness(
+def _merge_sources_with_freshness(
     sources: list[dict[str, Any]],
     fresh_sources: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    fresh_by_url = {source.get("url"): source for source in fresh_sources if source.get("url")}
-    normalized: list[dict[str, Any]] = []
+    fresh_by_url: dict[str, dict[str, Any]] = {}
+    for source in fresh_sources:
+        url = _optional_text(source.get("url"))
+        if url:
+            fresh_by_url[url] = source
+    merged: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
 
     for source in sources:
         if not isinstance(source, dict):
             continue
-        url = str(source.get("url") or "").strip()
+        url = _optional_text(source.get("url"))
         fresh = fresh_by_url.get(url, {})
-        normalized_source = {
-            "title": str(source.get("title") or fresh.get("title") or "Source").strip(),
+        merged_source = {
+            "title": _optional_text(source.get("title")) or _optional_text(fresh.get("title")) or "Source",
             "url": url,
-            "snippet": str(source.get("snippet") or fresh.get("snippet") or "").strip(),
-            "published_date": source.get("published_date") or fresh.get("published_date"),
+            "snippet": _optional_text(source.get("snippet")) or _optional_text(fresh.get("snippet")),
+            "published_date": _optional_text(source.get("published_date")) or fresh.get("published_date"),
         }
-        normalized.append(normalized_source)
+        merged.append(merged_source)
         if url:
             seen_urls.add(url)
 
     for fresh in fresh_sources:
-        url = fresh.get("url") or ""
+        url = _optional_text(fresh.get("url"))
         if url and url in seen_urls:
             continue
-        normalized.append(
+        merged.append(
             {
-                "title": fresh.get("title") or "Source",
+                "title": _optional_text(fresh.get("title")) or "Source",
                 "url": url,
-                "snippet": fresh.get("snippet") or "",
+                "snippet": _optional_text(fresh.get("snippet")),
                 "published_date": fresh.get("published_date"),
             }
         )
         if url:
             seen_urls.add(url)
-        if len(normalized) >= COMPANY_NEWS_FRESH_SOURCE_LIMIT:
+        if len(merged) >= COMPANY_NEWS_FRESH_SOURCE_LIMIT:
             break
 
-    return normalized[:COMPANY_NEWS_FRESH_SOURCE_LIMIT]
+    return merged[:COMPANY_NEWS_FRESH_SOURCE_LIMIT]
 
 
 def _first_value(value: Any) -> Any:
@@ -999,16 +1003,6 @@ def _build_synthesis_input(
             category = item.get("category") or "Uncategorized"
             sections.append(f"- {item.get('name')} ({category})")
 
-    signal_errors = public_signals.get("signal_errors") or []
-    if signal_errors:
-        sections.append("\n## Unavailable Sources\n")
-        for error in signal_errors:
-            if not isinstance(error, dict):
-                continue
-            source = error.get("source") or "unknown"
-            message = error.get("error") or "unavailable"
-            sections.append(f"- {source}: {message}")
-
     return _truncate_synthesis_input("\n".join(sections))
 
 
@@ -1054,18 +1048,22 @@ def _parse_synthesis_response(content: str) -> tuple[str, list[dict[str, Any]]]:
     for source in raw_sources:
         if not isinstance(source, dict):
             continue
-        normalized_source = _normalize_synthesis_source(source)
-        if normalized_source["title"] or normalized_source["url"] or normalized_source["snippet"]:
-            sources.append(normalized_source)
+        source_payload = _synthesis_source_payload(source)
+        if source_payload["title"] or source_payload["url"] or source_payload["snippet"]:
+            sources.append(source_payload)
     return summary.strip(), sources
 
 
-def _normalize_synthesis_source(source: dict[str, Any]) -> dict[str, Any]:
+def _optional_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _synthesis_source_payload(source: dict[str, Any]) -> dict[str, Any]:
     return {
-        "title": str(source.get("title") or "").strip(),
-        "url": str(source.get("url") or "").strip(),
-        "snippet": str(source.get("snippet") or "").strip(),
-        "published_date": source.get("published_date") if source.get("published_date") else None,
+        "title": _optional_text(source.get("title")),
+        "url": _optional_text(source.get("url")),
+        "snippet": _optional_text(source.get("snippet")),
+        "published_date": _optional_text(source.get("published_date")) or None,
     }
 
 

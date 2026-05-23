@@ -23,7 +23,6 @@ connect could slip through.
 """
 
 import asyncio
-from collections.abc import Coroutine
 from typing import Any
 
 import aiohttp
@@ -67,6 +66,46 @@ def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
     if limit is not None:
         connector_kwargs["limit"] = limit
     return aiohttp.ClientSession(connector=aiohttp.TCPConnector(**connector_kwargs))
+
+
+def _validate_urls(urls: list[str]) -> list[str]:
+    if not isinstance(urls, list) or not urls:
+        raise ToolError(
+            message="The 'urls' parameter cannot be empty.",
+            tool_name="get_url_context",
+        )
+    if len(urls) > MAX_URLS:
+        raise ToolError(
+            message=f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.",
+            tool_name="get_url_context",
+        )
+
+    seen: set[str] = set()
+    validated: list[str] = []
+    for index, url in enumerate(urls):
+        if not isinstance(url, str) or not url:
+            raise ToolError(
+                message=f"The 'urls[{index}]' entry must be a non-empty URL string.",
+                tool_name="get_url_context",
+            )
+        if url != url.strip():
+            raise ToolError(
+                message=f"The 'urls[{index}]' entry cannot contain surrounding whitespace.",
+                tool_name="get_url_context",
+            )
+        if not url.startswith(("http://", "https://")):
+            raise ToolError(
+                message=f"The 'urls[{index}]' entry must start with http:// or https://.",
+                tool_name="get_url_context",
+            )
+        if url in seen:
+            raise ToolError(
+                message=f"The 'urls[{index}]' entry duplicates a previous URL.",
+                tool_name="get_url_context",
+            )
+        seen.add(url)
+        validated.append(url)
+    return validated
 
 
 async def _fetch_url_text_internal(
@@ -158,6 +197,7 @@ async def fetch_url_text(
     tags=["web", "search", "url"],
     group="Web & Search",
     icon="globe_alt",
+    progress_updates=(("fetching_urls", "Fetching URL content"),),
 )
 async def get_url_context(urls: list[str]) -> dict[str, str]:
     """
@@ -168,19 +208,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
     Args:
         urls: One or more full URLs to retrieve text from. Must not be empty.
     """
-    if not urls:
-        raise ToolError(
-            message="The 'urls' parameter cannot be empty.",
-            tool_name="get_url_context",
-        )
-    normalized_urls = [str(url or "").strip() for url in urls if str(url or "").strip()]
-    if not normalized_urls:
-        raise ToolError(message="The 'urls' parameter cannot be empty.", tool_name="get_url_context")
-    if len(normalized_urls) > MAX_URLS:
-        raise ToolError(
-            message=f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.",
-            tool_name="get_url_context",
-        )
+    validated_urls = _validate_urls(urls)
 
     async with _make_safe_session(limit=MAX_CONCURRENT_FETCHES) as session:
 
@@ -191,15 +219,6 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
             # collapse "no content" and "URL refused" to the same signal.
             return url, text if text else f"Error: {reason}"
 
-        tasks: list[Coroutine[Any, Any, tuple[str, str]]] = [fetch_one(url) for url in normalized_urls]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*(fetch_one(url) for url in validated_urls))
 
-        final_results: dict[str, str] = {}
-        for res in results:
-            if isinstance(res, BaseException):
-                logger.warning(f"Unexpected exception in asyncio.gather for get_url_context: {res}")
-            else:
-                url, content = res
-                final_results[url] = content
-
-    return final_results
+    return dict(results)

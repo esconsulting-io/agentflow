@@ -6,7 +6,7 @@ import pytest
 from tools.research.account_research import company_news
 
 
-def test_extract_public_signals_normalizes_new_sources() -> None:
+def test_extract_public_signals_builds_fresh_sources() -> None:
     signals = company_news._extract_public_signals(
         web_result={"results": []},
         newsapi_result={
@@ -217,13 +217,13 @@ def test_build_synthesis_input_includes_public_signal_sections() -> None:
     assert "## Public Job Postings (Hiring Signals)" in text
     assert "## Job Posting Summary" in text
     assert "## Technology Stack Signals" in text
-    assert "## Unavailable Sources" in text
+    assert "## Unavailable Sources" not in text
     assert "Acme launches onboarding product" in text
     assert "Acme announced a launch." in text
     assert "Anyone using Acme?" in text
     assert "Support Engineer" in text
     assert "Zendesk (Customer Support)" in text
-    assert "NEWSAPI_API_KEY not configured" in text
+    assert "NEWSAPI_API_KEY not configured" not in text
 
 
 def test_build_synthesis_input_caps_verbose_source_text() -> None:
@@ -277,7 +277,7 @@ def test_collect_fresh_sources_sorts_by_published_date() -> None:
     assert "Fresh announcement" in text
 
 
-def test_normalize_sources_with_freshness_uses_fresh_source_limit() -> None:
+def test_merge_sources_with_freshness_uses_fresh_source_limit() -> None:
     fresh_sources = [
         {
             "title": f"Source {index}",
@@ -288,10 +288,10 @@ def test_normalize_sources_with_freshness_uses_fresh_source_limit() -> None:
         for index in range(company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT + 5)
     ]
 
-    normalized = company_news._normalize_sources_with_freshness([], fresh_sources)
+    merged = company_news._merge_sources_with_freshness([], fresh_sources)
 
-    assert len(normalized) == company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT
-    assert normalized[-1]["url"] == f"https://example.com/{company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT - 1}"
+    assert len(merged) == company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT
+    assert merged[-1]["url"] == f"https://example.com/{company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT - 1}"
 
 
 @pytest.mark.asyncio

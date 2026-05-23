@@ -15,21 +15,30 @@ Jurisdiction Codes:
 
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import clamp_int, redacted_http_error
+from tools.research.account_research.sources._utils import redacted_http_error
+from tools.research.validation import require_float_range, require_int_range
 
 logger = get_logger()
 
 OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
 OPENCORPORATES_MAX_RESULTS = 100
+OPENCORPORATES_MIN_TIMEOUT_SECONDS = 1.0
+OPENCORPORATES_MAX_TIMEOUT_SECONDS = 60.0
 _OPENCORPORATES_TOKEN_RE = re.compile(r"(api[_-]?token=)[^&\s'\"}]+", re.IGNORECASE)
+OpenCorporatesMaxResults = Annotated[int, Field(ge=1, le=OPENCORPORATES_MAX_RESULTS)]
+OpenCorporatesTimeout = Annotated[
+    float,
+    Field(ge=OPENCORPORATES_MIN_TIMEOUT_SECONDS, le=OPENCORPORATES_MAX_TIMEOUT_SECONDS),
+]
 
 
 def _redact_opencorporates_text(value: str) -> str:
@@ -46,8 +55,8 @@ def _redact_opencorporates_text(value: str) -> str:
 async def search_company_opencorporates(
     company_name: str,
     jurisdiction: str | None = None,
-    max_results: int = 10,
-    timeout: float = 30.0,
+    max_results: OpenCorporatesMaxResults = 10,
+    timeout: OpenCorporatesTimeout = 30.0,
 ) -> dict[str, Any]:
     """
     Search for companies in OpenCorporates registry (140+ jurisdictions).
@@ -65,7 +74,12 @@ async def search_company_opencorporates(
 
     try:
         api_key = await resolve_external_api_key("opencorporates")  # Optional
-        result_limit = clamp_int(max_results, minimum=1, maximum=OPENCORPORATES_MAX_RESULTS, default=10)
+        result_limit = require_int_range(
+            max_results,
+            minimum=1,
+            maximum=OPENCORPORATES_MAX_RESULTS,
+            field_name="max_results",
+        )
 
         logger.info(f"Searching OpenCorporates for: {company_name}")
 
@@ -82,7 +96,12 @@ async def search_company_opencorporates(
 
         headers = {"User-Agent": "AccountResearch/1.0"}
 
-        request_timeout = max(1.0, min(float(timeout), 60.0))
+        request_timeout = require_float_range(
+            timeout,
+            minimum=OPENCORPORATES_MIN_TIMEOUT_SECONDS,
+            maximum=OPENCORPORATES_MAX_TIMEOUT_SECONDS,
+            field_name="timeout",
+        )
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(request_timeout, connect=min(request_timeout, 10.0))
         ) as client:

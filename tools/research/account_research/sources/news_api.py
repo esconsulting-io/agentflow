@@ -10,20 +10,27 @@ Get API key at: https://newsapi.org/register
 
 from datetime import datetime, timedelta, timezone
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import clamp_int, redacted_http_error
+from tools.research.account_research.sources._utils import redacted_http_error
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 NEWSAPI_BASE_URL = "https://newsapi.org/v2"
+NEWSAPI_MAX_LOOKBACK_DAYS = 30
+NEWSAPI_MAX_RESULTS = 100
 _NEWSAPI_KEY_RE = re.compile(r"(apiKey=)[^&\s'\"}]+", re.IGNORECASE)
+NewsAPISortBy = Literal["relevancy", "popularity", "publishedAt"]
+NewsAPILookbackDays = Annotated[int, Field(ge=1, le=NEWSAPI_MAX_LOOKBACK_DAYS)]
+NewsAPIResultLimit = Annotated[int, Field(ge=1, le=NEWSAPI_MAX_RESULTS)]
 
 
 def _redact_newsapi_text(value: str) -> str:
@@ -39,10 +46,10 @@ def _redact_newsapi_text(value: str) -> str:
 )
 async def fetch_company_news_newsapi(
     company_name: str,
-    lookback_days: int = 30,
-    max_results: int = 10,
+    lookback_days: NewsAPILookbackDays = 30,
+    max_results: NewsAPIResultLimit = 10,
     language: str = "en",
-    sort_by: str = "publishedAt",
+    sort_by: NewsAPISortBy = "publishedAt",
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
@@ -53,15 +60,25 @@ async def fetch_company_news_newsapi(
         lookback_days: How many days back to search (max 30 for free tier)
         max_results: Maximum number of articles to return
         language: Language code (e.g., 'en', 'es')
-        sort_by: How to sort results ('relevancy', 'popularity', 'publishedAt')
+        sort_by: How to sort results.
         timeout: Request timeout in seconds
 
     Returns:
         dict with news articles and metadata
     """
     start_time = datetime.now(timezone.utc)
-    lookback_days = clamp_int(lookback_days, minimum=1, maximum=30, default=30)
-    max_results = clamp_int(max_results, minimum=1, maximum=100, default=10)
+    lookback_days = require_int_range(
+        lookback_days,
+        minimum=1,
+        maximum=NEWSAPI_MAX_LOOKBACK_DAYS,
+        field_name="lookback_days",
+    )
+    max_results = require_int_range(
+        max_results,
+        minimum=1,
+        maximum=NEWSAPI_MAX_RESULTS,
+        field_name="max_results",
+    )
 
     try:
         api_key = await resolve_external_api_key("newsapi")

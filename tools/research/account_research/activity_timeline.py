@@ -8,7 +8,9 @@ logic as the ``/api/activity/timeline`` REST endpoint.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -17,21 +19,28 @@ from framework.context.tool_context import get_bearer_token
 from framework.exceptions import ToolError
 from framework.services.activity_timeline_service import ActivityTimelineError, fetch_activity_timeline
 from framework.services.graphql_client import get_graphql_client
+from tools.research.validation import require_int_range
 
 _ALLOWED_ACTIVITY_TYPES = {"email", "meeting"}
 _DEFAULT_DAYS = 60
 _DEFAULT_LIMIT = 20
+_MAX_SYNC_RECORD_ID_CHARS = 512
+ActivityType = Literal["email", "meeting"]
+SynclyRecordId = Annotated[str, Field(min_length=1, max_length=_MAX_SYNC_RECORD_ID_CHARS)]
+ActivityTypes = Annotated[list[ActivityType], Field(min_length=1, max_length=len(_ALLOWED_ACTIVITY_TYPES))]
+TimelineDays = Annotated[int, Field(ge=1, le=365)]
+TimelineLimit = Annotated[int, Field(ge=1, le=100)]
 
 
 async def _fetch_timeline(
     *,
     account_id: str | None = None,
     contact_id: str | None = None,
-    types: list[str] | None = None,
-    days: int = 60,
-    limit: int = 20,
+    types: ActivityTypes | None = None,
+    days: int = _DEFAULT_DAYS,
+    limit: int = _DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    types, days, limit = _normalize_timeline_inputs(types=types, days=days, limit=limit)
+    types, days, limit = _validate_timeline_inputs(types=types, days=days, limit=limit)
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="activity_timeline")
@@ -58,69 +67,91 @@ async def _fetch_timeline(
     return result.model_dump(mode="json", exclude_none=True)
 
 
-def _normalize_timeline_inputs(
+def _validate_timeline_inputs(
     *,
-    types: list[str] | None,
+    types: list[ActivityType] | None,
     days: int,
     limit: int,
-) -> tuple[list[str] | None, int, int]:
+) -> tuple[list[ActivityType] | None, int, int]:
     return (
-        _normalize_activity_types(types),
-        _clamp_int(days, default=_DEFAULT_DAYS, minimum=1, maximum=365, field_name="days"),
-        _clamp_int(limit, default=_DEFAULT_LIMIT, minimum=1, maximum=100, field_name="limit"),
+        _validate_activity_types(types),
+        _require_activity_int_range(days, minimum=1, maximum=365, field_name="days"),
+        _require_activity_int_range(limit, minimum=1, maximum=100, field_name="limit"),
     )
 
 
-def _normalize_activity_types(types: list[str] | None) -> list[str] | None:
+def _validate_activity_types(types: list[ActivityType] | None) -> list[ActivityType] | None:
     if types is None:
         return None
-    if isinstance(types, str) or not isinstance(types, list | tuple | set):
+    if not isinstance(types, list) or not types:
         raise ToolError(
-            "Activity timeline types must be a list containing only 'email' and/or 'meeting'.",
+            "Activity timeline types must be a non-empty list containing only 'email' and/or 'meeting'.",
             tool_name="activity_timeline",
             error_type="VALIDATION_ERROR",
         )
 
-    normalized: list[str] = []
-    invalid: list[str] = []
-    for raw_type in types:
-        activity_type = str(raw_type or "").strip().lower()
-        if not activity_type:
-            continue
+    validated: list[ActivityType] = []
+    seen: set[ActivityType] = set()
+    invalid: list[Any] = []
+    duplicates: list[ActivityType] = []
+    for activity_type in types:
         if activity_type not in _ALLOWED_ACTIVITY_TYPES:
             invalid.append(activity_type)
             continue
-        if activity_type not in normalized:
-            normalized.append(activity_type)
+        if activity_type in seen:
+            duplicates.append(activity_type)
+            continue
+        seen.add(activity_type)
+        validated.append(activity_type)
 
     if invalid:
         allowed = ", ".join(sorted(_ALLOWED_ACTIVITY_TYPES))
         raise ToolError(
-            f"Unsupported activity timeline type(s): {', '.join(invalid)}. Allowed types: {allowed}.",
+            f"Unsupported activity timeline type(s): {', '.join(str(item) for item in invalid)}. "
+            f"Allowed types: {allowed}.",
             tool_name="activity_timeline",
             error_type="VALIDATION_ERROR",
         )
-    return normalized or None
-
-
-def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int, field_name: str) -> int:
-    if value is None:
-        return default
-    if isinstance(value, bool):
+    if duplicates:
         raise ToolError(
-            f"Activity timeline {field_name} must be an integer.",
+            f"Duplicate activity timeline type(s): {', '.join(duplicates)}.",
             tool_name="activity_timeline",
             error_type="VALIDATION_ERROR",
         )
+    return validated
+
+
+def _require_activity_int_range(value: Any, *, minimum: int, maximum: int, field_name: str) -> int:
     try:
-        parsed = int(value)
-    except (TypeError, ValueError) as exc:
+        return require_int_range(value, minimum=minimum, maximum=maximum, field_name=field_name)
+    except ValueError as exc:
         raise ToolError(
-            f"Activity timeline {field_name} must be an integer.",
+            f"Activity timeline {exc}.",
             tool_name="activity_timeline",
             error_type="VALIDATION_ERROR",
         ) from exc
-    return max(minimum, min(maximum, parsed))
+
+
+def _require_id(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(
+            f"{field_name} is required.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+    if value != value.strip():
+        raise ToolError(
+            f"{field_name} cannot contain surrounding whitespace.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+    if len(value) > _MAX_SYNC_RECORD_ID_CHARS:
+        raise ToolError(
+            f"{field_name} cannot exceed {_MAX_SYNC_RECORD_ID_CHARS} characters.",
+            tool_name="activity_timeline",
+            error_type="VALIDATION_ERROR",
+        )
+    return value
 
 
 @depends_on_client("graphql")
@@ -132,10 +163,10 @@ def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int, field_na
     icon="calendar",
 )
 async def get_account_activity_timeline(
-    account_id: str,
-    types: list[str] | None = None,
-    days: int = 60,
-    limit: int = 20,
+    account_id: SynclyRecordId,
+    types: ActivityTypes | None = None,
+    days: TimelineDays = _DEFAULT_DAYS,
+    limit: TimelineLimit = _DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """
     Fetch interleaved email + meeting activity for an account.
@@ -149,6 +180,7 @@ async def get_account_activity_timeline(
         days: Look-back window in days (default: 60).
         limit: Maximum items to return (default: 20).
     """
+    account_id = _require_id(account_id, "account_id")
     return await _fetch_timeline(
         account_id=account_id,
         types=types,
@@ -166,10 +198,10 @@ async def get_account_activity_timeline(
     icon="calendar",
 )
 async def get_contact_activity_timeline(
-    contact_id: str,
-    types: list[str] | None = None,
-    days: int = 60,
-    limit: int = 20,
+    contact_id: SynclyRecordId,
+    types: ActivityTypes | None = None,
+    days: TimelineDays = _DEFAULT_DAYS,
+    limit: TimelineLimit = _DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """
     Fetch interleaved email + meeting activity for a specific contact.
@@ -183,6 +215,7 @@ async def get_contact_activity_timeline(
         days: Look-back window in days (default: 60).
         limit: Maximum items to return (default: 20).
     """
+    contact_id = _require_id(contact_id, "contact_id")
     return await _fetch_timeline(
         contact_id=contact_id,
         types=types,
@@ -233,10 +266,10 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
     icon="calendar",
 )
 async def get_opportunity_activity_timeline(
-    opportunity_id: str,
-    types: list[str] | None = None,
-    days: int = 60,
-    limit: int = 20,
+    opportunity_id: SynclyRecordId,
+    types: ActivityTypes | None = None,
+    days: TimelineDays = _DEFAULT_DAYS,
+    limit: TimelineLimit = _DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """
     Fetch interleaved email + meeting activity scoped to an opportunity's
@@ -251,6 +284,7 @@ async def get_opportunity_activity_timeline(
         days: Look-back window in days (default: 60).
         limit: Maximum items to return (default: 20).
     """
+    opportunity_id = _require_id(opportunity_id, "opportunity_id")
     account_id = await _resolve_opportunity_account_id(opportunity_id)
     result = await _fetch_timeline(
         account_id=account_id,

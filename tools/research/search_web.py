@@ -1,34 +1,26 @@
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from framework.tools.progress import ToolProgress
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 MAX_SEARCH_WEB_RESULTS = 10
+SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 
 
-def _clamp_int(value: Any, *, minimum: int, maximum: int, default: int) -> int:
-    """Coerce an LLM-supplied bounded knob into an inclusive range.
-
-    A non-coercible or boolean argument falls back to ``default`` rather
-    than erroring; an integer outside the range is clamped to the nearest
-    bound.
-    """
-    if isinstance(value, bool):
-        parsed = default
-    else:
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            parsed = default
-    return max(minimum, min(parsed, maximum))
+def _require_query(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("query must be a non-empty string")
+    return value.strip()
 
 
 @tool(
@@ -43,7 +35,7 @@ def _clamp_int(value: Any, *, minimum: int, maximum: int, default: int) -> int:
 )
 async def search_web(
     query: str,
-    num_results: int = 3,
+    num_results: SearchWebResultCount = 3,
     include_metadata: bool = True,
 ) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
     """
@@ -60,7 +52,8 @@ async def search_web(
     Returns:
         Progress updates followed by the final web search result.
     """
-    num_results = _clamp_int(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, default=3)
+    query = _require_query(query)
+    num_results = require_int_range(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
     yield ToolProgress(
         phase="requesting",
         query=query,
@@ -82,7 +75,11 @@ async def search_web(
     yield {"type": "search_web_result", **result}
 
 
-async def search_web_text(query: str, num_results: int = 3, include_metadata: bool = True) -> dict[str, Any]:
+async def search_web_text(
+    query: str,
+    num_results: SearchWebResultCount = 3,
+    include_metadata: bool = True,
+) -> dict[str, Any]:
     """Public coroutine helper that returns the search payload directly.
 
     The ``@tool``-decorated ``search_web`` is an async generator (it yields
@@ -92,7 +89,8 @@ async def search_web_text(query: str, num_results: int = 3, include_metadata: bo
     — they call this helper instead of synthesizing the generator
     consumption boilerplate around the tool entrypoint.
     """
-    num_results = _clamp_int(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, default=3)
+    query = _require_query(query)
+    num_results = require_int_range(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
     api_key = await resolve_external_api_key("perplexity")
     if not api_key:
         raise ValueError("PERPLEXITY_API_KEY not found in environment variables")
@@ -154,7 +152,13 @@ async def search_web_text(query: str, num_results: int = 3, include_metadata: bo
             )
 
             if not source_results and not ai_synthesis:
-                return {"results": ["No results found for the given query."]}
+                return _empty_search_response(
+                    query,
+                    include_metadata,
+                    reason="no_results_found",
+                    citations=citations,
+                    source_count=len(source_results),
+                )
 
             result_items: list[dict[str, Any]] = []
 
@@ -217,7 +221,13 @@ async def search_web_text(query: str, num_results: int = 3, include_metadata: bo
                         )
 
             if not result_items:
-                return {"results": ["No content found in the response."]}
+                return _empty_search_response(
+                    query,
+                    include_metadata,
+                    reason="no_content_found",
+                    citations=citations,
+                    source_count=len(source_results),
+                )
 
             # Limit to requested number of results
             result_items = result_items[:num_results]
@@ -263,6 +273,33 @@ def _ordered_urls(values: Any) -> list[str]:
         seen.add(candidate)
         urls.append(candidate)
     return urls
+
+
+def _empty_search_response(
+    query: str,
+    include_metadata: bool,
+    *,
+    reason: str,
+    citations: list[str],
+    source_count: int,
+) -> dict[str, Any]:
+    if not include_metadata:
+        return {"results": []}
+
+    return {
+        "results": [],
+        "search_metadata": {
+            "query": query,
+            "engine": "perplexity",
+            "num_results": 0,
+            "has_ai_synthesis": False,
+            "individual_sources": source_count,
+            "total_sources": source_count,
+            "ai_synthesis_available": False,
+            "citations": citations,
+            "no_results_reason": reason,
+        },
+    }
 
 
 def _synthesis_metadata(

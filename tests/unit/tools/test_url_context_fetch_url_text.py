@@ -185,6 +185,21 @@ async def test_get_url_context_uses_ssrf_safe_fetch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_url_context_rejects_repaired_or_duplicate_urls() -> None:
+    """URL lists are an exact contract: callers must pass clean, unique URLs."""
+    from framework.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await get_url_context([" https://example.com/article "])
+
+    with pytest.raises(ToolError, match="duplicates"):
+        await get_url_context(["https://example.com/article", "https://example.com/article"])
+
+    with pytest.raises(ToolError, match="must start with http:// or https://"):
+        await get_url_context(["example.com/article"])
+
+
+@pytest.mark.asyncio
 async def test_get_url_context_surfaces_failure_reason_in_dict_value() -> None:
     """Per-URL failures land as ``"Error: <reason>"`` in the dict value
     so the LLM can decide whether to retry. ``""`` would collapse

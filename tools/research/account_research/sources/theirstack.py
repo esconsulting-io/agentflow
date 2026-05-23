@@ -9,19 +9,29 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import normalize_domain, preview_text
+from tools.research.account_research.sources._utils import (
+    domain_from_url,
+    preview_text,
+    redacted_http_error_message,
+)
+from tools.research.validation import ResearchDomain, require_domain, require_int_range
 
 logger = get_logger()
 
 THEIRSTACK_BASE_URL = "https://api.theirstack.com"
 MAX_JOB_RESULTS = 100
+MAX_POSTED_WITHIN_DAYS = 365
+TheirStackPostedWithinDays = Annotated[int, Field(ge=1, le=MAX_POSTED_WITHIN_DAYS)]
+TheirStackJobLimit = Annotated[int, Field(ge=1, le=MAX_JOB_RESULTS)]
 
 
 @tool(
@@ -33,12 +43,12 @@ MAX_JOB_RESULTS = 100
 )
 async def search_company_job_postings(
     company_name: str | None = None,
-    domain_or_url: str | None = None,
+    domain: ResearchDomain | None = None,
     job_titles: list[str] | None = None,
     keywords: list[str] | None = None,
     locations: list[str] | None = None,
-    posted_within_days: int = 90,
-    limit: int = 25,
+    posted_within_days: TheirStackPostedWithinDays = 90,
+    limit: TheirStackJobLimit = 25,
     include_descriptions: bool = False,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
@@ -50,12 +60,12 @@ async def search_company_job_postings(
 
     Args:
         company_name: Company name to search when a domain is not available.
-        domain_or_url: Company domain, URL, or email domain. Preferred for precision.
+        domain: Company domain such as example.com. Preferred for precision.
         job_titles: Optional title filters such as ["Customer Success", "Support"].
         keywords: Optional job-description keywords or phrases.
         locations: Optional location text filters.
         posted_within_days: Maximum posting age in days.
-        limit: Maximum jobs to return. Clamped to 100 to control credit spend.
+        limit: Maximum jobs to return; must be between 1 and 100.
         include_descriptions: Include full job descriptions in returned jobs.
         timeout: Request timeout in seconds.
 
@@ -63,6 +73,9 @@ async def search_company_job_postings(
         Structured job postings and hiring-signal aggregates.
     """
     start_time = datetime.now(timezone.utc)
+    posted_within_days = _require_posted_within_days(posted_within_days)
+    limit = _require_limit(limit)
+
     api_key = await resolve_external_api_key("theirstack")
     if not api_key:
         return {
@@ -71,12 +84,19 @@ async def search_company_job_postings(
             "source": "TheirStack",
         }
 
-    domain = normalize_domain(domain_or_url) if domain_or_url else None
+    try:
+        domain = require_domain(domain) if domain else None
+    except ValueError as exc:
+        return {
+            "success": False,
+            "error": str(exc),
+            "source": "TheirStack",
+        }
     company = company_name.strip() if company_name else None
     if not domain and not company:
         return {
             "success": False,
-            "error": "Provide either company_name or domain_or_url",
+            "error": "Provide either company_name or domain",
             "source": "TheirStack",
         }
 
@@ -122,8 +142,8 @@ async def search_company_job_postings(
                 "job_titles": job_titles or [],
                 "keywords": keywords or [],
                 "locations": locations or [],
-                "posted_within_days": max(0, int(posted_within_days)),
-                "limit": _bounded_limit(limit),
+                "posted_within_days": posted_within_days,
+                "limit": limit,
                 "used_query": (used_attempt or {}).get("label"),
             },
             "hiring_signals": _summarize_hiring_signals(jobs),
@@ -144,10 +164,11 @@ async def search_company_job_postings(
             "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
         }
     except Exception as exc:
-        logger.error(f"TheirStack job lookup failed: {exc}", exc_info=True)
+        error_msg = redact_text(str(exc), max_chars=500)
+        logger.error(f"TheirStack job lookup failed: {error_msg}", exc_info=True)
         return {
             "success": False,
-            "error": str(exc),
+            "error": error_msg,
             "source": "TheirStack",
             "company_name": company,
             "domain": domain,
@@ -210,8 +231,8 @@ def _build_jobs_payload(
     limit: int,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "limit": _bounded_limit(limit),
-        "posted_at_max_age_days": max(0, int(posted_within_days)),
+        "limit": _require_limit(limit),
+        "posted_at_max_age_days": _require_posted_within_days(posted_within_days),
         "order_by": [
             {"field": "date_posted", "desc": True},
             {"field": "discovered_at", "desc": True},
@@ -251,7 +272,7 @@ def _normalize_job(item: dict[str, Any], *, include_descriptions: bool) -> dict[
         "url": item.get("final_url") or item.get("url") or item.get("source_url"),
         "final_url": item.get("final_url"),
         "source_url": item.get("source_url"),
-        "source_domain": _domain_from_url(item.get("source_url") or item.get("url")),
+        "source_domain": domain_from_url(item.get("source_url") or item.get("url")),
         "date_posted": item.get("date_posted"),
         "discovered_at": item.get("discovered_at"),
         "reposted": item.get("reposted"),
@@ -347,12 +368,12 @@ def _counter_items(counter: Counter[str], limit: int = 10) -> list[dict[str, Any
     return [{"name": name, "count": count} for name, count in counter.most_common(limit)]
 
 
-def _bounded_limit(limit: int) -> int:
-    return max(1, min(int(limit), MAX_JOB_RESULTS))
+def _require_limit(limit: int) -> int:
+    return require_int_range(limit, minimum=1, maximum=MAX_JOB_RESULTS, field_name="limit")
 
 
-def _domain_from_url(value: str | None) -> str | None:
-    return normalize_domain(value)
+def _require_posted_within_days(value: Any) -> int:
+    return require_int_range(value, minimum=1, maximum=MAX_POSTED_WITHIN_DAYS, field_name="posted_within_days")
 
 
 def _format_theirstack_http_error(exc: httpx.HTTPStatusError) -> str:
@@ -365,12 +386,4 @@ def _format_theirstack_http_error(exc: httpx.HTTPStatusError) -> str:
     elif status_code == 429:
         default = "TheirStack rate limit exceeded"
 
-    try:
-        payload = exc.response.json()
-    except ValueError:
-        return default
-
-    if not isinstance(payload, dict):
-        return default
-    message = payload.get("detail") or payload.get("message") or payload.get("error")
-    return f"{default}: {message}" if message else default
+    return redacted_http_error_message(exc.response, default=default)

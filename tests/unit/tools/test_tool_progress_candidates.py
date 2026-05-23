@@ -68,6 +68,13 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
     assert chunks[-1]["search_metadata"]["num_results"] == 2
 
 
+async def test_search_web_rejects_invalid_result_count() -> None:
+    search_web_module = importlib.import_module("tools.research.search_web")
+
+    with pytest.raises(ValueError, match="num_results must be between 1 and 10"):
+        await search_web_module.search_web_text("agentflow", num_results=0)
+
+
 async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis() -> None:
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
@@ -75,6 +82,87 @@ async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis()
     assert deep_research_module._extract_result_urls("", {"source_url": provider_url}) == [provider_url]
     assert deep_research_module._extract_result_urls(f"See {provider_url}.") == [provider_url]
     assert deep_research_module._extract_result_urls("See (https://example.com/docs).") == ["https://example.com/docs"]
+
+
+async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
+    monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
+    monkeypatch.setattr(
+        deep_research_module,
+        "search_web_text",
+        AsyncMock(
+            return_value={
+                "results": [
+                    {
+                        "content": "**AI Research Overview**\n\nSynthesis cites both sources.",
+                        "metadata": {
+                            "source_type": "ai_synthesis",
+                            "source_title": "Perplexity AI Research Overview",
+                            "source_urls": ["https://example.com/a", "https://example.com/b"],
+                            "citations": ["https://example.com/a", "https://example.com/b"],
+                        },
+                    },
+                    {
+                        "content": "**Source A**\n\nFirst source.",
+                        "metadata": {
+                            "source_type": "individual_source",
+                            "source_url": "https://example.com/a",
+                            "source_title": "Source A",
+                            "result_rank": 1,
+                        },
+                    },
+                    {
+                        "content": "**Source B**\n\nSecond source.",
+                        "metadata": {
+                            "source_type": "individual_source",
+                            "source_url": "https://example.com/b",
+                            "source_title": "Source B",
+                            "result_rank": 2,
+                        },
+                    },
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_gap_analysis_phase",
+        AsyncMock(return_value={"knowledge_gaps": [], "quality_score": 0.9, "assessment_notes": "Good"}),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_synthesize_final_response",
+        AsyncMock(return_value="Synthesized answer."),
+    )
+
+    chunks: list[dict[str, Any]] = []
+    async for chunk in deep_research_module.deep_research(
+        "Research AgentFlow",
+        max_iterations=1,
+        sources_per_iteration=1,
+        use_planning=False,
+        use_reflection=False,
+    ):
+        chunks.append(_as_dict(chunk))
+
+    source_urls = {source["source_url"] for source in chunks[-1]["sources"]}
+    assert {"https://example.com/a", "https://example.com/b"}.issubset(source_urls)
+
+
+async def test_deep_research_rejects_out_of_range_tool_knobs() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    with pytest.raises(ValueError, match="max_iterations must be between 1 and 5"):
+        async for _chunk in deep_research_module.deep_research("Research AgentFlow", max_iterations=6):
+            pass
+
+    with pytest.raises(ValueError, match="quality_threshold must be between 0 and 1"):
+        async for _chunk in deep_research_module.deep_research("Research AgentFlow", quality_threshold=1.5):
+            pass
 
 
 async def test_search_web_text_degrades_malformed_optional_provider_fields(
@@ -106,7 +194,9 @@ async def test_search_web_text_degrades_malformed_optional_provider_fields(
 
     result = await search_web_module.search_web_text("agentflow", num_results=2, include_metadata=True)
 
-    assert result == {"results": ["No results found for the given query."]}
+    assert result["results"] == []
+    assert result["search_metadata"]["num_results"] == 0
+    assert result["search_metadata"]["no_results_reason"] == "no_results_found"
 
 
 async def test_search_web_text_skips_malformed_individual_results(monkeypatch: pytest.MonkeyPatch) -> None:
