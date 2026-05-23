@@ -14,6 +14,7 @@ import contextlib
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 from typing import Any
 import uuid
 
@@ -28,18 +29,53 @@ def _ensure_workspace_dir(workspace_dir: str | None) -> str:
     return str(p)
 
 
-def _write_files(base_dir: str, files: dict[str, str] | None) -> None:
-    if not files:
-        return
+def _workspace_child_path(base_dir: str, relative_path: str) -> Path:
     base = Path(base_dir).resolve()
+    dest = (base / relative_path).resolve()
+    if not dest.is_relative_to(base):
+        raise ValueError(f"Path traversal attempt blocked: {relative_path}")
+    return dest
+
+
+def _validate_runner_filename(filename: str | None) -> str:
+    if filename is None:
+        return "analysis.py"
+    if not isinstance(filename, str) or not filename:
+        raise ValueError("filename must be a non-empty relative path")
+    return filename
+
+
+def _validate_positive_int(value: int, *, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return value
+
+
+def _write_files(base_dir: str, files: dict[str, str] | None) -> None:
+    if files is None:
+        return
+    if not isinstance(files, dict):
+        raise ValueError("files must be a mapping of relative paths to string contents")
     for rel_path, content in files.items():
-        dest = (base / rel_path).resolve()
-        # Prevent directory traversal - ensure dest is within base directory
-        if not str(dest).startswith(str(base) + "/") and dest != base:
-            raise ValueError(f"Path traversal attempt blocked: {rel_path}")
+        if not isinstance(rel_path, str) or not rel_path:
+            raise ValueError("files keys must be non-empty relative paths")
+        if not isinstance(content, str):
+            raise ValueError("files values must be strings")
+        dest = _workspace_child_path(base_dir, rel_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         with open(dest, "w", encoding="utf-8") as f:
             f.write(content)
+
+
+def _truncate_output(stdout: str, stderr: str, limit: int) -> tuple[str, str, bool]:
+    truncated = False
+    if len(stdout) > limit:
+        stdout = stdout[:limit]
+        truncated = True
+    if len(stderr) > limit:
+        stderr = stderr[:limit]
+        truncated = True
+    return stdout, stderr, truncated
 
 
 def _collect_artifacts(base_dir: str) -> dict[str, Any]:
@@ -90,6 +126,10 @@ def python_runner(
     """
     ws_dir = _ensure_workspace_dir(workspace_dir)
     try:
+        runner_filename = _validate_runner_filename(filename)
+        timeout_seconds = _validate_positive_int(timeout, field_name="timeout")
+        output_char_limit = _validate_positive_int(max_output_chars, field_name="max_output_chars")
+
         # Materialize auxiliary files
         _write_files(ws_dir, files)
 
@@ -98,13 +138,13 @@ def python_runner(
             Path(ws_dir, "outputs").mkdir(parents=True, exist_ok=True)
 
         # Write the main code file
-        script_path = Path(ws_dir) / (filename or "analysis.py")
+        script_path = _workspace_child_path(ws_dir, runner_filename)
         script_path.parent.mkdir(parents=True, exist_ok=True)
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(code)
 
         # Execute in subprocess with captured output
-        cmd = ["python3", str(script_path.name)]
+        cmd = [sys.executable, str(script_path.relative_to(Path(ws_dir).resolve()))]
         logger.info(f"Running python_runner: {shlex.join(cmd)} in {ws_dir}")
         try:
             proc = subprocess.run(
@@ -112,41 +152,27 @@ def python_runner(
                 cwd=ws_dir,
                 capture_output=True,
                 text=True,
-                timeout=max(1, int(timeout)),
+                timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired as e:
             stdout = e.stdout or ""
             stderr = e.stderr or ""
-            truncated = False
-            if max_output_chars and max_output_chars > 0:
-                if len(stdout) > max_output_chars:
-                    stdout = stdout[:max_output_chars]
-                    truncated = True
-                if len(stderr) > max_output_chars:
-                    stderr = stderr[:max_output_chars]
-                    truncated = True
+            stdout, stderr, truncated = _truncate_output(stdout, stderr, output_char_limit)
             return {
                 "status": "error",
-                "message": f"Execution timed out after {timeout}s",
+                "message": f"Execution timed out after {timeout_seconds}s",
                 "stdout": stdout,
                 "stderr": stderr,
                 "workspace_dir": ws_dir,
                 "artifacts": _collect_artifacts(ws_dir) if save_artifacts else None,
                 "output_truncated": truncated,
-                "output_char_limit": max_output_chars,
+                "output_char_limit": output_char_limit,
             }
 
         status = "success" if proc.returncode == 0 else "error"
         stdout = proc.stdout or ""
         stderr = proc.stderr or ""
-        truncated = False
-        if max_output_chars and max_output_chars > 0:
-            if len(stdout) > max_output_chars:
-                stdout = stdout[:max_output_chars]
-                truncated = True
-            if len(stderr) > max_output_chars:
-                stderr = stderr[:max_output_chars]
-                truncated = True
+        stdout, stderr, truncated = _truncate_output(stdout, stderr, output_char_limit)
         result: dict[str, Any] = {
             "status": status,
             "stdout": stdout,
@@ -154,7 +180,7 @@ def python_runner(
             "return_code": proc.returncode,
             "workspace_dir": ws_dir,
             "output_truncated": truncated,
-            "output_char_limit": max_output_chars,
+            "output_char_limit": output_char_limit,
         }
 
         if save_artifacts:

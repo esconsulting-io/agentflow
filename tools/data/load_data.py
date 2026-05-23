@@ -6,6 +6,9 @@ Integrates with the existing file attachment system.
 """
 
 import asyncio
+from collections import OrderedDict
+import contextlib
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -16,48 +19,126 @@ import duckdb
 import pandas as pd
 
 from framework.attachments.ingestion import get_attachment_content
+from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-
-def _sanitize_identifier(name: str) -> str:
-    """Sanitize SQL identifier to alphanumeric and underscore only.
-
-    Prevents SQL injection via table/column names.
-    """
-    sanitized = re.sub(r"[^a-zA-Z0-9_]", "", name)
-    # Ensure it doesn't start with a number
-    if sanitized and sanitized[0].isdigit():
-        sanitized = "_" + sanitized
-    return sanitized or "table"
+_TABLE_PREFIX_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 
 
-# Global DuckDB connection (in-memory) with thread safety
-_duckdb_connection = None
+def _validate_table_prefix(table_prefix: str) -> str:
+    if not isinstance(table_prefix, str) or not _TABLE_PREFIX_RE.fullmatch(table_prefix):
+        raise ValueError("table_prefix must match [A-Za-z_][A-Za-z0-9_]{0,62}")
+    return table_prefix
+
+
+def _scope_label_fragment(value: str) -> str:
+    label = re.sub(r"[^A-Za-z0-9_]", "_", value).strip("_").lower()
+    return label[:32] or "tenant"
+
+
+def _quote_identifier(name: str) -> str:
+    """Quote a DuckDB identifier without changing the displayed table name."""
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _replace_table_from_dataframe(conn, table_name: str, df) -> None:
+    """Persist a pandas dataframe into a scoped DuckDB table."""
+    temp_view = f"__load_data_{table_name}"
+    conn.register(temp_view, df)
+    try:
+        conn.execute(
+            f"CREATE OR REPLACE TABLE {_quote_identifier(table_name)} AS SELECT * FROM {_quote_identifier(temp_view)}"
+        )
+    finally:
+        unregister = getattr(conn, "unregister", None)
+        if callable(unregister):
+            unregister(temp_view)
+
+
+# DuckDB connections are scoped to the active tenant/user context and resolved
+# DB path so loaded analysis tables cannot bleed across principals or test/env
+# path overrides.
+_duckdb_connections: OrderedDict[tuple[str, str], Any] = OrderedDict()
 _connection_lock = threading.Lock()
 
 
+def _configured_connection_limit() -> int:
+    raw_limit = os.getenv("MAX_DUCKDB_CONNECTIONS", "64")
+    try:
+        limit = int(raw_limit)
+    except ValueError as e:
+        raise ValueError("MAX_DUCKDB_CONNECTIONS must be a positive integer") from e
+    if limit <= 0:
+        raise ValueError("MAX_DUCKDB_CONNECTIONS must be a positive integer")
+    return limit
+
+
+MAX_DUCKDB_CONNECTIONS = _configured_connection_limit()
+
+
+def _current_analysis_scope_key() -> str:
+    tenant_id = get_tenant_id()
+    user_id = get_user_id()
+    if not tenant_id or not user_id:
+        raise RuntimeError("DuckDB analysis requires tenant and user context")
+    raw_scope = f"{tenant_id}:{user_id}"
+    digest = hashlib.sha256(raw_scope.encode("utf-8")).hexdigest()[:16]
+    tenant_label = _scope_label_fragment(tenant_id)
+    return f"{tenant_label}_{digest}"
+
+
+def _duckdb_path_for_scope(scope_key: str) -> Path:
+    configured_path = os.getenv("DUCKDB_PATH")
+    if configured_path:
+        base_path = Path(configured_path)
+        if base_path.suffix:
+            return base_path.with_name(f"{base_path.stem}_{scope_key}{base_path.suffix}")
+        return base_path / f"{scope_key}.duckdb"
+    return Path("uploads", ".cache", "duckdb", scope_key, "agent_analysis.duckdb")
+
+
+def _close_duckdb_connection(connection: Any) -> None:
+    close = getattr(connection, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+
+
+def close_duckdb_connections() -> None:
+    """Close all cached DuckDB analysis connections."""
+    with _connection_lock:
+        while _duckdb_connections:
+            _close_duckdb_connection(_duckdb_connections.popitem(last=False)[1])
+
+
 def get_duckdb_connection():
-    """Get or create global DuckDB connection in a thread-safe manner.
+    """Get or create the current tenant/user-scoped DuckDB connection.
 
-    Use a file-backed database so multiple sandboxes/process contexts share the same state.
-    Path can be overridden via DUCKDB_PATH environment variable.
+    Use a file-backed database so multiple sandboxes/process contexts can share
+    state for the same principal. ``DUCKDB_PATH`` may point to either a base
+    directory or a file name; the active scope is always appended.
     """
-    global _duckdb_connection
+    scope_key = _current_analysis_scope_key()
+    db_path = _duckdb_path_for_scope(scope_key).resolve(strict=False)
+    cache_key = (scope_key, str(db_path))
+    db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Determine persistent DB path
-    db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
-    Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
+    with _connection_lock:
+        connection = _duckdb_connections.get(cache_key)
+        if connection is not None:
+            _duckdb_connections.move_to_end(cache_key)
+            return connection
 
-    # Double-checked locking pattern for thread safety
-    if _duckdb_connection is None:
-        with _connection_lock:
-            if _duckdb_connection is None:
-                _duckdb_connection = duckdb.connect(db_path)
-                logger.info(f"Created new DuckDB connection at {db_path}")
+        while len(_duckdb_connections) >= MAX_DUCKDB_CONNECTIONS:
+            _close_duckdb_connection(_duckdb_connections.popitem(last=False)[1])
 
-    return _duckdb_connection
+        connection = duckdb.connect(str(db_path))
+        _duckdb_connections[cache_key] = connection
+        logger.info(f"Created new DuckDB connection for analysis scope at {db_path}")
+        return connection
 
 
 # @tool(
@@ -92,37 +173,42 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
         if not isinstance(file_ids, list) or not file_ids:
             raise ValueError("file_ids must be a non-empty list")
 
-        normalized_file_ids: list[str] = []
+        validated_file_ids: list[str] = []
         for raw_file_id in file_ids:
             if not isinstance(raw_file_id, str):
                 raise ValueError("file_ids entries must be strings")
-            file_id = raw_file_id.strip()
-            if not file_id:
+            if not raw_file_id:
                 raise ValueError("file_ids cannot contain empty values")
-            normalized_file_ids.append(file_id)
+            if raw_file_id != raw_file_id.strip():
+                raise ValueError("file_ids entries must be canonical, unpadded strings")
+            validated_file_ids.append(raw_file_id)
 
+        validated_prefix = _validate_table_prefix(table_prefix)
         conn = get_duckdb_connection()
         loaded_tables = []
         total_rows = 0
         table_info = {}
-        safe_prefix = _sanitize_identifier(table_prefix)
 
         # Fetch all attachments concurrently
         attachment_results = await asyncio.gather(
-            *(get_attachment_content(fid) for fid in normalized_file_ids),
+            *(get_attachment_content(fid) for fid in validated_file_ids),
             return_exceptions=True,
         )
         attachments: list[dict[str, Any]] = []
-        for file_id, result in zip(normalized_file_ids, attachment_results, strict=True):
+        for file_id, result in zip(validated_file_ids, attachment_results, strict=True):
             if isinstance(result, Exception):
                 raise result
             if not result:
                 raise ValueError(f"Attachment not found: {file_id}")
+            if not isinstance(result, dict):
+                raise ValueError(f"Attachment payload must be a dictionary: {file_id}")
             attachments.append(result)
 
         # Load into DuckDB sequentially (single-connection DB)
-        for i, (file_id, attachment) in enumerate(zip(normalized_file_ids, attachments, strict=True)):
-            metadata = attachment["metadata"]
+        for i, (file_id, attachment) in enumerate(zip(validated_file_ids, attachments, strict=True)):
+            metadata = attachment.get("metadata")
+            if not isinstance(metadata, dict):
+                raise ValueError(f"Attachment metadata must be a dictionary: {file_id}")
             file_name = metadata.get("original_name")
             file_type = metadata.get("file_type")
             file_path = metadata.get("file_path")
@@ -133,8 +219,8 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
             if not isinstance(file_path, str) or not file_path:
                 raise ValueError(f"Attachment metadata missing file_path: {file_id}")
 
-            # Generate table name with sanitized prefix
-            table_name = f"{safe_prefix}_{i + 1}"
+            table_name = f"{validated_prefix}_{i + 1}"
+            table_identifier = _quote_identifier(table_name)
 
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
 
@@ -144,27 +230,28 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                     # Use DuckDB's native CSV reader for better performance
                     conn.execute(
                         f"""
-                        CREATE OR REPLACE TABLE {table_name} AS
-                        SELECT * FROM read_csv_auto('{file_path}')
-                    """
+                        CREATE OR REPLACE TABLE {table_identifier} AS
+                        SELECT * FROM read_csv_auto(?)
+                    """,
+                        [file_path],
                     )
 
                 elif file_type == ".json":
                     # Load JSON through pandas
                     df = pd.read_json(file_path)
-                    conn.register(table_name, df)
+                    _replace_table_from_dataframe(conn, table_name, df)
 
                 elif file_type in [".xlsx", ".xls"]:
                     # Load Excel through pandas
                     df = pd.read_excel(file_path)
-                    conn.register(table_name, df)
+                    _replace_table_from_dataframe(conn, table_name, df)
 
                 else:
                     raise ValueError(f"Unsupported file type for data loading: {file_type}")
 
                 # Get table information
-                row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
-                columns = [col[0] for col in conn.execute(f"DESCRIBE {table_name}").fetchall()]
+                row_count = conn.execute(f"SELECT COUNT(*) FROM {table_identifier}").fetchone()[0]
+                columns = [col[0] for col in conn.execute(f"DESCRIBE {table_identifier}").fetchall()]
 
                 loaded_tables.append(table_name)
                 total_rows += row_count
@@ -239,9 +326,10 @@ def list_tables() -> dict[str, Any]:
         total_rows = 0
 
         for table_name in table_names:
+            table_identifier = _quote_identifier(str(table_name))
             # Get schema information
-            columns_info = conn.execute(f"DESCRIBE {table_name}").fetchall()
-            row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
+            columns_info = conn.execute(f"DESCRIBE {table_identifier}").fetchall()
+            row_count = conn.execute(f"SELECT COUNT(*) FROM {table_identifier}").fetchone()[0]
 
             schemas[table_name] = {
                 "columns": [{"name": col[0], "type": col[1], "nullable": col[2] == "YES"} for col in columns_info],

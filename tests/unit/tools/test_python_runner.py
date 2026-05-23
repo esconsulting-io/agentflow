@@ -46,3 +46,71 @@ print(obj['a'] + obj['b'])
     )
     assert resp["status"] == "success"
     assert "5" in (resp.get("stdout") or "")
+
+
+def test_python_runner_rejects_main_filename_escape(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        filename="../escape.py",
+    )
+
+    assert resp["status"] == "error"
+    assert "Path traversal attempt blocked" in resp["message"]
+    assert not (tmp_path.parent / "escape.py").exists()
+
+
+def test_python_runner_rejects_injected_file_escape(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        files={"../escape.txt": "secret"},
+    )
+
+    assert resp["status"] == "error"
+    assert "Path traversal attempt blocked" in resp["message"]
+    assert not (tmp_path.parent / "escape.txt").exists()
+
+
+def test_python_runner_rejects_blank_filename(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        filename="",
+    )
+
+    assert resp["status"] == "error"
+    assert "filename must be a non-empty relative path" in resp["message"]
+
+
+def test_python_runner_rejects_invalid_timeout(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        timeout=0,
+    )
+
+    assert resp["status"] == "error"
+    assert "timeout must be a positive integer" in resp["message"]
+
+
+def test_python_runner_rejects_invalid_output_limit(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        max_output_chars=0,
+    )
+
+    assert resp["status"] == "error"
+    assert "max_output_chars must be a positive integer" in resp["message"]
+
+
+def test_python_runner_rejects_non_string_injected_file_content(tmp_path):
+    resp = python_runner(
+        code="print('nope')",
+        workspace_dir=str(tmp_path),
+        files={"data/input.txt": 123},  # type: ignore[dict-item]
+    )
+
+    assert resp["status"] == "error"
+    assert "files values must be strings" in resp["message"]
