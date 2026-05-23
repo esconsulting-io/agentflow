@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.exceptions import ContextWindowExceededError, RateLimitError
 import pytest
 
-from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService
+from framework.llm.litellm_service import (
+    InvalidPreviousResponseIdError,
+    LiteLLMService,
+    RedactedProviderDiagnosticError,
+)
 
 
 class FakePreviousResponseNotFoundError(Exception):
@@ -1524,3 +1528,65 @@ class TestCreateResponseLLMObs:
 
         assert finished
         assert finished[0][0][0] == fake_llmobs_span
+
+    @pytest.mark.asyncio
+    async def test_non_stream_response_span_gets_redacted_provider_exception(self):
+        service = LiteLLMService()
+        secret = "provider-secret-value"
+
+        class FakeSpanContext:
+            def __init__(self):
+                self.exit_args = None
+
+            def __enter__(self):
+                return SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+
+            def __exit__(self, *args):
+                self.exit_args = args
+                return False
+
+        fake_llmobs_span = SimpleNamespace(
+            span=SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+        )
+        span_context = FakeSpanContext()
+
+        @contextmanager
+        def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
+            yield None
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            ),
+            patch("framework.llm.litellm_service.install_shared_http_client"),
+            patch(
+                "framework.llm.litellm_service.annotation_context",
+                side_effect=fake_annotation_context,
+            ),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=fake_llmobs_span),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.start_span", return_value=span_context),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        ):
+            mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}"))
+
+            with pytest.raises(RuntimeError):
+                await service.create_response(
+                    messages=[{"role": "user", "content": "Hi"}],
+                    model="openai/gpt-5.4-mini",
+                    temperature=0.7,
+                    stream=False,
+                    response_metadata={},
+                )
+
+        assert span_context.exit_args is not None
+        exc_type, exc_value, _traceback = span_context.exit_args
+        assert exc_type is RedactedProviderDiagnosticError
+        assert isinstance(exc_value, RedactedProviderDiagnosticError)
+        assert secret not in str(exc_value)
+        assert "api_key=[REDACTED]" in str(exc_value)

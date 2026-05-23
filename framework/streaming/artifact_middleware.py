@@ -38,6 +38,7 @@ from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
@@ -473,10 +474,9 @@ class ArtifactMiddleware:
 
         1. Persists whatever partial content has already been buffered so the
            draft survives the failure.
-        2. Synthesizes a closing tag so downstream consumers still see
-           well-formed XML.
-        3. Returns ``error_marker + buffer + synthetic_close`` so the caller
-           can emit a single well-formed fallback payload.
+        2. Emits a terminal marker for artifact tags without replaying raw
+           artifact XML. UI-only tags may still be closed and flushed because
+           they are not persisted artifact payloads.
 
         Returns an empty string when no partial tag is currently buffered.
         """
@@ -488,7 +488,7 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(output)
             return output
 
-        reason = f"stream_exception: {type(exc).__name__}: {exc}"
+        reason = f"stream_exception: {type(exc).__name__}: {redact_text(str(exc), max_chars=512)}"
         return await self._rescue_partial_artifact(reason)
 
     async def _expand_cache_refs(self) -> None:
@@ -1111,7 +1111,7 @@ class ArtifactMiddleware:
                         "finalize_failed",
                         extra_state={"failure_reason": "finalize_failed"},
                     )
-                    output = error_marker + tag_xml
+                    output = error_marker
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
@@ -1757,10 +1757,9 @@ class ArtifactMiddleware:
     def _synthesize_close_tag(self) -> str:
         """Return a synthetic closing tag for the currently buffered artifact.
 
-        Empty when the middleware isn't mid-tag. Used by the rescue path so
-        downstream consumers (SSE clients, XML parsers) always observe a
-        well-formed ``<tag>...</tag>`` block even when the LLM stream was
-        interrupted before the real close tag arrived.
+        Empty when the middleware isn't mid-tag. Used by the rescue path for
+        partial persistence parsing and for UI-only tags that are safe to flush
+        directly.
         """
         if not self.in_tag or not self.tag_type:
             return ""
@@ -1774,9 +1773,9 @@ class ArtifactMiddleware:
         synthesized close tag so the partial XML is well-formed) and writes
         the resulting content + ``failure_reason`` into the artifact record.
 
-        Best-effort: any persistence error is swallowed and logged — the rest
-        of the rescue path (error marker + raw fallback) still runs so the
-        client always exits the loading state cleanly.
+        Best-effort: any persistence error is swallowed and logged; the rescue
+        path still emits a terminal marker so the client exits the loading
+        state cleanly without replaying raw artifact XML.
         """
         if not self._is_streaming_artifact() or not self.active_artifact_id or not self.tag_type:
             return
@@ -1809,23 +1808,18 @@ class ArtifactMiddleware:
 
         Shared rescue path for every mid-tag interrupt: buffer overflow, stream
         end, and caller-visible exceptions. Returns
-        ``error_marker + buffer + synthetic_close`` so the stream remains
-        well-formed XML and the client's loading spinner transitions to error
-        via the marker. Also resets the middleware tag state so subsequent
-        chunks are treated as top-level text.
+        a terminal error marker for artifact tags without replaying the raw
+        partial XML. UI-only tags still return ``buffer + synthetic_close`` so
+        existing non-artifact components can finish cleanly. Also resets the
+        middleware tag state so subsequent chunks are treated as top-level text.
         """
         await self._persist_partial_artifact_content(failure_reason)
         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
             failure_reason,
             extra_state={"failure_reason": failure_reason},
         )
-        synthetic_close = self._synthesize_close_tag()
-        output = error_marker + self.buffer + synthetic_close
+        output = error_marker if self.tag_type in get_artifact_types() else self.buffer + self._synthesize_close_tag()
         self.buffer = ""
-        # The rescued buffer is a partial tag/artifact payload wrapped in an
-        # error marker + synthetic close — an opaque block, not visible prose.
-        # Advancing fence parity from its body would corrupt parsing of every
-        # later artifact (same failure mode as the normal tag-close path).
         self._reset_current_tag_state()
         return output
 
@@ -2185,9 +2179,8 @@ class ArtifactMiddleware:
         """
         if self.in_tag:
             # Stream ended mid-tag: rescue the partial artifact by persisting
-            # what we've buffered so far, then emit ``buffer + </tag>`` so the
-            # downstream consumer sees well-formed XML. The error marker drives
-            # the SPA out of the loading state.
+            # what we've buffered so far. Artifact tags emit only a terminal
+            # error marker; UI-only tags are closed and flushed as before.
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 

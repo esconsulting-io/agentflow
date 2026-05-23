@@ -24,11 +24,10 @@ def test_tool_error_info_redacts_message_and_context_secrets():
 
 def test_redact_value_does_not_redact_llm_token_metrics():
     """``input_tokens`` / ``max_tokens`` / etc. are observability fields,
-    not secrets — ``SENSITIVE_KEY_RE`` must not eat them via a bare
-    ``token`` substring match. Regression test for the bugbot finding:
-    without ``\\b`` boundaries, every key containing the substring
-    "token" got replaced with ``[REDACTED]``, silently degrading
-    tool-error and logger diagnostics that flow through ``redact_value``.
+    not secrets. Regression test for the bugbot finding: broad
+    substring matching of "token" replaced every metric with
+    ``[REDACTED]``, silently degrading diagnostics that flow through
+    ``redact_value``.
     """
     from framework.security.redaction import redact_value
 
@@ -56,9 +55,7 @@ def test_redact_value_does_not_redact_llm_token_metrics():
 
 
 def test_redact_value_still_redacts_secret_keys():
-    """Sanity check: the bare ``token`` alternation, the prefixed token
-    alternations, and the other secret keys keep redacting after the
-    ``\\b`` tightening."""
+    """Sanity check: exact and suffix-shaped secret keys keep redacting."""
     from framework.security.redaction import redact_value
 
     secret = "very-secret-jwt-payload-12345"
@@ -71,6 +68,9 @@ def test_redact_value_still_redacts_secret_keys():
             "auth_token": secret,
             "bearer_token": secret,
             "api_key": secret,
+            "openai_api_key": secret,
+            "githubAccessToken": secret,
+            "x-api-key": secret,
             "cookie": secret,
             "private_key": secret,
             "secret": secret,

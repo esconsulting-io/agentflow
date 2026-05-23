@@ -6,10 +6,9 @@ closing tag arrives. In every case the rescue path must:
 
 1. Persist whatever partial content has been buffered so the draft is
    not silently lost.
-2. Emit a synthetic ``</tag>`` so downstream consumers observe a
-   well-formed XML block.
-3. Still yield the raw fallback content alongside the error marker so
-   clients remain informed when the payload is otherwise unusable.
+2. Emit a terminal error marker so clients leave the loading state.
+3. Avoid replaying raw artifact XML after the artifact has failed validation
+   or rescue.
 """
 
 import os
@@ -104,8 +103,8 @@ def _install_artifact_fakes(
 
 class TestRescueOnException:
     """The middleware exposes ``rescue_on_exception`` so a caller that hits a
-    mid-stream error can still persist the partial artifact and emit a
-    well-formed XML tail before disabling the middleware."""
+    mid-stream error can still persist the partial artifact and emit a terminal
+    marker before disabling the middleware."""
 
     @pytest.fixture
     def middleware(self):
@@ -115,7 +114,7 @@ class TestRescueOnException:
         )
 
     @pytest.mark.asyncio
-    async def test_rescue_on_exception_persists_partial_and_emits_close_tag(
+    async def test_rescue_on_exception_persists_partial_and_emits_error_marker(
         self,
         middleware,
         monkeypatch,
@@ -144,7 +143,9 @@ class TestRescueOnException:
         # More content arrives but the <body> field is left unclosed, then the
         # caller hits an error before the close tag of <draft_email> arrives.
         await middleware.process_chunk("<body>Partial body text")
-        exc = RuntimeError("upstream connection dropped")
+        exc = RuntimeError(
+            "upstream connection dropped api_key=provider-secret-value Authorization: Bearer raw-provider-token"
+        )
         rescued = await middleware.rescue_on_exception(exc)
 
         expected_error_marker = artifact_marker(
@@ -154,14 +155,10 @@ class TestRescueOnException:
             has_renderable_payload=False,
         )
 
-        # The rescue emits error_marker + buffer + </draft_email> so downstream
-        # consumers see a well-formed <draft_email>...</draft_email> block even
-        # though the inner <body> field is still open.
-        assert rescued.startswith(expected_error_marker)
-        assert "<draft_email>" in rescued
-        assert "<subject>Quarterly update</subject>" in rescued
-        assert "<body>Partial body text" in rescued
-        assert rescued.endswith("</draft_email>")
+        assert rescued == expected_error_marker
+        assert "<draft_email>" not in rescued
+        assert "<subject>Quarterly update</subject>" not in rescued
+        assert "<body>Partial body text" not in rescued
 
         # Whatever the partial parser could recover (here: the closed <subject>
         # field) is persisted again during rescue so the draft survives even
@@ -178,6 +175,10 @@ class TestRescueOnException:
         assert "stream_exception" in failure_reason
         assert "RuntimeError" in failure_reason
         assert "upstream connection dropped" in failure_reason
+        assert "api_key=[REDACTED]" in failure_reason
+        assert "Authorization: [REDACTED]" in failure_reason
+        assert "provider-secret-value" not in failure_reason
+        assert "raw-provider-token" not in failure_reason
 
         # Internal state is reset so a subsequent chunk is treated as top-level.
         assert middleware.in_tag is False
@@ -201,7 +202,7 @@ class TestRescueOnException:
 
 class TestRescueOnStreamEnd:
     """``flush()`` must rescue partial artifacts when the upstream stream ends
-    mid-tag rather than silently dropping the buffered XML."""
+    mid-tag rather than silently dropping recoverable content."""
 
     @pytest.fixture
     def middleware(self):
@@ -211,7 +212,7 @@ class TestRescueOnStreamEnd:
         )
 
     @pytest.mark.asyncio
-    async def test_flush_mid_tag_persists_partial_and_emits_close_tag(
+    async def test_flush_mid_tag_persists_partial_and_emits_error_marker(
         self,
         middleware,
         monkeypatch,
@@ -234,12 +235,9 @@ class TestRescueOnStreamEnd:
             has_renderable_payload=False,
         )
 
-        # Buffer + synthetic close — downstream observes a well-formed block.
-        assert flushed == (
-            expected_error_marker
-            + "<draft_email><subject>Finalized subject</subject>"
-            + "<body>Partially written body</draft_email>"
-        )
+        assert flushed == expected_error_marker
+        assert "<draft_email>" not in flushed
+        assert "<body>Partially written body" not in flushed
 
         # The draft was persisted with the parseable subject field so the user
         # can recover it from the artifact record.
@@ -259,7 +257,7 @@ class TestRescueOnStreamEnd:
 
 class TestRescueOnBufferOverflow:
     """Buffer overflow also goes through the shared rescue helper so the
-    synthetic close + partial persistence apply uniformly."""
+    terminal error marker + partial persistence apply uniformly."""
 
     @pytest.fixture
     def middleware(self):
@@ -269,7 +267,7 @@ class TestRescueOnBufferOverflow:
         )
 
     @pytest.mark.asyncio
-    async def test_buffer_overflow_rescue_closes_tag_and_records_reason(
+    async def test_buffer_overflow_rescue_emits_error_marker_and_records_reason(
         self,
         middleware,
         monkeypatch,
@@ -296,7 +294,8 @@ class TestRescueOnBufferOverflow:
             stream_status="error",
             has_renderable_payload=False,
         )
-        assert overflow == (expected_error_marker + "<draft_email>" + overflow_payload + "</draft_email>")
+        assert overflow == expected_error_marker
+        assert overflow_payload not in overflow
         assert middleware.in_tag is False
         assert middleware.buffer == ""
 

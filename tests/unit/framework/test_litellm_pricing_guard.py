@@ -1,7 +1,31 @@
+import asyncio
+import contextlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+
+def test_redacted_provider_exc_info_sanitizes_observability_exception_value():
+    from framework.llm import litellm_service
+
+    secret = "provider-test-secret"
+
+    try:
+        raise RuntimeError(f"provider rejected request api_key={secret} authorization: Bearer abcdefghijklmnop")
+    except RuntimeError as exc:
+        exc_info = litellm_service._redacted_provider_exc_info(exc)
+        original_traceback = exc.__traceback__
+
+    assert exc_info[0] is litellm_service.RedactedProviderDiagnosticError
+    assert isinstance(exc_info[1], litellm_service.RedactedProviderDiagnosticError)
+    assert exc_info[2] is original_traceback
+    message = str(exc_info[1])
+    assert "RuntimeError:" in message
+    assert secret not in message
+    assert "abcdefghijklmnop" not in message
+    assert "api_key=[REDACTED]" in message
+    assert "authorization: [REDACTED]" in message
 
 
 async def test_create_chat_completion_blocks_unpriced_models_before_provider_call():
@@ -35,6 +59,70 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     # Pricing must be rejected before any provider traffic — the budget mock
     # is exercised first, but the LiteLLM call itself never fires.
     acompletion.assert_not_awaited()
+
+
+async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exception():
+    from framework.llm import litellm_service
+    from framework.llm.litellm_service import LiteLLMService
+
+    class FakeSpanContext:
+        def __init__(self):
+            self.exit_args = None
+
+        def __enter__(self):
+            return SimpleNamespace(set_tag=lambda *_args, **_kwargs: None)
+
+        def __exit__(self, *args):
+            self.exit_args = args
+            return False
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = False
+    svc.enable_token_counting = False
+    svc.enable_overhead_monitoring = False
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    secret = "provider-test-secret"
+    span_context = FakeSpanContext()
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+        ),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.install_shared_http_client"),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.annotation_context", return_value=contextlib.nullcontext()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.start_span", return_value=span_context),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.litellm.acompletion",
+            new=AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}")),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-4o",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+        )
+
+    assert span_context.exit_args is not None
+    exc_type, exc_value, _traceback = span_context.exit_args
+    assert exc_type is litellm_service.RedactedProviderDiagnosticError
+    assert isinstance(exc_value, litellm_service.RedactedProviderDiagnosticError)
+    assert secret not in str(exc_value)
+    assert "api_key=[REDACTED]" in str(exc_value)
 
 
 async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
@@ -110,3 +198,29 @@ async def test_create_batch_completion_returns_success_when_provider_returns_dri
     assert result["content"] == "ok"
     assert result["cost"] is None  # graceful degradation for unknown model name
     assert result["model"] == "gpt-4o-2024-08-06"
+
+
+async def test_create_batch_completion_redacts_provider_error_details():
+    from framework.llm.litellm_service import LiteLLMService
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.enable_cost_tracking = False
+    secret = "provider-test-secret"
+
+    async def _create_chat_completion(**_kwargs):
+        raise RuntimeError(f"provider rejected request api_key={secret} authorization: Bearer abcdefghijklmnop")
+
+    with patch.object(svc, "create_chat_completion", side_effect=_create_chat_completion):
+        results = await svc.create_batch_completion(
+            message_sets=[[{"role": "user", "content": "hi"}]],
+            model="openai/gpt-4o",
+            temperature=0.7,
+        )
+
+    assert len(results) == 1
+    error = results[0]["error"]
+    assert results[0]["success"] is False
+    assert secret not in error
+    assert "abcdefghijklmnop" not in error
+    assert "api_key=[REDACTED]" in error

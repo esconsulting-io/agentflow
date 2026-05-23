@@ -34,13 +34,12 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import contextlib
 import copy
 from datetime import datetime, timezone
 import inspect
 import os
-import sys
 import time
 from types import SimpleNamespace
 from typing import Any, cast
@@ -100,6 +99,7 @@ from framework.observability.llmobs import (
 )
 from framework.observability.tracing import start_span
 from framework.observability.usage_context import request_principal_type, request_user_id
+from framework.security.redaction import redact_text
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
@@ -116,6 +116,38 @@ warnings.filterwarnings(
 )
 
 logger = get_logger()
+
+
+def _redact_provider_diagnostic(error: BaseException | str) -> str:
+    return redact_text(str(error))
+
+
+class RedactedProviderDiagnosticError(Exception):
+    """Redacted provider exception wrapper for observability sinks."""
+
+
+def _redacted_provider_exc_info(error: BaseException) -> tuple[type[BaseException], BaseException, Any]:
+    redacted = _redact_provider_diagnostic(error)
+    return (
+        RedactedProviderDiagnosticError,
+        RedactedProviderDiagnosticError(f"{type(error).__name__}: {redacted}"),
+        error.__traceback__,
+    )
+
+
+@contextlib.contextmanager
+def _redacted_provider_span(*args: Any, **kwargs: Any) -> Iterator[Any]:
+    span_cm = start_span(*args, **kwargs)
+    span = span_cm.__enter__()
+    try:
+        yield span
+    except Exception as error:
+        with contextlib.suppress(Exception):
+            span_cm.__exit__(*_redacted_provider_exc_info(error))
+        raise
+    else:
+        with contextlib.suppress(Exception):
+            span_cm.__exit__(None, None, None)
 
 
 async def _close_async_resource(resource: Any) -> None:
@@ -2160,11 +2192,11 @@ class LiteLLMService:
             # RuntimeError) so callers can tell a provider stall apart from
             # other stream failures. Cleanup still runs in ``finally``.
             stream_error_type = type(exc).__name__
-            logger.error(f"Streaming stalled for model '{model}': {exc}")
+            logger.error(f"Streaming stalled for model '{model}': {_redact_provider_diagnostic(exc)}")
             raise
         except Exception as stream_error:
             stream_error_type = type(stream_error).__name__
-            logger.error(f"Streaming failed for model '{model}': {stream_error}")
+            logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
             await _close_async_resource(stream_iter)
@@ -2703,10 +2735,11 @@ class LiteLLMService:
 
                     return await self._open_stream_with_retry(_open_chat_stream)
             except Exception as e:
+                redacted_exc_info = _redacted_provider_exc_info(e)
                 with contextlib.suppress(Exception):
-                    _llm_span_cm.__exit__(*sys.exc_info())
+                    _llm_span_cm.__exit__(*redacted_exc_info)
                 if _cc_llmobs_span_handle is not None:
-                    finish_llm_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
+                    finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                 await _record_llm_usage_event(
                     tenant_id=tenant_id,
                     context=context,
@@ -2724,12 +2757,12 @@ class LiteLLMService:
                         "reasoning_effort": litellm_params.get("reasoning_effort"),
                     },
                 )
-                logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+                logger.error(
+                    f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
+                )
                 raise
         else:
-            # For non-streaming: use a normal context manager -- the response
-            # is fully available when the block exits.
-            with start_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
+            with _redacted_provider_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
                 try:
                     with annotation_context(prompt=_cc_llmobs_prompt):
                         _cc_llmobs_span_handle = start_llm_span(
@@ -2945,8 +2978,9 @@ class LiteLLMService:
                     return result
 
                 except Exception as e:
+                    redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
-                        finish_llm_span(_cc_llmobs_span_handle, exc_info=sys.exc_info())
+                        finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                     await _record_llm_usage_event(
                         tenant_id=tenant_id,
                         context=context,
@@ -2964,7 +2998,9 @@ class LiteLLMService:
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
                         },
                     )
-                    logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+                    logger.error(
+                        f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
+                    )
                     raise
 
     def _record_primary_metrics(
@@ -3657,7 +3693,7 @@ class LiteLLMService:
         )
 
         if not stream:
-            with start_span("llm.response", resource=target_model, tags=llmobs_tags) as _resp_span:
+            with _redacted_provider_span("llm.response", resource=target_model, tags=llmobs_tags) as _resp_span:
                 try:
                     with annotation_context(prompt=llmobs_prompt):
                         llmobs_span_handle = start_llm_span(
@@ -3854,8 +3890,9 @@ class LiteLLMService:
 
                     return result
                 except Exception as e:
+                    redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
-                        finish_llm_span(llmobs_span_handle, exc_info=sys.exc_info())
+                        finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                         raise InvalidPreviousResponseIdError(
                             model=target_model,
@@ -3879,7 +3916,8 @@ class LiteLLMService:
                             "reasoning_effort": reasoning_effort,
                         },
                     )
-                    logger.error(f"Responses API non-stream request failed for '{target_model}': {e}")
+                    redacted_error = _redact_provider_diagnostic(e)
+                    logger.error(f"Responses API non-stream request failed for '{target_model}': {redacted_error}")
                     raise
 
         try:
@@ -3967,11 +4005,12 @@ class LiteLLMService:
 
                 return await self._open_stream_with_retry(_open_responses_stream)
         except Exception as e:
+            redacted_exc_info = _redacted_provider_exc_info(e)
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):
-                    _resp_span_cm.__exit__(*sys.exc_info())
+                    _resp_span_cm.__exit__(*redacted_exc_info)
             if llmobs_span_handle is not None:
-                finish_llm_span(llmobs_span_handle, exc_info=sys.exc_info())
+                finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 logger.warning(
                     f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
@@ -3998,7 +4037,7 @@ class LiteLLMService:
                     "reasoning_effort": reasoning_effort,
                 },
             )
-            logger.error(f"Responses API request failed for '{target_model}': {e}")
+            logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
             raise
 
     async def create_batch_completion(
@@ -4154,14 +4193,15 @@ class LiteLLMService:
                         "error": "Operation cancelled by user request",
                     }
                 except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                    logger.error(f"Batch completion item failed: {e}")
+                    redacted_error = _redact_provider_diagnostic(e)
+                    logger.error(f"Batch completion item failed: {redacted_error}")
                     return {
                         "success": False,
                         "content": None,
                         "usage": None,
                         "cost": None,
                         "model": model,
-                        "error": str(e),
+                        "error": redacted_error,
                     }
 
         # Process all items in parallel with concurrency control
@@ -4172,7 +4212,8 @@ class LiteLLMService:
         final_results = []
         for _i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.error(f"Unexpected error in batch completion: {result}")
+                redacted_error = _redact_provider_diagnostic(result)
+                logger.error(f"Unexpected error in batch completion: {redacted_error}")
                 final_results.append(
                     {
                         "success": False,
@@ -4180,7 +4221,7 @@ class LiteLLMService:
                         "usage": None,
                         "cost": None,
                         "model": model,
-                        "error": f"Unexpected error: {str(result)}",
+                        "error": f"Unexpected error: {redacted_error}",
                     }
                 )
             else:

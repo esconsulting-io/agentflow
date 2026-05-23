@@ -1283,15 +1283,13 @@ class TestStreamingArtifacts:
         assert partial == ""
 
         flushed = await middleware.flush()
-        assert flushed == (
-            artifact_marker(
-                artifact_type="draft_email",
-                artifact_id="art_incomplete_flush_123",
-                stream_status="error",
-                has_renderable_payload=False,
-            )
-            + "<draft_email><subject>Half written</draft_email>"
+        assert flushed == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_incomplete_flush_123",
+            stream_status="error",
+            has_renderable_payload=False,
         )
+        assert "Half written" not in flushed
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
         # Rescue path records the failure reason alongside the error state.
         assert any(
@@ -1348,17 +1346,13 @@ class TestStreamingArtifacts:
         )
 
         overflow = await middleware.process_chunk("x" * 80)
-        assert overflow == (
-            artifact_marker(
-                artifact_type="draft_email",
-                artifact_id="art_overflow_123",
-                stream_status="error",
-                has_renderable_payload=False,
-            )
-            + "<draft_email>"
-            + ("x" * 80)
-            + "</draft_email>"
+        assert overflow == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_overflow_123",
+            stream_status="error",
+            has_renderable_payload=False,
         )
+        assert "x" not in overflow
         assert middleware.in_tag is False
         assert any(state_update["state"].get("stream_status") == "error" for state_update in updated_states)
         # Rescue path records the failure reason alongside the error state.
@@ -2156,6 +2150,8 @@ class TestArtifactWorkflowHardeningRegression:
 
         assert middleware.in_tag is False
         assert 'stream_status="error"' in out
+        assert "broken" not in out
+        assert "<report>" not in out
         assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
 
     async def test_partial_open_with_attrs_inside_code_fence_is_not_buffered(self, middleware):

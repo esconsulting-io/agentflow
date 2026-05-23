@@ -1,10 +1,11 @@
 from collections import defaultdict
+import json
 from pathlib import Path as PathLib
-from typing import Any
+from typing import Literal, Self, cast
 from urllib.parse import urlparse
 
 from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -115,6 +116,46 @@ async def _resolve_remove_targets(kb, names: list[str]) -> list[str]:
     return targets
 
 
+def _parse_remove_filenames_form(value: str | None) -> list[str]:
+    if value is None:
+        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.")
+    try:
+        decoded = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.") from exc
+    if not isinstance(decoded, list) or not decoded:
+        raise HTTPException(status_code=400, detail="remove_filenames must be a non-empty JSON array.")
+
+    names: list[str] = []
+    for item in decoded:
+        if not isinstance(item, str) or not item or item != item.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="remove_filenames entries must be non-empty canonical strings.",
+            )
+        names.append(item)
+    return names
+
+
+def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> list[str]:
+    """Resolve append/replace paths and keep them inside this KB's upload directory."""
+    kb_root = (PathLib("uploads/knowledge_bases") / kb_name).resolve(strict=False)
+    upload_root = PathLib("uploads/knowledge_bases").resolve(strict=False)
+    if not kb_root.is_relative_to(upload_root):
+        raise HTTPException(status_code=400, detail="KB name cannot escape upload root")
+
+    validated: list[str] = []
+    for raw_path in paths_raw:
+        path = PathLib(raw_path)
+        resolved = (
+            (PathLib.cwd() / path).resolve(strict=False) if not path.is_absolute() else path.resolve(strict=False)
+        )
+        if not resolved.is_relative_to(kb_root):
+            raise HTTPException(status_code=400, detail="Path not allowed for this KB")
+        validated.append(str(resolved))
+    return validated
+
+
 class UpdateKnowledgeBaseRequest(BaseModel):
     """Body for ``PUT /knowledge-bases/{id}``.
 
@@ -164,6 +205,42 @@ class UpdateKnowledgeBaseRequest(BaseModel):
         if value is None:
             return None
         return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
+    """Body for ``POST /knowledge-bases/{id}/update-files-json``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["append", "replace", "remove"]
+    file_paths: list[StrictStr] | None = None
+    remove_filenames: list[StrictStr] | None = None
+
+    @field_validator("file_paths", "remove_filenames", mode="after")
+    @classmethod
+    def _canonical_string_array(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("must be a non-empty array")
+        for item in value:
+            if not item or item != item.strip():
+                raise ValueError("entries must be non-empty canonical strings")
+        return value
+
+    @model_validator(mode="after")
+    def _payload_matches_action(self) -> Self:
+        if self.action in ("append", "replace"):
+            if self.file_paths is None:
+                raise ValueError("file_paths is required for append/replace")
+            if self.remove_filenames is not None:
+                raise ValueError("remove_filenames is only valid for remove")
+        elif self.action == "remove":
+            if self.remove_filenames is None:
+                raise ValueError("remove_filenames is required for remove")
+            if self.file_paths is not None:
+                raise ValueError("file_paths is only valid for append/replace")
+        return self
 
 
 @router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
@@ -321,11 +398,23 @@ async def update_kb_files(
         kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
         new_paths: list[str] = []
-        if files:
+        if action in ("append", "replace"):
+            if not files:
+                raise HTTPException(
+                    status_code=400, detail="files must contain at least one upload for append/replace."
+                )
             from framework.utils.file_utils import save_uploaded_files
 
             saved = await save_uploaded_files(files, kb.name)
             new_paths.extend(saved)
+        elif action == "remove":
+            if files:
+                raise HTTPException(status_code=400, detail="files is only valid for append/replace.")
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid action. Use append, replace, or remove.",
+            )
 
         # Set updated_at BEFORE the lifecycle call so the internal
         # ``save_to_database`` inside add_content / replace_files /
@@ -340,19 +429,7 @@ async def update_kb_files(
         elif action == "replace":
             await kb.replace_files(new_paths)
         elif action == "remove":
-            names: list[str] = []
-            if remove_filenames:
-                try:
-                    import json
-
-                    parsed = json.loads(remove_filenames)
-                    if isinstance(parsed, list):
-                        names = [str(n) for n in parsed]
-                    elif isinstance(parsed, str):
-                        names = [parsed]
-                except (json.JSONDecodeError, KeyError):
-                    # Fallback: comma-separated
-                    names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
+            names = _parse_remove_filenames_form(remove_filenames)
             targets = await _resolve_remove_targets(kb, names)
             if not targets:
                 raise HTTPException(
@@ -360,11 +437,6 @@ async def update_kb_files(
                     detail="No matching files to remove for provided basenames.",
                 )
             await kb.remove_files(targets)
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid action. Use append, replace, or remove.",
-            )
 
         stats = await kb.get_stats()
         return {
@@ -383,7 +455,7 @@ async def update_kb_files(
 
 @router.post("/{id}/update-files-json")
 async def update_kb_files_json(
-    request: dict[str, Any] = Body(...),
+    request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
     id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -400,8 +472,6 @@ async def update_kb_files_json(
     try:
         kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
-        action = str(request.get("action", "")).strip().lower()
-
         # Set updated_at BEFORE the lifecycle call so the internal
         # ``save_to_database`` inside add_content / replace_files /
         # remove_files persists this timestamp alongside source_paths.
@@ -409,16 +479,9 @@ async def update_kb_files_json(
         # outer save here would be a redundant write.
         kb.updated_at = utc_now_naive()
 
-        if action == "remove":
-            names: list[str] = []
-            raw = request.get("remove_filenames")
-            if isinstance(raw, list):
-                names = [str(n) for n in raw]
-            elif isinstance(raw, str):
-                parts = [s.strip() for s in raw.split(",") if s.strip()]
-                names = parts if parts else [raw]
-
-            targets = await _resolve_remove_targets(kb, names)
+        if request.action == "remove":
+            remove_filenames = cast(list[str], request.remove_filenames)
+            targets = await _resolve_remove_targets(kb, remove_filenames)
             if not targets:
                 raise HTTPException(
                     status_code=400,
@@ -426,46 +489,20 @@ async def update_kb_files_json(
                 )
             await kb.remove_files(targets)
 
-        elif action in ("append", "replace"):
-            paths_raw = request.get("file_paths")
-            if not isinstance(paths_raw, list) or not paths_raw:
-                raise HTTPException(
-                    status_code=400,
-                    detail="file_paths must be a non-empty array for append/replace.",
-                )
+        elif request.action in ("append", "replace"):
+            file_paths = cast(list[str], request.file_paths)
+            validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
 
-            # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
-
-            sanitized: list[str] = []
-            kb_root = PathLib("uploads/knowledge_bases").resolve(strict=False)
-            for p in paths_raw:
-                sp = PathLib(str(p)).expanduser()
-                sp = (PathLib.cwd() / sp).resolve(strict=False) if not sp.is_absolute() else sp.resolve(strict=False)
-                # Ensure the resolved path is within kb_root
-                try:
-                    # Python 3.11: use is_relative_to for clarity
-                    if not sp.is_relative_to(kb_root):
-                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
-                except AttributeError:  # Fallback for older Python: manual check
-                    if kb_root not in sp.parents and sp != kb_root:
-                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}") from None
-                sanitized.append(str(sp))
-
-            if action == "append":
-                for path in sanitized:
+            if request.action == "append":
+                for path in validated_paths:
                     await kb.add_content(path=path, skip_if_exists=True)
             else:
-                await kb.replace_files(sanitized)
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid action. Use append, replace, or remove.",
-            )
+                await kb.replace_files(validated_paths)
 
         stats = await kb.get_stats()
         return {
-            "message": f"KB '{kb.name}' {action} completed",
-            "action": action,
+            "message": f"KB '{kb.name}' {request.action} completed",
+            "action": request.action,
             "files": len(kb.source_paths),
             "chunks": stats.get("total_chunks", 0),
             "status": "completed",

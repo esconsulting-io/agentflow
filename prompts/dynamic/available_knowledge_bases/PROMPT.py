@@ -10,10 +10,27 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.context.tool_context import get_knowledge_bases
+from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, render_catalog_block
+
+_knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
+
+
+async def _list_readable_knowledge_bases(*, db, agent_id: str, scope: list[str] | None) -> list[KnowledgeBase]:
+    return await list_knowledge_bases(
+        db=db,
+        agent_id=agent_id,
+        scope=scope,
+        enforce_read_policy=True,
+    )
+
+
+def _knowledge_base_scope_key() -> str:
+    scope_key = _knowledge_base_resource_scope_key()
+    access_key = "admin" if get_is_tenant_admin() else "user"
+    return f"{access_key}:{scope_key}" if scope_key else access_key
 
 
 def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
@@ -40,13 +57,13 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
     name="available_knowledge_bases",
     agents=[],
     category="capabilities",
-    scope_key=make_scope_key(get_knowledge_bases),
+    scope_key=_knowledge_base_scope_key,
     configurable=True,
 )
 async def render() -> str:
     return await render_catalog_block(
         resource_label="knowledge_base",
-        list_func=list_knowledge_bases,
+        list_func=_list_readable_knowledge_bases,
         scope_getter=get_knowledge_bases,
         render_xml=_render_xml,
     )

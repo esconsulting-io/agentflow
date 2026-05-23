@@ -11,6 +11,8 @@ def test_redact_for_logging_masks_nested_secret_values() -> None:
     payload = redact_for_logging(
         {
             "api_key": "sk-live",
+            "openai_api_key": "sk-live-prefixed",
+            "githubAccessToken": "ghp_secret",
             "nested": {"Authorization": "Bearer abc.def", "safe": "ok"},
             "message": "token=abc123 and password: hunter2",
             "usage": {"prompt_tokens": 12, "estimated_tokens": 34},
@@ -18,6 +20,8 @@ def test_redact_for_logging_masks_nested_secret_values() -> None:
     )
 
     assert payload["api_key"] == "[REDACTED]"
+    assert payload["openai_api_key"] == "[REDACTED]"
+    assert payload["githubAccessToken"] == "[REDACTED]"
     assert payload["nested"]["Authorization"] == "[REDACTED]"
     assert payload["nested"]["safe"] == "ok"
     assert payload["usage"] == {"prompt_tokens": 12, "estimated_tokens": 34}

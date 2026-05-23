@@ -23,6 +23,7 @@ from framework.context.tool_context import (
     clear_context,
     set_agent_id,
     set_artifacts,
+    set_is_tenant_admin,
     set_knowledge_bases,
     set_skills,
     set_tenant_context,
@@ -176,6 +177,18 @@ class TestAvailableArtifactsConcurrency:
 
 
 class TestAvailableKnowledgeBasesConcurrency:
+    def test_scope_key_separates_admin_and_user_catalogs(self, _bind_tenant):
+        from prompts.dynamic.available_knowledge_bases import PROMPT as block_module
+
+        set_knowledge_bases(["kb-1"])
+        user_key = block_module._knowledge_base_scope_key()
+        set_is_tenant_admin(True)
+        admin_key = block_module._knowledge_base_scope_key()
+
+        assert user_key != admin_key
+        assert user_key.startswith("user:")
+        assert admin_key.startswith("admin:")
+
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
@@ -183,7 +196,8 @@ class TestAvailableKnowledgeBasesConcurrency:
 
         observed_scopes: list[list[str] | None] = []
 
-        async def _list_knowledge_bases(*, db, agent_id, scope):
+        async def _list_knowledge_bases(*, db, agent_id, scope, enforce_read_policy=False):
+            assert enforce_read_policy is True
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 

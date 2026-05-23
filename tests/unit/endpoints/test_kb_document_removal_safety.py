@@ -1,8 +1,14 @@
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints.knowledge_bases.documents import _remove_deleted_document_source_path
-from app.endpoints.knowledge_bases.update import _resolve_remove_targets
+from app.endpoints.knowledge_bases.update import (
+    UpdateKnowledgeBaseFilesJsonRequest,
+    _parse_remove_filenames_form,
+    _resolve_remove_targets,
+    _validate_kb_update_file_paths,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -21,6 +27,63 @@ class _FakeKB:
     def __init__(self, *, source_paths: list[str] | None = None, documents: list[dict] | None = None):
         self.source_paths = source_paths or []
         self.vector_db = _FakeVectorDB(documents or [])
+
+
+def test_validate_kb_update_file_paths_rejects_sibling_kb_escape(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    allowed_dir = tmp_path / "uploads" / "knowledge_bases" / "kb-a"
+    sibling_dir = tmp_path / "uploads" / "knowledge_bases" / "kb-b"
+    allowed_dir.mkdir(parents=True)
+    sibling_dir.mkdir(parents=True)
+    allowed = allowed_dir / "own.txt"
+    sibling = sibling_dir / "stale.txt"
+    allowed.write_text("own")
+    sibling.write_text("stale")
+
+    assert _validate_kb_update_file_paths([str(allowed)], kb_name="kb-a") == [str(allowed)]
+    with pytest.raises(HTTPException) as exc:
+        _validate_kb_update_file_paths([str(sibling)], kb_name="kb-a")
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Path not allowed for this KB"
+
+
+def test_validate_kb_update_file_paths_rejects_home_expansion(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "uploads" / "knowledge_bases" / "kb-a").mkdir(parents=True)
+
+    with pytest.raises(HTTPException) as exc:
+        _validate_kb_update_file_paths(["~/uploads/knowledge_bases/kb-a/own.txt"], kb_name="kb-a")
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Path not allowed for this KB"
+
+
+def test_parse_remove_filenames_form_requires_json_array():
+    assert _parse_remove_filenames_form('["own.txt"]') == ["own.txt"]
+
+    for value in (None, "own.txt", '"own.txt"', '[" own.txt"]'):
+        with pytest.raises(HTTPException) as exc:
+            _parse_remove_filenames_form(value)
+
+        assert exc.value.status_code == 400
+
+
+def test_update_kb_files_json_request_rejects_repaired_or_mismatched_shapes():
+    UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=["uploads/knowledge_bases/kb-a/own.txt"])
+    UpdateKnowledgeBaseFilesJsonRequest(action="remove", remove_filenames=["own.txt"])
+
+    invalid_payloads = [
+        {"action": "append", "file_paths": [" uploads/knowledge_bases/kb-a/own.txt"]},
+        {"action": "append", "file_paths": [123]},
+        {"action": "append", "remove_filenames": ["own.txt"]},
+        {"action": "remove", "file_paths": ["uploads/knowledge_bases/kb-a/own.txt"]},
+        {"action": "REMOVE", "remove_filenames": ["own.txt"]},
+        {"action": "remove", "remove_filenames": ["own.txt"], "unexpected": True},
+    ]
+    for payload in invalid_payloads:
+        with pytest.raises(ValidationError):
+            UpdateKnowledgeBaseFilesJsonRequest.model_validate(payload)
 
 
 @pytest.mark.asyncio

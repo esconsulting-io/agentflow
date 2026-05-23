@@ -6,31 +6,35 @@ import dataclasses
 import re
 from typing import Any
 
-# Word-boundary anchored so common LLM-metric keys ``input_tokens``,
-# ``output_tokens``, ``max_tokens``, ``token_count``, ``total_tokens``,
-# etc. don't match the bare ``token`` alternation. Without ``\b`` the
-# regex used substring semantics and silently redacted any of those
-# observability fields, which now flow through ``redact_value`` via tool
-# error ``details`` / ``inputs``.
-#
-# The token-prefixed alternations cover the common OAuth-style keys
-# (``access_token``, ``auth_token``, etc.) explicitly so the bare
-# ``\btoken\b`` only fires when the key is literally ``token``.
-SENSITIVE_KEY_RE = re.compile(
-    r"\b(?:"
-    r"(?:access|refresh|id|auth|bearer|api|csrf|session)[_-]?token|"
-    r"token|"
-    r"secret|"
-    r"password|"
-    r"passwd|"
-    r"api[_-]?key|"
-    r"authorization|"
-    r"bearer|"
-    r"cookie|"
-    r"credential|"
-    r"private[_-]?key"
-    r")\b",
-    re.IGNORECASE,
+# Structured keys use exact/suffix matching so ``openai_api_key`` and
+# ``githubAccessToken`` are redacted while LLM metric fields such as
+# ``input_tokens`` and ``token_count`` remain useful diagnostics.
+_SENSITIVE_KEY_NAMES = frozenset(
+    {
+        "apikey",
+        "api_key",
+        "authorization",
+        "bearer",
+        "cookie",
+        "credential",
+        "credentials",
+        "password",
+        "passwd",
+        "private_key",
+        "secret",
+        "token",
+    }
+)
+_SENSITIVE_KEY_SUFFIXES = (
+    "apikey",
+    "api_key",
+    "credential",
+    "credentials",
+    "password",
+    "passwd",
+    "private_key",
+    "secret",
+    "token",
 )
 
 SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -44,9 +48,9 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 # Secrets embedded in free-text diagnostics (exception messages, error
 # strings, URLs) as ``key=value`` / ``key: value`` pairs or short/loose
-# ``Bearer`` tokens. ``SENSITIVE_KEY_RE`` only redacts structured dict
-# *keys*; ``SENSITIVE_VALUE_PATTERNS`` only matches well-formed token
-# shapes, so a flattened ``?api_key=plaintext`` or
+# ``Bearer`` tokens. Structured key checks only see dict keys, and
+# ``SENSITIVE_VALUE_PATTERNS`` only matches well-formed token shapes, so
+# a flattened ``?api_key=plaintext`` or
 # ``authorization: Token x`` would otherwise leak. The key alternation is
 # anchored and scoped to the same secret vocabulary so observability
 # fields like ``total_tokens=1801`` are not redacted. Bearer is stripped
@@ -61,6 +65,14 @@ _INLINE_SECRET_PAIR_RE = re.compile(
     r"(\s*[:=]\s*)([^,\s;&]+)",
     re.IGNORECASE,
 )
+
+
+def _is_sensitive_key(key: Any) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+    compact = normalized.replace("_", "")
+    if normalized in _SENSITIVE_KEY_NAMES or compact in _SENSITIVE_KEY_NAMES:
+        return True
+    return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SENSITIVE_KEY_SUFFIXES)
 
 
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
@@ -108,8 +120,7 @@ def redact_value(
                 if index >= max_items:
                     result["<truncated>"] = f"{len(value) - max_items} additional items omitted"
                     break
-                key_text = str(key)
-                if SENSITIVE_KEY_RE.search(key_text):
+                if _is_sensitive_key(key):
                     result[key] = "[REDACTED]"
                 else:
                     result[key] = redact_value(
