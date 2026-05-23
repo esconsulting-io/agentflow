@@ -18,6 +18,7 @@ the behaviour of bootstrap itself (covered by other unit tests).
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote_plus
@@ -34,7 +35,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
     """Guarantee a clean tenant contextvar on entry and exit.
 
-    ``seed_default_data`` mutates the contextvar; a leak here would poison
+    Provisioning temporarily pins tenant context; a leak here would poison
     downstream tests that assume no tenant is pinned.
     """
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unit:secret@db.internal:5432/incumbent")
@@ -65,6 +66,26 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     assert result["data_seeded"] is True
     assert result["errors"] == []
     assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
+
+
+@pytest.mark.asyncio
+async def test_provision_tenant_canonicalizes_tenant_before_each_step():
+    provisioner = TenantProvisioner()
+    create_database = AsyncMock(return_value=True)
+    run_migrations = AsyncMock(return_value=None)
+    seed_default_data = AsyncMock(return_value=None)
+
+    with (
+        patch.object(provisioner, "create_database", create_database),
+        patch.object(provisioner, "run_migrations", run_migrations),
+        patch.object(provisioner, "seed_default_data", seed_default_data),
+    ):
+        result = await provisioner.provision_tenant("Acme_Corp")
+
+    assert result["tenant"] == "acme_corp"
+    create_database.assert_awaited_once_with("acme_corp")
+    run_migrations.assert_awaited_once_with("acme_corp")
+    seed_default_data.assert_awaited_once_with("acme_corp")
 
 
 @pytest.mark.asyncio
@@ -123,6 +144,54 @@ async def test_seed_default_data_logs_structured_bootstrap_failure_details():
         message.startswith("Failed to bootstrap system data for tenant 'acme'") for message in log_messages["error"]
     )
     assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
+
+
+@pytest.mark.asyncio
+async def test_seed_default_data_uses_tenant_context_without_mutating_env(monkeypatch):
+    provisioner = TenantProvisioner()
+    fake_db = SimpleNamespace()
+    seen_tenants: list[str | None] = []
+    monkeypatch.setenv("TENANT", "incumbent")
+
+    async def _bootstrap_tenant(_db):
+        seen_tenants.append(get_current_tenant())
+        return BootstrapResult(agents_upserted=1)
+
+    with (
+        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", _bootstrap_tenant),
+    ):
+        await provisioner.seed_default_data("Acme")
+
+    assert seen_tenants == ["acme"]
+    assert get_current_tenant() is None
+    assert os.environ["TENANT"] == "incumbent"
+
+
+@pytest.mark.asyncio
+async def test_deprovision_force_parameterizes_connection_termination(monkeypatch):
+    provisioner = TenantProvisioner()
+    execute_calls: list[tuple[object, ...]] = []
+
+    class FakeConnection:
+        async def execute(self, *args):
+            execute_calls.append(args)
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "framework.database.tenant_provisioning.asyncpg.connect",
+        AsyncMock(return_value=FakeConnection()),
+    )
+    with patch.object(provisioner, "database_exists", AsyncMock(return_value=True)):
+        assert await provisioner.deprovision_tenant("Acme", force=True) is True
+
+    terminate_call, drop_call = execute_calls
+    assert "$1" in str(terminate_call[0])
+    assert "'acme'" not in str(terminate_call[0])
+    assert terminate_call[1:] == ("acme",)
+    assert drop_call == ('DROP DATABASE "acme"',)
 
 
 def test_connection_strings_percent_encode_special_characters_in_password(monkeypatch):

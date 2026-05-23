@@ -245,6 +245,44 @@ def test_build_tenant_url_routing_isolates_tenants(monkeypatch):
     assert url_a.drivername == url_b.drivername
 
 
+@pytest.mark.asyncio
+async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
+    monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
+    monkeypatch.setenv("AURORA_USERNAME", "admin")
+    monkeypatch.setenv("AURORA_PASSWORD", "plain")
+    monkeypatch.setenv("TENANT", "Acme")
+    connection_module._tenant_database_instances.clear()
+    created_configs = []
+
+    class FakeDatabase:
+        def __init__(self, config):
+            self.config = config
+            self.initialized = False
+
+        async def initialize(self) -> None:
+            self.initialized = True
+
+    def fake_create_database_instance(config):
+        created_configs.append(config)
+        return FakeDatabase(config)
+
+    monkeypatch.setattr(connection_module, "create_database_instance", fake_create_database_instance)
+
+    try:
+        first = await connection_module.get_database()
+        monkeypatch.setenv("TENANT", "ACME")
+        second = await connection_module.get_database()
+        cache_keys = list(connection_module._tenant_database_instances.keys())
+    finally:
+        connection_module._tenant_database_instances.clear()
+
+    assert first is second
+    assert first.initialized is True
+    assert cache_keys == ["acme"]
+    assert len(created_configs) == 1
+    assert make_url(created_configs[0].connection_string).database == "acme"
+
+
 # ---------------------------------------------------------------------------
 # _build_healthcheck_database_url
 # ---------------------------------------------------------------------------

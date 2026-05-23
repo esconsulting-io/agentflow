@@ -223,6 +223,7 @@ async def get_database() -> DatabaseInterface:
                 tenant_name = None
     if not tenant_name:
         raise RuntimeError("Tenant is required. Set tenant via Auth0 request context or set TENANT env var.")
+    tenant_name = validate_tenant_name(tenant_name)
 
     existing = _tenant_database_instances.get(tenant_name)
     if existing is not None:

@@ -23,7 +23,7 @@ import asyncpg
 from sqlalchemy.engine.url import URL, make_url
 
 from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
-from framework.database.connection import get_current_tenant, set_current_tenant
+from framework.database.connection import tenant_context, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -93,10 +93,12 @@ class TenantProvisioner:
 
     def _get_tenant_connection_string(self, tenant: str) -> str:
         """Get connection string for a specific tenant database."""
+        tenant = validate_tenant_name(tenant)
         return self._build_connection_url(tenant).render_as_string(hide_password=False)
 
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
+        tenant = validate_tenant_name(tenant)
         try:
             conn = await asyncpg.connect(
                 host=self.host,
@@ -125,11 +127,7 @@ class TenantProvisioner:
         Returns:
             True if database was created, False if it already existed
         """
-        # Validate tenant name (must be a valid PostgreSQL identifier)
-        if not tenant or not tenant.replace("-", "").replace("_", "").isalnum():
-            raise ValueError(
-                f"Invalid tenant name '{tenant}'. Must contain only alphanumeric characters, hyphens, and underscores."
-            )
+        tenant = validate_tenant_name(tenant)
 
         # Check if database already exists
         if await self.database_exists(tenant):
@@ -168,6 +166,7 @@ class TenantProvisioner:
         Args:
             tenant: The tenant name (database name)
         """
+        tenant = validate_tenant_name(tenant)
         try:
             # Get the path to alembic.ini (relative to agentflow directory)
             agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -209,29 +208,27 @@ class TenantProvisioner:
         Args:
             tenant: The tenant name (database name)
         """
-        original_tenant = os.environ.get("TENANT")
-        original_context_tenant = get_current_tenant()
-        os.environ["TENANT"] = tenant
-        set_current_tenant(tenant)
+        tenant = validate_tenant_name(tenant)
 
         try:
             from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
             from framework.database.connection import get_database
 
-            db = await get_database()
-            if not db:
-                raise RuntimeError(f"Could not connect to database for tenant '{tenant}'")
+            async with tenant_context(tenant):
+                db = await get_database()
+                if not db:
+                    raise RuntimeError(f"Could not connect to database for tenant '{tenant}'")
 
-            logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
-            result = await bootstrap_tenant(db)
+                logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
+                result = await bootstrap_tenant(db)
 
-            logger.info(
-                f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
-                f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
-            )
-            if result.warnings:
-                for warning in result.warnings:
-                    logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
+                logger.info(
+                    f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
+                    f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
+                )
+                if result.warnings:
+                    for warning in result.warnings:
+                        logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
 
         except ImportError as e:
             logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
@@ -246,12 +243,6 @@ class TenantProvisioner:
         except Exception as e:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
-        finally:
-            if original_tenant is not None:
-                os.environ["TENANT"] = original_tenant
-            elif "TENANT" in os.environ:
-                del os.environ["TENANT"]
-            set_current_tenant(original_context_tenant)
 
     async def provision_tenant(
         self,
@@ -279,6 +270,7 @@ class TenantProvisioner:
         Returns:
             Dictionary with provisioning status
         """
+        tenant = validate_tenant_name(tenant)
         result = {
             "tenant": tenant,
             "database_created": False,
@@ -318,6 +310,7 @@ class TenantProvisioner:
         Returns:
             True if database was dropped
         """
+        tenant = validate_tenant_name(tenant)
         if not await self.database_exists(tenant):
             logger.warning(f"Database for tenant '{tenant}' does not exist")
             return False
@@ -334,12 +327,15 @@ class TenantProvisioner:
             try:
                 if force:
                     # Terminate existing connections
-                    await conn.execute(f"""
+                    await conn.execute(
+                        """
                         SELECT pg_terminate_backend(pg_stat_activity.pid)
                         FROM pg_stat_activity
-                        WHERE pg_stat_activity.datname = '{tenant}'
+                        WHERE pg_stat_activity.datname = $1
                         AND pid <> pg_backend_pid()
-                    """)
+                    """,
+                        tenant,
+                    )
 
                 await conn.execute(f'DROP DATABASE "{tenant}"')
                 logger.info(f"Dropped database for tenant '{tenant}'")
