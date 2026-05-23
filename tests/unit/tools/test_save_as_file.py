@@ -299,6 +299,19 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
 
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(
+            save_as_file_module,
+            "get_attachment_metadata",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "original_name": "Renewal-Briefing.mp3",
+                    "file_type": "audio/mpeg",
+                    "file_size": 4096,
+                    "conversation_id": "conv-test",
+                }
+            ),
+        ),
         patch.object(save_as_file_module, "ingest_bytes", new=AsyncMock()) as ingest_bytes,
     ):
         result = await save_as_file_module.save_as_file(
@@ -314,6 +327,35 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
         "content_type": "audio/mpeg",
     }
     ingest_bytes.assert_not_awaited()
+
+
+async def test_podcast_episode_mp3_rejects_stale_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "podcast_episode",
+        {
+            "title": "Renewal Briefing",
+            "audio_file_id": "file-podcast",
+            "audio_filename": "Renewal-Briefing.mp3",
+            "audio_content_type": "audio/mpeg",
+            "size_bytes": 4096,
+        },
+    )
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(
+            save_as_file_module,
+            "get_attachment_metadata",
+            new=AsyncMock(return_value={"file_id": "file-podcast", "conversation_id": "conv-other"}),
+        ),
+        pytest.raises(ToolError, match="MP3 attachment is unavailable"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_podcast_episode_test",
+            format="mp3",
+            conversation_id="conv-test",
+        )
 
 
 async def test_cached_query_result_csv_round_trip(
@@ -554,6 +596,27 @@ async def test_non_tabular_cache_raises(
         )
 
 
+async def test_tabular_cache_export_rejects_excessive_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    cache = get_result_cache()
+    cache_payload = {
+        "records": [{"id": i} for i in range(save_as_file_module._MAX_TABULAR_EXPORT_ROWS + 1)],
+        "fields": ["id"],
+    }
+    with (
+        patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)),
+        pytest.raises(ToolError, match="maximum is 50,000"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="cr_huge",
+            format="csv",
+            conversation_id="conv-test",
+        )
+
+
 async def test_unknown_ref_prefix_rejected(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
@@ -563,6 +626,19 @@ async def test_unknown_ref_prefix_rejected(
         await save_as_file_module.save_as_file(
             ref="bogus_xxx",
             format="csv",
+            conversation_id="conv-test",
+        )
+
+
+async def test_ref_with_surrounding_whitespace_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await save_as_file_module.save_as_file(
+            ref=" art_report_test ",
+            format="docx",
             conversation_id="conv-test",
         )
 
@@ -632,6 +708,19 @@ async def test_missing_conversation_id_rejected(
         await save_as_file_module.save_as_file(
             ref="art_anything",
             format="docx",
+        )
+
+
+async def test_conversation_id_with_surrounding_whitespace_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    _patch_tool_context(monkeypatch)
+    with pytest.raises(ToolError, match="requires a conversation context"):
+        await save_as_file_module.save_as_file(
+            ref="art_anything",
+            format="docx",
+            conversation_id=" conv-test ",
         )
 
 

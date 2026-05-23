@@ -5,6 +5,7 @@ import pytest
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
+from tools.internal import plan_update as plan_update_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -225,5 +226,33 @@ async def test_step_not_found_raises_tool_error():
         await _run_update(
             plan_uuid=_PLAN_UUID,
             updates=[{"operation": "complete_step", "step_id": "step_99"}],
+            **_KWARGS,
+        )
+
+
+async def test_update_plan_rejects_too_many_updates_before_loading_artifacts():
+    with (
+        _patch_list([]) as mock_list,
+        pytest.raises(ToolError, match="updates cannot include more than"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}] * (plan_update_module.MAX_PLAN_UPDATES + 1),
+            **_KWARGS,
+        )
+
+    mock_list.assert_not_awaited()
+
+
+async def test_update_plan_rejects_invalid_plan_artifact_payload():
+    plan = _make_plan(version=1, steps=[{"id": "step_1", "status": "pending"}])
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="invalid steps payload"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )

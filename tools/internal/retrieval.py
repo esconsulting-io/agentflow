@@ -7,8 +7,10 @@ Uses @tool decorator for clean tool integration.
 import asyncio
 from collections.abc import AsyncGenerator
 import time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, cast
 import uuid
+
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -20,11 +22,43 @@ from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+from framework.security.redaction import redact_text
 
 # Type alias for search type enum - generates proper OpenAI schema enum
 SearchType = Literal["semantic", "keyword", "hybrid"]
+_SEARCH_TYPES = frozenset({"semantic", "keyword", "hybrid"})
+_DEFAULT_RETRIEVAL_LIMIT = 5
+_MIN_RETRIEVAL_LIMIT = 1
+_MAX_RETRIEVAL_LIMIT = 20
+RetrievalLimit = Annotated[
+    int,
+    Field(ge=_MIN_RETRIEVAL_LIMIT, le=_MAX_RETRIEVAL_LIMIT, description="Maximum result chunks to return."),
+]
 
 logger = get_logger()
+
+
+def _require_query(query: str) -> str:
+    if not isinstance(query, str) or not query.strip():
+        raise ToolError("query is required.", tool_name="retrieval")
+    return query.strip()
+
+
+def _validate_limit(limit: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ToolError("limit must be an integer.", tool_name="retrieval")
+    if limit < _MIN_RETRIEVAL_LIMIT or limit > _MAX_RETRIEVAL_LIMIT:
+        raise ToolError(
+            f"limit must be between {_MIN_RETRIEVAL_LIMIT} and {_MAX_RETRIEVAL_LIMIT}.",
+            tool_name="retrieval",
+        )
+    return limit
+
+
+def _require_search_type(search_type: str) -> SearchType:
+    if not isinstance(search_type, str) or search_type not in _SEARCH_TYPES:
+        raise ToolError("search_type must be 'semantic', 'keyword', or 'hybrid'.", tool_name="retrieval")
+    return cast(SearchType, search_type)
 
 
 async def _get_available_kbs(
@@ -149,9 +183,8 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
 async def retrieval(
     query: str,
     knowledge_bases: list[str] | None = None,
-    limit: int = 5,
+    limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
     search_type: SearchType = "hybrid",
-    **kwargs,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information.
@@ -170,6 +203,9 @@ async def retrieval(
     """
     from framework.context.tool_context import get_agent_id
 
+    query = _require_query(query)
+    limit = _validate_limit(limit)
+    search_type = _require_search_type(search_type)
     agent_id = get_agent_id()
 
     logger.info(
@@ -201,24 +237,6 @@ async def retrieval(
             query=query,
             top_k=limit,
             search_type=search_type,
-            similarity_threshold=kwargs.get("similarity_threshold"),
-            enable_query_rewrite=kwargs.get("enable_query_rewrite", False),
-            conversation_history=kwargs.get("conversation_history"),
-            enable_query_expansion=kwargs.get("enable_query_expansion", False),
-            enable_hyde=kwargs.get("enable_hyde", False),
-            enable_surrounding_chunks=kwargs.get("enable_surrounding_chunks", False),
-            neighboring_chunks_count=kwargs.get("neighboring_chunks_count", 0),
-            enable_mmr=kwargs.get("enable_mmr", True),
-            mmr_lambda=kwargs.get("mmr_lambda", 0.5),
-            metadata_filters=kwargs.get("metadata_filters"),
-            filters_sql=kwargs.get("filters_sql"),
-            rerank=kwargs.get("rerank"),
-            rrf_k=kwargs.get("rrf_k") if kwargs.get("rrf_k") is not None else 60,
-            alpha=kwargs.get("alpha") if kwargs.get("alpha") is not None else 0.5,
-            freshness_boost=kwargs.get("freshness_boost"),
-            freshness_half_life_days=kwargs.get("freshness_half_life_days"),
-            title_alpha=kwargs.get("title_alpha"),
-            field_alphas=kwargs.get("field_alphas"),
         )
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
@@ -269,12 +287,13 @@ async def retrieval(
 
     except Exception as e:
         execution_time = time.time() - start_time
+        safe_error = redact_text(str(e))
         logger.error(
-            f"[Retrieval] Failed after {execution_time:.2f}s: {e}",
+            f"[Retrieval] Failed after {execution_time:.2f}s: {safe_error}",
             exc_info=True,
         )
         raise ToolError(
-            f"Retrieval failed: {str(e)}",
+            f"Retrieval failed: {safe_error}",
             tool_name="retrieval",
             error_type="RETRIEVAL_EXECUTION_ERROR",
             is_retryable=True,
@@ -329,13 +348,14 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
                     }
                 )
             except (AttributeError, ValueError, KeyError) as e:
-                logger.warning(f"Error getting metadata for KB '{kb.name}': {e}")
+                safe_error = redact_text(str(e))
+                logger.warning(f"Error getting metadata for KB '{kb.name}': {safe_error}")
                 kb_list.append(
                     {
                         "id": kb.id,
                         "name": kb.name,
                         "description": kb.description,
-                        "error": f"Could not retrieve full metadata: {str(e)}",
+                        "error": f"Could not retrieve full metadata: {safe_error}",
                     }
                 )
 
@@ -349,10 +369,11 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
         }
 
     except Exception as e:
-        logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
+        safe_error = redact_text(str(e))
+        logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)
         yield {
             "knowledge_bases": [],
             "total_count": 0,
-            "error": f"Failed to list knowledge bases: {str(e)}",
+            "error": f"Failed to list knowledge bases: {safe_error}",
             "timestamp": time.time(),
         }

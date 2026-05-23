@@ -8,7 +8,11 @@ Tools for background sub-agent communication.
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+import json
+import math
+from typing import Annotated, Any, Literal, cast
+
+from pydantic import Field
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
 from framework import tool
@@ -25,6 +29,7 @@ from framework.context.tool_context import get_agent_id, get_tenant_id, get_user
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text, redact_value
 
 logger = get_logger()
 
@@ -41,14 +46,25 @@ _PROGRESS_MODEL = DEFAULT_TOOL_LLM_MODEL
 _PROGRESS_TEMPERATURE = 0.2
 _MESSAGE_MODES = frozenset({"send", "send_and_wait"})
 _MESSAGE_WAIT_DEFAULT_SECONDS = 60.0
+_MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
+_MESSAGE_MAX_CHARS = 4000
+_PROGRESS_QUESTION_MAX_CHARS = 1000
+_TASK_OUTPUT_PREVIEW_MAX_CHARS = 12000
+
+MessageMode = Literal["send", "send_and_wait"]
+ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
+ParentMessage = Annotated[str, Field(min_length=1, max_length=_MESSAGE_MAX_CHARS)]
+MessageWaitTimeout = Annotated[float, Field(gt=0, le=_MESSAGE_WAIT_MAX_SECONDS)]
 
 
 def _runtime_conversation_id(kwargs: dict[str, Any]) -> str | None:
     value = kwargs.get("conversation_id")
     if not isinstance(value, str):
         return None
-    return value.strip() or None
+    if not value or value != value.strip():
+        raise ValueError("Current conversation context is invalid.")
+    return value
 
 
 def _extract_job_config(
@@ -124,29 +140,22 @@ def _build_progress_context(parts: list[Any]) -> list[dict[str, str]]:
             else:
                 messages.append({"role": "assistant", "content": content})
         elif pt == "tool_request" and tool_name:
-            brief_input = str(input_data)[:200] if isinstance(input_data, dict) else ""
+            brief_input = str(redact_value(input_data, max_depth=3, max_items=10, max_string=500))[:200]
             tool_text = f"[Called tool: {tool_name}] {brief_input}".strip()
             if messages and messages[-1]["role"] == "assistant":
                 messages[-1]["content"] += "\n\n" + tool_text
             else:
                 messages.append({"role": "assistant", "content": tool_text})
         elif pt == "tool_response" and tool_name:
-            brief_output = ""
-            if isinstance(output_data, dict):
-                brief_output = str(output_data)[:300]
-            elif isinstance(output_data, str):
-                brief_output = output_data[:300]
+            brief_output = str(redact_value(output_data, max_depth=3, max_items=10, max_string=500))[:300]
             messages.append({"role": "user", "content": f"[Tool result: {tool_name}] {brief_output}".strip()})
     return messages
 
 
-def _validate_message_mode(mode: str) -> str:
-    if not isinstance(mode, str):
+def _require_message_mode(mode: str) -> MessageMode:
+    if not isinstance(mode, str) or mode not in _MESSAGE_MODES:
         raise ToolError("mode must be 'send' or 'send_and_wait'.")
-    normalized = mode.strip().lower()
-    if normalized not in _MESSAGE_MODES:
-        raise ToolError("mode must be 'send' or 'send_and_wait'.")
-    return normalized
+    return cast(MessageMode, mode)
 
 
 def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
@@ -155,9 +164,50 @@ def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
         raise ToolError("timeout_seconds must be a positive number.")
     timeout = float(timeout_seconds)
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         raise ToolError("timeout_seconds must be greater than zero.")
+    if timeout > _MESSAGE_WAIT_MAX_SECONDS:
+        raise ToolError(f"timeout_seconds cannot exceed {_MESSAGE_WAIT_MAX_SECONDS:g} seconds.")
     return timeout
+
+
+def _progress_question_or_default(question: str | None) -> str:
+    if not isinstance(question, str) or not question.strip():
+        return _PROGRESS_DEFAULT_QUESTION
+    stripped = question.strip()
+    if len(stripped) > _PROGRESS_QUESTION_MAX_CHARS:
+        raise ToolError(f"question cannot exceed {_PROGRESS_QUESTION_MAX_CHARS:,} characters.")
+    return stripped
+
+
+def _require_parent_message(message: str) -> str:
+    if not isinstance(message, str) or not message.strip():
+        raise ToolError("Message cannot be empty.")
+    stripped = message.strip()
+    if len(stripped) > _MESSAGE_MAX_CHARS:
+        raise ToolError(f"Message cannot exceed {_MESSAGE_MAX_CHARS:,} characters.")
+    return stripped
+
+
+def _redacted_job_error(job: dict[str, Any]) -> str | None:
+    error = job.get("error")
+    if not isinstance(error, str) or not error.strip():
+        return None
+    return redact_text(error.strip())
+
+
+def _bounded_terminal_output(output: Any) -> tuple[Any, bool]:
+    try:
+        serialized = json.dumps(output, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        serialized = str(output)
+    if len(serialized) <= _TASK_OUTPUT_PREVIEW_MAX_CHARS:
+        return output, False
+    return {
+        "truncated": True,
+        "original_type": type(output).__name__,
+        "preview": serialized[:_TASK_OUTPUT_PREVIEW_MAX_CHARS],
+    }, True
 
 
 async def _wait_for_sub_agent_reply(
@@ -244,7 +294,7 @@ async def get_background_sub_agent_result(
         "created_at": job.get("created_at").isoformat() if job.get("created_at") else None,
         "started_at": job.get("started_at").isoformat() if job.get("started_at") else None,
         "completed_at": job.get("completed_at").isoformat() if job.get("completed_at") else None,
-        "error": job.get("error"),
+        "error": _redacted_job_error(job),
     }
     if is_running_async_job_status(raw_status):
         started_at = job.get("started_at") or job.get("created_at")
@@ -259,9 +309,9 @@ async def get_background_sub_agent_result(
     if include_output and is_terminal_async_job_status(raw_status):
         rows = await get_results(task_id, offset=0, limit=1)
         if rows:
-            response["output"] = rows[0].get("result")
-            if not response.get("error"):
-                response["error"] = rows[0].get("error")
+            response["output"], response["output_truncated"] = _bounded_terminal_output(rows[0].get("result"))
+            if not response.get("error") and isinstance(rows[0].get("error"), str):
+                response["error"] = redact_text(rows[0]["error"])
 
     return response
 
@@ -278,7 +328,7 @@ async def get_background_sub_agent_result(
         "For completed tasks, use get_background_sub_agent_result instead."
     ),
 )
-async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **kwargs: Any) -> dict[str, Any]:
+async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = None, **kwargs: Any) -> dict[str, Any]:
     """
     Ask for a read-only progress answer from a background sub-agent.
 
@@ -307,7 +357,7 @@ async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **
     raw_status = str(job.get("status") or "unknown")
     status = public_async_job_status(raw_status)
     tool_name = config.get("tool_name")
-    prompt_question = question.strip() if isinstance(question, str) and question.strip() else _PROGRESS_DEFAULT_QUESTION
+    prompt_question = _progress_question_or_default(question)
     response: dict[str, Any] = {
         "task_id": task_id,
         "status": status,
@@ -334,10 +384,10 @@ async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **
                 "The background sub-agent task has completed. Use get_background_sub_agent_result for the final output."
             )
         elif raw_status == "failed":
-            response["error"] = job.get("error")
+            response["error"] = _redacted_job_error(job)
             response["summary"] = "The background sub-agent task failed before a live progress answer was available."
         else:
-            response["error"] = job.get("error")
+            response["error"] = _redacted_job_error(job)
             response["summary"] = "The background sub-agent task was cancelled."
         response["summary_mode"] = "status"
         return response
@@ -417,9 +467,9 @@ async def fetch_sub_agent_progress(task_id: str, question: str | None = None, **
 )
 async def message_sub_agent(
     task_id: str,
-    message: str,
-    mode: str = "send",
-    timeout_seconds: float | None = None,
+    message: ParentMessage,
+    mode: MessageMode = "send",
+    timeout_seconds: MessageWaitTimeout | None = None,
     continue_after_reply: bool = True,
     **kwargs: Any,
 ) -> dict[str, Any]:
@@ -442,10 +492,8 @@ async def message_sub_agent(
             as an intermediate parent-message response rather than terminal task
             completion.
     """
-    if not message or not message.strip():
-        raise ToolError("Message cannot be empty.")
-    message = message.strip()
-    mode = _validate_message_mode(mode)
+    message = _require_parent_message(message)
+    mode = _require_message_mode(mode)
     wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
 
     job = await get_status(task_id)
@@ -466,18 +514,18 @@ async def message_sub_agent(
         raise ToolError(f"Cannot message sub-agent: task is already {public_async_job_status(raw_status)}.")
 
     conversation_id = config.get("conversation_id")
-    if not isinstance(conversation_id, str) or not conversation_id.strip():
+    if not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip():
         raise ToolError("Cannot message sub-agent: task has no conversation context.")
-    conversation_id = conversation_id.strip()
 
     tool_call_id = config.get("tool_call_id")
-    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+    if not isinstance(tool_call_id, str) or not tool_call_id or tool_call_id != tool_call_id.strip():
         raise ToolError("Cannot message sub-agent: task has no execution context.")
-    tool_call_id = tool_call_id.strip()
 
     root_call_id = config.get("root_call_id")
-    if isinstance(root_call_id, str):
-        root_call_id = root_call_id.strip() or None
+    if root_call_id == "":
+        root_call_id = None
+    elif root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
+        raise ToolError("Cannot message sub-agent: task has invalid root execution context.")
 
     from framework.database.connection import get_database
     from framework.services.conversation_service import ConversationService

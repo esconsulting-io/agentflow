@@ -30,15 +30,20 @@ from collections.abc import AsyncGenerator
 import contextlib
 import json
 import random
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from agents.jedi_agent import JediAgent
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.artifacts.progress import artifact_result_delta_payload
+from framework.cancellation import OperationCancelled
+from framework.exceptions import ToolError
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
+from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.tools.progress import ArtifactProgress
@@ -73,14 +78,33 @@ _ARTIFACT_TYPE = "jedi_council_debate"
 _COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX = 2, 5
 _ROUNDS_MIN, _ROUNDS_MAX = 1, 4
 
+CouncilSize = Annotated[
+    int,
+    Field(ge=_COUNCIL_SIZE_MIN, le=_COUNCIL_SIZE_MAX, description="Number of council members to convene."),
+]
+RoundCount = Annotated[
+    int,
+    Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX, description="Number of debate rounds to run."),
+]
+
 # Update the artifact (and therefore trigger a frontend refetch) at most
 # every N characters of streamed synthesis. Prevents DB thrashing on fast
 # streams; the user still sees near-real-time updates.
 _SYNTHESIS_UPDATE_STRIDE = 80
 
 
-def _clamp(value: int, lo: int, hi: int) -> int:
-    return max(lo, min(hi, value))
+def _require_question(question: str) -> str:
+    if not isinstance(question, str) or not question.strip():
+        raise ToolError("question is required.", tool_name="jedi_council")
+    return question.strip()
+
+
+def _require_int_bound(value: int, *, field_name: str, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"{field_name} must be an integer.", tool_name="jedi_council")
+    if value < lo or value > hi:
+        raise ToolError(f"{field_name} must be between {lo} and {hi}.", tool_name="jedi_council")
+    return value
 
 
 def _round_status(round_num: int, total_rounds: int) -> str:
@@ -182,7 +206,7 @@ async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id
         logger.warning(
             "Failed to update jedi_council_debate artifact",
             event="jedi_council.artifact_update_failed",
-            data={"artifact_id": artifact_id, "error": str(e)},
+            data={"artifact_id": artifact_id, "error": redact_text(str(e))},
         )
     return None
 
@@ -199,7 +223,7 @@ async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: 
         logger.warning(
             "Failed to mark jedi_council_debate artifact complete",
             event="jedi_council.artifact_state_failed",
-            data={"artifact_id": artifact_id, "error": str(e)},
+            data={"artifact_id": artifact_id, "error": redact_text(str(e))},
         )
     return artifact
 
@@ -212,6 +236,19 @@ async def _mark_error(artifact_id: str, message_id: str, error: str, content: di
         state_artifact = await ArtifactService.update_artifact_state(
             artifact_id=artifact_id,
             state={"stream_status": "error"},
+        )
+        return state_artifact or artifact
+    return artifact
+
+
+async def _mark_cancelled(artifact_id: str, message_id: str, content: dict[str, Any]) -> Any:
+    content["phase"] = "cancelled"
+    content["status_label"] = "Cancelled"
+    artifact = await _update_artifact(artifact_id, content, message_id)
+    with contextlib.suppress(ValueError, TypeError, RuntimeError):
+        state_artifact = await ArtifactService.update_artifact_state(
+            artifact_id=artifact_id,
+            state={"stream_status": "cancelled"},
         )
         return state_artifact or artifact
     return artifact
@@ -248,12 +285,14 @@ async def _cast_council(
             cast = payload.get("cast") or []
             if cast:
                 break
+        except (asyncio.CancelledError, OperationCancelled):
+            raise
         except Exception as e:  # noqa: BLE001 — any provider error is a fallover trigger
             last_error = e
             logger.warning(
                 "Jedi Council casting attempt failed; trying next model",
                 event="jedi_council.casting_retry",
-                data={"model": model, "error": str(e)[:240]},
+                data={"model": model, "error": redact_text(str(e), max_chars=240)},
             )
             continue
 
@@ -261,10 +300,10 @@ async def _cast_council(
         logger.warning(
             "Jedi Council casting exhausted all models; using default cast",
             event="jedi_council.casting_fallback",
-            data={"error": str(last_error)[:240]},
+            data={"error": redact_text(str(last_error), max_chars=240)},
         )
 
-    # Sanitize + enforce bounds. Require name from roster, model from pool, non-empty pov.
+    # Validate the strict JSON cast against the known roster/model pool.
     roster_set = set(JEDI_ROSTER)
     pool_set = set(MODEL_POOL)
     clean: list[dict[str, str]] = []
@@ -416,6 +455,8 @@ async def _run_jedi_turn_with_model(
                 final_end_event = event
             elif event.type == EventType.ERROR:
                 error_event = event
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
     except Exception as e:  # noqa: BLE001 — any provider/infra failure triggers fallback
         return "", e
 
@@ -484,7 +525,7 @@ async def _run_jedi_turn(
                 "jedi": jedi["name"],
                 "model": attempt_model,
                 "round": round_num,
-                "error": str(error)[:240] if error else "empty_response",
+                "error": redact_text(str(error), max_chars=240) if error else "empty_response",
             },
         )
 
@@ -495,7 +536,7 @@ async def _run_jedi_turn(
             "jedi": jedi["name"],
             "primary_model": jedi["model"],
             "round": round_num,
-            "error": str(last_error)[:240] if last_error else "empty_response",
+            "error": redact_text(str(last_error), max_chars=240) if last_error else "empty_response",
         },
     )
     return random.choice(JEDI_ABSENT_LINES).format(name=jedi["name"])
@@ -559,12 +600,14 @@ async def _stream_synthesis(
             # Synthesis stream ran to completion for this model — stop here.
             last_error = None
             break
+        except (asyncio.CancelledError, OperationCancelled):
+            raise
         except Exception as e:  # noqa: BLE001 — any provider error triggers fallover
             last_error = e
             logger.warning(
                 "Jedi Council synthesis attempt failed; trying next model",
                 event="jedi_council.synthesis_retry",
-                data={"model": model, "error": str(e)[:240]},
+                data={"model": model, "error": redact_text(str(e), max_chars=240)},
             )
             continue
 
@@ -572,7 +615,7 @@ async def _stream_synthesis(
         logger.warning(
             "Jedi Council synthesis exhausted all models",
             event="jedi_council.synthesis_failed",
-            data={"error": str(last_error)[:240]},
+            data={"error": redact_text(str(last_error), max_chars=240)},
         )
         synthesis_text = (
             "The Council deliberated but could not converge on a final synthesis "
@@ -606,11 +649,12 @@ async def _stream_synthesis(
     group="Reasoning",
     icon="chats",
     show_in_panel=True,
+    timeout=900,
 )
 async def jedi_council(
     question: str,
-    council_size: int = 3,
-    rounds: int = 3,
+    council_size: CouncilSize = 3,
+    rounds: RoundCount = 3,
     **kwargs: Any,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
@@ -619,8 +663,8 @@ async def jedi_council(
     Args:
         question: The question or decision to deliberate. Phrase it the way you
             want the Council to consider it — they see this verbatim.
-        council_size: How many Jedi to convene. Clamped to [2, 5]. Default 3.
-        rounds: How many debate rounds. Clamped to [1, 4]. Default 3. Each
+        council_size: How many Jedi to convene. Must be between 2 and 5. Default 3.
+        rounds: How many debate rounds. Must be between 1 and 4. Default 3. Each
             round, each Jedi speaks once, in order. The final round nudges
             them toward convergence.
 
@@ -629,8 +673,14 @@ async def jedi_council(
         synthesis of the deliberation. The full transcript lives in the
         artifact and renders in the right-side canvas panel.
     """
-    council_size = _clamp(council_size, _COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX)
-    rounds = _clamp(rounds, _ROUNDS_MIN, _ROUNDS_MAX)
+    question = _require_question(question)
+    council_size = _require_int_bound(
+        council_size,
+        field_name="council_size",
+        lo=_COUNCIL_SIZE_MIN,
+        hi=_COUNCIL_SIZE_MAX,
+    )
+    rounds = _require_int_bound(rounds, field_name="rounds", lo=_ROUNDS_MIN, hi=_ROUNDS_MAX)
 
     conversation_id = kwargs.get("conversation_id")
     message_id = kwargs.get("message_id")
@@ -659,20 +709,20 @@ async def jedi_council(
         "turns": [],
         "synthesis": None,
     }
-    yield _jedi_result_delta(
-        artifact_id,
-        content,
-        artifact=artifact,
-        state={"stream_status": "in_progress"},
-        conversation_id=conversation_id,
-    )
-    yield _jedi_progress(
-        artifact_id,
-        "casting",
-        status_label=content["status_label"],
-    )
-
     try:
+        yield _jedi_result_delta(
+            artifact_id,
+            content,
+            artifact=artifact,
+            state={"stream_status": "in_progress"},
+            conversation_id=conversation_id,
+        )
+        yield _jedi_progress(
+            artifact_id,
+            "casting",
+            status_label=content["status_label"],
+        )
+
         # --- 1. Cast the council --------------------------------------------
         cast = await _cast_council(llm_service, question, council_size, tenant_id)
         if not cast:
@@ -854,21 +904,25 @@ async def jedi_council(
             status_label=COMPLETE_STATUS,
         )
 
+    except (asyncio.CancelledError, OperationCancelled, GeneratorExit):
+        await _mark_cancelled(artifact_id, message_id, content)
+        raise
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
+        safe_error = redact_text(str(e))
         logger.error(
             "Jedi Council failed",
             event="jedi_council.failed",
-            data={"error": str(e), "artifact_id": artifact_id},
+            data={"error": safe_error, "artifact_id": artifact_id},
             exc_info=True,
         )
-        artifact = await _mark_error(artifact_id, message_id, str(e), content)
+        artifact = await _mark_error(artifact_id, message_id, safe_error, content)
         yield _jedi_result_delta(
             artifact_id,
             content,
             artifact=artifact,
             state={"stream_status": "error"},
             conversation_id=conversation_id,
-            error=str(e),
+            error=safe_error,
         )
         # ``artifact_type`` must round-trip on the error path too so a failed
         # debate (with partial transcript) can still render the re-open chip
@@ -877,10 +931,10 @@ async def jedi_council(
             "type": "jedi_council_error",
             "artifact_id": artifact_id,
             "artifact_type": _ARTIFACT_TYPE,
-            "error": str(e),
+            "error": safe_error,
             "answer": (
                 "The Jedi Council could not complete its deliberation. "
-                f"Partial transcript available in the panel. Error: {e}"
+                f"Partial transcript available in the panel. Error: {safe_error}"
             ),
         }
         return

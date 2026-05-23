@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 import io
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ from framework.llm.model_registry import SupportedModelId, normalize_supported_m
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
+from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_api_key, resolve_tenant_model
@@ -55,14 +57,24 @@ _MAX_SCRIPT_TOTAL_CHARS = 24000
 _MAX_TTS_SEGMENT_CHARS = 1200
 _MAX_TTS_CONCURRENCY = 4
 _tts_semaphore = asyncio.Semaphore(_MAX_TTS_CONCURRENCY)
+_TTS_TOTAL_TIMEOUT_SECONDS = 420.0
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
 _XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
 _CUSTOM_VOICE_ID_PATTERN = re.compile(r"^[a-z0-9]{8}$")
+_LANGUAGE_CODE_PATTERN = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 
 XAITTSVoiceId = Annotated[
     str,
     Field(json_schema_extra={"enum": list(_XAI_TTS_VOICE_IDS), "x-enum-labels": _XAI_TTS_VOICE_LABELS}),
+]
+PodcastDurationMinutes = Annotated[
+    float,
+    Field(ge=2.0, le=10.0, description="Target podcast duration in minutes."),
+]
+LanguageCode = Annotated[
+    str,
+    Field(pattern=_LANGUAGE_CODE_PATTERN.pattern, description="BCP-47 language code for xAI TTS."),
 ]
 
 _SCRIPT_SCHEMA = strict_json_schema(
@@ -142,6 +154,13 @@ async def _advance_progress(
     return _progress_payload(artifact_id, index, fallback_phase, fallback_status, **extra)
 
 
+async def _mark_cancelled(artifact_id: str) -> None:
+    await ArtifactService.update_artifact_state(
+        artifact_id,
+        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
+    )
+
+
 def _truncate(value: str | None, limit: int) -> str:
     if not isinstance(value, str):
         return ""
@@ -152,24 +171,37 @@ def _truncate(value: str | None, limit: int) -> str:
 
 
 def _duration_minutes(value: float | int | None) -> float:
-    try:
-        parsed = float(value if value is not None else 3.0)
-    except (TypeError, ValueError):
-        parsed = 3.0
-    return max(2.0, min(parsed, 10.0))
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ToolError("duration_minutes must be a number between 2 and 10.", tool_name=_TOOL_NAME)
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < 2.0 or parsed > 10.0:
+        raise ToolError("duration_minutes must be between 2 and 10.", tool_name=_TOOL_NAME)
+    return parsed
+
+
+def _language_code(value: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ToolError("language must be a valid BCP-47 language code, such as 'en' or 'en-US'.", tool_name=_TOOL_NAME)
+    if not _LANGUAGE_CODE_PATTERN.fullmatch(value):
+        raise ToolError("language must be a valid BCP-47 language code, such as 'en' or 'en-US'.", tool_name=_TOOL_NAME)
+    return value
 
 
 def _voice_id(value: str | None, fallback: str) -> str:
-    if isinstance(value, str) and value.strip():
-        normalized = value.strip().lower()
-        if normalized in _XAI_TTS_VOICE_IDS or _CUSTOM_VOICE_ID_PATTERN.fullmatch(normalized):
-            return normalized
+    if value is None:
+        return fallback
+    if not isinstance(value, str) or not value or value != value.strip():
         raise ToolError(
             "Unsupported xAI voice id. Use one of: "
             f"{', '.join(_XAI_TTS_VOICE_IDS)}, or an 8-character custom voice id.",
             tool_name=_TOOL_NAME,
         )
-    return fallback
+    if value in _XAI_TTS_VOICE_IDS or _CUSTOM_VOICE_ID_PATTERN.fullmatch(value):
+        return value
+    raise ToolError(
+        f"Unsupported xAI voice id. Use one of: {', '.join(_XAI_TTS_VOICE_IDS)}, or an 8-character custom voice id.",
+        tool_name=_TOOL_NAME,
+    )
 
 
 def _slugify(value: str) -> str:
@@ -191,7 +223,7 @@ def _resolve_ffmpeg_command() -> str | None:
         logger.warning(
             "Bundled FFmpeg lookup failed",
             event="podcast_episode.ffmpeg_lookup_failed",
-            data={"error": str(exc)},
+            data={"error": redact_text(str(exc))},
         )
         return None
 
@@ -257,7 +289,7 @@ Source context:
 """
 
 
-def _normalize_script_response(
+def _script_response_payload(
     payload: dict[str, Any],
     *,
     title_override: str | None,
@@ -265,16 +297,38 @@ def _normalize_script_response(
     voice_a_id: str,
     voice_b_id: str,
 ) -> dict[str, Any]:
-    title = str(title_override or payload.get("title") or "Podcast Episode").strip() or "Podcast Episode"
-    description = str(payload.get("description") or "").strip()
-    source_summary = str(payload.get("source_summary") or "").strip()
-    ai_disclosure = str(payload.get("ai_disclosure") or "AI-generated audio.").strip() or "AI-generated audio."
+    if title_override is not None and not isinstance(title_override, str):
+        raise ToolError("Podcast title override must be a string.", tool_name=_TOOL_NAME)
+    raw_title = title_override if isinstance(title_override, str) and title_override.strip() else payload.get("title")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise ToolError("Podcast script title must be a string.", tool_name=_TOOL_NAME)
+    title = raw_title.strip()
+
+    description_value = payload.get("description")
+    if not isinstance(description_value, str):
+        raise ToolError("Podcast script description must be a string.", tool_name=_TOOL_NAME)
+    description = description_value.strip()
+
+    source_summary_value = payload.get("source_summary")
+    if not isinstance(source_summary_value, str):
+        raise ToolError("Podcast script source_summary must be a string.", tool_name=_TOOL_NAME)
+    source_summary = source_summary_value.strip()
+
+    ai_disclosure_value = payload.get("ai_disclosure")
+    if not isinstance(ai_disclosure_value, str):
+        raise ToolError("Podcast script ai_disclosure must be a string.", tool_name=_TOOL_NAME)
+    ai_disclosure = ai_disclosure_value.strip()
+    if not ai_disclosure:
+        raise ToolError("Podcast script ai_disclosure must be a non-empty string.", tool_name=_TOOL_NAME)
 
     raw_hosts = payload.get("hosts")
-    hosts = [str(host).strip() for host in raw_hosts if str(host).strip()] if isinstance(raw_hosts, list) else []
-    if len(hosts) < 2:
-        hosts = ["Host A", "Host B"]
-    hosts = hosts[:2]
+    if (
+        not isinstance(raw_hosts, list)
+        or len(raw_hosts) != 2
+        or not all(isinstance(host, str) and host.strip() for host in raw_hosts)
+    ):
+        raise ToolError("Podcast script hosts must contain exactly two non-empty strings.", tool_name=_TOOL_NAME)
+    hosts = [host.strip() for host in raw_hosts]
 
     raw_script = payload.get("script")
     if not isinstance(raw_script, list):
@@ -290,11 +344,14 @@ def _normalize_script_response(
     total_chars = 0
     for item in raw_script:
         if not isinstance(item, dict):
-            continue
-        speaker = str(item.get("speaker") or "").strip().upper()
-        text = str(item.get("text") or "").strip()
-        if speaker not in voice_by_speaker or not text:
-            continue
+            raise ToolError("Podcast script turns must be objects.", tool_name=_TOOL_NAME)
+        speaker = item.get("speaker")
+        text_value = item.get("text")
+        if speaker not in voice_by_speaker:
+            raise ToolError("Podcast script speaker must be exactly 'A' or 'B'.", tool_name=_TOOL_NAME)
+        if not isinstance(text_value, str) or not text_value.strip():
+            raise ToolError("Podcast script text must be a non-empty string.", tool_name=_TOOL_NAME)
+        text = text_value.strip()
         if len(text) > _MAX_TTS_SEGMENT_CHARS:
             raise ToolError(
                 "Podcast script contains a turn longer than xAI TTS allows. Regenerate with shorter turns.",
@@ -396,7 +453,7 @@ async def _generate_script(
     parsed = safe_json_loads(content, fallback=None, context="podcast_episode_generation")
     if not isinstance(parsed, dict):
         raise ToolError("Podcast script generation did not return a JSON object.", tool_name=_TOOL_NAME)
-    return _normalize_script_response(
+    return _script_response_payload(
         parsed,
         title_override=title,
         script_model=effective_script_model,
@@ -467,7 +524,44 @@ async def _synthesize_segments(content: dict[str, Any], *, api_key: str, languag
                     language=language,
                 )
 
-        return await asyncio.gather(*(_run_segment(segment) for segment in segments))
+        tasks = [asyncio.create_task(_run_segment(segment)) for segment in segments]
+        try:
+            done, pending = await asyncio.wait(
+                tasks,
+                timeout=_TTS_TOTAL_TIMEOUT_SECONDS,
+                return_when=asyncio.FIRST_EXCEPTION,
+            )
+            first_error: BaseException | None = None
+            for task in done:
+                if not task.cancelled():
+                    first_error = task.exception()
+                    if first_error is not None:
+                        break
+
+            if first_error is not None:
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                raise first_error
+
+            if pending:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                raise ToolError(
+                    f"xAI TTS generation timed out after {_TTS_TOTAL_TIMEOUT_SECONDS:g} seconds.",
+                    tool_name=_TOOL_NAME,
+                    is_retryable=True,
+                )
+
+            return [task.result() for task in tasks]
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001 — cancel sibling TTS tasks before surfacing provider errors
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
 
 def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
@@ -509,17 +603,18 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     tags=["artifact", "audio", "podcast", "tts"],
     group="Agent Capabilities",
     icon="waveform-lines",
+    timeout=900,
 )
 async def create_podcast_episode(
     brief: str,
     source_context: str | None = None,
     title: str | None = None,
-    duration_minutes: float = 3.0,
+    duration_minutes: PodcastDurationMinutes = 3.0,
     style_instruction: str | None = None,
     script_model: SupportedModelId | None = None,
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
-    language: str = _DEFAULT_LANGUAGE,
+    language: LanguageCode = _DEFAULT_LANGUAGE,
     format: Literal["two_host_dialogue"] = "two_host_dialogue",
     **kwargs: Any,
 ) -> AsyncGenerator[Any, None]:
@@ -530,7 +625,7 @@ async def create_podcast_episode(
         brief: What the podcast episode should explain or summarize.
         source_context: Optional source material to ground the script.
         title: Optional episode title.
-        duration_minutes: Target duration, clamped to 2-10 minutes.
+        duration_minutes: Target duration, between 2 and 10 minutes.
         style_instruction: Optional tone or format direction.
         script_model: Optional supported model id for script writing. Defaults
             to xai/grok-4.3 and may be remapped by tenant policy only when omitted.
@@ -555,7 +650,13 @@ async def create_podcast_episode(
     if not tenant:
         raise ToolError("Tenant context is required to create podcast episodes.", tool_name=_TOOL_NAME)
 
-    explicit_script_model = isinstance(script_model, str) and script_model.strip()
+    explicit_script_model = script_model is not None
+    if explicit_script_model and (
+        not isinstance(script_model, str) or not script_model or script_model != script_model.strip()
+    ):
+        raise ToolError(
+            "script_model must be a supported model id without surrounding whitespace.", tool_name=_TOOL_NAME
+        )
     try:
         selected_script_model = (
             normalize_supported_model_id(script_model, field_name="script_model", allow_none=False)
@@ -572,7 +673,7 @@ async def create_podcast_episode(
     target_duration = _duration_minutes(duration_minutes)
     host_a_voice = _voice_id(voice_a_id, _DEFAULT_VOICE_A)
     host_b_voice = _voice_id(voice_b_id, _DEFAULT_VOICE_B)
-    normalized_language = language.strip() if isinstance(language, str) and language.strip() else _DEFAULT_LANGUAGE
+    language_code = _language_code(language)
 
     artifact = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
@@ -599,11 +700,12 @@ async def create_podcast_episode(
             "stream_status": "in_progress",
             **_progress_state(0, "script", "Writing the episode script..."),
         },
+        validate_content=False,
     )
     artifact_id = artifact.id
-    yield _progress_payload(artifact_id, 0, "script", "Writing the episode script...")
 
     try:
+        yield _progress_payload(artifact_id, 0, "script", "Writing the episode script...")
         content = await _generate_script(
             brief=brief,
             source_context=source_context,
@@ -626,7 +728,7 @@ async def create_podcast_episode(
             segment_count=len(content["script"]),
         )
         api_key = await _resolve_xai_api_key(tenant)
-        chunks = await _synthesize_segments(content, api_key=api_key, language=normalized_language)
+        chunks = await _synthesize_segments(content, api_key=api_key, language=language_code)
 
         yield await _advance_progress(artifact_id, 2, "stitching", "Stitching the audio...")
         audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
@@ -666,15 +768,19 @@ async def create_podcast_episode(
             artifact_id,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
+    except (asyncio.CancelledError, GeneratorExit):
+        await _mark_cancelled(artifact_id)
+        raise
     except Exception as exc:
+        safe_error = redact_text(str(exc))
         logger.warning(
             "Podcast episode creation failed",
             event="podcast_episode.creation_failed",
-            data={"artifact_id": artifact_id, "error": str(exc)},
+            data={"artifact_id": artifact_id, "error": safe_error},
         )
         await ArtifactService.update_artifact_state(
             artifact_id,
-            {"stream_status": "error", "status_label": str(exc)[:160]},
+            {"stream_status": "error", "status_label": safe_error[:160]},
         )
         raise
 

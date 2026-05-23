@@ -193,6 +193,35 @@ async def test_error_delta_uses_persisted_error_content():
     assert "casting down" in error_deltas[-1]["content"]["status_label"]
 
 
+async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
+    from framework.cancellation import OperationCancelled
+    from tools.internal.jedi_council import jedi_council
+
+    update_states: list[dict[str, Any]] = []
+
+    async def _capture_state(*_args, **kwargs):
+        state = kwargs.get("state") if "state" in kwargs else _args[1]
+        update_states.append(dict(state))
+        return _make_artifact()
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new=AsyncMock(side_effect=_capture_state)),
+        patch("tools.internal.jedi_council.ServiceRegistry.get", return_value=SimpleNamespace()),
+        patch(
+            "tools.internal.jedi_council._cast_council",
+            new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
+        ),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+        pytest.raises(OperationCancelled),
+    ):
+        async for _ in jedi_council(question="x", council_size=2, rounds=1, **_KWARGS):
+            pass
+
+    assert {"stream_status": "cancelled"} in update_states
+
+
 async def test_result_delta_fallback_preserves_conversation_id(monkeypatch):
     from tools.internal import jedi_council as jedi_council_module
 
@@ -215,50 +244,13 @@ async def test_result_delta_fallback_preserves_conversation_id(monkeypatch):
     }
 
 
-async def test_bounds_clamping():
-    """Out-of-range council_size/rounds are clamped, not errored."""
-    casting = {
-        "cast": [
-            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
-            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
-            {"name": "Master Kenobi", "pov": "c", "model": "xai/grok-4"},
-            {"name": "Master Ahsoka Tano", "pov": "d", "model": "gemini/gemini-3.1-pro-preview"},
-            {
-                "name": "Master Luminara",
-                "pov": "e",
-                "model": "anthropic/claude-sonnet-4-5-20250929",
-            },
-        ]
-    }
+async def test_bounds_reject_out_of_range_values():
+    """Out-of-range council_size/rounds fail at the tool boundary."""
+    with pytest.raises(Exception, match="council_size must be between 2 and 5"):
+        await _run_tool(question="Big question", council_size=99, rounds=3)
 
-    async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
-
-        yield Event(
-            type=EventType.END,
-            call_id="sub",
-            parent_call_id=_CALL_ID,
-            content={"result": "ok"},
-            metadata=EventMetadata(),
-        )
-
-    with (
-        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
-        patch(
-            "tools.internal.jedi_council.ServiceRegistry.get",
-            return_value=_mock_llm_service(casting, ["done."]),
-        ),
-        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_debater_events),
-        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
-    ):
-        # council_size=99 → clamped to 5; rounds=99 → clamped to 4
-        results = await _run_tool(question="Big question", council_size=99, rounds=99)
-
-    final = results[-1]
-    assert len(final["cast"]) == 5  # council_size clamped to _COUNCIL_SIZE_MAX
-    assert final["rounds_run"] == 4  # rounds clamped to _ROUNDS_MAX
+    with pytest.raises(Exception, match="rounds must be between 1 and 4"):
+        await _run_tool(question="Big question", council_size=3, rounds=99)
 
 
 async def test_casting_fallback_on_bad_json():

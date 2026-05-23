@@ -7,9 +7,9 @@ step complete and the next step in-progress atomically.
 """
 
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -21,14 +21,55 @@ from framework.services.artifact_service import ArtifactService
 logger = get_logger()
 
 _PLAN_ARTIFACT_TYPE = "draft_plan"
+MAX_PLAN_UUID_CHARS = 64
+MAX_PLAN_UPDATES = 20
+MAX_PLAN_STEP_ID_CHARS = 64
+MAX_PLAN_STEP_CONTENT_CHARS = 1000
+PLAN_UUID_PATTERN = r"^\S+$"
+PLAN_STEP_ID_PATTERN = r"^step_\d+$"
+
+PlanUuid = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_UUID_CHARS, pattern=PLAN_UUID_PATTERN)]
 
 
 class StepUpdate(BaseModel):
     """A single step update operation within a batch."""
 
     operation: PlanOperation
-    step_id: str | None = None
-    step_content: str | None = None
+    step_id: str | None = Field(default=None, max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)
+    step_content: str | None = Field(default=None, max_length=MAX_PLAN_STEP_CONTENT_CHARS)
+
+
+PlanUpdates = Annotated[list[StepUpdate], Field(min_length=1, max_length=MAX_PLAN_UPDATES)]
+_PLAN_UPDATES_ADAPTER = TypeAdapter(PlanUpdates)
+
+
+def _validate_plan_uuid(plan_uuid: Any) -> str:
+    if (
+        not isinstance(plan_uuid, str)
+        or not plan_uuid
+        or len(plan_uuid) > MAX_PLAN_UUID_CHARS
+        or any(char.isspace() for char in plan_uuid)
+    ):
+        raise ToolError(
+            tool_name="update_plan",
+            message=(
+                "plan_uuid must be a non-empty ID without whitespace "
+                f"and no longer than {MAX_PLAN_UUID_CHARS} characters"
+            ),
+        )
+    return plan_uuid
+
+
+def _validate_updates(raw_updates: Any) -> list[StepUpdate]:
+    if not isinstance(raw_updates, list) or not raw_updates:
+        raise ToolError(tool_name="update_plan", message="updates list must not be empty")
+    if len(raw_updates) > MAX_PLAN_UPDATES:
+        raise ToolError(tool_name="update_plan", message=f"updates cannot include more than {MAX_PLAN_UPDATES} items")
+    try:
+        return _PLAN_UPDATES_ADAPTER.validate_python(raw_updates)
+    except ValidationError as exc:
+        first_error = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+        raise ToolError(tool_name="update_plan", message=f"updates payload is invalid: {first_error}") from exc
 
 
 def _find_step(steps: list[dict[str, Any]], sid: str) -> dict[str, Any]:
@@ -38,15 +79,28 @@ def _find_step(steps: list[dict[str, Any]], sid: str) -> dict[str, Any]:
     return target
 
 
-def _apply_update(steps: list[dict[str, Any]], update: dict[str, Any]) -> list[dict[str, Any]]:
+def _step_content(update: StepUpdate, *, operation: PlanOperation) -> str:
+    step_content = update.step_content
+    if not isinstance(step_content, str) or not step_content.strip():
+        raise ToolError(
+            tool_name="update_plan",
+            message=f"step_content is required for {operation.value} operation",
+        )
+    if len(step_content) > MAX_PLAN_STEP_CONTENT_CHARS:
+        raise ToolError(
+            tool_name="update_plan",
+            message=f"step_content cannot exceed {MAX_PLAN_STEP_CONTENT_CHARS} characters",
+        )
+    return step_content
+
+
+def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[str, Any]]:
     """Apply a single update operation to the steps list. Returns the (possibly new) list."""
-    op = update["operation"]
-    step_id = update.get("step_id")
-    step_content = update.get("step_content")
+    op = update.operation
+    step_id = update.step_id
 
     if op == PlanOperation.ADD_STEP:
-        if not step_content:
-            raise ToolError(tool_name="update_plan", message="step_content is required for add_step operation")
+        content = _step_content(update, operation=PlanOperation.ADD_STEP)
         max_id = max(
             (
                 int(sid.split("_", 1)[1])
@@ -58,19 +112,16 @@ def _apply_update(steps: list[dict[str, Any]], update: dict[str, Any]) -> list[d
         steps.append(
             {
                 "id": f"step_{max_id + 1}",
-                "content": step_content.strip(),
+                "content": content,
                 "status": "pending",
                 "order": len(steps),
             }
         )
 
     elif op == PlanOperation.UPDATE_STEP:
-        if not step_id or not step_content:
-            raise ToolError(
-                tool_name="update_plan",
-                message="step_id and step_content are required for update_step operation",
-            )
-        _find_step(steps, step_id)["content"] = step_content.strip()
+        if not step_id:
+            raise ToolError(tool_name="update_plan", message="step_id is required for update_step operation")
+        _find_step(steps, step_id)["content"] = _step_content(update, operation=PlanOperation.UPDATE_STEP)
 
     elif op == PlanOperation.REMOVE_STEP:
         if not step_id:
@@ -111,8 +162,8 @@ def _apply_update(steps: list[dict[str, Any]], update: dict[str, Any]) -> list[d
     show_in_timeline=False,
 )
 async def update_plan(
-    plan_uuid: str,
-    updates: list[StepUpdate],
+    plan_uuid: PlanUuid,
+    updates: PlanUpdates,
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
     """
@@ -149,8 +200,8 @@ async def update_plan(
         )
     """
 
-    if not updates:
-        raise ToolError(tool_name="update_plan", message="updates list must not be empty")
+    plan_uuid = _validate_plan_uuid(plan_uuid)
+    validated_updates = _validate_updates(updates)
 
     conversation_id = kwargs.get("conversation_id")
     if not conversation_id:
@@ -190,38 +241,43 @@ async def update_plan(
                     message=f"Plan artifact {artifact_id} disappeared during retry",
                 )
 
-        content = plan_artifact.content if isinstance(plan_artifact.content, dict) else {}
-        version = int(content.get("version", 1))
+        if not isinstance(plan_artifact.content, dict):
+            raise ToolError(
+                tool_name="update_plan",
+                message=f"Plan artifact {artifact_id} has invalid content payload",
+            )
+        content = plan_artifact.content
+        version = content.get("version")
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise ToolError(
+                tool_name="update_plan",
+                message=f"Plan artifact {artifact_id} has invalid version payload",
+            )
         steps = content.get("steps", [])
-        if not isinstance(steps, list):
+        if not isinstance(steps, list) or not all(
+            isinstance(step, dict)
+            and isinstance(step.get("id"), str)
+            and step.get("id")
+            and isinstance(step.get("content"), str)
+            and isinstance(step.get("status"), str)
+            for step in steps
+        ):
             raise ToolError(
                 tool_name="update_plan",
                 message=f"Plan artifact {artifact_id} has invalid steps payload",
             )
 
-        normalized_steps: list[dict[str, Any]] = []
-        for idx, raw_step in enumerate(steps):
-            if isinstance(raw_step, dict):
-                raw_id = str(raw_step.get("id", "")).strip()
-                normalized_id = raw_id if raw_id else f"step_{idx + 1}"
-                normalized_steps.append(
-                    {
-                        "id": normalized_id,
-                        "content": str(raw_step.get("content", "")).strip(),
-                        "status": str(raw_step.get("status", "pending")),
-                        "order": int(raw_step.get("order", idx)),
-                    }
-                )
+        plan_steps = [dict(step) for step in steps]
 
-        for update in updates:
-            normalized_steps = _apply_update(normalized_steps, update)
+        for update in validated_updates:
+            plan_steps = _apply_update(plan_steps, update)
 
         next_version = version + 1
         updated_content = {
             **content,
             "plan_uuid": plan_uuid,
             "version": next_version,
-            "steps": normalized_steps,
+            "steps": plan_steps,
         }
 
         try:
@@ -247,5 +303,5 @@ async def update_plan(
         "artifact_id": artifact_id,
         "plan_uuid": plan_uuid,
         "version": next_version,
-        "plan_steps": normalized_steps,
+        "plan_steps": plan_steps,
     }

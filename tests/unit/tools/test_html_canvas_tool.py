@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.exceptions import ToolError
 from tools.internal import html_canvas as html_canvas_module
 
 
@@ -77,6 +78,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == expected_progress_phases[0]
+    assert create_artifact.await_args.kwargs["validate_content"] is False
     update_content.assert_awaited_once_with(created_artifact.id, content, "msg_1")
     assert update_state.await_args_list[-1].args[1] == {
         "stream_status": "complete",
@@ -89,9 +91,74 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     ("aspect_ratio", "expected"),
     [
         ("1:1", "1:1"),
-        ("4:3", "16:9"),
         (None, "16:9"),
     ],
 )
-def test_motion_canvas_aspect_ratio_is_normalized(aspect_ratio: str | None, expected: str) -> None:
-    assert html_canvas_module._normalize_aspect_ratio(aspect_ratio) == expected
+def test_motion_canvas_aspect_ratio_accepts_exact_values_and_default(aspect_ratio: str | None, expected: str) -> None:
+    assert (
+        html_canvas_module._require_aspect_ratio(
+            aspect_ratio,
+            tool_name="create_motion_html_canvas",
+        )
+        == expected
+    )
+
+
+def test_motion_canvas_aspect_ratio_rejects_unknown_value() -> None:
+    with pytest.raises(ToolError, match="aspect_ratio must be one of"):
+        html_canvas_module._require_aspect_ratio("4:3", tool_name="create_motion_html_canvas")
+
+
+async def test_canvas_tools_reject_blank_briefs_before_creating_artifact() -> None:
+    with (
+        patch.object(html_canvas_module.ArtifactService, "create_artifact", new=AsyncMock()) as create_artifact,
+        pytest.raises(ToolError, match="brief is required"),
+    ):
+        _ = [
+            item
+            async for item in html_canvas_module.create_html_canvas(
+                brief="   ",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        ]
+
+    create_artifact.assert_not_awaited()
+
+
+async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
+    created_artifact = SimpleNamespace(id="art_html_canvas_1")
+    update_state = AsyncMock()
+
+    with (
+        patch.object(
+            html_canvas_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=created_artifact),
+        ),
+        patch.object(html_canvas_module.ArtifactService, "update_artifact_state", new=update_state),
+    ):
+        generator = html_canvas_module._create_canvas_artifact(
+            artifact_type="html_canvas",
+            brief="Build a compact account visual",
+            source_context=None,
+            style_hint=None,
+            title=None,
+            html=None,
+            duration_seconds=None,
+            aspect_ratio=None,
+            kwargs={"conversation_id": "conv_1", "message_id": "msg_1"},
+        )
+        first = await generator.__anext__()
+        assert first["type"] == "artifact_progress"
+        await generator.aclose()
+
+    assert update_state.await_args_list[-1].args[1]["stream_status"] == "cancelled"
+
+
+def test_motion_canvas_schema_bounds_duration() -> None:
+    schema = html_canvas_module.create_motion_html_canvas.get().input_schema_openai
+    duration_schema = schema["properties"]["duration_seconds"]
+
+    assert duration_schema["minimum"] == 1
+    assert duration_schema["maximum"] == 600

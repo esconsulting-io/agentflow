@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
+
+from pydantic import Field
 
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
 from framework.context.tool_context import get_tenant_id
+from framework.exceptions import ToolError
 from framework.llm.llm_protocol import LLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
+from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
@@ -21,6 +26,7 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 AspectRatio = Literal["16:9", "1:1", "9:16"]
+MotionDurationSeconds = Annotated[int, Field(ge=1, le=600, description="Target motion playback duration in seconds.")]
 
 _HTML_CANVAS_TYPE = "html_canvas"
 _MOTION_HTML_CANVAS_TYPE = "motion_html_canvas"
@@ -104,6 +110,13 @@ async def _advance_progress(
     return _progress_payload(artifact_id, artifact_type, index, fallback_phase, fallback_status, **extra)
 
 
+async def _mark_cancelled(artifact_id: str) -> None:
+    await ArtifactService.update_artifact_state(
+        artifact_id,
+        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
+    )
+
+
 def _truncate(value: str | None, limit: int) -> str:
     if not isinstance(value, str):
         return ""
@@ -113,10 +126,18 @@ def _truncate(value: str | None, limit: int) -> str:
     return text[:limit] + "\n\n[truncated]"
 
 
-def _normalize_aspect_ratio(value: str | None) -> AspectRatio:
-    if value in _ALLOWED_ASPECT_RATIOS:
+def _require_brief(brief: str, *, tool_name: str) -> str:
+    if not isinstance(brief, str) or not brief.strip():
+        raise ToolError("brief is required.", tool_name=tool_name)
+    return brief.strip()
+
+
+def _require_aspect_ratio(value: str | None, *, tool_name: str) -> AspectRatio:
+    if value is None:
+        return _DEFAULT_ASPECT_RATIO
+    if isinstance(value, str) and value in _ALLOWED_ASPECT_RATIOS:
         return cast(AspectRatio, value)
-    return _DEFAULT_ASPECT_RATIO
+    raise ToolError("aspect_ratio must be one of: 16:9, 1:1, 9:16.", tool_name=tool_name)
 
 
 def _base_llm_config(**kwargs: Any) -> dict[str, Any]:
@@ -268,7 +289,11 @@ async def _materialize_html(
 ) -> tuple[dict[str, Any], int | None]:
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     cleaned_source = _truncate(source_context, _SOURCE_CONTEXT_LIMIT)
-    normalized_aspect_ratio = _normalize_aspect_ratio(aspect_ratio)
+    target_aspect_ratio = (
+        _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
+        if require_motion
+        else _DEFAULT_ASPECT_RATIO
+    )
     response_format = _MOTION_HTML_CANVAS_SCHEMA if require_motion else _HTML_CANVAS_SCHEMA
     prompt = (
         _motion_prompt(
@@ -276,7 +301,7 @@ async def _materialize_html(
             source_context=cleaned_source,
             style_hint=style_hint,
             duration_seconds=duration_seconds or 30,
-            aspect_ratio=normalized_aspect_ratio,
+            aspect_ratio=target_aspect_ratio,
         )
         if require_motion
         else _html_canvas_prompt(brief=brief, source_context=cleaned_source, style_hint=style_hint)
@@ -313,7 +338,7 @@ async def _materialize_html(
             "title": final_title,
             "html": candidate_html,
             "duration_seconds": validation.duration_seconds or duration_seconds or 30,
-            "aspect_ratio": normalized_aspect_ratio,
+            "aspect_ratio": target_aspect_ratio,
             "frame_count": validation.frame_count,
             "source_summary": source_summary,
         }
@@ -349,7 +374,7 @@ async def _create_canvas_artifact(
         initial_content.update(
             {
                 "duration_seconds": duration_seconds or 30,
-                "aspect_ratio": _normalize_aspect_ratio(aspect_ratio),
+                "aspect_ratio": _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas"),
                 "frame_count": 0,
             }
         )
@@ -363,12 +388,12 @@ async def _create_canvas_artifact(
             "stream_status": "in_progress",
             **_progress_state(artifact_type, 0, "brief", "Starting the canvas..."),
         },
+        validate_content=False,
     )
     artifact_id = artifact.id
 
-    yield _progress_payload(artifact_id, artifact_type, 0, "brief", "Starting the canvas...")
-
     try:
+        yield _progress_payload(artifact_id, artifact_type, 0, "brief", "Starting the canvas...")
         yield await _advance_progress(
             artifact_id,
             artifact_type,
@@ -414,15 +439,19 @@ async def _create_canvas_artifact(
             artifact_id,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
+    except (asyncio.CancelledError, GeneratorExit):
+        await _mark_cancelled(artifact_id)
+        raise
     except Exception as exc:
+        safe_error = redact_text(str(exc))
         logger.warning(
             "HTML canvas creation failed",
             event="html_canvas.creation_failed",
-            data={"artifact_id": artifact_id, "artifact_type": artifact_type, "error": str(exc)},
+            data={"artifact_id": artifact_id, "artifact_type": artifact_type, "error": safe_error},
         )
         await ArtifactService.update_artifact_state(
             artifact_id,
-            {"stream_status": "error", "status_label": str(exc)[:160]},
+            {"stream_status": "error", "status_label": safe_error[:160]},
         )
         raise
 
@@ -474,6 +503,7 @@ async def create_html_canvas(
         title: Optional artifact title.
         html: Optional complete HTML document to validate and save instead of generating one.
     """
+    brief = _require_brief(brief, tool_name="create_html_canvas")
     async for item in _create_canvas_artifact(
         artifact_type=_HTML_CANVAS_TYPE,
         brief=brief,
@@ -503,7 +533,7 @@ async def create_html_canvas(
 )
 async def create_motion_html_canvas(
     brief: str,
-    duration_seconds: int = 30,
+    duration_seconds: MotionDurationSeconds = 30,
     aspect_ratio: AspectRatio = "16:9",
     source_context: str | None = None,
     style_hint: str | None = None,
@@ -523,8 +553,13 @@ async def create_motion_html_canvas(
         title: Optional artifact title.
         html: Optional complete motion HTML document to validate and save instead of generating one.
     """
-    target_duration = max(1, min(int(duration_seconds or 30), 600))
-    normalized_aspect_ratio = _normalize_aspect_ratio(aspect_ratio)
+    brief = _require_brief(brief, tool_name="create_motion_html_canvas")
+    if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
+        raise ToolError("duration_seconds must be an integer between 1 and 600.", tool_name="create_motion_html_canvas")
+    if duration_seconds < 1 or duration_seconds > 600:
+        raise ToolError("duration_seconds must be between 1 and 600.", tool_name="create_motion_html_canvas")
+    target_duration = duration_seconds
+    target_aspect_ratio = _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
     async for item in _create_canvas_artifact(
         artifact_type=_MOTION_HTML_CANVAS_TYPE,
         brief=brief,
@@ -533,7 +568,7 @@ async def create_motion_html_canvas(
         title=title,
         html=html,
         duration_seconds=target_duration,
-        aspect_ratio=normalized_aspect_ratio,
+        aspect_ratio=target_aspect_ratio,
         kwargs=kwargs,
     ):
         yield item

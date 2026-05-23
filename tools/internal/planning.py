@@ -5,12 +5,15 @@ Uses @tool decorator and shared LLM service for clean, consistent execution.
 """
 
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Annotated, Any
 import uuid
+
+from pydantic import Field
 
 from config.settings import DEFAULT_PLANNING_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
+from framework.exceptions import ToolError
 from framework.llm.llm_protocol import LLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -24,6 +27,8 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 _PLAN_ARTIFACT_TYPE = "draft_plan"
+MAX_PLANNING_QUERY_CHARS = 8000
+PlanningQuery = Annotated[str, Field(min_length=1, max_length=MAX_PLANNING_QUERY_CHARS)]
 
 
 @tool(
@@ -34,7 +39,7 @@ _PLAN_ARTIFACT_TYPE = "draft_plan"
     icon="queue_list",
 )
 async def planning(
-    query: str,
+    query: PlanningQuery,
     conversation_history: list[dict] | None = None,
     **kwargs,  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
@@ -47,11 +52,18 @@ async def planning(
     Returns plan with UUID for future reference and updates.
 
     Args:
-        query: The user request to plan. The generated plan returns normalized
+        query: The user request to plan. The generated plan returns deterministic
             step IDs in `step_n` format (e.g. `step_1`, `step_2`) so `update_plan`
             can target steps deterministically.
         conversation_history: Optional recent conversation history for context.
     """
+    if not isinstance(query, str) or not query.strip() or len(query.strip()) > MAX_PLANNING_QUERY_CHARS:
+        raise ToolError(
+            f"query must be a non-empty string no longer than {MAX_PLANNING_QUERY_CHARS} characters.",
+            tool_name="planning",
+        )
+    query = query.strip()
+
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)
 
@@ -135,53 +147,47 @@ async def planning(
 
     # Process the complete response and yield the final result with UUID
     if not response_content:
-        raise ValueError("planning produced empty response content")
+        raise ToolError("planning produced empty response content", tool_name="planning")
 
     # Parse the final JSON response
     result_data = safe_json_loads(response_content)
     if not result_data or not isinstance(result_data, dict):
-        raise ValueError("planning response was not valid JSON object")
+        raise ToolError("planning response was not a valid JSON object", tool_name="planning")
 
     plan_uuid = str(uuid.uuid4())
     raw_steps = result_data.get("plan_steps", [])
-    if not isinstance(raw_steps, list):
-        raise ValueError("planning response must contain plan_steps array")
+    if (
+        not isinstance(raw_steps, list)
+        or not raw_steps
+        or not all(isinstance(step, str) and step.strip() for step in raw_steps)
+    ):
+        raise ToolError(
+            "planning response must contain a non-empty string array in plan_steps",
+            tool_name="planning",
+        )
 
     if not conversation_id:
-        raise ValueError("planning requires conversation_id to persist plan artifacts")
+        raise ToolError("planning requires conversation_id to persist plan artifacts", tool_name="planning")
     message_id = kwargs.get("message_id")
     if not message_id:
-        raise ValueError("planning requires message_id to persist plan artifacts")
+        raise ToolError("planning requires message_id to persist plan artifacts", tool_name="planning")
 
-    normalized_steps: list[dict[str, Any]] = []
-    for i, step_data in enumerate(raw_steps):
-        if isinstance(step_data, str):
-            content = step_data.strip()
-        elif isinstance(step_data, dict):
-            content = str(step_data.get("content", "")).strip()
-        else:
-            content = str(step_data).strip()
-
-        if not content:
-            continue
-
-        normalized_steps.append(
+    plan_steps: list[dict[str, Any]] = []
+    for i, content in enumerate(raw_steps):
+        plan_steps.append(
             {
                 "id": f"step_{i + 1}",
                 "content": content,
                 "status": "pending",
-                "order": len(normalized_steps),
+                "order": len(plan_steps),
             }
         )
-
-    if len(normalized_steps) == 0:
-        raise ValueError("planning produced no actionable plan steps after normalization")
 
     artifact_content = {
         "plan_uuid": plan_uuid,
         "version": 1,
         "original_query": query,
-        "steps": normalized_steps,
+        "steps": plan_steps,
     }
 
     artifact = await ArtifactService.create_artifact(
@@ -195,7 +201,7 @@ async def planning(
         "artifact_id": artifact.id,
         "plan_uuid": plan_uuid,
         "version": 1,
-        "plan_steps": normalized_steps,
+        "plan_steps": plan_steps,
     }
 
     logger.debug(f"Created plan artifact {artifact.id} for plan_uuid {plan_uuid}")

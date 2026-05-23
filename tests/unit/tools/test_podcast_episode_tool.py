@@ -1,3 +1,4 @@
+import asyncio
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -76,7 +77,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         streamed = await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                duration_minutes=1,
+                duration_minutes=2,
                 conversation_id="conv_1",
                 message_id="msg_1",
             )
@@ -107,6 +108,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == "script"
+    assert create_artifact.await_args.kwargs["validate_content"] is False
 
     final_content = update_content.await_args_list[-1].args[1]
     assert final_content["audio_file_id"] == "file-podcast"
@@ -127,6 +129,22 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "status_label": None,
         "progress_phase": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_create_podcast_episode_rejects_out_of_range_duration(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_ensure_audio_backend_available", lambda: None)
+
+    with pytest.raises(Exception, match="duration_minutes must be between 2 and 10"):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                duration_minutes=1,
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
 
 
 def _schema_enum(schema: dict[str, object], field_name: str) -> list[str]:
@@ -237,7 +255,7 @@ async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypat
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                voice_a_id="EVE",
+                voice_a_id="eve",
                 voice_b_id="leo",
                 conversation_id="conv_1",
                 message_id="msg_1",
@@ -246,6 +264,21 @@ async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypat
 
     assert captured_generate["voice_a_id"] == "eve"
     assert captured_generate["voice_b_id"] == "leo"
+
+
+async def test_create_podcast_episode_rejects_non_exact_voice_id(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
+
+    with pytest.raises(ToolError, match="Unsupported xAI voice id"):
+        await _collect(
+            podcast_module.create_podcast_episode(
+                brief="Make a podcast",
+                voice_a_id="EVE",
+                conversation_id="conv_1",
+                message_id="msg_1",
+            )
+        )
 
 
 async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypatch):
@@ -328,7 +361,32 @@ async def test_create_podcast_episode_rejects_missing_ffmpeg_before_artifact(mon
     create_artifact.assert_not_awaited()
 
 
-def test_normalize_script_response_rejects_overlong_tts_turn():
+async def test_create_podcast_episode_generator_close_marks_artifact_cancelled(monkeypatch):
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
+    update_state = AsyncMock()
+
+    with (
+        patch.object(
+            podcast_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
+        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=update_state),
+    ):
+        generator = podcast_module.create_podcast_episode(
+            brief="Make a podcast",
+            conversation_id="conv_1",
+            message_id="msg_1",
+        )
+        first = await generator.__anext__()
+        assert first["type"] == "artifact_progress"
+        await generator.aclose()
+
+    assert update_state.await_args_list[-1].args[1]["stream_status"] == "cancelled"
+
+
+def test_script_response_payload_rejects_overlong_tts_turn():
     payload = {
         "title": "Long Episode",
         "description": "Too long.",
@@ -339,7 +397,7 @@ def test_normalize_script_response_rejects_overlong_tts_turn():
     }
 
     with pytest.raises(ToolError, match="longer than xAI TTS allows"):
-        podcast_module._normalize_script_response(
+        podcast_module._script_response_payload(
             payload,
             title_override=None,
             script_model="xai/grok-4.3",
@@ -392,3 +450,35 @@ def test_stitch_mp3_segments_adds_pause_between_segments_only(monkeypatch):
     assert audio == b"stitched"
     assert duration_seconds == 2.35
     assert FakeAudioSegment.fade_out_calls == [(2350, 220)]
+
+
+async def test_synthesize_segments_cancels_siblings_on_first_failure(monkeypatch):
+    started: list[str] = []
+    cancelled: list[str] = []
+
+    async def fake_synthesize(_client, *, text: str, **_kwargs):
+        started.append(text)
+        if text == "fail":
+            raise ToolError("xAI TTS request failed", tool_name="create_podcast_episode")
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(text)
+            raise
+        return b"late"
+
+    monkeypatch.setattr(podcast_module, "_synthesize_segment", fake_synthesize)
+
+    content = {
+        "script": [
+            {"text": "fail", "voice_id": "ara"},
+            {"text": "slow-1", "voice_id": "rex"},
+            {"text": "slow-2", "voice_id": "ara"},
+        ]
+    }
+
+    with pytest.raises(ToolError, match="xAI TTS request failed"):
+        await podcast_module._synthesize_segments(content, api_key="xai-key", language="en")
+
+    assert "fail" in started
+    assert cancelled

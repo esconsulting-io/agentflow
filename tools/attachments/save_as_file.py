@@ -9,6 +9,7 @@ returned ``file_id`` into ``<draft_email attachments=[{...}]>``.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -24,7 +25,7 @@ from framework.artifacts.attachment_formats import (
     artifact_source_tag,
     cache_source_tag,
 )
-from framework.attachments import ingest_bytes
+from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
@@ -47,6 +48,8 @@ _HTML_ARTIFACT_TITLES = {
 }
 _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _SPREADSHEET_FORMULA_LEADING_CHARS = ("\t", "\r", "\n")
+_MAX_TABULAR_EXPORT_ROWS = 50000
+_MAX_TABULAR_EXPORT_CELLS = 500000
 
 # Canonical default format per artifact type, used when a caller references an
 # artifact without specifying the output format (e.g. the draft_email auto-
@@ -131,32 +134,37 @@ async def save_as_file(
     Returns:
         ``{file_id, name, size, content_type}``.
     """
-    cleaned_ref = (ref or "").strip()
-    if not cleaned_ref:
+    if not isinstance(ref, str) or not ref:
         raise ToolError("ref is required (art_xxx or cr_xxx).", tool_name=_TOOL_NAME)
+    if ref != ref.strip():
+        raise ToolError("ref must not contain surrounding whitespace.", tool_name=_TOOL_NAME)
 
     tenant = get_tenant_id()
     if not tenant:
         raise ToolError("Tenant context is required to save attachments.", tool_name=_TOOL_NAME)
 
     raw_conversation_id = kwargs.get("conversation_id")
-    if not isinstance(raw_conversation_id, str) or not raw_conversation_id.strip():
+    if (
+        not isinstance(raw_conversation_id, str)
+        or not raw_conversation_id
+        or raw_conversation_id != raw_conversation_id.strip()
+    ):
         raise ToolError(f"{_TOOL_NAME} requires a conversation context.", tool_name=_TOOL_NAME)
-    conversation_id = raw_conversation_id.strip()
+    conversation_id = raw_conversation_id
 
-    if cleaned_ref.startswith("art_"):
+    if ref.startswith("art_"):
         return await materialize_artifact_attachment(
-            artifact_id=cleaned_ref,
+            artifact_id=ref,
             fmt=format,
             conversation_id=conversation_id,
             tenant=tenant,
         )
-    if cleaned_ref.startswith("cr_"):
-        content_bytes, filename, content_type = await _build_from_cache(cleaned_ref, conversation_id, format)
+    if ref.startswith("cr_"):
+        content_bytes, filename, content_type = await _build_from_cache(ref, conversation_id, format)
         source = _source_tag("cr_", None, format)
     else:
         raise ToolError(
-            f"Unrecognized ref '{cleaned_ref}'. Expected 'art_*' (artifact) or 'cr_*' (cached query result).",
+            f"Unrecognized ref '{ref}'. Expected 'art_*' (artifact) or 'cr_*' (cached query result).",
             tool_name=_TOOL_NAME,
         )
 
@@ -176,7 +184,7 @@ async def save_as_file(
         "Saved attachment as file",
         event="attachment.save_as_file.complete",
         data={
-            "ref": cleaned_ref,
+            "ref": ref,
             "format": format,
             "source": source,
             "file_id": result["file_id"],
@@ -208,7 +216,12 @@ async def materialize_artifact_attachment(
             tool_name=_TOOL_NAME,
         )
 
-    existing_file = await _build_existing_artifact_file(artifact_id, fmt, conversation_id=conversation_id)
+    existing_file = await _build_existing_artifact_file(
+        artifact_id,
+        fmt,
+        conversation_id=conversation_id,
+        tenant=tenant,
+    )
     if existing_file is not None:
         logger.info(
             "Resolved artifact to existing attachment file",
@@ -252,6 +265,7 @@ async def _build_existing_artifact_file(
     fmt: str,
     *,
     conversation_id: str,
+    tenant: str,
 ) -> dict[str, Any] | None:
     """Return existing attachment metadata for artifact types that already store a file."""
     if fmt != "mp3":
@@ -268,16 +282,22 @@ async def _build_existing_artifact_file(
         return None
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
-    file_id = str(content.get("audio_file_id") or "").strip()
-    if not file_id:
+    file_id = content.get("audio_file_id")
+    if not isinstance(file_id, str) or not file_id or file_id != file_id.strip():
         raise ToolError("Podcast episode has no generated MP3 to attach.", tool_name=_TOOL_NAME)
+    attachment = await get_attachment_metadata(file_id, tenant=tenant)
+    if not attachment or attachment.get("conversation_id") != conversation_id:
+        raise ToolError(
+            "Podcast episode MP3 attachment is unavailable. Regenerate the podcast audio.",
+            tool_name=_TOOL_NAME,
+        )
     name = str(content.get("audio_filename") or f"{_slugify(str(content.get('title') or 'Podcast Episode'))}.mp3")
     size = content.get("size_bytes")
     return {
         "file_id": file_id,
-        "name": name,
-        "size": int(size) if isinstance(size, (int, float)) else 0,
-        "content_type": str(content.get("audio_content_type") or _MP3_CONTENT_TYPE),
+        "name": str(attachment.get("original_name") or name),
+        "size": int(attachment.get("file_size") or size or 0),
+        "content_type": str(attachment.get("file_type") or content.get("audio_content_type") or _MP3_CONTENT_TYPE),
     }
 
 
@@ -322,8 +342,8 @@ async def _build_from_artifact(
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_HTML_ARTIFACT_TITLES[artifact_type])
     elif artifact_type in {"records_table", "warehouse_query_result"}:
         fallback_title = "Records" if artifact_type == "records_table" else "Query Result"
-        bytes_, name, ctype = _build_query_result(
-            content, fmt, fallback_title=str(content.get("title") or fallback_title)
+        bytes_, name, ctype = await asyncio.to_thread(
+            _build_query_result, content, fmt, fallback_title=str(content.get("title") or fallback_title)
         )
     else:
         # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
@@ -351,7 +371,7 @@ async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tu
             tool_name=_TOOL_NAME,
         )
 
-    return _build_query_result(data, fmt, fallback_title=cache_id)
+    return await asyncio.to_thread(_build_query_result, data, fmt, fallback_title=cache_id)
 
 
 async def _build_report_docx(
@@ -362,7 +382,7 @@ async def _build_report_docx(
 ) -> tuple[bytes, str, str]:
     from framework.services.docx_export import markdown_to_docx
 
-    title, markdown_text = _coerce_report_content(content)
+    title, markdown_text = _report_content(content)
     docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
 
@@ -375,12 +395,12 @@ async def _build_report_pdf(
 ) -> tuple[bytes, str, str]:
     from framework.services.pdf_export import markdown_to_pdf
 
-    title, markdown_text = _coerce_report_content(content)
+    title, markdown_text = _report_content(content)
     pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
     return pdf_bytes, f"{_slugify(title)}.pdf", _PDF_CONTENT_TYPE
 
 
-def _coerce_report_content(content: dict[str, Any]) -> tuple[str, str]:
+def _report_content(content: dict[str, Any]) -> tuple[str, str]:
     """Validate report content and return ``(title, markdown_body)``.
 
     Title falls back to ``"Report"`` when missing. Empty markdown bodies fail
@@ -410,6 +430,12 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
             "Cached query result has no 'records' array — only tabular results can be materialized.",
             tool_name=_TOOL_NAME,
         )
+    if len(records) > _MAX_TABULAR_EXPORT_ROWS:
+        raise ToolError(
+            f"Tabular export has {len(records):,} rows; maximum is {_MAX_TABULAR_EXPORT_ROWS:,}. "
+            "Re-run the query with a smaller limit before saving it as a file.",
+            tool_name=_TOOL_NAME,
+        )
 
     raw_fields = data.get("fields")
     if isinstance(raw_fields, list) and raw_fields:
@@ -421,8 +447,14 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
             "Cached query result has no usable column names (need 'fields' or non-empty record dicts).",
             tool_name=_TOOL_NAME,
         )
+    if len(records) * len(fields) > _MAX_TABULAR_EXPORT_CELLS:
+        raise ToolError(
+            f"Tabular export has {len(records) * len(fields):,} cells; maximum is "
+            f"{_MAX_TABULAR_EXPORT_CELLS:,}. Re-run the query with fewer rows or columns.",
+            tool_name=_TOOL_NAME,
+        )
 
-    rows = [_coerce_row(record, fields) for record in records]
+    rows = [_row_values(record, fields) for record in records]
     escaped_fields = [_escape_spreadsheet_formula(field) for field in fields]
     escaped_rows = [[_escape_spreadsheet_formula(value) for value in row] for row in rows]
     title_slug = _slugify(fallback_title) or "query-result"
@@ -453,7 +485,7 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
     raise ToolError(f"Unsupported tabular format '{fmt}'.", tool_name=_TOOL_NAME)
 
 
-def _coerce_row(record: Any, fields: list[str]) -> list[Any]:
+def _row_values(record: Any, fields: list[str]) -> list[Any]:
     """Project a single record into ``fields`` order. Non-scalars become JSON strings.
 
     Records may be dicts (the typical execute_sql shape) or lists already
@@ -470,13 +502,13 @@ def _coerce_row(record: Any, fields: list[str]) -> list[Any]:
             tool_name=_TOOL_NAME,
         )
 
-    coerced: list[Any] = []
+    row: list[Any] = []
     for value in values:
         if value is None or isinstance(value, (str, int, float, bool)):
-            coerced.append(value)
+            row.append(value)
         else:
-            coerced.append(json.dumps(value, default=str))
-    return coerced
+            row.append(json.dumps(value, default=str))
+    return row
 
 
 def _escape_spreadsheet_formula(value: Any) -> Any:

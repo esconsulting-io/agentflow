@@ -7,7 +7,11 @@ from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from tools.internal import background_sub_agents
-from tools.internal.background_sub_agents import _build_progress_context, _elapsed_seconds_since
+from tools.internal.background_sub_agents import (
+    _bounded_terminal_output,
+    _build_progress_context,
+    _elapsed_seconds_since,
+)
 
 
 def _part(part_type: str, content: str | None = None, **kwargs):
@@ -42,6 +46,53 @@ def test_build_progress_context_folds_tool_activity_after_agent_text():
     assert messages[0]["role"] == "assistant"
     assert messages[0]["content"].startswith("Searching now.\n\n[Called tool: search_web]")
     assert messages[1] == {"role": "user", "content": "[Tool result: search_web] {'count': 3}"}
+
+
+def test_build_progress_context_redacts_tool_inputs_and_outputs():
+    messages = _build_progress_context(
+        [
+            _part(
+                "tool_request",
+                tool_name="search_web",
+                input_data={"query": "renewal", "api_key": "secret-value"},
+            ),
+            _part(
+                "tool_response",
+                tool_name="search_web",
+                output_data={"authorization": "Bearer secret-token", "count": 3},
+            ),
+        ]
+    )
+
+    rendered = "\n".join(message["content"] for message in messages)
+    assert "secret-value" not in rendered
+    assert "secret-token" not in rendered
+    assert "[REDACTED]" in rendered
+
+
+def test_bounded_terminal_output_truncates_large_payload():
+    compacted, was_truncated = _bounded_terminal_output({"items": ["x" * 1000] * 30})
+
+    assert was_truncated is True
+    assert compacted["truncated"] is True
+    assert len(compacted["preview"]) < 13000
+
+
+def test_bounded_terminal_output_does_not_redact_actual_result_payload():
+    output, was_truncated = _bounded_terminal_output({"token": "keep-visible-result"})
+
+    assert was_truncated is False
+    assert output == {"token": "keep-visible-result"}
+
+
+def test_message_mode_is_exact():
+    with pytest.raises(ToolError, match="mode must be"):
+        background_sub_agents._require_message_mode(" SEND ")
+
+
+def test_progress_question_rejects_overlong_question():
+    with pytest.raises(ToolError, match="question cannot exceed"):
+        background_sub_agents._progress_question_or_default("x" * 1001)
 
 
 def test_elapsed_seconds_since_accepts_naive_database_timestamps():

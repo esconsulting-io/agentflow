@@ -638,11 +638,10 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
 
 
 @pytest.mark.asyncio
-async def test_retrieval_tool_passes_history_to_search_params(monkeypatch: pytest.MonkeyPatch):
+async def test_retrieval_tool_uses_exact_search_params(monkeypatch: pytest.MonkeyPatch):
     import tools.internal.retrieval as retrieval_module
 
     captured_params = []
-    history = [{"role": "user", "content": "What were we discussing?"}]
 
     monkeypatch.setattr(
         retrieval_module,
@@ -660,22 +659,17 @@ async def test_retrieval_tool_passes_history_to_search_params(monkeypatch: pytes
         result
         async for result in retrieval_module.retrieval(
             query="docs",
-            conversation_history=history,
-            metadata_filters={"category": "support"},
-            freshness_boost=True,
-            freshness_half_life_days=14,
-            title_alpha=0.7,
-            field_alphas={"heading": 0.4},
+            limit=7,
+            search_type="keyword",
         )
     ]
 
     assert results
-    assert captured_params[0].conversation_history is history
-    assert captured_params[0].metadata_filters == {"category": "support"}
-    assert captured_params[0].freshness_boost is True
-    assert captured_params[0].freshness_half_life_days == 14
-    assert captured_params[0].title_alpha == 0.7
-    assert captured_params[0].field_alphas == {"heading": 0.4}
+    assert captured_params[0].query == "docs"
+    assert captured_params[0].top_k == 7
+    assert captured_params[0].search_type.value == "keyword"
+    assert captured_params[0].metadata_filters is None
+    assert captured_params[0].freshness_boost is None
 
 
 @pytest.mark.asyncio

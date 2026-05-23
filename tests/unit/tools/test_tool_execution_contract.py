@@ -664,29 +664,8 @@ async def test_ask_question_tool_accepts_freeform_without_options(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_ask_question_tool_normalizes_single_freeform_placeholder_option(monkeypatch: pytest.MonkeyPatch):
+async def test_ask_question_tool_rejects_single_freeform_placeholder_option():
     from tools.internal import ask_question as ask_question_module
-
-    class StubQuestionManager:
-        def register_request(self, request):
-            response_future = asyncio.get_running_loop().create_future()
-            response_future.set_result(
-                ask_question_module.QuestionResponse(
-                    request_id=request.id,
-                    responder="unit-test",
-                    answers={"account": "Acme Corp"},
-                )
-            )
-            return response_future
-
-        async def cancel_request(self, _request_id: str) -> bool:
-            return True
-
-    monkeypatch.setattr(
-        ask_question_module,
-        "get_question_manager",
-        lambda: StubQuestionManager(),
-    )
 
     ask_question_tool = ask_question_module.ask_question.get()
     payload = {
@@ -704,10 +683,8 @@ async def test_ask_question_tool_normalizes_single_freeform_placeholder_option(m
     async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
         events.append(event)
 
-    required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
-    assert len(required) == 1
-    assert required[0].content["questions"][0]["options"] == []
-    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    assert not any(e.type == EventType.QUESTION_REQUIRED for e in events)
+    assert any(e.type == EventType.ERROR for e in events)
 
 
 @pytest.mark.asyncio

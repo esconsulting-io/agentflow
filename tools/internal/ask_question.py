@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 import uuid
 
+from pydantic import ValidationError
 from typing_extensions import NotRequired, TypedDict
 
 from config.settings import MAIN_AGENT_NAME
@@ -31,6 +32,11 @@ _QUESTION_AGENT_NAMES = (
     "ResearchAgent",
     "SnowflakeAgent",
 )
+_MAX_QUESTIONS = 3
+_MAX_PROMPT_CHARS = 500
+_MAX_OPTIONS_PER_QUESTION = 8
+_MAX_OPTION_ID_CHARS = 80
+_MAX_OPTION_LABEL_CHARS = 160
 
 _BASE_METADATA = EventMetadata(
     icon="document_text",
@@ -82,25 +88,6 @@ class QuestionPayload(TypedDict):
     allow_freeform: NotRequired[bool]
 
 
-_FREEFORM_PLACEHOLDER_OPTION_IDS = frozenset({"freeform", "free-form", "free_form", "custom", "other", "write-in"})
-
-
-def _normalize_question_payload(raw: Any) -> Any:
-    """Clean common LLM-facing shape mistakes before strict model validation."""
-    if not isinstance(raw, dict):
-        return raw
-
-    normalized = dict(raw)
-    options = normalized.get("options")
-    if normalized.get("allow_freeform") is True and isinstance(options, list) and len(options) == 1:
-        option = options[0]
-        if isinstance(option, dict):
-            option_id = option.get("id")
-            if isinstance(option_id, str) and option_id.strip().lower() in _FREEFORM_PLACEHOLDER_OPTION_IDS:
-                normalized["options"] = []
-    return normalized
-
-
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
     if not isinstance(raw_questions, list) or not raw_questions:
         raise ToolError(
@@ -109,17 +96,57 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
             error_type="VALIDATION_ERROR",
             inputs={"questions": raw_questions},
         )
+    if len(raw_questions) > _MAX_QUESTIONS:
+        raise ToolError(
+            tool_name="ask_question",
+            message=f"questions cannot contain more than {_MAX_QUESTIONS} items",
+            error_type="VALIDATION_ERROR",
+            inputs={"question_count": len(raw_questions)},
+        )
     parsed: list[QuestionItem] = []
     for i, raw in enumerate(raw_questions):
         try:
-            parsed.append(QuestionItem.model_validate(_normalize_question_payload(raw)))
-        except Exception as e:
+            question = QuestionItem.model_validate(raw)
+        except ValidationError as e:
             raise ToolError(
                 tool_name="ask_question",
                 message=f"Invalid question at index {i}: {e}",
                 error_type="VALIDATION_ERROR",
                 inputs={"question": raw},
             ) from e
+        if question.allow_freeform and question.options:
+            raise ToolError(
+                tool_name="ask_question",
+                message=f"Freeform question at index {i} must not include options",
+                error_type="VALIDATION_ERROR",
+                inputs={"question_id": question.id},
+            )
+        if len(question.prompt) > _MAX_PROMPT_CHARS:
+            raise ToolError(
+                tool_name="ask_question",
+                message=f"Question prompt at index {i} cannot exceed {_MAX_PROMPT_CHARS} characters",
+                error_type="VALIDATION_ERROR",
+                inputs={"question_id": question.id},
+            )
+        if len(question.options) > _MAX_OPTIONS_PER_QUESTION:
+            raise ToolError(
+                tool_name="ask_question",
+                message=f"Question at index {i} cannot contain more than {_MAX_OPTIONS_PER_QUESTION} options",
+                error_type="VALIDATION_ERROR",
+                inputs={"question_id": question.id, "option_count": len(question.options)},
+            )
+        for option in question.options:
+            if len(option.id) > _MAX_OPTION_ID_CHARS or len(option.label) > _MAX_OPTION_LABEL_CHARS:
+                raise ToolError(
+                    tool_name="ask_question",
+                    message=(
+                        f"Question option at index {i} exceeds the maximum id or label length "
+                        f"({_MAX_OPTION_ID_CHARS}/{_MAX_OPTION_LABEL_CHARS})"
+                    ),
+                    error_type="VALIDATION_ERROR",
+                    inputs={"question_id": question.id, "option_id": option.id[:_MAX_OPTION_ID_CHARS]},
+                )
+        parsed.append(question)
     return parsed
 
 
@@ -170,23 +197,22 @@ async def ask_question(
     )
 
     response_future = manager.register_request(request)
-
-    yield Event(
-        type=EventType.QUESTION_REQUIRED,
-        call_id=call_id,
-        parent_call_id=kwargs.get("parent_call_id"),
-        root_call_id=kwargs.get("root_call_id"),
-        content={
-            "id": request.id,
-            "tool_name": request.tool_name,
-            "questions": [q.model_dump() for q in parsed_questions],
-            "conversation_id": request.conversation_id,
-            "call_id": call_id,
-        },
-        metadata=_BASE_METADATA.with_description("Waiting for user response..."),
-    )
-
     try:
+        yield Event(
+            type=EventType.QUESTION_REQUIRED,
+            call_id=call_id,
+            parent_call_id=kwargs.get("parent_call_id"),
+            root_call_id=kwargs.get("root_call_id"),
+            content={
+                "id": request.id,
+                "tool_name": request.tool_name,
+                "questions": [q.model_dump() for q in parsed_questions],
+                "conversation_id": request.conversation_id,
+                "call_id": call_id,
+            },
+            metadata=_BASE_METADATA.with_description("Waiting for user response..."),
+        )
+
         cancellation_token = kwargs.get("cancellation_token")
         if not isinstance(cancellation_token, asyncio.Event):
             cancellation_token = None
@@ -197,7 +223,7 @@ async def ask_question(
             request_id=request.id,
             call_id=call_id,
         )
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, GeneratorExit):
         await manager.cancel_request(request.id)
         raise
 
