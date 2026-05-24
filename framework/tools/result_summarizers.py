@@ -54,7 +54,7 @@ def _get_total(result: dict, items: list) -> int:
     return len(items)
 
 
-def _summarize_record_list(result: dict, items_key: str) -> dict:
+def summarize_record_list(result: dict, items_key: str) -> dict:
     """Generic: extract items from a key, return total + fields + preview."""
     items = result.get(items_key, [])
     fields = list(items[0].keys()) if items else []
@@ -65,7 +65,7 @@ def _summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def _infer_record_object_type(result: dict[str, Any]) -> str:
+def infer_record_object_type(result: dict[str, Any]) -> str:
     object_type_raw = result.get("object_type")
     if isinstance(object_type_raw, str) and object_type_raw.strip():
         return object_type_raw.strip()
@@ -104,14 +104,14 @@ def _format_count_label(total: int, singular: str) -> str:
 
 
 def _summarize_records(result: dict) -> dict:
-    summary = _summarize_record_list(result, "records")
+    summary = summarize_record_list(result, "records")
     if "object_types" in result:
         summary["object_types"] = result["object_types"]
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]
     if "pagination" in result:
         summary["pagination"] = result["pagination"]
-    object_type = _infer_record_object_type(result)
+    object_type = infer_record_object_type(result)
     if object_type:
         summary["object_type"] = object_type
     summary["title"] = f"{str(object_type).title()} records" if object_type else "Records"
@@ -120,11 +120,11 @@ def _summarize_records(result: dict) -> dict:
 
 
 def _summarize_emails(result: dict) -> dict:
-    return _summarize_record_list(result, "emails")
+    return summarize_record_list(result, "emails")
 
 
 def _summarize_meetings(result: dict) -> dict:
-    return _summarize_record_list(result, "meetings")
+    return summarize_record_list(result, "meetings")
 
 
 def _summarize_tasks(result: dict) -> dict:
@@ -146,7 +146,7 @@ def _summarize_tasks(result: dict) -> dict:
 
 
 def _summarize_threads(result: dict) -> dict:
-    return _summarize_record_list(result, "threads")
+    return summarize_record_list(result, "threads")
 
 
 def _summarize_slack_messages(result: dict, *, title: str, item_label: str) -> dict:
@@ -447,3 +447,19 @@ async def cache_large_result(
         "tool_name": tool_name,
         "summary": summary,
     }
+
+
+__all__ = [
+    "ALWAYS_CACHE",
+    "CACHE_THRESHOLD",
+    "DEFAULT_TTL_SECONDS",
+    "TTL_COMMS",
+    "TTL_CRM",
+    "TTL_METADATA",
+    "TTL_REALTIME",
+    "cache_large_result",
+    "ensure_artifact_result_summarizers_initialized",
+    "infer_record_object_type",
+    "register_cached_tool",
+    "summarize_record_list",
+]

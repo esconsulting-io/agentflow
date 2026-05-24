@@ -24,8 +24,8 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """
     risk_level = result.get("risk_level")
     health_score = result.get("health_score")
-    signals = result.get("signals") if isinstance(result.get("signals"), list) else []
-    risk_factors = result.get("risk_factors") if isinstance(result.get("risk_factors"), list) else []
+    signals = result.get("signals", [])
+    risk_factors = result.get("risk_factors", [])
     subtitle_parts = []
     if risk_level:
         subtitle_parts.append(f"{risk_level} risk")

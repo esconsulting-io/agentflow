@@ -30,7 +30,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     To revise: add `id="art_xxx"` attribute.
     """
     recs = result.get("recommendations", [])
-    summary_text = result.get("summary", "") if isinstance(result.get("summary"), str) else ""
+    summary_text = result.get("summary", "")
     raw_name = result.get("account_name")
     account_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
     title = f"{account_name} summary" if account_name else "Account summary"

@@ -30,7 +30,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     `<company_news ref="CACHE_ID" />` — emit after `company_news` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    summary_text = result.get("summary", "") if isinstance(result.get("summary"), str) else ""
+    summary_text = result.get("summary", "")
     raw_company = result.get("company_name")
     company = raw_company.strip() if isinstance(raw_company, str) and raw_company.strip() else None
     title = f"{company} news" if company else "Company news"

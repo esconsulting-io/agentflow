@@ -838,9 +838,9 @@ async def test_infer_default_format(artifact_type: str, expected: str | None) ->
 
 async def test_infer_default_format_agrees_with_artifact_formats() -> None:
     """Every default format must be a legal pair for save_as_file."""
-    from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
+    from framework.artifacts.attachment_formats import ARTIFACT_DEFAULT_FORMAT, ARTIFACT_FORMATS
 
-    for artifact_type, default_fmt in save_as_file_module._DEFAULT_FORMAT_BY_ARTIFACT.items():
+    for artifact_type, default_fmt in ARTIFACT_DEFAULT_FORMAT.items():
         allowed = ARTIFACT_FORMATS.get(artifact_type)
         assert allowed is not None, f"artifact_type {artifact_type!r} missing from ARTIFACT_FORMATS"
         assert default_fmt in allowed, (

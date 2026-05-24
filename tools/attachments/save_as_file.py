@@ -20,11 +20,14 @@ from pydantic import BaseModel, Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.attachment_formats import (
+    ARTIFACT_DEFAULT_FORMAT,
     ARTIFACT_FORMATS,
     CACHE_FORMATS,
+    HTML_ARTIFACT_TYPES,
     artifact_source_tag,
     cache_source_tag,
 )
+from framework.artifacts.defaults import get_artifact_default
 from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.decorators import tool
@@ -41,35 +44,46 @@ _XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetm
 _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
 _MP3_CONTENT_TYPE = "audio/mpeg"
-_HTML_ARTIFACT_TITLES = {
-    "magazine": "Magazine",
-    "html_canvas": "HTML Canvas",
-    "motion_html_canvas": "Motion Canvas",
-}
 _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _SPREADSHEET_FORMULA_LEADING_CHARS = ("\t", "\r", "\n")
 _MAX_TABULAR_EXPORT_ROWS = 50000
 _MAX_TABULAR_EXPORT_CELLS = 500000
 
-# Canonical default format per artifact type, used when a caller references an
-# artifact without specifying the output format (e.g. the draft_email auto-
-# materializer that splices in ``file_id`` from a bare ``{art_id: ...}``).
-# Every entry MUST be a member of ``ARTIFACT_FORMATS[type]`` so the inferred
-# default is also a legal pair for ``save_as_file``.
-_DEFAULT_FORMAT_BY_ARTIFACT: dict[str, str] = {
-    "report": "docx",
-    "magazine": "html",
-    "html_canvas": "html",
-    "motion_html_canvas": "html",
-    "podcast_episode": "mp3",
-    "records_table": "xlsx",
-    "warehouse_query_result": "xlsx",
-}
-
 
 def infer_default_format(artifact_type: str) -> str | None:
     """Return the canonical default format for an artifact type, or None if unknown."""
-    return _DEFAULT_FORMAT_BY_ARTIFACT.get(artifact_type)
+    return ARTIFACT_DEFAULT_FORMAT.get(artifact_type)
+
+
+def _fallback_title(artifact_type: str, *, default: str | None = None) -> str:
+    """Resolve the human-readable fallback title for an artifact type.
+
+    Looks up the artifact's catalog ``label`` so the title can't drift from
+    the artifact registration. If the artifact isn't registered, falls back
+    to ``default`` when supplied; otherwise raises — the dispatcher only
+    routes known types here, so a miss without a default means the registry
+    is out of sync.
+    """
+    registered = get_artifact_default(artifact_type)
+    if registered is not None:
+        return registered.label
+    if default is not None:
+        return default
+    raise ToolError(
+        f"Artifact type '{artifact_type}' has no registered default; cannot resolve fallback title.",
+        tool_name=_TOOL_NAME,
+    )
+
+
+def _clean_title(raw: Any, fallback: str) -> str:
+    """Return ``raw.strip()`` when it's a non-blank string, else ``fallback``.
+
+    Centralizes the "non-empty string title or fallback" pattern that recurs
+    across every artifact materializer.
+    """
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return fallback
 
 
 # Source tags differentiate provenance for downstream cleanup / auditing.
@@ -291,7 +305,8 @@ async def _build_existing_artifact_file(
             "Podcast episode MP3 attachment is unavailable. Regenerate the podcast audio.",
             tool_name=_TOOL_NAME,
         )
-    name = str(content.get("audio_filename") or f"{_slugify(str(content.get('title') or 'Podcast Episode'))}.mp3")
+    title = _clean_title(content.get("title"), _fallback_title("podcast_episode"))
+    name = str(content.get("audio_filename") or f"{_slugify(title)}.mp3")
     size = content.get("size_bytes")
     return {
         "file_id": file_id,
@@ -338,12 +353,14 @@ async def _build_from_artifact(
             bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant, conversation_id=conversation_id)
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
-    elif artifact_type in _HTML_ARTIFACT_TITLES:
-        bytes_, name, ctype = _build_html_artifact(content, fallback_title=_HTML_ARTIFACT_TITLES[artifact_type])
+    elif artifact_type in HTML_ARTIFACT_TYPES:
+        bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
     elif artifact_type in {"records_table", "warehouse_query_result"}:
-        fallback_title = "Records" if artifact_type == "records_table" else "Query Result"
         bytes_, name, ctype = await asyncio.to_thread(
-            _build_query_result, content, fmt, fallback_title=str(content.get("title") or fallback_title)
+            _build_query_result,
+            content,
+            fmt,
+            fallback_title=_clean_title(content.get("title"), _fallback_title(artifact_type)),
         )
     else:
         # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
@@ -403,10 +420,11 @@ async def _build_report_pdf(
 def _report_content(content: dict[str, Any]) -> tuple[str, str]:
     """Validate report content and return ``(title, markdown_body)``.
 
-    Title falls back to ``"Report"`` when missing. Empty markdown bodies fail
-    loud — silently producing an empty file would mask a corrupted artifact.
+    Title falls back to the ``report`` artifact's catalog label when missing.
+    Empty markdown bodies fail loud — silently producing an empty file would
+    mask a corrupted artifact.
     """
-    title = str(content.get("title") or "Report").strip() or "Report"
+    title = _clean_title(content.get("title"), _fallback_title("report"))
     markdown_text = content.get("content")
     if not isinstance(markdown_text, str) or not markdown_text.strip():
         raise ToolError("Report artifact has no content to materialize.", tool_name=_TOOL_NAME)
@@ -418,7 +436,7 @@ def _build_html_artifact(content: dict[str, Any], *, fallback_title: str) -> tup
     if not isinstance(html, str) or not html.strip():
         raise ToolError(f"{fallback_title} artifact has no html to materialize.", tool_name=_TOOL_NAME)
 
-    title = str(content.get("title") or fallback_title).strip() or fallback_title
+    title = _clean_title(content.get("title"), fallback_title)
     return html.encode("utf-8"), f"{_slugify(title)}.html", _HTML_CONTENT_TYPE
 
 
