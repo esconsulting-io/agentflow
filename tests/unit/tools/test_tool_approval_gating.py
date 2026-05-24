@@ -41,6 +41,7 @@ def test_side_effecting_product_tools_require_approval():
         "manage_recording_bot",
         "post_meeting_notes_to_slack",
         "send_email",
+        "send_slack_dm",
         "send_slack_message",
         "toggle_task",
         "update_meeting",

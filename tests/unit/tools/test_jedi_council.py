@@ -253,10 +253,79 @@ async def test_bounds_reject_out_of_range_values():
         await _run_tool(question="Big question", council_size=3, rounds=99)
 
 
-async def test_casting_fallback_on_bad_json():
-    """If casting LLM returns garbage, the tool falls back to a default cast
-    drawn from the roster/pool."""
+async def test_casting_exhausted_raises_when_every_model_fails():
+    """When every casting model errors (bad JSON, provider down), the tool
+    surfaces the failure instead of silently fabricating a cast."""
     bogus_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json at all"))])
+
+    async def create_chat_completion(**kwargs):
+        if kwargs.get("stream"):
+            raise AssertionError("synthesis must not run if casting failed")
+        return bogus_response
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=3, rounds=1)
+
+    # The exception is caught by the outer handler and surfaced as an error result.
+    final = results[-1]
+    assert final["type"] == "jedi_council_error"
+    assert "casting" in final["error"].lower()
+
+
+async def test_casting_exhausted_raises_when_every_model_returns_empty_cast():
+    """A well-formed ``{"cast": []}`` from every casting model is just as much a
+    systemic failure as a JSON-parse error — backfilling a full council from
+    the roster would hide the outage."""
+    empty_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"cast": []})))]
+    )
+
+    async def create_chat_completion(**kwargs):
+        if kwargs.get("stream"):
+            raise AssertionError("synthesis must not run if casting produced no Jedi")
+        return empty_response
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=3, rounds=1)
+
+    final = results[-1]
+    assert final["type"] == "jedi_council_error"
+    assert "casting" in final["error"].lower()
+
+
+async def test_partial_cast_is_backfilled_when_models_succeed():
+    """When at least one casting model returns valid JSON but with fewer/invalid
+    Jedi than requested, the tool backfills from the roster/pool — backfill
+    still applies to partial successes."""
+    # Valid JSON, but only one Jedi (council_size=3 is requested).
+    partial = {
+        "cast": [
+            {
+                "name": "Master Yoda",
+                "pov": "risk-first",
+                "model": "anthropic/claude-opus-4-6",
+            }
+        ]
+    }
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(partial)))])
 
     async def _synth_stream():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="synth"))])
@@ -264,7 +333,7 @@ async def test_casting_fallback_on_bad_json():
     async def create_chat_completion(**kwargs):
         if kwargs.get("stream"):
             return _synth_stream()
-        return bogus_response
+        return response
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
         from framework.models.executable import Event, EventMetadata, EventType
@@ -290,10 +359,9 @@ async def test_casting_fallback_on_bad_json():
     ):
         results = await _run_tool(question="x", council_size=3, rounds=1)
 
-    # We still get a complete run — fallback cast used.
     final = results[-1]
     assert "answer" in final
-    assert len(final["cast"]) == 3  # backfill produced 3 names
+    assert len(final["cast"]) == 3  # 1 from the LLM, 2 backfilled from the roster
 
 
 async def test_jedi_turn_error_does_not_kill_debate():
@@ -446,6 +514,51 @@ async def test_per_jedi_fallback_gives_up_after_full_chain():
     # The tool still completes (synthesis runs over the placeholders).
     final = results[-1]
     assert "answer" in final
+
+
+async def test_synthesis_exhausted_raises_when_every_model_fails():
+    """When every synthesis model errors before producing any tokens, the tool
+    surfaces the failure instead of returning a canned 'could not converge' string."""
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "a", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "b", "model": "openai/gpt-5.4"},
+        ]
+    }
+    casting_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(casting)))])
+
+    async def create_chat_completion(**kwargs):
+        if kwargs.get("stream"):
+            raise RuntimeError("synthesis provider down")
+        return casting_response
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "I speak."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.jedi_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.jedi_agent.JediAgent.execute_as_tool", new=_debater_events),
+        patch("agents.jedi_agent.JediAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert final["type"] == "jedi_council_error"
+    assert "synthesis" in final["error"].lower()
 
 
 async def test_fallback_chain_prefers_cross_provider():

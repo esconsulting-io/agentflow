@@ -11,6 +11,7 @@ from tools.slack.slack_tools import (
     list_slack_channels,
     post_meeting_notes_to_slack,
     search_slack_messages,
+    send_slack_dm,
     send_slack_message,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "list_slack_channels",
     "post_meeting_notes_to_slack",
     "search_slack_messages",
+    "send_slack_dm",
     "send_slack_message",
 ]

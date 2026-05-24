@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.llm.response_formats import strict_json_schema
 from tools.internal._jedi_council_personas import (
     JEDI_ROSTER,
     MODEL_POOL,
@@ -54,33 +55,25 @@ def build_casting_prompt(question: str, council_size: int) -> str:
 
 
 # Strict JSON schema handed to the LLM as ``response_format``.
-CASTING_RESPONSE_FORMAT: dict[str, Any] = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "jedi_cast",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "cast": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "properties": {
-                            "name": {"type": "string"},
-                            "pov": {"type": "string"},
-                            "model": {"type": "string"},
-                        },
-                        "required": ["name", "pov", "model"],
-                    },
+CASTING_RESPONSE_FORMAT: dict[str, Any] = strict_json_schema(
+    "jedi_cast",
+    properties={
+        "cast": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "name": {"type": "string"},
+                    "pov": {"type": "string"},
+                    "model": {"type": "string"},
                 },
+                "required": ["name", "pov", "model"],
             },
-            "required": ["cast"],
         },
     },
-}
+    required=["cast"],
+)
 
 
 # ---------------------------------------------------------------------------

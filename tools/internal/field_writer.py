@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import ensure_request_cache
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
@@ -30,16 +30,38 @@ query GetFieldObjectValue($input: GetFieldObjectValueInput!) {
   }
 }"""
 
-_field_id_cache: dict[tuple[str, str], str] = {}
+# Sentinel cached when ``FieldByName`` returns no field, so a missing-field
+# verdict for ``field_name`` is short-circuited on later calls in the same
+# request instead of re-querying the GraphQL API. The read path in
+# ``_resolve_field_id`` relies on this sentinel being falsy: ``cached or None``
+# maps the empty string back to None for callers, while a real (truthy) UUID
+# returns as-is.
+_FIELD_MISSING = ""
+
+_REQUEST_CACHE_FIELD_IDS_KEY = "account_field_ids"
+
+
+def _ensure_field_id_cache() -> dict[str, str]:
+    request_cache = ensure_request_cache()
+    cache = request_cache.get(_REQUEST_CACHE_FIELD_IDS_KEY)
+    if not isinstance(cache, dict):
+        cache = {}
+        request_cache[_REQUEST_CACHE_FIELD_IDS_KEY] = cache
+    return cache
 
 
 async def _resolve_field_id(field_name: str, *, tool_name: str) -> str | None:
-    """Resolve a field name to its UUID, using in-process cache."""
-    tenant_id = get_tenant_id() or "_"
-    cache_key = (tenant_id, field_name)
-    field_id = _field_id_cache.get(cache_key)
-    if field_id:
-        return field_id
+    """Resolve a field name to its UUID, using a request-scoped cache.
+
+    The request cache is bound to the current execution context (one mapping
+    per request/tool-task root) so different tenants in the same worker process
+    never share field-id entries, and a stale entry can only outlive its own
+    request — not the worker.
+    """
+    cache = _ensure_field_id_cache()
+    cached = cache.get(field_name)
+    if cached is not None:
+        return cached or None
 
     field_data = await execute_graphql(
         "FieldByName",
@@ -49,9 +71,10 @@ async def _resolve_field_id(field_name: str, *, tool_name: str) -> str | None:
     )
     field = (field_data or {}).get("fieldByName")
     if not field or not field.get("id"):
+        cache[field_name] = _FIELD_MISSING
         return None
     field_id = str(field["id"])
-    _field_id_cache[cache_key] = field_id
+    cache[field_name] = field_id
     return field_id
 
 
@@ -101,7 +124,8 @@ async def write_account_field(
 ) -> None:
     """Write a value to an account custom field via GQL.
 
-    Caches field ID lookups in-process to avoid repeated queries.
+    Caches field ID lookups in the request-scoped cache so repeated writes in
+    the same request reuse a single ``FieldByName`` query.
 
     Raises when persistence fails so callers can log and surface real write
     failures instead of silently pretending the cache was saved.

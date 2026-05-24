@@ -261,8 +261,15 @@ async def _cast_council(
     tenant_id: str | None,
 ) -> list[dict[str, str]]:
     """One LLM call returning strict JSON. Cascades through CASTING_MODELS on
-    failure (billing, rate limit, provider outage). Falls back to a hand-picked
-    cast if every model fails."""
+    failure (billing, rate limit, provider outage).
+
+    Raises ``ToolError`` when no casting model produces any usable Jedi —
+    silently fabricating a full cast from the roster hides systemic outages and
+    produces a debate where no member's POV came from the LLM. Partial casts
+    (LLM returned at least one valid Jedi but fewer than ``council_size``) are
+    still backfilled from the roster — that's a recoverable shape mismatch,
+    not a total failure.
+    """
     prompt = build_casting_prompt(question, council_size)
     messages = [{"role": "user", "content": prompt}]
 
@@ -296,13 +303,6 @@ async def _cast_council(
             )
             continue
 
-    if not cast and last_error is not None:
-        logger.warning(
-            "Jedi Council casting exhausted all models; using default cast",
-            event="jedi_council.casting_fallback",
-            data={"error": redact_text(str(last_error), max_chars=240)},
-        )
-
     # Validate the strict JSON cast against the known roster/model pool.
     roster_set = set(JEDI_ROSTER)
     pool_set = set(MODEL_POOL)
@@ -325,9 +325,24 @@ async def _cast_council(
         if len(clean) == council_size:
             break
 
+    if not clean:
+        # Every casting model either errored or returned a cast with no usable
+        # Jedi (empty, all unknown names, all invalid models). Raise instead of
+        # silently fabricating a full cast — backfill belongs to partial
+        # results, not to systemic outages or universally broken outputs.
+        raise ToolError(
+            "Jedi Council casting failed: no casting model produced a usable Jedi.",
+            tool_name="jedi_council",
+            details={"last_error": redact_text(str(last_error), max_chars=240)} if last_error else None,
+            error_type="CASTING_EXHAUSTED",
+        )
+
     if len(clean) < council_size:
-        # Backfill from roster/pool deterministically so the council always convenes,
-        # cycling through POV_EXAMPLES and MODEL_POOL by index.
+        # Partial cast — the LLM returned fewer valid Jedi than we asked for
+        # (e.g. picked an unknown name, repeated one, dropped a model id).
+        # Backfill from roster/pool deterministically so the council always
+        # convenes at the requested size, cycling through POV_EXAMPLES and
+        # MODEL_POOL by index.
         remaining_names = [n for n in JEDI_ROSTER if n not in used_names]
         for i, name in enumerate(remaining_names):
             if len(clean) >= council_size:
@@ -556,6 +571,12 @@ async def _stream_synthesis(
 
     Yields ``{"artifact_id": ...}`` deltas at each content update so the
     frontend re-fetches and shows the synthesis growing in real time.
+
+    Cascades through ``SYNTHESIZER_MODELS`` on failure. If every synthesis
+    model errors before producing a single token, raises ``ToolError`` so the
+    caller can surface a real failure instead of a canned "could not converge"
+    string. Partial streams (a fallback model produced some text before the
+    next failure) are persisted as-is.
     """
     prompt = build_synthesis_prompt(question, cast, transcript)
     messages = [{"role": "user", "content": prompt}]
@@ -612,14 +633,16 @@ async def _stream_synthesis(
             continue
 
     if last_error is not None and not synthesis_text:
-        logger.warning(
-            "Jedi Council synthesis exhausted all models",
-            event="jedi_council.synthesis_failed",
-            data={"error": redact_text(str(last_error), max_chars=240)},
-        )
-        synthesis_text = (
-            "The Council deliberated but could not converge on a final synthesis "
-            "(every synthesis model failed). See the transcript for each member's argument."
+        # Every synthesis model failed before producing a single token. Raise
+        # so the tool surfaces a real error instead of returning a canned
+        # "could not converge" string the caller can't distinguish from a
+        # successful synthesis. Partial streams (synthesis_text non-empty)
+        # are still persisted below.
+        raise ToolError(
+            "Jedi Council synthesis failed: every synthesis model errored.",
+            tool_name="jedi_council",
+            details={"last_error": redact_text(str(last_error), max_chars=240)},
+            error_type="SYNTHESIS_EXHAUSTED",
         )
 
     # Final persist
