@@ -50,108 +50,87 @@ class ConversationTitleService:
     async def _do_generate_title(self, message: str, conversation_id: str, max_length: int) -> str | None:
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
-        try:
-            if not self.llm_service:
-                try:
-                    self.llm_service = ServiceRegistry.get("llm_service", LLMService)
-                except ValueError:
-                    self.llm_service = self._auto_initialize_llm_service()
-
-            # Create a simple prompt for the LLM to generate a title
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a helpful assistant that generates concise, descriptive titles for conversations "
-                        "with AI agents. Given a user message (which may be truncated), generate a concise, "
-                        "descriptive title for the conversation. Return only the title, with no additional text, "
-                        "quotes, or explanations."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Generate a title (maximum {max_length} characters) for a conversation "
-                        f"that starts with this message:\n\n{truncated_message}"
-                    ),
-                },
-            ]
-
-            logger.debug(
-                f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
-            )
-
-            # Use title-specific configuration for optimal cost/performance
-            from config.settings import (
-                DEFAULT_TITLE_LLM_MODEL,
-                DEFAULT_TITLE_LLM_TEMPERATURE,
-                DEFAULT_TITLE_MAX_TOKENS,
-            )
-
-            logger.debug(
-                f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
-                f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
-            )
-
-            # Title generation is a background / non-interactive LLM call,
-            # so use the cheaper ``flex`` service tier when configured.
-            from framework.llm.litellm_service import get_background_service_tier
-
-            response = await self.llm_service.create_chat_completion(
-                messages=messages,
-                model=DEFAULT_TITLE_LLM_MODEL,
-                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
-                max_tokens=DEFAULT_TITLE_MAX_TOKENS,
-                stream=False,
-                tools=None,
-                tool_choice="auto",
-                # Pin minimal reasoning explicitly: titles should
-                # always use the cheapest/fastest reasoning path, and
-                # pinning here protects against future global-default
-                # changes bleeding into the title latency budget.
-                reasoning_effort="low",
-                tenant_id=get_tenant_id(),
-                service_tier=get_background_service_tier(),
-                model_use_case="title",
-            )
-
-            # Extract title from response
-            if hasattr(response, "choices") and response.choices:
-                title = response.choices[0].message.content.strip()
-            else:
-                # Handle different response formats
-                title = str(response).strip()
-
-            # Ensure the title isn't too long
-            if len(title) > max_length:
-                title = title[: max_length - 3] + "..."
-
-            # Store in memory cache
-            self._conversation_titles[conversation_id] = title
-
-            # Persist title to database
-            await self._persist_title_to_database(conversation_id, title)
-
-            logger.info(f"Generated and persisted title for conversation {conversation_id}: {title}")
-            return title
-
-        except Exception as e:
-            logger.error(
-                f"Error generating conversation title for {conversation_id}: {e}",
-                exc_info=True,
-            )
-            # Generate fallback title
-            fallback_title = self.get_fallback_title(message, max_length)
-            self._conversation_titles[conversation_id] = fallback_title
-
-            # Persist fallback title to database
+        if not self.llm_service:
             try:
-                await self._persist_title_to_database(conversation_id, fallback_title)
-            except (ValueError, TypeError, RuntimeError) as persist_error:
-                logger.error(f"Failed to persist fallback title to database: {persist_error}")
+                self.llm_service = ServiceRegistry.get("llm_service", LLMService)
+            except ValueError:
+                self.llm_service = self._auto_initialize_llm_service()
 
-            logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
-            return fallback_title
+        # Create a simple prompt for the LLM to generate a title
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a helpful assistant that generates concise, descriptive titles for conversations "
+                    "with AI agents. Given a user message (which may be truncated), generate a concise, "
+                    "descriptive title for the conversation. Return only the title, with no additional text, "
+                    "quotes, or explanations."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Generate a title (maximum {max_length} characters) for a conversation "
+                    f"that starts with this message:\n\n{truncated_message}"
+                ),
+            },
+        ]
+
+        logger.debug(f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}...")
+
+        # Use title-specific configuration for optimal cost/performance
+        from config.settings import (
+            DEFAULT_TITLE_LLM_MODEL,
+            DEFAULT_TITLE_LLM_TEMPERATURE,
+            DEFAULT_TITLE_MAX_TOKENS,
+        )
+
+        logger.debug(
+            f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
+            f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
+        )
+
+        # Title generation is a background / non-interactive LLM call,
+        # so use the cheaper ``flex`` service tier when configured.
+        from framework.llm.litellm_service import get_background_service_tier
+
+        response = await self.llm_service.create_chat_completion(
+            messages=messages,
+            model=DEFAULT_TITLE_LLM_MODEL,
+            temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
+            max_tokens=DEFAULT_TITLE_MAX_TOKENS,
+            stream=False,
+            tools=None,
+            tool_choice="auto",
+            # Pin minimal reasoning explicitly: titles should
+            # always use the cheapest/fastest reasoning path, and
+            # pinning here protects against future global-default
+            # changes bleeding into the title latency budget.
+            reasoning_effort="low",
+            tenant_id=get_tenant_id(),
+            service_tier=get_background_service_tier(),
+            model_use_case="title",
+        )
+
+        # Extract title from response
+        if hasattr(response, "choices") and response.choices:
+            title = response.choices[0].message.content.strip()
+        else:
+            # Handle different response formats
+            title = str(response).strip()
+
+        # Ensure the title isn't too long
+        if len(title) > max_length:
+            title = title[: max_length - 3] + "..."
+
+        # Store in memory cache
+        self._conversation_titles[conversation_id] = title
+
+        # Persist title to database
+        await self._persist_title_to_database(conversation_id, title)
+
+        logger.info(f"Generated and persisted title for conversation {conversation_id}: {title}")
+        return title
 
     def _auto_initialize_llm_service(self) -> LLMService:
         """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
@@ -177,14 +156,6 @@ class ConversationTitleService:
             logger.debug(f"Persisted title to database for conversation {conversation_id}: {title}")
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Could not persist title to database for conversation {conversation_id}: {e}")
-
-    def get_fallback_title(self, message: str, max_length: int = 50) -> str:
-        """Generate a fallback title when LLM generation fails."""
-        message = message.strip()
-        title = message[: max_length - 3] if len(message) > max_length - 3 else message
-        if len(message) > max_length - 3:
-            title += "..."
-        return title or "New Conversation"
 
     async def get_title(self, conversation_id: str) -> str | None:
         """Get the title for a conversation from cache or database."""

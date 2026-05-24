@@ -223,6 +223,18 @@ def _completion_request_with_fallback_item(
     current: CompletionRequest | None,
     request_payload: dict[str, Any],
 ) -> CompletionRequest:
+    """Build a CompletionRequest from the worker's flat payload for config-only access.
+
+    ``request_payload`` legitimately arrives without items because the worker
+    stores items in a separate ``batch_job_items`` table. The placeholder
+    ``[{"content": ""}]`` exists solely to satisfy ``CompletionRequest``'s
+    non-empty ``items`` validator and never leaks to a provider call. Every
+    call site either (a) overrides items with hydrated ``batch_job_items``
+    rows before the LLM dispatch (the per-chunk rebuild at line 331), or
+    (b) doesn't use ``request.items`` at all — webhook delivery only reads
+    ``webhook_url`` / headers, and the polling path only consults
+    ``request.model``.
+    """
     if current is not None:
         return current
     payload = dict(request_payload)

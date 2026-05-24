@@ -127,10 +127,6 @@ class EncryptionService:
             # This means the data was tampered with or wrong key used
             logger.error("Decryption failed: authentication tag invalid (data may be tampered)")
             raise ValueError("Decryption failed: invalid or tampered data") from None
-        except Exception as e:
-            # Catch-all for other decryption errors
-            logger.error(f"Decryption failed with unexpected error: {type(e).__name__}: {e}")
-            raise ValueError("Decryption failed: unexpected error") from e
 
 
 @cache

@@ -12,6 +12,8 @@ Supports multiple reranking providers:
 Replaces the no-op reranker with actual learned reranking.
 """
 
+import time
+
 import litellm
 
 from framework.billing.pricing import PRICING_VERSION
@@ -27,6 +29,7 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.usage_helpers import model_cost_candidates, usage_int
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
 
 logger = get_logger()
 
@@ -183,86 +186,78 @@ class LiteLLMReranker(BaseReranker):
         top_n = top_n or self.top_n
         tenant_id = get_tenant_id()
 
+        start = time.perf_counter()
+        # Prepare documents for reranking
+        # LiteLLM rerank accepts either strings or dicts with "text" key
+        doc_texts = [doc.content for doc in documents]
+
+        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="rerank")
+        self._require_rerank_pricing(resolved_model.model)
+        await check_and_reserve_tenant_capacity(tenant_id)
+
+        rerank_kwargs: dict = {
+            "model": resolved_model.model,
+            "query": query,
+            "documents": doc_texts,
+            "top_n": top_n,
+            "custom_llm_provider": resolved_model.model.split("/", 1)[0],
+            "return_documents": self.return_documents,
+        }
+
+        api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+        if api_key:
+            rerank_kwargs["api_key"] = api_key
+
         try:
-            import time
-
-            start = time.perf_counter()
-            # Prepare documents for reranking
-            # LiteLLM rerank accepts either strings or dicts with "text" key
-            doc_texts = [doc.content for doc in documents]
-
-            from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
-
-            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="rerank")
-            self._require_rerank_pricing(resolved_model.model)
-            await check_and_reserve_tenant_capacity(tenant_id)
-
-            rerank_kwargs: dict = {
-                "model": resolved_model.model,
-                "query": query,
-                "documents": doc_texts,
-                "top_n": top_n,
-                "custom_llm_provider": resolved_model.model.split("/", 1)[0],
-                "return_documents": self.return_documents,
-            }
-
-            api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-            if api_key:
-                rerank_kwargs["api_key"] = api_key
-
-            try:
-                response = await litellm.arerank(**rerank_kwargs)
-            except Exception as exc:
-                await self._safe_record_rerank_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    response=None,
-                    document_count=len(documents),
-                    duration_ms=int((time.perf_counter() - start) * 1000),
-                    success=False,
-                    error_type=type(exc).__name__,
-                )
-                raise
+            response = await litellm.arerank(**rerank_kwargs)
+        except Exception as exc:
+            # Record the failed usage event, then re-raise so callers see a
+            # misconfigured rerank model (typo, wrong provider) instead of
+            # silently dropping back to the unreranked fusion ordering.
             await self._safe_record_rerank_usage(
                 tenant_id=tenant_id,
                 resolved_model=resolved_model.model,
-                response=response,
+                response=None,
                 document_count=len(documents),
                 duration_ms=int((time.perf_counter() - start) * 1000),
-                success=True,
+                success=False,
+                error_type=type(exc).__name__,
             )
+            raise
+        await self._safe_record_rerank_usage(
+            tenant_id=tenant_id,
+            resolved_model=resolved_model.model,
+            response=response,
+            document_count=len(documents),
+            duration_ms=int((time.perf_counter() - start) * 1000),
+            success=True,
+        )
 
-            # Map reranked results back to original documents
-            reranked_docs = []
+        # Map reranked results back to original documents
+        reranked_docs = []
 
-            for result in response.results:
-                # Handle both object and dict responses
-                if isinstance(result, dict):
-                    index = result.get("index")
-                    relevance_score = result.get("relevance_score")
-                else:
-                    index = result.index
-                    relevance_score = result.relevance_score
+        for result in response.results:
+            # Handle both object and dict responses
+            if isinstance(result, dict):
+                index = result.get("index")
+                relevance_score = result.get("relevance_score")
+            else:
+                index = result.index
+                relevance_score = result.relevance_score
 
-                # result.index points to original document position
-                original_doc = documents[index]
+            # result.index points to original document position
+            original_doc = documents[index]
 
-                # Update score in metadata (metadata is now always a dict)
-                if isinstance(original_doc.metadata, dict):
-                    original_doc.metadata["rerank_score"] = relevance_score
-                    original_doc.metadata["rerank_index"] = index
+            # Update score in metadata (metadata is now always a dict)
+            if isinstance(original_doc.metadata, dict):
+                original_doc.metadata["rerank_score"] = relevance_score
+                original_doc.metadata["rerank_index"] = index
 
-                reranked_docs.append(original_doc)
+            reranked_docs.append(original_doc)
 
-            logger.info(f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}")
+        logger.info(f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}")
 
-            return reranked_docs
-
-        except RuntimeError:
-            raise  # BYOK / budget errors must reach the caller
-        except Exception as e:  # noqa: BLE001 — reranking is optional; degrade to unreranked results on API failure
-            logger.error(f"LiteLLM reranking failed, returning unreranked results: {e}", exc_info=True)
-            return documents[:top_n]
+        return reranked_docs
 
 
 __all__ = ["LiteLLMReranker"]

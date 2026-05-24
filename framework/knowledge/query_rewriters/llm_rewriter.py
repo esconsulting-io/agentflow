@@ -20,22 +20,17 @@ _PER_MESSAGE_CHAR_CAP = 500
 def _format_history(history: list[dict[str, Any]]) -> str:
     """Flatten messages into a readable transcript within the turn + char budgets.
 
-    Handles Anthropic-style content blocks (list of {type, text} dicts) by
-    joining their text parts, so the same history payload works across
-    providers without the caller having to pre-flatten. Skips any malformed
-    entry — optional enrichment shouldn't 500 the search on bad input.
+    The history is constructed internally by the conversation service and
+    always emits dicts shaped as ``{"role": str, "content": str, ...}``.
+    Assistant turns whose only payload is ``tool_calls`` carry no ``content``
+    key and are skipped (no text to summarize). Anything else (missing
+    ``role``, non-string ``content``) is an upstream bug — let it raise.
     """
     lines: list[str] = []
     for msg in history[-_HISTORY_TURN_BUDGET:]:
-        if not isinstance(msg, dict):
-            continue
-        role = str(msg.get("role") or "unknown")
+        role = msg["role"]
         content = msg.get("content")
-        if isinstance(content, list):
-            content = " ".join(
-                block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text"
-            )
-        if not isinstance(content, str):
+        if not content:
             continue
         content = content.strip()
         if not content:

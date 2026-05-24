@@ -600,12 +600,12 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'cohere'"),
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -613,8 +613,8 @@ class TestRerankerErrorPropagation:
         ):
             await reranker.rerank("query", docs)
 
-    async def test_non_runtime_error_degrades_to_unreranked(self):
-        """Non-RuntimeError in reranker degrades to returning unreranked results."""
+    async def test_arerank_failure_raises(self):
+        """Reranker API failures propagate so misconfigured rerank models surface."""
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0", top_n=2)
@@ -627,21 +627,19 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
+            pytest.raises(ConnectionError),
         ):
-            # Should NOT raise -- degrades to unreranked top_n slice
-            result = await reranker.rerank("query", docs)
-            assert len(result) == 2
-            assert result[0].content == docs[0].content
+            await reranker.rerank("query", docs)
 
 
 # ============================================================================
@@ -764,12 +762,12 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
             ) as mock_budget,
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_api_key",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -819,6 +817,11 @@ class TestBudgetGating:
         current_tenant_id.set("over-budget-tenant")
 
         with (
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
                 new_callable=AsyncMock,

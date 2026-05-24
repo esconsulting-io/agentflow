@@ -108,7 +108,11 @@ class BatchJobWorker(PollingWorker):
             await coro
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        # The processor entry points raise from validation (`require_non_empty_str`,
+        # type checks) and provider/webhook plumbing (`ProviderBatchError` subclasses
+        # RuntimeError). Programming bugs (AttributeError, ImportError, …) must
+        # surface as task exceptions so `_reap_finished_tasks` can log them.
+        except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
                 "Background batch job failed before processor handled it",
                 exc_info=True,
@@ -292,7 +296,10 @@ class BatchJobWorker(PollingWorker):
                     user_id=job.get("created_by_user_id"),
                 )
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
-        except Exception as exc:
+        # Same raise surface as _run_background_job: validation errors and the
+        # RuntimeError-derived ProviderBatchError. Programming bugs propagate so
+        # the worker's polling loop can log them via its own except handler.
+        except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",
                 exc_info=True,

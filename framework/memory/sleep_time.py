@@ -9,6 +9,8 @@ import json
 import logging
 from typing import Any
 
+import redis.exceptions
+
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, SYSTEM_EVENT_PART_TYPES
@@ -45,6 +47,12 @@ _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
 _REDIS_LAST_COUNT_PREFIX = "agentflow_sleep_lastcount:"
 _REDIS_LAST_COUNT_TTL_SEC = 3600
+
+# Transient Redis failures degrade to the local LRU fallback. ValueError /
+# TypeError from int() / str() conversions indicate corrupted Redis values
+# (real bugs) and must propagate. OSError covers ConnectionError and
+# asyncio.TimeoutError (both OSError subclasses in Python 3.11+).
+_REDIS_TRANSIENT_ERRORS = (redis.exceptions.RedisError, OSError)
 
 
 async def _get_redis() -> Any | None:
@@ -260,7 +268,7 @@ async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int
             await redis.expire(key, _REDIS_GEN_TTL_SEC)
             _lru_touch(_schedule_counter, conversation_id, gen)
             return gen
-        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+        except _REDIS_TRANSIENT_ERRORS as e:
             logger.debug(f"sleep_time generation bump via Redis failed, using local fallback: {e}")
     return local_gen
 
@@ -273,7 +281,7 @@ async def _read_generation(conversation_id: str) -> int:
             val = await redis.get(f"{_REDIS_GEN_KEY_PREFIX}{conversation_id}")
             if val is not None:
                 return int(val)
-        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+        except _REDIS_TRANSIENT_ERRORS as e:
             logger.debug(f"sleep_time generation read via Redis failed, using local fallback: {e}")
     return _schedule_counter.get(conversation_id, 0)
 
@@ -285,7 +293,7 @@ async def _get_last_creation_count(conversation_id: str) -> int:
             val = await redis.get(f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}")
             if val is not None:
                 return int(val)
-        except Exception as e:  # noqa: BLE001 — Redis outage degrades to local fallback
+        except _REDIS_TRANSIENT_ERRORS as e:
             logger.debug(f"sleep_time last-count read via Redis failed, using local fallback: {e}")
     return _last_creation_count.get(conversation_id, 0)
 
@@ -294,7 +302,7 @@ async def _set_last_creation_count(conversation_id: str, count: int) -> None:
     _lru_touch(_last_creation_count, conversation_id, count)
     redis = await _get_redis()
     if redis is not None:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(*_REDIS_TRANSIENT_ERRORS):
             await redis.set(
                 f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}",
                 str(count),
