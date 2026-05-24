@@ -10,10 +10,11 @@ does not inject an automatic current-user task filter.
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.graphql_client import get_graphql_client
@@ -73,35 +74,6 @@ class UpdateTaskRequest(BaseModel):
     assignee_user_ids: list[str] | None = Field(None, description="New array of assignee user IDs")
 
 
-# --- Helper Functions ---
-
-
-def extract_bearer_token(request: Request) -> str:
-    """
-    Extract bearer token from request Authorization header.
-
-    Args:
-        request: FastAPI request object
-
-    Returns:
-        Bearer token string (without "Bearer " prefix)
-
-    Raises:
-        HTTPException: If no token found in headers
-    """
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="No authorization token provided",
-        )
-
-    # Remove "Bearer " prefix if present
-    bearer_token = auth_header.replace("Bearer ", "") if auth_header.startswith("Bearer ") else auth_header
-
-    return bearer_token
-
-
 # --- Endpoints ---
 
 
@@ -113,8 +85,8 @@ async def list_tasks(
     task_uuids: list[str] | None = Query(None, description="Restrict results to these task UUIDs"),
     sort_field: Literal["name", "createdAt", "record", "dueDate", "priority"] | None = None,
     sort_order: Literal["asc", "desc"] = "asc",
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     List tasks by explicit filters.
@@ -129,8 +101,8 @@ async def list_tasks(
         task_uuids: Optional task UUIDs to include
         sort_field: Optional field to sort by
         sort_order: Sort direction when sort_field is set
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Dictionary with tasks data and pagination info
@@ -143,8 +115,7 @@ async def list_tasks(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Build paginated query payload without automatic user filtering; callers opt into narrower filters.
         query_payload: dict[str, Any] = {
@@ -198,16 +169,16 @@ async def list_tasks(
 @router.post("/")
 async def create_task(
     task_data: CreateTaskRequest,
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     Create a new task.
 
     Args:
         task_data: Task creation data
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Created task data
@@ -220,8 +191,7 @@ async def create_task(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Build input payload
         input_payload: dict[str, Any] = {
@@ -283,16 +253,16 @@ async def create_task(
 @router.get("/{task_uuid}")
 async def get_task(
     task_uuid: str,
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     Get a specific task by UUID.
 
     Args:
         task_uuid: Task UUID
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Task data
@@ -305,8 +275,7 @@ async def get_task(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Execute GraphQL query
         response = await client.execute(
@@ -343,8 +312,8 @@ async def get_task(
 async def update_task(
     task_uuid: str,
     updates: UpdateTaskRequest,
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     Update task fields.
@@ -354,8 +323,8 @@ async def update_task(
     Args:
         task_uuid: Task UUID
         updates: Fields to update
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Updated task data
@@ -368,8 +337,7 @@ async def update_task(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Build mutation tasks for all provided fields, then execute concurrently
         mutations: list[tuple[str, str, dict]] = []
@@ -468,16 +436,16 @@ async def update_task(
 @router.post("/{task_uuid}/toggle")
 async def toggle_task(
     task_uuid: str,
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     Toggle task completion status.
 
     Args:
         task_uuid: Task UUID
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Updated task data
@@ -490,8 +458,7 @@ async def toggle_task(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Execute GraphQL mutation
         response = await client.execute(
@@ -527,16 +494,16 @@ async def toggle_task(
 @router.delete("/{task_uuid}")
 async def delete_task(
     task_uuid: str,
-    request: Request = None,
     user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
     Delete a task.
 
     Args:
         task_uuid: Task UUID
-        request: FastAPI request object (for extracting token)
         user: Current authenticated user
+        credentials: HTTP Bearer credentials forwarded to the GraphQL backend
 
     Returns:
         Deletion confirmation
@@ -549,8 +516,7 @@ async def delete_task(
                 detail="GraphQL client not available",
             )
 
-        # Extract Auth0 token from request
-        bearer_token = extract_bearer_token(request)
+        bearer_token = credentials.credentials if credentials else None
 
         # Execute GraphQL mutation
         response = await client.execute(

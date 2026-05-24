@@ -254,11 +254,17 @@ MAIN_AGENT_NAME = "MainAgent"
 
 # Auth0 custom-claim namespace + key. Defaults match Syncly's Auth0 tenant,
 # which is the only deployment today. Override via env vars when AgentFlow
-# is white-labeled with a different Auth0 configuration — at that point,
-# flip these defaults to ``None`` and add a fail-loud guard here so a
-# misconfigured white-label doesn't silently route login against Syncly.
+# is white-labeled with a different Auth0 configuration.
 AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://syncly.us/")
 AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
+if not AUTH0_CLAIM_NAMESPACE.strip():
+    raise RuntimeError(
+        "AUTH0_CLAIM_NAMESPACE must be a non-empty URL-like prefix. "
+        "An empty namespace would prevent custom claim parsing and 403 every "
+        "authenticated request downstream."
+    )
+if not AUTH0_CLAIM_KEY.strip():
+    raise RuntimeError("AUTH0_CLAIM_KEY must be a non-empty claim key.")
 
 # ============ CUSTOMER CONTENT EXTENSION ============
 # Additional directories to scan for prompts/<name>/, artifacts/<type>/, and

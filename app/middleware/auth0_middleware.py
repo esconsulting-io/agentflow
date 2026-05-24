@@ -381,7 +381,7 @@ def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str
     try:
         set_current_tenant(tenant_name)
         set_tenant_context(tenant_name, user_id)
-    except (RuntimeError, ValueError) as exc:
+    except ValueError as exc:
         logger.error(f"Failed to set tenant context for tenant {tenant_name}: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -496,18 +496,16 @@ def parse_special_keys(payload: dict) -> dict:
     Converts namespaced claims to dot-notation under the AUTH0_CLAIM_KEY.
     Matches core API pattern.
     """
-    existing_claims = payload.get(AUTH0_CLAIM_KEY)
-    payload[AUTH0_CLAIM_KEY] = dict(existing_claims) if isinstance(existing_claims, dict) else {}
-
-    # An empty prefix would make ``startswith("")`` match every key and move the
-    # entire payload (sub, email, name, …) into the nested claim dict, breaking
-    # auth. Skip the rewrite when the namespace is unconfigured.
-    prefixes = _claim_prefixes()
-    if not prefixes:
-        return payload
+    existing_claims = payload.get(AUTH0_CLAIM_KEY, {})
+    if not isinstance(existing_claims, dict):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid token: {AUTH0_CLAIM_KEY} claim is not an object.",
+        )
+    payload[AUTH0_CLAIM_KEY] = dict(existing_claims)
 
     for key in list(payload.keys()):
-        for prefix in prefixes:
+        for prefix in _claim_prefixes():
             if key.startswith(prefix):
                 parsed_key = key.removeprefix(prefix).lstrip("/")
                 if parsed_key:
@@ -523,23 +521,17 @@ def _get_dev_user() -> Auth0User:
     Get a mock user for dev mode authentication bypass.
 
     Returns a consistent dev user for local testing and integration tests.
-    Uses valid UUIDs (must be exactly 36 characters).
 
-    Override DEV_USER_NAME and DEV_USER_EMAIL environment variables to customize.
+    Requires ``DEV_TENANT_NAME`` to be set when dev bypass is enabled.
+    Override ``DEV_USER_NAME`` and ``DEV_USER_EMAIL`` to customize the
+    principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
     if not tenant_name:
-        # Default dev tenant DB to whatever DATABASE_URL points at (local convenience).
-        try:
-            from urllib.parse import urlparse
-
-            db_url = os.environ.get("DATABASE_URL", "")
-            parsed = urlparse(db_url)
-            db_name = (parsed.path or "").lstrip("/")
-            tenant_name = db_name or "seed"
-        except ValueError as e:
-            logger.warning(f"Failed to parse tenant from DATABASE_URL, defaulting to 'seed': {e}")
-            tenant_name = "seed"
+        raise RuntimeError(
+            "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
+            "Set it to the tenant database name the dev principal should target."
+        )
     return Auth0User(
         auth0_user_id="dev|local-dev-user",
         email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
@@ -591,8 +583,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = credentials.credentials
-    token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
+    token = credentials.credentials
 
     verified_claims = await _verify_user_token(token)
     return await _build_user_principal(
@@ -630,8 +621,7 @@ async def get_current_principal(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = credentials.credentials
-    token = access_token.replace("Bearer ", "") if access_token.startswith("Bearer ") else access_token
+    token = credentials.credentials
 
     # Read the (unverified) claims once to pick the correct verifier instead of
     # always verifying as a user and re-verifying as a machine on failure. The
