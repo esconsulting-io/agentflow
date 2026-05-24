@@ -16,10 +16,27 @@ from app.endpoints.knowledge_bases.processors import (
 )
 
 
-def test_parse_url_patterns_trims_and_deduplicates() -> None:
-    payload = json.dumps([" docs ", "docs", "", "pricing"])
+def test_parse_url_patterns_preserves_exact_values() -> None:
+    payload = json.dumps(["docs", "pricing"])
 
     assert parse_url_patterns(payload, "include_patterns") == ["docs", "pricing"]
+
+
+def test_parse_url_patterns_rejects_values_that_need_repair() -> None:
+    with pytest.raises(HTTPException) as exc:
+        parse_url_patterns(json.dumps([" docs "]), "include_patterns")
+    assert exc.value.status_code == 400
+    assert "surrounding whitespace" in exc.value.detail
+
+    with pytest.raises(HTTPException) as exc:
+        parse_url_patterns(json.dumps([""]), "include_patterns")
+    assert exc.value.status_code == 400
+    assert "empty values" in exc.value.detail
+
+    with pytest.raises(HTTPException) as exc:
+        parse_url_patterns(json.dumps(["docs", "docs"]), "include_patterns")
+    assert exc.value.status_code == 400
+    assert "duplicate values" in exc.value.detail
 
 
 def test_parse_url_patterns_rejects_excessive_patterns() -> None:
@@ -52,6 +69,14 @@ def test_overlap_and_crawl_config_reject_non_finite_numbers() -> None:
 
     with pytest.raises(HTTPException):
         validate_website_crawl_config(max_crawl_depth=1, max_crawl_pages=1, crawl_delay=math.inf)
+
+
+def test_chunk_overlap_rejects_impossible_values_instead_of_clamping() -> None:
+    with pytest.raises(HTTPException) as exc:
+        resolve_overlap_percentage(chunk_size=1000, overlap_percentage=0.15, chunk_overlap=1000)
+
+    assert exc.value.status_code == 400
+    assert "less than chunk_size" in exc.value.detail
 
 
 def test_website_crawl_config_allows_seed_only_without_delay() -> None:

@@ -200,7 +200,7 @@ def _walk(
 
         elif tag == "a":
             if paragraph is None:
-                paragraph = doc.add_paragraph()
+                paragraph = cast("Paragraph", doc.add_paragraph())
             _add_hyperlink(paragraph, _get_text(child), child.get("href"))
 
         elif tag == "br":
@@ -247,7 +247,7 @@ def _embed_chart(
         _add_placeholder(doc)
         return
 
-    if not _try_add_picture(doc, png_bytes):
+    if not _add_picture_if_supported(doc, png_bytes):
         _add_placeholder(doc)
 
 
@@ -278,12 +278,12 @@ def _embed_img(
         _add_image_placeholder(doc)
         return
 
-    if not _try_add_picture(doc, png_bytes):
+    if not _add_picture_if_supported(doc, png_bytes):
         _add_image_placeholder(doc)
 
 
-def _try_add_picture(doc: Document, image_bytes: bytes) -> bool:
-    """Add an embedded picture, returning False when python-docx rejects it."""
+def _add_picture_if_supported(doc: Document, image_bytes: bytes) -> bool:
+    """Return whether python-docx accepted the embedded picture."""
     paragraph = doc.add_paragraph()
     run = paragraph.add_run()
     try:
@@ -353,7 +353,7 @@ def _add_list(list_tag: Tag, doc: Document, ordered: bool, level: int = 0) -> No
             elif isinstance(child, Tag) and child.name in ("ul", "ol"):
                 close_empty_paragraph()
                 _add_list(child, doc, ordered=(child.name == "ol"), level=level + 1)
-            else:
+            elif isinstance(child, Tag):
                 has_inline_content = _append_inline(child, ensure_paragraph()) or has_inline_content
         close_empty_paragraph()
 
@@ -396,7 +396,8 @@ def _append_inline(node: Tag | NavigableString, paragraph: Paragraph) -> bool:
 
     appended = False
     for child in node.children:
-        appended = _append_inline(child, paragraph) or appended
+        if isinstance(child, Tag | NavigableString):
+            appended = _append_inline(child, paragraph) or appended
     return appended
 
 

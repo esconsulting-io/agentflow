@@ -130,14 +130,23 @@ class TestBuildExecutionKwargs:
 
 
 class TestExtractClientContinuationIds:
-    """Test client ID extraction and normalization invariants."""
+    """Test client ID extraction and exact-contract invariants."""
 
-    def test_trims_whitespace(self):
-        request = MockRequest(conversation_id="  test-conv-1  ", message_id="  test-msg-1  ")
+    def test_preserves_exact_ids(self):
+        request = MockRequest(conversation_id="test-conv-1", message_id="test-msg-1")
         conversation_id, message_id = extract_client_continuation_ids(request)
 
         assert conversation_id == "test-conv-1"
         assert message_id == "test-msg-1"
+
+    def test_rejects_ids_with_surrounding_whitespace(self):
+        request = MockRequest(conversation_id=" test-conv-1 ", message_id="test-msg-1")
+        with pytest.raises(ValueError, match="conversation_id cannot include leading or trailing whitespace"):
+            extract_client_continuation_ids(request)
+
+        request = MockRequest(conversation_id="test-conv-1", message_id=" test-msg-1 ")
+        with pytest.raises(ValueError, match="message_id cannot include leading or trailing whitespace"):
+            extract_client_continuation_ids(request)
 
     def test_returns_none_when_conversation_id_omitted(self):
         request = MockRequest(conversation_id=None)
@@ -147,12 +156,12 @@ class TestExtractClientContinuationIds:
         assert message_id == "test-msg-1"
 
     def test_rejects_blank_conversation_id(self):
-        request = MockRequest(conversation_id="   ", message_id="test-msg-1")
+        request = MockRequest(conversation_id="", message_id="test-msg-1")
         with pytest.raises(ValueError, match="conversation_id must be a non-empty string"):
             extract_client_continuation_ids(request)
 
     def test_rejects_blank_message_id(self):
-        request = MockRequest(conversation_id=None, message_id="   ")
+        request = MockRequest(conversation_id=None, message_id="")
         with pytest.raises(ValueError, match="message_id is required"):
             extract_client_continuation_ids(request)
 

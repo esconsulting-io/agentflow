@@ -21,13 +21,16 @@ async def verify_conversation_access(
     With ``user_id`` this requires an active grant at ``required_access_level`` or better.
     Without ``user_id`` this only checks that the conversation row exists.
     """
-    normalized_conversation_id = conversation_id.strip()
-    if not normalized_conversation_id:
+    if not isinstance(conversation_id, str):
+        raise ValueError("conversation_id must be a string")
+    if not conversation_id:
         raise ValueError("conversation_id is required")
+    if conversation_id != conversation_id.strip():
+        raise ValueError("conversation_id cannot include leading or trailing whitespace")
 
     db = await get_database()
     return await db.verify_conversation_access(
-        normalized_conversation_id,
+        conversation_id,
         user_id,
         required_access_level=required_access_level,
     )

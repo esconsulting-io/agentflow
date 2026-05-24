@@ -95,12 +95,13 @@ def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "
         for raw_key, child in value.items():
             if not isinstance(raw_key, str):
                 raise ValueError(f"'{path}' keys must be strings")
-            key = raw_key.strip()
-            if not key:
+            if not raw_key:
                 raise ValueError(f"'{path}' cannot contain empty keys")
-            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+            if raw_key != raw_key.strip():
+                raise ValueError(f"'{path}' keys cannot include leading or trailing whitespace")
+            if len(raw_key) > SESSION_CONTEXT_MAX_KEY_CHARS:
                 raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
-            _validate_session_context_value(child, depth=depth + 1, path=f"{path}.{key}")
+            _validate_session_context_value(child, depth=depth + 1, path=f"{path}.{raw_key}")
         return
     if isinstance(value, list):
         if len(value) > SESSION_CONTEXT_MAX_ITEMS:
@@ -117,7 +118,7 @@ def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "
     raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
 
 
-def _normalize_optional_id_list(
+def _validate_optional_id_list(
     v: list[str] | None,
     field_name: str,
     *,
@@ -127,17 +128,32 @@ def _normalize_optional_id_list(
         return None
     if len(v) > max_items:
         raise ValueError(f"'{field_name}' cannot contain more than {max_items} entries")
-    normalized: list[str] = []
+    validated: list[str] = []
     for raw in v:
         if not isinstance(raw, str):
             raise ValueError(f"'{field_name}' entries must be strings")
-        item = raw.strip()
-        if not item:
+        if not raw:
             raise ValueError(f"'{field_name}' cannot contain empty values")
-        if len(item) > CONTEXT_REF_FIELD_MAX_CHARS:
+        if raw != raw.strip():
+            raise ValueError(f"'{field_name}' entries cannot include leading or trailing whitespace")
+        if len(raw) > CONTEXT_REF_FIELD_MAX_CHARS:
             raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
-        normalized.append(item)
-    return normalized
+        validated.append(raw)
+    return validated
+
+
+def _validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
+    if value is None:
+        if required:
+            raise ValueError(f"'{field_name}' is required")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"'{field_name}' must be a string")
+    if not value:
+        raise ValueError(f"'{field_name}' cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
+    return value
 
 
 def _validate_image_detail_value(value: str | None) -> str | None:
@@ -295,7 +311,7 @@ def conversation_access_policy_to_grants(
     return grants
 
 
-def _normalize_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
+def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
     if v is None:
         return None
     _validate_session_context_value(v)
@@ -317,12 +333,13 @@ def _validate_json_payload_value(value: Any, *, path: str, depth: int = 0) -> No
         for raw_key, child in value.items():
             if not isinstance(raw_key, str):
                 raise ValueError(f"'{path}' keys must be strings")
-            key = raw_key.strip()
-            if not key:
+            if not raw_key:
                 raise ValueError(f"'{path}' cannot contain empty keys")
-            if len(key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+            if raw_key != raw_key.strip():
+                raise ValueError(f"'{path}' keys cannot include leading or trailing whitespace")
+            if len(raw_key) > SESSION_CONTEXT_MAX_KEY_CHARS:
                 raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
-            _validate_json_payload_value(child, path=f"{path}.{key}", depth=depth + 1)
+            _validate_json_payload_value(child, path=f"{path}.{raw_key}", depth=depth + 1)
         return
     if isinstance(value, list):
         if len(value) > JSON_MAX_ITEMS:
@@ -840,7 +857,7 @@ class BaseAgentRequest(BaseModel):
     # only the newest attempt; cost / metric data is unaffected.
     regenerate_after_user_part_id: str | None = None
 
-    @field_validator("message", "message_id")
+    @field_validator("message")
     @classmethod
     def validate_required_non_empty_strings(cls, v: str, info):
         """Reject empty/whitespace-only required string fields."""
@@ -850,6 +867,12 @@ class BaseAgentRequest(BaseModel):
         if not normalized:
             raise ValueError(f"'{info.field_name}' cannot be empty")
         return normalized
+
+    @field_validator("message_id")
+    @classmethod
+    def validate_required_client_id(cls, v: str, info):
+        """Reject malformed required client-owned IDs without repairing them."""
+        return _validate_exact_non_empty_string(v, info.field_name, required=True)
 
     @field_validator("title")
     @classmethod
@@ -864,39 +887,18 @@ class BaseAgentRequest(BaseModel):
     @field_validator("conversation_id")
     @classmethod
     def validate_optional_conversation_id(cls, v: str | None):
-        """Reject empty/whitespace-only conversation_id while allowing None for new threads."""
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError("'conversation_id' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError("'conversation_id' cannot be empty")
-        return normalized
+        """Reject malformed conversation_id while allowing None for new threads."""
+        return _validate_exact_non_empty_string(v, "conversation_id", required=False)
 
     @field_validator("call_id")
     @classmethod
     def validate_optional_call_id(cls, v: str | None):
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError("'call_id' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError("'call_id' cannot be empty")
-        return normalized
+        return _validate_exact_non_empty_string(v, "call_id", required=False)
 
     @field_validator("regenerate_after_user_part_id")
     @classmethod
     def validate_regenerate_after_user_part_id(cls, v: str | None):
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError("'regenerate_after_user_part_id' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError("'regenerate_after_user_part_id' cannot be empty")
-        return normalized
+        return _validate_exact_non_empty_string(v, "regenerate_after_user_part_id", required=False)
 
     @field_validator("origin_type", "origin_id")
     @classmethod
@@ -920,12 +922,12 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
-        return _normalize_optional_id_list(v, info.field_name)
+        return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("selected_tools")
     @classmethod
     def validate_selected_tools(cls, v: list[str] | None):
-        return _normalize_optional_id_list(v, "selected_tools", max_items=SELECTED_TOOLS_MAX_ITEMS)
+        return _validate_optional_id_list(v, "selected_tools", max_items=SELECTED_TOOLS_MAX_ITEMS)
 
     @field_validator("context_refs")
     @classmethod
@@ -942,7 +944,7 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_session_context(cls, v: dict[str, Any] | None):
         """Keep client-provided page/selection context bounded before prompt rendering."""
-        return _normalize_session_context(v)
+        return _validate_session_context(v)
 
     @field_validator("image_detail")
     @classmethod
@@ -965,15 +967,8 @@ class ToolCallRequest(BaseModel):
     @field_validator("conversation_id", "message_id", "idempotency_key")
     @classmethod
     def validate_optional_ids(cls, v: str | None, info):
-        """Reject empty/whitespace-only IDs while allowing direct one-shot calls."""
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError(f"'{info.field_name}' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError(f"'{info.field_name}' cannot be empty")
-        return normalized
+        """Reject malformed IDs while allowing direct one-shot calls."""
+        return _validate_exact_non_empty_string(v, info.field_name, required=False)
 
     @field_validator("arguments")
     @classmethod
@@ -1024,19 +1019,17 @@ class CapabilityRequest(BaseModel):
     @field_validator("conversation_id")
     @classmethod
     def validate_optional_conversation_id(cls, v: str | None):
-        if v is None:
-            return None
-        if not isinstance(v, str):
-            raise ValueError("'conversation_id' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError("'conversation_id' cannot be empty")
-        return normalized
+        return _validate_exact_non_empty_string(v, "conversation_id", required=False)
+
+    @field_validator("call_id")
+    @classmethod
+    def validate_optional_call_id(cls, v: str | None):
+        return _validate_exact_non_empty_string(v, "call_id", required=False)
 
     @field_validator("knowledge_bases")
     @classmethod
     def validate_knowledge_bases(cls, v: list[str] | None):
-        return _normalize_optional_id_list(v, "knowledge_bases")
+        return _validate_optional_id_list(v, "knowledge_bases")
 
 
 class ToolRegistrationRequest(BaseModel):
@@ -1084,12 +1077,12 @@ class ToolRegistrationRequest(BaseModel):
     @field_validator("target_agent_ids")
     @classmethod
     def validate_target_agent_ids(cls, v: list[str] | None, info):
-        return _normalize_optional_id_list(v, info.field_name)
+        return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("client_dependencies")
     @classmethod
     def validate_client_dependencies(cls, v: list[str] | None, info):
-        return _normalize_optional_id_list(v, info.field_name) or []
+        return _validate_optional_id_list(v, info.field_name) or []
 
 
 class ToolUpdateRequest(BaseModel):
@@ -1126,7 +1119,7 @@ class ToolUpdateRequest(BaseModel):
     @field_validator("client_dependencies")
     @classmethod
     def validate_client_dependencies(cls, v: list[str] | None, info):
-        return _normalize_optional_id_list(v, info.field_name)
+        return _validate_optional_id_list(v, info.field_name)
 
 
 class ToolGenerationRequest(BaseModel):
@@ -1344,7 +1337,7 @@ class SystemPromptPreviewRequest(BaseModel):
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
-        return _normalize_optional_id_list(v, info.field_name)
+        return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("context_refs")
     @classmethod
@@ -1359,7 +1352,7 @@ class SystemPromptPreviewRequest(BaseModel):
     @field_validator("session_context")
     @classmethod
     def validate_session_context(cls, v: dict[str, Any] | None):
-        return _normalize_session_context(v)
+        return _validate_session_context(v)
 
     @field_validator("image_detail")
     @classmethod
@@ -1414,15 +1407,17 @@ def get_agent_registry():
 
 async def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
-    if not isinstance(agent_id, str) or not agent_id.strip():
-        raise HTTPException(status_code=400, detail="Agent ID is required")
+    try:
+        validated_agent_id = _validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Agent ID is required") from None
+    assert validated_agent_id is not None
 
     registry = get_agent_registry()
 
-    normalized_agent_id = agent_id.strip()
-    agent = await registry.get_agent_by_id(normalized_agent_id)
+    agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{normalized_agent_id}' not found")
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
     return agent
 
 
@@ -1441,11 +1436,14 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     Returns:
         Sub-agent instance or None if not found
     """
-    if not isinstance(subagent_id, str) or not subagent_id.strip():
-        raise HTTPException(status_code=400, detail="Sub-agent ID is required")
+    try:
+        validated_subagent_id = _validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Sub-agent ID is required") from None
+    assert validated_subagent_id is not None
 
     # Database-driven architecture: use async lazy loading
-    return await agent.get_sub_agent(subagent_id.strip())
+    return await agent.get_sub_agent(validated_subagent_id)
 
 
 async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:

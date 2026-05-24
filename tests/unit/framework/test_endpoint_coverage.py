@@ -652,6 +652,22 @@ class TestContextInputBounds:
         assert request.selected_tools is not None
         assert len(request.selected_tools) == 57
 
+    def test_id_lists_reject_values_that_would_need_repair(self):
+        with pytest.raises(ValidationError, match="selected_tools"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                selected_tools=[" tool-1 "],
+            )
+
+    def test_client_ids_reject_values_that_would_need_repair(self):
+        with pytest.raises(ValidationError, match="message_id"):
+            BaseAgentRequest(message="Test", conversation_id="conv-123", message_id=" msg-456 ")
+
+        with pytest.raises(ValidationError, match="conversation_id"):
+            BaseAgentRequest(message="Test", conversation_id=" conv-123 ", message_id="msg-456")
+
     def test_selected_tools_are_bounded_at_higher_cap(self):
         with pytest.raises(ValidationError, match="selected_tools"):
             BaseAgentRequest(
@@ -693,6 +709,26 @@ class TestContextInputBounds:
                 },
             )
 
+    def test_session_context_rejects_keys_that_would_need_repair(self):
+        with pytest.raises(ValidationError, match="session_context"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                session_context={" page ": {"page_id": "accounts"}},
+            )
+
+    def test_tool_call_request_rejects_repaired_ids_and_json_keys(self):
+        with pytest.raises(ValidationError, match="message_id"):
+            ToolCallRequest(arguments={}, message_id=" msg-1 ")
+
+        with pytest.raises(ValidationError, match="arguments"):
+            ToolCallRequest(arguments={" query ": "renewals"})
+
+    def test_capability_request_rejects_repaired_call_id(self):
+        with pytest.raises(ValidationError, match="call_id"):
+            CapabilityRequest(query="refund policy", call_id=" call-1 ")
+
     def test_system_prompt_preview_uses_same_context_bounds(self):
         with pytest.raises(ValidationError, match="knowledge_bases"):
             SystemPromptPreviewRequest(
@@ -713,6 +749,9 @@ class TestContextInputBounds:
                     "page": {"page_id": "accounts", "llm_context": "x" * (SESSION_CONTEXT_MAX_STRING_CHARS + 1)}
                 },
             )
+
+        with pytest.raises(ValidationError, match="session_context"):
+            SystemPromptPreviewRequest(session_context={" page ": {"page_id": "accounts"}})
 
 
 class TestToolInfoSerialization:

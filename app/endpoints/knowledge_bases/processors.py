@@ -146,7 +146,7 @@ def resolve_overlap_percentage(
     overlap_percentage: float,
     chunk_overlap: int | None = None,
 ) -> float:
-    """Normalize legacy char-based overlap into the percentage stored by KB config."""
+    """Resolve legacy char-based overlap into the percentage stored by KB config."""
     if chunk_overlap is None:
         if not math.isfinite(overlap_percentage):
             raise HTTPException(status_code=400, detail="overlap_percentage must be a finite number")
@@ -156,8 +156,10 @@ def resolve_overlap_percentage(
         raise HTTPException(status_code=400, detail="chunk_size must be greater than 0")
     if chunk_overlap < 0:
         raise HTTPException(status_code=400, detail="chunk_overlap must be greater than or equal to 0")
+    if chunk_overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="chunk_overlap must be less than chunk_size")
 
-    return min(0.95, chunk_overlap / chunk_size)
+    return chunk_overlap / chunk_size
 
 
 def parse_url_patterns(patterns: str | None, field_name: str) -> list[str] | None:
@@ -173,21 +175,25 @@ def parse_url_patterns(patterns: str | None, field_name: str) -> list[str] | Non
     if not isinstance(parsed, list):
         raise HTTPException(status_code=400, detail=f"{field_name} must be a JSON array")
 
-    cleaned: list[str] = []
+    validated: list[str] = []
     seen: set[str] = set()
     for item in parsed:
         if not isinstance(item, str):
             raise HTTPException(status_code=400, detail=f"{field_name} must only contain strings")
-        value = item.strip()
-        if len(value) > 200:
+        if not item:
+            raise HTTPException(status_code=400, detail=f"{field_name} cannot contain empty values")
+        if item != item.strip():
+            raise HTTPException(status_code=400, detail=f"{field_name} values cannot include surrounding whitespace")
+        if len(item) > 200:
             raise HTTPException(status_code=400, detail=f"{field_name} values must be 200 characters or less")
-        if value and value not in seen:
-            if len(cleaned) >= 50:
-                raise HTTPException(status_code=400, detail=f"{field_name} may contain at most 50 patterns")
-            seen.add(value)
-            cleaned.append(value)
+        if item in seen:
+            raise HTTPException(status_code=400, detail=f"{field_name} cannot contain duplicate values")
+        if len(validated) >= 50:
+            raise HTTPException(status_code=400, detail=f"{field_name} may contain at most 50 patterns")
+        seen.add(item)
+        validated.append(item)
 
-    return cleaned or None
+    return validated or None
 
 
 def apply_adaptive_chunking_defaults(
@@ -279,9 +285,9 @@ def create_kb_instance(
     source_type: str,
     tags_list: list[str],
     group: str,
-    icon: str,
-    icon_color: str,
-    animation_type: str,
+    icon: str | None,
+    icon_color: str | None,
+    animation_type: str | None,
     chunk_size: int,
     overlap_percentage: float,
     chunking_strategy: str | None,

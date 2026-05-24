@@ -13,16 +13,17 @@ import uuid
 from pydantic import BaseModel
 
 
-def _normalize_required_id(value: Any, field_name: str) -> str:
-    """Validate and normalize required client-provided ID fields."""
+def _validate_required_id(value: Any, field_name: str) -> str:
+    """Validate required client-provided ID fields without repairing them."""
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string provided by client")
 
-    normalized = value.strip()
-    if not normalized:
+    if not value:
         raise ValueError(f"{field_name} is required but was not provided by client")
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
 
-    return normalized
+    return value
 
 
 def extract_client_continuation_ids(request: BaseModel) -> tuple[str | None, str]:
@@ -37,16 +38,25 @@ def extract_client_continuation_ids(request: BaseModel) -> tuple[str | None, str
     conversation_id = getattr(request, "conversation_id", None)
     message_id = getattr(request, "message_id", None)
 
-    message_id = _normalize_required_id(message_id, "message_id")
+    message_id = _validate_required_id(message_id, "message_id")
     if conversation_id is not None:
-        if not isinstance(conversation_id, str) or not conversation_id.strip():
+        if not isinstance(conversation_id, str) or not conversation_id:
             raise ValueError("conversation_id must be a non-empty string when provided")
-        conversation_id = conversation_id.strip()
+        if conversation_id != conversation_id.strip():
+            raise ValueError("conversation_id cannot include leading or trailing whitespace")
 
     return conversation_id, message_id
 
 
 _CAPABILITY_FIELDS = ("enable_planning", "enable_reflection")
+_LLM_OVERRIDE_FIELDS = (
+    "model",
+    "temperature",
+    "max_tokens",
+    "top_p",
+    "frequency_penalty",
+    "presence_penalty",
+)
 
 
 def build_capability_overrides(request: BaseModel) -> dict[str, Any]:
@@ -69,28 +79,11 @@ def build_llm_overrides(request: BaseModel) -> dict[str, Any]:
     Returns:
         Dictionary of LLM overrides with _override suffix preserved
     """
-    # Build overrides with full parameter names (keeping _override suffix)
-    overrides = {}
-
-    # Handle model
-    if hasattr(request, "model") and request.model is not None:
-        overrides["model"] = request.model
-
-    # Handle temperature
-    if hasattr(request, "temperature") and request.temperature is not None:
-        overrides["temperature"] = request.temperature
-
-    # Optional generation controls
-    if hasattr(request, "max_tokens") and request.max_tokens is not None:
-        overrides["max_tokens"] = request.max_tokens
-    if hasattr(request, "top_p") and request.top_p is not None:
-        overrides["top_p"] = request.top_p
-    if hasattr(request, "frequency_penalty") and request.frequency_penalty is not None:
-        overrides["frequency_penalty"] = request.frequency_penalty
-    if hasattr(request, "presence_penalty") and request.presence_penalty is not None:
-        overrides["presence_penalty"] = request.presence_penalty
-
-    return overrides
+    return {
+        field_name: value
+        for field_name in _LLM_OVERRIDE_FIELDS
+        if (value := getattr(request, field_name, None)) is not None
+    }
 
 
 def build_execution_kwargs(

@@ -489,7 +489,7 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
             "chunk_size": "1200",
             "overlap_percentage": "0.125",
             "chunking_strategy": "html",
-            "include_patterns": '[" docs ", "pricing"]',
+            "include_patterns": '["docs", "pricing"]',
             "exclude_patterns": '["archive"]',
             "max_crawl_depth": "10",
             "max_crawl_pages": "100",

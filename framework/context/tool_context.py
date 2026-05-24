@@ -22,27 +22,36 @@ current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
 
 
-def _normalize_optional_context_value(value: str | None, field_name: str) -> str | None:
-    """Normalize optional context string values and reject invalid types."""
+def _validate_optional_context_value(value: str | None, field_name: str) -> str | None:
+    """Validate optional context string values without repairing them."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string when provided")
-
-    normalized = value.strip()
-    if not normalized:
+    if not value:
         raise ValueError(f"{field_name} cannot be empty when provided")
-    return normalized
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
+    return value
 
 
-def _normalize_required_context_value(value: str | None, field_name: str) -> str:
-    """Normalize required context values and reject missing/blank entries."""
+def _validate_required_context_value(value: str | None, field_name: str) -> str:
+    """Validate required context values and reject missing/blank entries."""
     if value is None:
         raise ValueError(f"{field_name} is required")
-    normalized = _normalize_optional_context_value(value, field_name)
-    if normalized is None:
+    validated = _validate_optional_context_value(value, field_name)
+    if validated is None:
         raise ValueError(f"{field_name} is required")
-    return normalized
+    return validated
+
+
+def _validate_context_string_list(values: list[str], field_name: str) -> list[str]:
+    """Validate a context allowlist without dropping or repairing entries."""
+    if not isinstance(values, list):
+        raise ValueError(f"{field_name} must be a list of strings")
+    for item in values:
+        _validate_required_context_value(item, f"{field_name}[]")
+    return list(values)
 
 
 def set_bearer_token(token: str | None) -> None:
@@ -52,7 +61,7 @@ def set_bearer_token(token: str | None) -> None:
     Args:
         token: Auth0 access token to use for tool authentication
     """
-    current_bearer_token.set(_normalize_optional_context_value(token, "bearer_token"))
+    current_bearer_token.set(_validate_optional_context_value(token, "bearer_token"))
 
 
 def get_bearer_token() -> str | None:
@@ -81,14 +90,8 @@ def set_tenant_context(tenant_id: str, user_id: str | None) -> None:
         tenant_id: Tenant UUID
         user_id: User UUID or None
     """
-    if not isinstance(tenant_id, str):
-        raise ValueError("tenant_id must be a string")
-    normalized_tenant_id = tenant_id.strip()
-    if not normalized_tenant_id:
-        raise ValueError("tenant_id cannot be empty")
-
-    current_tenant_id.set(normalized_tenant_id)
-    current_user_id.set(_normalize_optional_context_value(user_id, "user_id"))
+    current_tenant_id.set(_validate_required_context_value(tenant_id, "tenant_id"))
+    current_user_id.set(_validate_optional_context_value(user_id, "user_id"))
 
 
 def get_tenant_context() -> tuple[str | None, str | None]:
@@ -134,7 +137,7 @@ def set_agent_id(agent_id: str | None) -> None:
     Args:
         agent_id: Agent UUID for KB access filtering
     """
-    current_agent_id.set(_normalize_optional_context_value(agent_id, "agent_id"))
+    current_agent_id.set(_validate_optional_context_value(agent_id, "agent_id"))
 
 
 def get_agent_id() -> str | None:
@@ -164,7 +167,7 @@ def set_agent_name(agent_name: str | None) -> None:
     is set every time an Agent's ``run`` enters its turn loop and restored
     on sub-agent return.
     """
-    current_agent_name.set(_normalize_optional_context_value(agent_name, "agent_name"))
+    current_agent_name.set(_validate_optional_context_value(agent_name, "agent_name"))
 
 
 def get_agent_name() -> str | None:
@@ -200,7 +203,10 @@ def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
     override can never grant a KB the agent isn't entitled to.
     """
     cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_KNOWLEDGE_BASES_KEY] = list(knowledge_base_ids)
+    cache[_REQUEST_CACHE_KNOWLEDGE_BASES_KEY] = _validate_context_string_list(
+        knowledge_base_ids,
+        "knowledge_base_ids",
+    )
 
 
 def get_knowledge_bases() -> list[str] | None:
@@ -218,7 +224,7 @@ def set_skills(skill_ids: list[str]) -> None:
     assigned skills. Allowlist semantics — never grants beyond entitlement.
     """
     cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_SKILLS_KEY] = list(skill_ids)
+    cache[_REQUEST_CACHE_SKILLS_KEY] = _validate_context_string_list(skill_ids, "skill_ids")
 
 
 def get_skills() -> list[str] | None:
@@ -236,7 +242,7 @@ def set_artifacts(artifact_ids: list[str]) -> None:
     assigned artifacts. Allowlist semantics — never grants beyond entitlement.
     """
     cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_ARTIFACTS_KEY] = list(artifact_ids)
+    cache[_REQUEST_CACHE_ARTIFACTS_KEY] = _validate_context_string_list(artifact_ids, "artifact_ids")
 
 
 def get_artifacts() -> list[str] | None:
@@ -249,19 +255,22 @@ def get_artifacts() -> list[str] | None:
 
 def set_tool_approval_bypass_allowlist(tool_names: list[str] | None) -> None:
     """Allow this run to bypass approval for explicitly selected tool names."""
-    normalized = sorted({item.strip() for item in tool_names or [] if isinstance(item, str) and item.strip()})
     cache = ensure_request_cache()
-    if normalized:
-        cache[_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY] = normalized
-    else:
+    if tool_names is None:
         cache.pop(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY, None)
+        return
+    if not isinstance(tool_names, list):
+        raise ValueError("tool_names must be a list of strings")
+    if not tool_names:
+        cache.pop(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY, None)
+        return
+
+    cache[_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY] = _validate_context_string_list(tool_names, "tool_names")
 
 
 def should_bypass_tool_approval(tool_name: str) -> bool:
     """Return whether the current run may bypass approval for ``tool_name``."""
-    normalized_tool_name = tool_name.strip() if isinstance(tool_name, str) else ""
-    if not normalized_tool_name:
-        return False
+    validated_tool_name = _validate_required_context_value(tool_name, "tool_name")
 
     cache = current_request_cache.get()
     if cache is None:
@@ -269,7 +278,7 @@ def should_bypass_tool_approval(tool_name: str) -> bool:
     tool_names = cache.get(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY)
     if not isinstance(tool_names, list):
         return False
-    return normalized_tool_name in {item for item in tool_names if isinstance(item, str)}
+    return validated_tool_name in tool_names
 
 
 def set_personalization(data: dict[str, Any] | None) -> None:
@@ -331,13 +340,13 @@ def set_full_context(
         agent_id: Agent UUID (optional, for KB access filtering)
         is_tenant_admin: Whether the principal may read tenant-wide private KBs
     """
-    normalized_tenant_id = _normalize_required_context_value(tenant_id, "tenant_id")
-    normalized_user_id = _normalize_required_context_value(user_id, "user_id")
-    normalized_agent_id = _normalize_optional_context_value(agent_id, "agent_id")
+    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    validated_user_id = _validate_required_context_value(user_id, "user_id")
+    validated_agent_id = _validate_optional_context_value(agent_id, "agent_id")
 
     set_bearer_token(bearer_token)
-    current_tenant_id.set(normalized_tenant_id)
-    current_user_id.set(normalized_user_id)
-    current_agent_id.set(normalized_agent_id)
+    current_tenant_id.set(validated_tenant_id)
+    current_user_id.set(validated_user_id)
+    current_agent_id.set(validated_agent_id)
     current_is_tenant_admin.set(bool(is_tenant_admin))
     _clear_request_scoped_state()

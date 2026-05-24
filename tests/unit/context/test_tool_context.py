@@ -26,6 +26,8 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
     set_tenant_context,
+    set_tool_approval_bypass_allowlist,
+    should_bypass_tool_approval,
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
 
@@ -39,12 +41,12 @@ def reset_tool_context():
     clear_context()
 
 
-def test_set_full_context_normalizes_values():
+def test_set_full_context_preserves_exact_values():
     set_full_context(
-        bearer_token="  token123  ",
-        tenant_id="  tenant-a  ",
-        user_id="  user-a  ",
-        agent_id="  agent-a  ",
+        bearer_token="token123",
+        tenant_id="tenant-a",
+        user_id="user-a",
+        agent_id="agent-a",
     )
 
     tenant_id, user_id = get_tenant_context()
@@ -107,17 +109,27 @@ def test_clear_context_resets_database_tenant_context():
 
 def test_set_bearer_token_rejects_blank_string():
     with pytest.raises(ValueError, match="bearer_token cannot be empty"):
-        set_bearer_token("   ")
+        set_bearer_token("")
+
+
+def test_set_bearer_token_rejects_surrounding_whitespace():
+    with pytest.raises(ValueError, match="bearer_token cannot include leading or trailing whitespace"):
+        set_bearer_token(" token123 ")
 
 
 def test_set_tenant_context_rejects_blank_tenant():
     with pytest.raises(ValueError, match="tenant_id cannot be empty"):
-        set_tenant_context("   ", "user-a")
+        set_tenant_context("", "user-a")
+
+
+def test_set_tenant_context_rejects_repaired_tenant():
+    with pytest.raises(ValueError, match="tenant_id cannot include leading or trailing whitespace"):
+        set_tenant_context(" tenant-a ", "user-a")
 
 
 def test_set_agent_id_rejects_blank_agent():
     with pytest.raises(ValueError, match="agent_id cannot be empty"):
-        set_agent_id("   ")
+        set_agent_id("")
 
 
 def test_set_agent_name_round_trip():
@@ -130,13 +142,42 @@ def test_set_agent_name_round_trip():
 
 def test_set_agent_name_rejects_blank():
     with pytest.raises(ValueError, match="agent_name cannot be empty"):
-        set_agent_name("   ")
+        set_agent_name("")
 
 
 def test_clear_context_resets_agent_name():
     set_agent_name("MainAgent")
     clear_context()
     assert get_agent_name() is None
+
+
+def test_tool_approval_bypass_allowlist_rejects_malformed_names():
+    with pytest.raises(ValueError, match="tool_names\\[\\] cannot include leading or trailing whitespace"):
+        set_tool_approval_bypass_allowlist([" approval_calc "])
+
+
+def test_should_bypass_tool_approval_uses_exact_name():
+    set_tool_approval_bypass_allowlist(["approval_calc"])
+
+    assert should_bypass_tool_approval("approval_calc") is True
+    assert should_bypass_tool_approval("other_tool") is False
+
+
+def test_run_scoped_catalog_allowlists_require_exact_strings():
+    set_knowledge_bases(["kb_a"])
+    set_skills(["skill_a"])
+    set_artifacts(["artifact_a"])
+
+    assert get_knowledge_bases() == ["kb_a"]
+    assert get_skills() == ["skill_a"]
+    assert get_artifacts() == ["artifact_a"]
+
+    with pytest.raises(ValueError, match="knowledge_base_ids\\[\\] cannot include leading or trailing whitespace"):
+        set_knowledge_bases([" kb_a "])
+    with pytest.raises(ValueError, match="skill_ids\\[\\] cannot be empty"):
+        set_skills([""])
+    with pytest.raises(ValueError, match="artifact_ids\\[\\] must be a string"):
+        set_artifacts([123])  # type: ignore[list-item]
 
 
 def test_set_full_context_requires_tenant_id():

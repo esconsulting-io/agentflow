@@ -40,7 +40,7 @@ async def _delete_failed_kb_record(
     tenant_name: str | None = None,
 ) -> None:
     """Remove KB artifacts created before synchronous URL ingestion failed safety validation."""
-    from framework.database.connection import get_database
+    from framework.database.connection import get_async_session
     from framework.database.migration_models import KnowledgeBaseModel
 
     if kb_name:
@@ -49,8 +49,7 @@ async def _delete_failed_kb_record(
         with contextlib.suppress(Exception):
             kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    async with get_async_session() as session:
         await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb_id})
         await session.execute(
             sa.text("DELETE FROM agent_knowledge_bases WHERE knowledge_base_id = CAST(:kb_id AS uuid)"),
@@ -101,7 +100,7 @@ async def _mark_website_processing_status(kb, status: str, error: str | None = N
         raise
 
 
-async def _try_mark_website_processing_status(kb, status: str, error: str | None = None) -> bool:  # noqa: ANN001
+async def _save_website_processing_status_best_effort(kb, status: str, error: str | None = None) -> bool:  # noqa: ANN001
     attempt = 1
     while True:
         try:
@@ -137,12 +136,12 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
                     f"Could not clean up rejected background URL KB '{kb.name}': {cleanup_error}",
                     exc_info=True,
                 )
-                await _try_mark_website_processing_status(kb, "failed", str(e))
+                await _save_website_processing_status_best_effort(kb, "failed", str(e))
         except Exception as e:  # noqa: BLE001 — background task must persist failure state
             logger.error(f"Background URL KB '{kb.name}' failed: {e}", exc_info=True)
-            await _try_mark_website_processing_status(kb, "failed", str(e))
+            await _save_website_processing_status_best_effort(kb, "failed", str(e))
         else:
-            if not await _try_mark_website_processing_status(kb, "completed"):
+            if not await _save_website_processing_status_best_effort(kb, "completed"):
                 logger.error(
                     f"Background URL KB '{kb.name}' indexed successfully but could not persist completed status"
                 )

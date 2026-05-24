@@ -401,7 +401,7 @@ class PromptMixin:
         context_blocks: list[str] = []
 
         if include_datetime and self._should_include_datetime(request_context):
-            datetime_block = self._try_build_runtime_context_block(
+            datetime_block = self._build_runtime_context_block_or_none(
                 "datetime", self._build_datetime_context_block, request_context
             )
             if datetime_block:
@@ -428,7 +428,7 @@ class PromptMixin:
         return stripped or None
 
     @staticmethod
-    def _try_build_runtime_context_block(
+    def _build_runtime_context_block_or_none(
         block_type: str,
         builder,
         request_context: dict[str, Any] | None,
@@ -491,7 +491,7 @@ class PromptMixin:
 
         context_blocks: list[str] = []
         if include_datetime:
-            datetime_block = self._try_build_runtime_context_block(
+            datetime_block = self._build_runtime_context_block_or_none(
                 "datetime", self._build_datetime_context_block, request_context
             )
             if datetime_block:

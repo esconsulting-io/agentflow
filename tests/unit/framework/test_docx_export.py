@@ -417,7 +417,7 @@ class TestExportHardeningRegression:
 
     async def test_truncated_png_soft_fails_to_image_placeholder(self, stub_attachment_fetch):
         # Valid PNG signature + IHDR, then truncated — python-docx raises
-        # UnexpectedEndOfFileError. Pristine es/main had no _try_add_picture
+        # UnexpectedEndOfFileError. Pristine es/main had no _add_picture_if_supported
         # guard, so this propagated and 500'd the whole export.
         truncated = _PNG_BYTES[:24]
         stub_attachment_fetch["trunc-1"] = truncated
@@ -443,7 +443,7 @@ class TestExportHardeningRegression:
         doc = _load_docx(await markdown_to_docx(md))
         assert _embedded_image_count(doc) == 0
 
-    def test_is_supported_image_bytes_allowlist(self):
+    async def test_is_supported_image_bytes_allowlist(self):
         assert markdown_render._is_supported_image_bytes(_PNG_BYTES) is True
         assert markdown_render._is_supported_image_bytes(b"\xff\xd8\xff\xe0jpeg") is True
         assert markdown_render._is_supported_image_bytes(b"GIF89a....") is True
@@ -451,13 +451,13 @@ class TestExportHardeningRegression:
         assert markdown_render._is_supported_image_bytes(b"<svg>nope</svg>") is False
         assert markdown_render._is_supported_image_bytes(b"") is False
 
-    def test_normalize_file_id_rejects_path_traversal_and_overlong(self):
-        assert markdown_render._normalize_file_id("att_abc-123") == "att_abc-123"
-        assert markdown_render._normalize_file_id("  att_abc-123  ") == "att_abc-123"
-        assert markdown_render._normalize_file_id("../../etc/passwd") is None
-        assert markdown_render._normalize_file_id("a" * 200) is None
-        assert markdown_render._normalize_file_id("") is None
-        assert markdown_render._normalize_file_id(None) is None
+    async def test_validate_file_id_rejects_malformed_values(self):
+        assert markdown_render._validate_file_id("att_abc-123") == "att_abc-123"
+        assert markdown_render._validate_file_id("  att_abc-123  ") is None
+        assert markdown_render._validate_file_id("../../etc/passwd") is None
+        assert markdown_render._validate_file_id("a" * 200) is None
+        assert markdown_render._validate_file_id("") is None
+        assert markdown_render._validate_file_id(None) is None
 
     async def test_attachment_from_other_conversation_is_not_embedded(self, stub_attachment_fetch, monkeypatch):
         # IDOR guard: a report in conv_A references an attachment owned by

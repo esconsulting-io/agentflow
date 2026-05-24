@@ -125,30 +125,29 @@ def collect_referenced_file_ids(
 
 def extract_chart_file_id(spec: dict[str, Any]) -> str | None:
     """Read the ``_rendered_png_file_id`` field off a chart spec."""
-    return _normalize_file_id(spec.get("_rendered_png_file_id"))
+    return _validate_file_id(spec.get("_rendered_png_file_id"))
 
 
 def extract_attachment_file_id(src: str) -> str | None:
     """Parse an ``attachment://<file_id>`` URI; return the file_id or None."""
     if not src.startswith(ATTACHMENT_URI_PREFIX):
         return None
-    return _normalize_file_id(src[len(ATTACHMENT_URI_PREFIX) :])
+    return _validate_file_id(src[len(ATTACHMENT_URI_PREFIX) :])
 
 
-def _normalize_file_id(value: Any) -> str | None:
-    """Return a bounded attachment id suitable for DB lookup."""
+def _validate_file_id(value: Any) -> str | None:
+    """Return a bounded exact attachment id suitable for DB lookup."""
     if not isinstance(value, str):
         return None
-    normalized = value.strip()
-    if not normalized or not _FILE_ID_RE.fullmatch(normalized):
-        if normalized:
+    if not value or not _FILE_ID_RE.fullmatch(value):
+        if value:
             logger.warning(
                 "Skipping malformed attachment id in markdown export",
                 event="markdown_export.attachment_id_invalid",
-                data={"id_prefix": normalized[:32]},
+                data={"id_prefix": value[:32]},
             )
         return None
-    return normalized
+    return value
 
 
 def get_string_attr(tag: Any, name: str, default: str = "") -> str:
@@ -185,7 +184,7 @@ async def fetch_image_bytes_concurrent(
     if not file_ids:
         return {}
 
-    ordered_ids = sorted(fid for fid in (_normalize_file_id(fid) for fid in file_ids) if fid)
+    ordered_ids = sorted(fid for fid in (_validate_file_id(fid) for fid in file_ids) if fid)
     if max_images <= 0:
         return {}
     if len(ordered_ids) > max_images:
