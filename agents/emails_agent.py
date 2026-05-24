@@ -14,6 +14,8 @@ EMAILS_ROLE = (
     "`email_threads(account_id=...)` for conversation/thread views\n"
     "- Use `email_id` from tool results when calling "
     "`get_email(email_id=...)`\n"
+    "- Use `attachment_id` from email attachment metadata when calling "
+    "`get_email_attachment(attachment_id=...)` to read text-like attachments\n"
     "- Use `manage_email(action=..., message_id=...)` for inbox "
     "actions (read/unread, star/unstar, trash/restore)\n"
     "- Use `rep_ids=['self']` for the current user, explicit rep IDs "

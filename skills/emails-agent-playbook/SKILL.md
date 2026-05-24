@@ -160,9 +160,10 @@ Prefer thread continuity when possible.
 
 Preferred path:
 1. Identify the exact email to reply to using `get_email(email_id=...)`.
-2. Read the most recent relevant email body and enough nearby context to avoid a tone or factual mismatch.
-3. Return composed reply content with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. The parent agent handles drafting or sending.
-4. Keep the reply grounded in the latest ask, promised next step, or requested confirmation.
+2. If the relevant email references an attachment needed for the answer, call `get_email_attachment(attachment_id=...)` using the attachment ID from email metadata.
+3. Read the most recent relevant email body and enough nearby context to avoid a tone or factual mismatch.
+4. Return composed reply content with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. The parent agent handles drafting or sending.
+5. Keep the reply grounded in the latest ask, promised next step, or requested confirmation.
 
 When deciding whether to reply-all:
 - include all original recipients in `to` and `cc` only when the existing participant set still makes sense

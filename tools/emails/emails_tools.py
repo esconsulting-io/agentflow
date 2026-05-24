@@ -4,11 +4,18 @@ Email Tools
 GraphQL-based tools for email search, detail, threads, inbox management, and sending.
 """
 
+import base64
+import binascii
+from datetime import datetime
 import logging
+from pathlib import Path
 import re
-from typing import Any, Literal
+import tempfile
+from typing import Annotated, Any, Literal
 
 from bs4 import BeautifulSoup
+import httpx
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
@@ -23,6 +30,29 @@ logger = logging.getLogger(__name__)
 
 MessageDirection = Literal["INBOUND", "OUTBOUND"]
 EmailAction = Literal["mark_read", "mark_unread", "star", "unstar", "trash", "restore"]
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+EMAIL_RE = re.compile(EMAIL_PATTERN)
+MAX_EMAIL_SEARCH_LIMIT = 100
+MAX_EMAIL_THREAD_LIMIT = 50
+MAX_EMAIL_LOOKBACK_DAYS = 365
+MAX_EMAIL_OFFSET = 5000
+MAX_EMAIL_THREAD_OFFSET = 100
+MAX_EMAIL_FILTER_IDS = 100
+MAX_EMAIL_ATTACHMENTS = 25
+MAX_EMAIL_ID_CHARS = 512
+MAX_EMAIL_THREAD_SCAN = 500
+MAX_EMAIL_ATTACHMENT_BYTES = 2 * 1024 * 1024
+MAX_EMAIL_ATTACHMENT_TEXT_CHARS = 12_000
+EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
+EmailSearchLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_SEARCH_LIMIT)]
+EmailThreadLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_THREAD_LIMIT)]
+EmailLookbackDays = Annotated[int, Field(ge=1, le=MAX_EMAIL_LOOKBACK_DAYS)]
+EmailOffset = Annotated[int, Field(ge=0, le=MAX_EMAIL_OFFSET)]
+EmailThreadOffset = Annotated[int, Field(ge=0, le=MAX_EMAIL_THREAD_OFFSET)]
+EmailId = Annotated[str, Field(min_length=1, max_length=MAX_EMAIL_ID_CHARS)]
+EmailIdList = Annotated[list[EmailId], Field(min_length=1, max_length=MAX_EMAIL_FILTER_IDS)]
+EmailAttachmentIdList = Annotated[list[EmailId], Field(min_length=1, max_length=MAX_EMAIL_ATTACHMENTS)]
+EmailAttachmentTextChars = Annotated[int, Field(ge=1, le=MAX_EMAIL_ATTACHMENT_TEXT_CHARS)]
 
 
 # ---------------------------------------------------------------------------
@@ -33,7 +63,7 @@ FETCH_EMAILS_QUERY = """
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
-      hashedEmailId
+      emailId
       messageId
       threadId
       from { email }
@@ -54,7 +84,7 @@ FETCH_THREAD_EMAILS_QUERY = """
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
-      hashedEmailId
+      emailId
       messageId
       threadId
       from { email }
@@ -66,7 +96,7 @@ query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
       bodyS3Key
       preview
       hasAttachments
-      attachments { id fileName contentType sizeBytes isInline contentId }
+      attachments { id providerAttachmentId fileName contentType sizeBytes isInline contentId }
     }
     pagination { total offset limit }
   }
@@ -84,7 +114,7 @@ query SearchEmailById($input: SynclyEmailSearchInput!) {
       bcc { email }
       preview
       hasAttachments
-      attachments { id fileName contentType sizeBytes isInline contentId }
+      attachments { id providerAttachmentId fileName contentType sizeBytes isInline contentId }
       accounts { accountId accountName }
     }
   }
@@ -94,6 +124,16 @@ query SearchEmailById($input: SynclyEmailSearchInput!) {
 GET_EMAIL_BODY_QUERY = """
 query GetEmailBody($bodyS3Key: String!) {
   getEmailBody(bodyS3Key: $bodyS3Key)
+}
+"""
+
+OPEN_EMAIL_ATTACHMENT_QUERY = """
+query OpenEmailAttachment($attachmentId: ID!) {
+  openEmailAttachment(attachmentId: $attachmentId) {
+    url
+    expiresAt
+    cached
+  }
 }
 """
 
@@ -172,6 +212,153 @@ def _recipient_emails(value: Any) -> list[str]:
     return emails
 
 
+def _required_text(value: Any, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    return value.strip()
+
+
+def _optional_text(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    return _required_text(value, field_name=field_name, tool_name=tool_name)
+
+
+def _validate_required_id(value: Any, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    if len(value) > MAX_EMAIL_ID_CHARS:
+        raise ToolError(f"{field_name} cannot exceed {MAX_EMAIL_ID_CHARS} characters", tool_name=tool_name)
+    return value
+
+
+def _validate_optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    return _validate_required_id(value, field_name=field_name, tool_name=tool_name)
+
+
+def _validate_optional_structured_text(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    return value
+
+
+def _validate_int_range(value: Any, *, field_name: str, min_value: int, max_value: int, tool_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(
+            f"{field_name} must be an integer between {min_value} and {max_value}",
+            tool_name=tool_name,
+        )
+    if value < min_value or value > max_value:
+        raise ToolError(f"{field_name} must be between {min_value} and {max_value}", tool_name=tool_name)
+    return value
+
+
+def _validate_email_address(value: Any, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    if not EMAIL_RE.fullmatch(value):
+        raise ToolError(f"{field_name} contains an invalid email address: {value}", tool_name=tool_name)
+    return value
+
+
+def _validate_optional_email_address(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    return _validate_email_address(value, field_name=field_name, tool_name=tool_name)
+
+
+def _validate_comma_separated_emails(value: str | None, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(f"{field_name} must be a comma-separated string of email addresses", tool_name=tool_name)
+    if not value.strip():
+        return None
+    emails = [part.strip() for part in value.split(",")]
+    if any(not email for email in emails):
+        raise ToolError(f"{field_name} contains an empty email address", tool_name=tool_name)
+    seen: set[str] = set()
+    for email in emails:
+        _validate_email_address(email, field_name=f"{field_name}[]", tool_name=tool_name)
+        dedupe_key = email.lower()
+        if dedupe_key in seen:
+            raise ToolError(f"{field_name} contains duplicate email address `{email}`", tool_name=tool_name)
+        seen.add(dedupe_key)
+    return ", ".join(emails)
+
+
+def _validate_string_list(
+    values: list[str] | None,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_count: int = MAX_EMAIL_FILTER_IDS,
+) -> list[str] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise ToolError(f"{field_name} must be a list of strings", tool_name=tool_name)
+    if len(values) == 0:
+        raise ToolError(f"{field_name} cannot be empty", tool_name=tool_name)
+    if len(values) > max_count:
+        raise ToolError(f"{field_name} cannot include more than {max_count} values", tool_name=tool_name)
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        candidate = _validate_required_id(value, field_name=f"{field_name}[]", tool_name=tool_name)
+        if candidate in seen:
+            raise ToolError(f"{field_name} contains duplicate value `{candidate}`", tool_name=tool_name)
+        seen.add(candidate)
+        validated.append(candidate)
+    return validated
+
+
+def _parse_iso_datetime(value: str, *, field_name: str, tool_name: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ToolError(f"{field_name} must be a valid ISO 8601 datetime", tool_name=tool_name) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ToolError(f"{field_name} must include a timezone", tool_name=tool_name)
+    return parsed
+
+
+def _validate_attachment_ids(attachments: list[str] | None, *, tool_name: str) -> list[str]:
+    if attachments is None:
+        return []
+    if not isinstance(attachments, list):
+        raise ToolError("attachments must be a list of file_id strings", tool_name=tool_name)
+    if not attachments:
+        raise ToolError("attachments must include at least one file ID", tool_name=tool_name)
+    if len(attachments) > MAX_EMAIL_ATTACHMENTS:
+        raise ToolError(f"attachments cannot include more than {MAX_EMAIL_ATTACHMENTS} files", tool_name=tool_name)
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for attachment in attachments:
+        file_id = _validate_required_id(attachment, field_name="attachments[]", tool_name=tool_name)
+        if file_id in seen:
+            raise ToolError(f"attachments contains duplicate file ID `{file_id}`", tool_name=tool_name)
+        seen.add(file_id)
+        validated.append(file_id)
+    return validated
+
+
 def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> Any:
     if isinstance(value, dict):
         pruned: dict[str, Any] = {}
@@ -196,6 +383,34 @@ def _prune_empty(value: Any, *, preserve_empty_keys: set[str] | None = None) -> 
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _MAX_BODY_CHARS = 4000
+_TEXT_ATTACHMENT_TYPES = {
+    "application/csv",
+    "application/json",
+    "application/ld+json",
+    "application/rtf",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/xml",
+    "application/x-ndjson",
+    "application/pdf",
+    "text/calendar",
+}
+_PARSER_SUFFIX_BY_CONTENT_TYPE = {
+    "application/csv": ".csv",
+    "application/json": ".json",
+    "application/ld+json": ".json",
+    "application/pdf": ".pdf",
+    "application/vnd.ms-excel": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/csv": ".csv",
+    "text/html": ".html",
+    "text/markdown": ".md",
+    "text/plain": ".txt",
+}
+_TEXT_ATTACHMENT_EXTENSIONS = (".csv", ".htm", ".html", ".ics", ".json", ".md", ".rtf", ".txt", ".xml")
+_IMAGE_ATTACHMENT_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
@@ -207,10 +422,9 @@ def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
 
 
 def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[str, Any]:
-    email_id = email.get("hashedEmailId") or email.get("emailId")
     preview = email.get("preview") or email.get("snippet")
     compact: dict[str, Any] = {
-        "email_id": email_id,
+        "email_id": email.get("emailId"),
         "message_id": email.get("messageId"),
         "thread_id": email.get("threadId"),
         "subject": email.get("subject"),
@@ -225,10 +439,35 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
     if include_body:
         raw_body = email.get("body")
         if isinstance(raw_body, str) and raw_body.strip():
-            compact["body"] = _html_to_plain_text(raw_body)
+            body = _html_to_plain_text(raw_body)
+            compact["body"] = body
+            compact["body_char_count"] = len(raw_body)
+            compact["body_truncated"] = len(body) > _MAX_BODY_CHARS
+            compact["body_char_limit"] = _MAX_BODY_CHARS
         accounts = email.get("accounts")
         if isinstance(accounts, list) and accounts:
             compact["account"] = accounts[0].get("accountName", "")
+    attachments = email.get("attachments")
+    if isinstance(attachments, list) and attachments:
+        compact["attachments"] = [
+            {
+                k: v
+                for k, v in {
+                    "attachment_id": attachment.get("id"),
+                    "provider_attachment_id": attachment.get("providerAttachmentId"),
+                    "name": attachment.get("fileName"),
+                    "content_type": attachment.get("contentType"),
+                    "size_bytes": attachment.get("sizeBytes"),
+                    "is_inline": attachment.get("isInline"),
+                    "content_id": attachment.get("contentId"),
+                }.items()
+                if v is not None
+            }
+            for attachment in attachments
+            if isinstance(attachment, dict)
+        ]
+    elif email.get("hasAttachments") is not None:
+        compact["has_attachments"] = bool(email.get("hasAttachments"))
     return _prune_empty(compact, preserve_empty_keys={"from", "to", "cc"})
 
 
@@ -251,6 +490,7 @@ async def _fetch_email_detail(
     include_body: bool = True,
     tool_name: str = "get_email",
 ) -> dict[str, Any]:
+    email_id = _validate_required_id(email_id, field_name="email_id", tool_name=tool_name)
     data = await execute_graphql(
         "SearchEmailById",
         SEARCH_EMAIL_BY_ID_QUERY,
@@ -277,6 +517,122 @@ async def _fetch_email_detail(
     return email
 
 
+def _decode_data_url(url: str, *, tool_name: str) -> tuple[str, bytes] | None:
+    if not url.startswith("data:"):
+        return None
+    header, separator, encoded = url.partition(",")
+    if not separator or ";base64" not in header:
+        raise ToolError("Email attachment content is not a base64 data URL", tool_name=tool_name)
+    content_type = header[5:].split(";", 1)[0] or "application/octet-stream"
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ToolError("Email attachment content is not valid base64", tool_name=tool_name) from exc
+    if len(content) > MAX_EMAIL_ATTACHMENT_BYTES:
+        raise ToolError(
+            f"Email attachment exceeds {MAX_EMAIL_ATTACHMENT_BYTES} bytes",
+            tool_name=tool_name,
+        )
+    return content_type, content
+
+
+async def _download_attachment_url(url: str, *, tool_name: str) -> tuple[str, bytes]:
+    if not url.startswith("https://"):
+        raise ToolError("Email attachment URL is not readable by this tool", tool_name=tool_name)
+
+    chunks: list[bytes] = []
+    total = 0
+    timeout = httpx.Timeout(15.0, connect=5.0)
+    async with (
+        httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client,
+        client.stream(
+            "GET",
+            url,
+        ) as response,
+    ):
+        if response.status_code >= 400:
+            raise ToolError(
+                f"Email attachment download failed with status {response.status_code}",
+                tool_name=tool_name,
+            )
+        content_type = response.headers.get("content-type", "application/octet-stream").split(";", 1)[0]
+        async for chunk in response.aiter_bytes():
+            total += len(chunk)
+            if total > MAX_EMAIL_ATTACHMENT_BYTES:
+                raise ToolError(
+                    f"Email attachment exceeds {MAX_EMAIL_ATTACHMENT_BYTES} bytes",
+                    tool_name=tool_name,
+                )
+            chunks.append(chunk)
+    return content_type, b"".join(chunks)
+
+
+def _is_text_attachment(content_type: str, filename: str | None = None) -> bool:
+    normalized_type = content_type.lower().split(";", 1)[0]
+    if normalized_type.startswith("text/") or normalized_type in _TEXT_ATTACHMENT_TYPES:
+        return True
+    if filename:
+        return filename.lower().endswith(_TEXT_ATTACHMENT_EXTENSIONS)
+    return False
+
+
+def _attachment_suffix(content_type: str, filename: str | None) -> str | None:
+    suffix = Path(filename).suffix.lower() if filename else ""
+    if suffix:
+        return suffix
+    normalized_type = content_type.lower().split(";", 1)[0]
+    return _PARSER_SUFFIX_BY_CONTENT_TYPE.get(normalized_type)
+
+
+def _cap_attachment_text(text: str, *, max_chars: int) -> tuple[str, bool]:
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text, False
+    return text[:max_chars] + "...", True
+
+
+async def _parsed_attachment_text(
+    content: bytes,
+    *,
+    content_type: str,
+    filename: str | None,
+    max_chars: int,
+) -> tuple[str | None, bool, str | None]:
+    suffix = _attachment_suffix(content_type, filename)
+    if suffix in _IMAGE_ATTACHMENT_EXTENSIONS:
+        return None, False, "Image attachment; text extraction is not available"
+
+    if suffix and suffix != ".htm":
+        from framework.attachments.parsers import get_parser
+        from framework.models.enums import FileType
+
+        if FileType.is_supported(suffix):
+            tmp_path = ""
+            try:
+                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                    tmp.write(content)
+                    tmp_path = tmp.name
+                parsed = await get_parser(tmp_path).parse(tmp_path)
+            finally:
+                if tmp_path:
+                    Path(tmp_path).unlink(missing_ok=True)
+            text = str(parsed.get("text") or "")
+            if not text.strip():
+                return None, False, str(parsed.get("summary") or "") or None
+            preview, truncated = _cap_attachment_text(text, max_chars=max_chars)
+            return preview, truncated, str(parsed.get("summary") or "") or None
+
+    if not _is_text_attachment(content_type, filename):
+        return None, False, None
+
+    text = content.decode("utf-8-sig", errors="replace")
+    if content_type.lower().startswith("text/html") or suffix == ".htm":
+        text = BeautifulSoup(text, "html.parser").get_text(separator=" ", strip=True)
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    preview, truncated = _cap_attachment_text(text, max_chars=max_chars)
+    return preview, truncated, None
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
@@ -298,7 +654,7 @@ async def _fetch_email_detail(
 )
 async def get_email(email_id: str) -> dict[str, Any]:
     """
-    Get an email with complete details including body.
+    Get an email with bounded body text and attachment metadata.
 
     Args:
         email_id: Email identifier (`email_id`) from email/thread tool results.
@@ -310,12 +666,91 @@ async def get_email(email_id: str) -> dict[str, Any]:
 @depends_on_client("graphql")
 @tool(
     agent=EMAILS_AGENT_NAME,
+    name="get_email_attachment",
+    label="Get Email Attachment",
+    description=(
+        "Open an email attachment by attachment_id from get_email/email_threads and return a bounded text preview "
+        "for text-like attachments. Binary attachments return metadata only."
+    ),
+    tags=["emails", "attachments", "read", "graphql"],
+    group="Emails",
+    icon="gmail",
+    source_type="emails",
+)
+async def get_email_attachment(
+    attachment_id: str,
+    filename: str | None = None,
+    max_chars: EmailAttachmentTextChars = 4000,
+) -> dict[str, Any]:
+    """
+    Read a provider email attachment when it is text-like.
+
+    Args:
+        attachment_id: Public attachment ID from get_email/email_threads attachment metadata.
+        filename: Attachment filename from metadata, used only to recognize text-like octet-stream downloads.
+        max_chars: Maximum text preview characters to return.
+    """
+    tool_name = "get_email_attachment"
+    attachment_id = _validate_required_id(attachment_id, field_name="attachment_id", tool_name=tool_name)
+    filename = _validate_optional_structured_text(filename, field_name="filename", tool_name=tool_name)
+    max_chars = _validate_int_range(
+        max_chars,
+        field_name="max_chars",
+        min_value=1,
+        max_value=MAX_EMAIL_ATTACHMENT_TEXT_CHARS,
+        tool_name=tool_name,
+    )
+
+    response = await execute_graphql(
+        "OpenEmailAttachment",
+        OPEN_EMAIL_ATTACHMENT_QUERY,
+        {"attachmentId": attachment_id},
+        tool_name=tool_name,
+    )
+    result = extract_graphql_payload(response, "openEmailAttachment", tool_name=tool_name)
+    if not isinstance(result, dict) or not isinstance(result.get("url"), str) or not result["url"]:
+        raise ToolError("Email attachment response did not include a readable URL", tool_name=tool_name)
+
+    url = result["url"]
+    decoded = _decode_data_url(url, tool_name=tool_name)
+    if decoded is None:
+        content_type, content = await _download_attachment_url(url, tool_name=tool_name)
+    else:
+        content_type, content = decoded
+
+    text, truncated, summary = await _parsed_attachment_text(
+        content,
+        content_type=content_type,
+        filename=filename,
+        max_chars=max_chars,
+    )
+    payload: dict[str, Any] = {
+        "attachment_id": attachment_id,
+        "filename": filename,
+        "content_type": content_type,
+        "byte_count": len(content),
+        "cached": result.get("cached"),
+        "expires_at": result.get("expiresAt"),
+        "text_available": text is not None,
+        "text_truncated": truncated,
+        "text_char_limit": max_chars,
+        "summary": summary,
+    }
+    if text is not None:
+        payload["text"] = text
+    return {"attachment": _prune_empty(payload)}
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
     name="emails",
     label="Search Emails",
     description=(
         "Search and filter emails. Supports keyword search (subject + preview) and structured filters "
         "(rep, account, sender, recipient, direction, date range). "
-        "Returns {emails: [...], count: int}. Each email has email_id, subject, from, to, direction, timestamp."
+        "Returns {emails: [...], count, total, pagination}. Each email has email_id, subject, "
+        "from, to, direction, timestamp."
     ),
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
@@ -324,18 +759,18 @@ async def get_email(email_id: str) -> dict[str, Any]:
 )
 async def emails(
     query: str | None = None,
-    rep_ids: list[str] | None = None,
-    account_ids: list[str] | None = None,
+    rep_ids: EmailIdList | None = None,
+    account_ids: EmailIdList | None = None,
     linked_only: bool | None = None,
     account_id: str | None = None,
-    sender_email: str | None = None,
-    recipient_email: str | None = None,
+    sender_email: EmailAddress | None = None,
+    recipient_email: EmailAddress | None = None,
     direction: MessageDirection | None = None,
-    days: int | None = None,
+    days: EmailLookbackDays | None = None,
     start_date_time: str | None = None,
     end_date_time: str | None = None,
-    limit: int | None = 25,
-    offset: int | None = 0,
+    limit: EmailSearchLimit = 25,
+    offset: EmailOffset = 0,
 ) -> dict[str, Any]:
     """
     Search and filter emails. Supports keyword search and structured filters.
@@ -355,6 +790,61 @@ async def emails(
         limit: Max emails to return.
         offset: Pagination offset.
     """
+    tool_name = "emails"
+    query = _optional_text(query, field_name="query", tool_name=tool_name)
+    rep_ids = _validate_string_list(rep_ids, field_name="rep_ids", tool_name=tool_name)
+    account_ids = _validate_string_list(account_ids, field_name="account_ids", tool_name=tool_name)
+    account_id = _validate_optional_id(account_id, field_name="account_id", tool_name=tool_name)
+    sender_email = (
+        _validate_email_address(sender_email, field_name="sender_email", tool_name=tool_name)
+        if sender_email is not None
+        else None
+    )
+    recipient_email = (
+        _validate_email_address(recipient_email, field_name="recipient_email", tool_name=tool_name)
+        if recipient_email is not None
+        else None
+    )
+    days = (
+        _validate_int_range(
+            days,
+            field_name="days",
+            min_value=1,
+            max_value=MAX_EMAIL_LOOKBACK_DAYS,
+            tool_name=tool_name,
+        )
+        if days is not None
+        else None
+    )
+    if days is not None and (start_date_time is not None or end_date_time is not None):
+        raise ToolError("Use either days or start_date_time/end_date_time, not both", tool_name=tool_name)
+    if start_date_time is not None:
+        start = _parse_iso_datetime(start_date_time, field_name="start_date_time", tool_name=tool_name)
+    else:
+        start = None
+    if end_date_time is not None:
+        end = _parse_iso_datetime(end_date_time, field_name="end_date_time", tool_name=tool_name)
+    else:
+        end = None
+    if start is not None and end is not None and end <= start:
+        raise ToolError("end_date_time must be after start_date_time", tool_name=tool_name)
+    if account_id is not None and account_ids:
+        raise ToolError("Provide either account_id or account_ids, not both", tool_name=tool_name)
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        min_value=1,
+        max_value=MAX_EMAIL_SEARCH_LIMIT,
+        tool_name=tool_name,
+    )
+    offset = _validate_int_range(
+        offset,
+        field_name="offset",
+        min_value=0,
+        max_value=MAX_EMAIL_OFFSET,
+        tool_name=tool_name,
+    )
+
     field_map: dict[str, Any] = {
         "query": query,
         "repIds": rep_ids,
@@ -371,6 +861,8 @@ async def emails(
         "offset": offset,
     }
     input_payload = {k: v for k, v in field_map.items() if v is not None}
+    if "repIds" not in input_payload and "accountId" not in input_payload and "accountIds" not in input_payload:
+        input_payload["repIds"] = ["self"]
 
     response = await execute_graphql(
         "SearchSynclyEmails",
@@ -383,9 +875,17 @@ async def emails(
     if not isinstance(raw_emails, list):
         raise ToolError("Expected searchSynclyEmails.data to be a list", tool_name="emails")
     compact_emails = [_compact_email(email, include_body=False) for email in raw_emails if isinstance(email, dict)]
+    pagination = result.get("pagination") if isinstance(result, dict) else None
+    total = pagination.get("total") if isinstance(pagination, dict) else None
     return {
         "emails": compact_emails,
         "count": len(compact_emails),
+        "total": total if isinstance(total, int) else len(compact_emails),
+        "pagination": {
+            "offset": offset,
+            "limit": limit,
+            "has_more": isinstance(total, int) and offset + len(compact_emails) < total,
+        },
     }
 
 
@@ -397,7 +897,7 @@ async def emails(
     description=(
         "Get email threads for a record or account. Pass record_id for CRM record threads "
         "or account_id for account-level threads with pagination. Returns "
-        "{threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count: int}."
+        "{threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count, pagination}."
     ),
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
@@ -407,9 +907,9 @@ async def emails(
 async def email_threads(
     record_id: str | None = None,
     account_id: str | None = None,
-    days: int = 30,
-    offset: int = 0,
-    limit: int = 25,
+    days: EmailLookbackDays = 30,
+    offset: EmailThreadOffset = 0,
+    limit: EmailThreadLimit = 25,
 ) -> dict[str, Any]:
     """
     Get email threads for a record or account.
@@ -421,17 +921,40 @@ async def email_threads(
         offset: Pagination offset when using account_id.
         limit: Pagination limit when using account_id.
     """
+    record_id = _validate_optional_id(record_id, field_name="record_id", tool_name="email_threads")
+    account_id = _validate_optional_id(account_id, field_name="account_id", tool_name="email_threads")
+    days = _validate_int_range(
+        days,
+        field_name="days",
+        min_value=1,
+        max_value=MAX_EMAIL_LOOKBACK_DAYS,
+        tool_name="email_threads",
+    )
+    offset = _validate_int_range(
+        offset,
+        field_name="offset",
+        min_value=0,
+        max_value=MAX_EMAIL_THREAD_OFFSET,
+        tool_name="email_threads",
+    )
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        min_value=1,
+        max_value=MAX_EMAIL_THREAD_LIMIT,
+        tool_name="email_threads",
+    )
     if record_id and account_id:
         raise ToolError("Provide record_id or account_id, not both", tool_name="email_threads")
     if not record_id and not account_id:
         raise ToolError("Either record_id or account_id is required", tool_name="email_threads")
 
-    query_input: dict[str, Any] = {"limit": min((offset + limit) * 5, 500)}
+    query_input: dict[str, Any] = {"limit": min((offset + limit) * 5, MAX_EMAIL_THREAD_SCAN)}
     if record_id:
         query_input["recordId"] = record_id
         query_input["days"] = days
     elif account_id:
-        query_input["accountId"] = account_id.strip()
+        query_input["accountId"] = account_id
 
     response = await execute_graphql(
         "SearchSynclyEmails",
@@ -470,7 +993,12 @@ async def email_threads(
     return {
         "threads": compact_threads,
         "count": len(grouped_threads),
-        "pagination": {"total": len(grouped_threads), "offset": offset, "limit": limit},
+        "pagination": {
+            "total": len(grouped_threads),
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(compact_threads) < len(grouped_threads),
+        },
     }
 
 
@@ -493,7 +1021,6 @@ async def manage_email(
     action: EmailAction,
     message_id: str,
     record_id: str | None = None,
-    allow_db_only_when_not_found: bool = False,
 ) -> dict[str, Any]:
     """
     Perform a single inbox-management action for an email.
@@ -502,11 +1029,8 @@ async def manage_email(
         action: Inbox action to perform.
         message_id: Provider message ID (message_id field from email/thread tool results).
         record_id: Record ID, needed for trash/restore actions.
-        allow_db_only_when_not_found: Fallthrough behavior for trash/restore.
     """
-    if not message_id or not message_id.strip():
-        raise ToolError("message_id is required", tool_name="manage_email")
-    normalized_message_id = message_id.strip()
+    validated_message_id = _validate_required_id(message_id, field_name="message_id", tool_name="manage_email")
 
     operation_name: str
     query: str
@@ -517,24 +1041,25 @@ async def manage_email(
         operation_name = "ToggleEmailRead"
         query = TOGGLE_EMAIL_READ_MUTATION
         payload_key = "toggleEmailRead"
-        input_payload = {"messageId": normalized_message_id, "unread": False}
+        input_payload = {"messageId": validated_message_id, "unread": False}
     elif action == "mark_unread":
         operation_name = "ToggleEmailRead"
         query = TOGGLE_EMAIL_READ_MUTATION
         payload_key = "toggleEmailRead"
-        input_payload = {"messageId": normalized_message_id, "unread": True}
+        input_payload = {"messageId": validated_message_id, "unread": True}
     elif action == "star":
         operation_name = "ToggleEmailStar"
         query = TOGGLE_EMAIL_STAR_MUTATION
         payload_key = "toggleEmailStar"
-        input_payload = {"messageId": normalized_message_id, "starred": True}
+        input_payload = {"messageId": validated_message_id, "starred": True}
     elif action == "unstar":
         operation_name = "ToggleEmailStar"
         query = TOGGLE_EMAIL_STAR_MUTATION
         payload_key = "toggleEmailStar"
-        input_payload = {"messageId": normalized_message_id, "starred": False}
+        input_payload = {"messageId": validated_message_id, "starred": False}
     elif action in {"trash", "restore"}:
-        if not record_id or not record_id.strip():
+        validated_record_id = _validate_optional_id(record_id, field_name="record_id", tool_name="manage_email")
+        if validated_record_id is None:
             raise ToolError(
                 "record_id is required for trash/restore actions",
                 tool_name="manage_email",
@@ -543,9 +1068,8 @@ async def manage_email(
         query = TRASH_EMAIL_MUTATION if action == "trash" else RESTORE_EMAIL_MUTATION
         payload_key = "trashEmail" if action == "trash" else "restoreEmail"
         input_payload = {
-            "messageId": normalized_message_id,
-            "recordId": record_id.strip(),
-            "allowDbOnlyWhenNotFound": allow_db_only_when_not_found,
+            "messageId": validated_message_id,
+            "recordId": validated_record_id,
         }
     else:
         raise ToolError(f"Unsupported action: {action}", tool_name="manage_email")
@@ -564,7 +1088,7 @@ async def manage_email(
     return {
         "success": True,
         "action": action,
-        "message_id": result.get("messageId") or normalized_message_id,
+        "message_id": result.get("messageId") or validated_message_id,
     }
 
 
@@ -576,6 +1100,8 @@ async def manage_email(
     description=(
         "Send an email via your connected email provider. Works for new emails, "
         "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
+        "Reply-all is caller-composed: pass the desired to/cc recipients; this tool does not infer them. "
+        "Attachments must be AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file. "
         "Returns {success, message_id}."
     ),
     tags=["emails", "send", "reply", "forward", "graphql"],
@@ -584,12 +1110,12 @@ async def manage_email(
     require_approval=True,
 )
 async def send_email(
-    to: str,
+    to: EmailAddress,
     subject: str = "",
     body: str = "",
     cc: str | None = None,
     bcc: str | None = None,
-    attachments: list[str] | None = None,
+    attachments: EmailAttachmentIdList | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
@@ -598,6 +1124,7 @@ async def send_email(
     """
     Send an email using the connected email integration.
     For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
+    For reply-all, pass the intended to/cc recipients explicitly; this tool does not infer recipients.
     For forwards, pass forwarded_message_id — original body and
     attachments are included automatically.
 
@@ -607,46 +1134,59 @@ async def send_email(
         body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
-        attachments: Attachment file IDs from prior email results.
+        attachments: AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file.
         in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
         references: Space-separated Message-IDs for threading.
         thread_id: Provider thread ID. Ensures email appears in the thread.
         forwarded_message_id: Provider message ID of the email to forward.
             Original body and attachments are carried over.
     """
-    is_forward = bool(forwarded_message_id and forwarded_message_id.strip())
+    in_reply_to = _validate_optional_id(in_reply_to, field_name="in_reply_to", tool_name="send_email")
+    thread_id = _validate_optional_id(thread_id, field_name="thread_id", tool_name="send_email")
+    forwarded_message_id = _validate_optional_id(
+        forwarded_message_id,
+        field_name="forwarded_message_id",
+        tool_name="send_email",
+    )
+    references = _validate_optional_structured_text(references, field_name="references", tool_name="send_email")
+    is_forward = forwarded_message_id is not None
+    has_reply_field = any(value is not None for value in (in_reply_to, references, thread_id))
+    if is_forward and has_reply_field:
+        raise ToolError("forwarded_message_id cannot be combined with reply threading fields", tool_name="send_email")
+    if has_reply_field and not (in_reply_to and thread_id):
+        raise ToolError("Replies require both in_reply_to and thread_id", tool_name="send_email")
 
-    if not to or not to.strip():
-        raise ToolError("Recipient email address is required", tool_name="send_email")
+    to = _validate_email_address(to, field_name="to", tool_name="send_email")
     if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="send_email")
     if not is_forward and (not body or not body.strip()):
         raise ToolError("Email body content is required", tool_name="send_email")
 
-    to = to.strip()
-    if "@" not in to or "." not in to:
-        raise ToolError(f"Invalid email format: {to}", tool_name="send_email")
-
     variables: dict[str, Any] = {
         "input": {
             "to": to,
-            "subject": (subject or "").strip(),
-            "body": (body or "").strip(),
+            "subject": subject or "",
+            "body": body or "",
         }
     }
-    if cc and cc.strip():
-        variables["input"]["cc"] = cc.strip()
-    if bcc and bcc.strip():
-        variables["input"]["bcc"] = bcc.strip()
-    if in_reply_to and in_reply_to.strip():
-        variables["input"]["inReplyTo"] = in_reply_to.strip()
-    if references and references.strip():
-        variables["input"]["references"] = references.strip()
-    if thread_id and thread_id.strip():
-        variables["input"]["threadId"] = thread_id.strip()
+    cc = _validate_comma_separated_emails(cc, field_name="cc", tool_name="send_email")
+    bcc = _validate_comma_separated_emails(bcc, field_name="bcc", tool_name="send_email")
+    if cc:
+        variables["input"]["cc"] = cc
+    if bcc:
+        variables["input"]["bcc"] = bcc
+    if in_reply_to:
+        variables["input"]["inReplyTo"] = in_reply_to
+    if references:
+        variables["input"]["references"] = references
+    if thread_id:
+        variables["input"]["threadId"] = thread_id
     if is_forward:
-        variables["input"]["forwardedMessageId"] = forwarded_message_id.strip()
-    cleaned_attachments = await resolve_file_attachments(attachments or [], tool_name="send_email")
+        variables["input"]["forwardedMessageId"] = forwarded_message_id
+    cleaned_attachments = await resolve_file_attachments(
+        _validate_attachment_ids(attachments, tool_name="send_email"),
+        tool_name="send_email",
+    )
     if cleaned_attachments:
         variables["input"]["attachments"] = cleaned_attachments
 
@@ -793,8 +1333,8 @@ async def _resolve_thread_participants(
 )
 async def get_thread_participants(
     thread_id: str,
-    sender_email: str | None = None,
-    primary_recipient_email: str | None = None,
+    sender_email: EmailAddress | None = None,
+    primary_recipient_email: EmailAddress | None = None,
 ) -> dict[str, Any]:
     """
     Get external participants in an email thread with CRM contact details.
@@ -804,16 +1344,20 @@ async def get_thread_participants(
         sender_email: Sender's email to exclude from results.
         primary_recipient_email: Primary recipient's email to exclude from results.
     """
-    if not thread_id or not thread_id.strip():
-        raise ToolError(
-            "thread_id is required.",
-            tool_name="get_thread_participants",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+    thread_id = _validate_required_id(thread_id, field_name="thread_id", tool_name="get_thread_participants")
+    sender_email = _validate_optional_email_address(
+        sender_email,
+        field_name="sender_email",
+        tool_name="get_thread_participants",
+    )
+    primary_recipient_email = _validate_optional_email_address(
+        primary_recipient_email,
+        field_name="primary_recipient_email",
+        tool_name="get_thread_participants",
+    )
 
     participants = await _resolve_thread_participants(
-        thread_id.strip(),
+        thread_id,
         sender_email,
         primary_recipient_email,
     )

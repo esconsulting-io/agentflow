@@ -52,6 +52,7 @@ def test_side_effecting_product_tools_require_approval():
         "emails",
         "find_slack_users",
         "get_email",
+        "get_email_attachment",
         "get_meeting_note",
         "get_slack_channel_history",
         "get_slack_thread_replies",

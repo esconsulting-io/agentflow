@@ -1,0 +1,413 @@
+import base64
+
+import pytest
+
+from framework.exceptions import ToolError
+from tools.emails import emails_tools
+
+pytestmark = [pytest.mark.unit]
+
+
+def _schema_for(tool_func):
+    return tool_func.get().input_schema_openai
+
+
+def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
+    field = schema["properties"][field_name]
+    if field.get("type") == schema_type:
+        return field
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("type") == schema_type:
+            return branch
+    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+def test_email_tool_schemas_advertise_bounds_and_patterns():
+    search_schema = _schema_for(emails_tools.emails)
+    assert search_schema["properties"]["limit"]["minimum"] == 1
+    assert search_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_SEARCH_LIMIT
+    assert search_schema["properties"]["offset"]["minimum"] == 0
+    assert search_schema["properties"]["offset"]["maximum"] == emails_tools.MAX_EMAIL_OFFSET
+    assert _schema_branch(search_schema, "sender_email", "string")["pattern"] == emails_tools.EMAIL_PATTERN
+    account_ids_schema = _schema_branch(search_schema, "account_ids", "array")
+    assert account_ids_schema["minItems"] == 1
+    assert account_ids_schema["maxItems"] == emails_tools.MAX_EMAIL_FILTER_IDS
+
+    threads_schema = _schema_for(emails_tools.email_threads)
+    assert threads_schema["properties"]["days"]["minimum"] == 1
+    assert threads_schema["properties"]["days"]["maximum"] == emails_tools.MAX_EMAIL_LOOKBACK_DAYS
+    assert threads_schema["properties"]["offset"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_OFFSET
+    assert threads_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_LIMIT
+
+    send_schema = _schema_for(emails_tools.send_email)
+    assert send_schema["properties"]["to"]["pattern"] == emails_tools.EMAIL_PATTERN
+    attachments_schema = _schema_branch(send_schema, "attachments", "array")
+    assert attachments_schema["minItems"] == 1
+    assert attachments_schema["maxItems"] == emails_tools.MAX_EMAIL_ATTACHMENTS
+    attachment_schema = _schema_for(emails_tools.get_email_attachment)
+    assert attachment_schema["properties"]["max_chars"]["minimum"] == 1
+    assert attachment_schema["properties"]["max_chars"]["maximum"] == emails_tools.MAX_EMAIL_ATTACHMENT_TEXT_CHARS
+    assert "allow_db_only_when_not_found" not in _schema_for(emails_tools.manage_email)["properties"]
+
+
+def test_email_results_use_email_id_as_the_single_email_identifier():
+    assert "emailId" in emails_tools.FETCH_EMAILS_QUERY
+    assert "emailId" in emails_tools.FETCH_THREAD_EMAILS_QUERY
+    assert "hashedEmailId" not in emails_tools.FETCH_EMAILS_QUERY
+    assert "hashedEmailId" not in emails_tools.FETCH_THREAD_EMAILS_QUERY
+
+    compact = emails_tools._compact_email(
+        {
+            "emailId": "email-1",
+            "hashedEmailId": "hashed-1",
+            "messageId": "message-1",
+            "threadId": "thread-1",
+        }
+    )
+    assert compact["email_id"] == "email-1"
+
+
+@pytest.mark.asyncio
+async def test_emails_defaults_unscoped_search_to_current_user_scope(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        captured["kwargs"] = kwargs
+        return {"searchSynclyEmails": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": 25}}}
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.emails(sender_email="External@Example.com")
+
+    assert result["count"] == 0
+    assert result["total"] == 0
+    assert result["pagination"] == {"offset": 0, "limit": 25, "has_more": False}
+    assert captured["operation_name"] == "SearchSynclyEmails"
+    assert captured["kwargs"]["tool_name"] == "emails"
+    assert captured["variables"]["input"]["senderEmails"] == ["External@Example.com"]
+    assert captured["variables"]["input"]["repIds"] == ["self"]
+
+
+@pytest.mark.asyncio
+async def test_emails_account_scope_does_not_add_current_user_rep_filter(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["variables"] = variables
+        return {"searchSynclyEmails": {"data": [], "pagination": {"total": 0}}}
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    await emails_tools.emails(account_id="account-1")
+
+    assert captured["variables"]["input"]["accountId"] == "account-1"
+    assert "repIds" not in captured["variables"]["input"]
+
+
+@pytest.mark.asyncio
+async def test_emails_rejects_malformed_filters_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid filters")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="sender_email is required"):
+        await emails_tools.emails(sender_email="")
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.emails(sender_email=" external@example.com ")
+
+    with pytest.raises(ToolError, match="account_ids cannot be empty"):
+        await emails_tools.emails(account_ids=[])
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.emails(account_ids=[" account-1 "])
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.emails(account_id=" account-1 ")
+
+    with pytest.raises(ToolError, match="not both"):
+        await emails_tools.emails(account_id="a1", account_ids=["a2"])
+
+    with pytest.raises(ToolError, match="Use either days"):
+        await emails_tools.emails(days=30, start_date_time="2026-05-01T00:00:00Z")
+
+    with pytest.raises(ToolError, match="end_date_time must be after"):
+        await emails_tools.emails(
+            start_date_time="2026-05-02T00:00:00Z",
+            end_date_time="2026-05-01T00:00:00Z",
+        )
+
+    with pytest.raises(ToolError, match="must include a timezone"):
+        await emails_tools.emails(start_date_time="2026-05-01T00:00:00")
+
+
+@pytest.mark.asyncio
+async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "SearchEmailById":
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "messageId": "msg-1",
+                            "threadId": "thread-1",
+                            "subject": "Attachment",
+                            "from": [{"email": "alex@example.com"}],
+                            "to": [{"email": "sam@example.com"}],
+                            "bodyS3Key": "body/key",
+                            "attachments": [
+                                {
+                                    "id": "att-1",
+                                    "providerAttachmentId": "provider-att-1",
+                                    "fileName": "Plan.pdf",
+                                    "contentType": "application/pdf",
+                                    "sizeBytes": 123,
+                                    "isInline": False,
+                                    "contentId": "cid-1",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        if operation_name == "GetEmailBody":
+            return {"getEmailBody": "<p>" + ("x" * (emails_tools._MAX_BODY_CHARS + 10)) + "</p>"}
+        raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.get_email("email-1")
+
+    email = result["email"]
+    assert email["attachments"] == [
+        {
+            "attachment_id": "att-1",
+            "provider_attachment_id": "provider-att-1",
+            "name": "Plan.pdf",
+            "content_type": "application/pdf",
+            "size_bytes": 123,
+            "is_inline": False,
+            "content_id": "cid-1",
+        }
+    ]
+    assert len(email["body"]) == emails_tools._MAX_BODY_CHARS + 3
+    assert email["body_truncated"] is True
+    assert email["body_char_limit"] == emails_tools._MAX_BODY_CHARS
+
+
+@pytest.mark.asyncio
+async def test_get_email_attachment_returns_bounded_text_preview(monkeypatch):
+    text = "Attachment body " + ("x" * 20)
+    encoded = base64.b64encode(text.encode()).decode()
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "OpenEmailAttachment"
+        assert variables == {"attachmentId": "att-1"}
+        assert kwargs["tool_name"] == "get_email_attachment"
+        return {
+            "openEmailAttachment": {
+                "url": f"data:text/plain;base64,{encoded}",
+                "cached": True,
+                "expiresAt": None,
+            }
+        }
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.get_email_attachment("att-1", filename="notes.txt", max_chars=18)
+
+    assert result["attachment"] == {
+        "attachment_id": "att-1",
+        "filename": "notes.txt",
+        "content_type": "text/plain",
+        "byte_count": len(text.encode()),
+        "cached": True,
+        "text_available": True,
+        "text_truncated": True,
+        "text_char_limit": 18,
+        "summary": "Text file with 3 words",
+        "text": "Attachment body xx...",
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_email_attachment_rejects_invalid_contract(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid attachment ids")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="attachment_id cannot contain surrounding whitespace"):
+        await emails_tools.get_email_attachment(" att-1 ")
+
+
+@pytest.mark.asyncio
+async def test_email_threads_reports_bounded_pagination(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "SearchSynclyEmails"
+        assert variables["input"]["limit"] == 5
+        return {
+            "searchSynclyEmails": {
+                "data": [
+                    {
+                        "threadId": "thread-1",
+                        "messageId": "message-1",
+                        "subject": "Older",
+                        "messageTimestamp": "2026-05-01T00:00:00Z",
+                    },
+                    {
+                        "threadId": "thread-2",
+                        "messageId": "message-2",
+                        "subject": "Newer",
+                        "messageTimestamp": "2026-05-02T00:00:00Z",
+                    },
+                ]
+            }
+        }
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.email_threads(account_id="account-1", limit=1)
+
+    assert result["count"] == 2
+    assert result["pagination"] == {"total": 2, "offset": 0, "limit": 1, "has_more": True}
+    assert [thread["thread_id"] for thread in result["threads"]] == ["thread-2"]
+
+
+@pytest.mark.asyncio
+async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
+    captured: dict = {}
+
+    async def fake_resolve_file_attachments(file_ids, *, tool_name):
+        captured["file_ids"] = file_ids
+        captured["attachment_tool_name"] = tool_name
+        return []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        captured["kwargs"] = kwargs
+        return {"sendEmail": {"success": True, "message_id": "msg-1"}}
+
+    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.send_email(
+        to="USER@Example.com",
+        subject=" Hi ",
+        body=" Body ",
+        cc="A@Example.com, team@example.com",
+        bcc="",
+        attachments=["file-1"],
+    )
+
+    assert result == {"success": True, "message_id": "msg-1"}
+    assert captured["file_ids"] == ["file-1"]
+    assert captured["attachment_tool_name"] == "send_email"
+    assert captured["operation_name"] == "SendEmail"
+    assert captured["kwargs"]["tool_name"] == "send_email"
+    assert captured["variables"]["input"]["to"] == "USER@Example.com"
+    assert captured["variables"]["input"]["subject"] == " Hi "
+    assert captured["variables"]["input"]["body"] == " Body "
+    assert captured["variables"]["input"]["cc"] == "A@Example.com, team@example.com"
+    assert "bcc" not in captured["variables"]["input"]
+
+
+@pytest.mark.asyncio
+async def test_send_email_rejects_invalid_recipients_and_attachment_count(monkeypatch):
+    async def fake_resolve_file_attachments(*args, **kwargs):
+        raise AssertionError("Attachment resolution should not run for invalid inputs")
+
+    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+
+    with pytest.raises(ToolError, match="to cannot contain surrounding whitespace"):
+        await emails_tools.send_email(to=" user@example.com ", subject="Hi", body="Body")
+
+    with pytest.raises(ToolError, match="cc\\[\\] contains an invalid email address"):
+        await emails_tools.send_email(to="user@example.com", subject="Hi", body="Body", cc="not-an-email")
+
+    with pytest.raises(ToolError, match="cc contains duplicate email address"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Hi",
+            body="Body",
+            cc="A@Example.com, a@example.com",
+        )
+
+    with pytest.raises(ToolError, match="attachments contains duplicate file ID"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Hi",
+            body="Body",
+            attachments=["file-1", "file-1"],
+        )
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Hi",
+            body="Body",
+            attachments=[" file-1 "],
+        )
+
+    with pytest.raises(ToolError, match="attachments cannot include more"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Hi",
+            body="Body",
+            attachments=[f"file-{index}" for index in range(emails_tools.MAX_EMAIL_ATTACHMENTS + 1)],
+        )
+
+    with pytest.raises(ToolError, match="Replies require both in_reply_to and thread_id"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            in_reply_to="<msg-1@example.com>",
+        )
+
+    with pytest.raises(ToolError, match="references cannot contain surrounding whitespace"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            in_reply_to="<msg-1@example.com>",
+            references=" <msg-1@example.com> ",
+            thread_id="thread-1",
+        )
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            in_reply_to=" <msg-1@example.com> ",
+            thread_id="thread-1",
+        )
+
+    with pytest.raises(ToolError, match="forwarded_message_id cannot be combined"):
+        await emails_tools.send_email(
+            to="user@example.com",
+            subject="",
+            body="",
+            forwarded_message_id="msg-forward",
+            thread_id="thread-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_thread_participants_rejects_repaired_identifiers(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid participants input")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="thread_id cannot contain surrounding whitespace"):
+        await emails_tools.get_thread_participants(" thread-1 ")
+
+    with pytest.raises(ToolError, match="sender_email cannot contain surrounding whitespace"):
+        await emails_tools.get_thread_participants("thread-1", sender_email=" sender@example.com ")
