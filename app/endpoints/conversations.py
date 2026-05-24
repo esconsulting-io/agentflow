@@ -15,7 +15,7 @@ import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
@@ -297,6 +297,13 @@ class ConversationCreateRequest(BaseModel):
         return value
 
 
+_LAST_MESSAGE_AT_DESCRIPTION = (
+    "Bumped only by user-visible parts so the SPA's unread blue-dot ignores "
+    "tool/system/sub-agent activity. ``updated_at`` still bumps on every part "
+    "insert (sidebar sort + change detection)."
+)
+
+
 class ConversationMetadataResponse(BaseModel):
     """Canonical conversation metadata response."""
 
@@ -312,10 +319,7 @@ class ConversationMetadataResponse(BaseModel):
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
-    # Bumped only by user-visible parts so the SPA's unread blue-dot
-    # ignores tool/system/sub-agent activity. ``updated_at`` still bumps
-    # on every part insert (sidebar sort + change detection).
-    last_message_at: str | None = None
+    last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
@@ -565,10 +569,7 @@ class ConversationSummary(BaseModel):
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
-    # Bumped only by user-visible parts so the SPA's unread blue-dot
-    # ignores tool/system/sub-agent activity. ``updated_at`` still bumps
-    # on every part insert (sidebar sort + change detection).
-    last_message_at: str | None = None
+    last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None

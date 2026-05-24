@@ -1,9 +1,7 @@
 """Shared guard for website KBs that need a refresh before they can be searched.
 
 Single source of truth so REST endpoints, the agent-scoped KB search, and the
-agent runtime retrieval tool all reject stale website KBs identically. Pre-fix,
-only ``app/endpoints/knowledge_bases/search.py`` enforced this; agents could
-silently return stale results while the UI was telling the user to refresh.
+agent runtime retrieval tool reject stale website KBs identically.
 """
 
 from __future__ import annotations

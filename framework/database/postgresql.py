@@ -1345,11 +1345,10 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> ConversationPartData | None:
         """Apply request UPDATE + response UPSERT in a single transaction.
 
-        Without this, a connection drop between the request UPDATE and the
-        response INSERT/UPDATE leaves the request row marked ``completed``
-        with no matching response — clients then see "execution finished"
-        with no output. Wrapping all three operations in one session makes
-        the completion all-or-nothing.
+        Wrapping the request UPDATE and the response INSERT/UPDATE in one
+        session makes completion all-or-nothing: a connection drop between
+        the two operations can't leave the request marked ``completed``
+        with no matching response.
         """
 
         def _coerce_update_value(key: str, value: Any) -> Any:

@@ -39,14 +39,13 @@ _DD_SERVICE_ENV = (os.environ.get("DD_SERVICE") or "").strip() or None
 
 # Read through ``settings`` so this stays in lockstep with the Pydantic
 # ``DD_LLMOBS_CAPTURE_CONTENT: bool`` field — Pydantic accepts a wider
-# truthy set (e.g. ``"t"``, ``"y"``, ``"on"``, ``"YES"``) than the local
-# in-set check did, and a divergence here meant operators could flip
-# ``DD_LLMOBS_CAPTURE_CONTENT=t`` only to find content capture silently
-# disabled while the rest of the app saw the flag as on. The import is
-# inline rather than top-level so the observability module stays
-# importable from settings.py without circularity risk. Re-evaluate on
-# every call so ``monkeypatch.setattr(settings, ...)`` in tests (and
-# any future runtime reconfiguration) takes effect.
+# truthy set (e.g. ``"t"``, ``"y"``, ``"on"``, ``"YES"``) than a local
+# in-set check would, so deferring to Pydantic keeps the flag's
+# interpretation identical across the app. The import is inline rather
+# than top-level so the observability module stays importable from
+# settings.py without circularity risk. Re-evaluate on every call so
+# ``monkeypatch.setattr(settings, ...)`` in tests (and any future
+# runtime reconfiguration) takes effect.
 def _resolve_capture_content() -> bool:
     from config.settings import settings
 
@@ -57,15 +56,13 @@ def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = 
     """Return the ml_app name for LLMObs spans.
 
     Resolution is ``DD_LLMOBS_ML_APP`` → ``DD_SERVICE`` → caller's ``fallback``.
-    The ``DD_SERVICE`` step mirrors what agent.py, tool_executor.py, and
-    knowledge_base.py already did inline before the helper existed — in
-    prod (Dockerfile, docker-compose) ``DD_SERVICE`` is set to
-    ``agentflow`` and that's the value LLMObs.enable() uses, so spans
-    must line up with it to avoid fragmenting the ml_app dimension.
+    The ``DD_SERVICE`` step matches the value ``LLMObs.enable()`` uses (in
+    prod, Dockerfile/docker-compose set ``DD_SERVICE=agentflow``), so spans
+    line up with the runtime ml_app dimension instead of fragmenting it.
 
-    Call sites that historically wrote ``os.environ.get("DD_LLMOBS_ML_APP")
-    or None`` (litellm_service.py) should pass ``use_service_fallback=False``
-    to preserve their strict env-only behavior.
+    Call sites that want strict env-only behavior (e.g. litellm_service.py
+    passing ``None`` when ``DD_LLMOBS_ML_APP`` is unset) pass
+    ``use_service_fallback=False``.
 
     Returns ``None`` when no source is set — LLMObs span creation treats
     that as disabled and skips its work.

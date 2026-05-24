@@ -82,14 +82,9 @@ SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + r")(?:\s
 
 # TAG_OPEN_PATTERN and BUFFERED_TAGS depend on ARTIFACT_TYPES which is
 # per-tenant (defaults + tenant-created rows). Cache both keyed by tenant.
-# Keys use a sentinel "_default" when no tenant is bound so tests that run
-# outside a request context don't break.
+# "_default" is used when no tenant is bound (tests outside request context).
 _tag_open_pattern_cache: dict[str, re.Pattern] = {}
 _buffered_tags_cache: dict[str, set[str]] = {}
-
-# Compatibility shim: external code (tests, artifact_parsers' invalidation)
-# sets these to ``None`` to clear. Override __setattr__ of the module? Simpler:
-# make the invalidation helper clear the dicts directly.
 
 
 def _tenant_cache_key() -> str:
@@ -933,10 +928,10 @@ class ArtifactMiddleware:
             tag_output = await self._process_tag_buffer()
             return prefix + output + tag_output
 
-        # Check for partial tag at end (could be start of a buffered tag)
-        # Handle cases where attributes are being streamed and '>' has not arrived yet.
-        # Without this, fragments like '<cite type="web" id="...'
-        # can leak to the client before the tag is complete.
+        # Check for partial tag at end (could be start of a buffered tag).
+        # Handles cases where attributes are still streaming and '>' has
+        # not arrived yet, holding fragments like '<cite type="web" id="...'
+        # back from the client until the tag is complete.
         partial_open_with_attrs_match = PARTIAL_OPEN_WITH_ATTRS_PATTERN.search(self.buffer)
         if partial_open_with_attrs_match:
             partial_tag_type = partial_open_with_attrs_match.group(1)

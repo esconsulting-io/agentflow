@@ -4,7 +4,7 @@ Protects ``chat_with_agent`` (and other LLM-spending entry points) from
 duplicate LLM calls triggered by client retries. When a client sends
 request A, network drops mid-response, and the client retries, the
 second request arrives with the same ``(conversation_id, message_id)``
-tuple. Without this layer, the LLM runs twice and costs double.
+tuple. This layer ensures the LLM only runs once per such tuple.
 
 Design
 ------
@@ -133,11 +133,9 @@ def _local_acquire(key: str, ttl_sec: float, owner_token: str | None = None) -> 
 
     # Re-acquiring an expired entry that wasn't cleaned up by the
     # front-only scan (because a non-expired entry precedes it): drop
-    # it first so the re-insert lands at the tail. Without this, the
-    # key stays at its old position with a new expiry — which breaks
-    # the "entries ordered by expiry" invariant the cleanup scan
-    # depends on, and causes genuinely-expired entries behind it to
-    # accumulate forever.
+    # it first so the re-insert lands at the tail. This preserves the
+    # "entries ordered by expiry" invariant the cleanup scan depends
+    # on, so genuinely-expired entries behind it stay reachable.
     if existing_entry is not None:
         _local_locks.pop(key, None)
 
@@ -227,15 +225,13 @@ async def try_acquire_request_lock(
             if acquired:
                 # Mirror the Redis acquire into the local map so a
                 # subsequent retry that lands during a mid-request Redis
-                # outage still sees the in-flight state. Without this,
-                # Redis instability (exactly the condition that triggers
-                # client retries) would defeat the dedup guarantee:
-                # retry's Redis SET raises → falls through to
-                # ``_local_acquire`` which finds an empty map and
-                # happily returns True → duplicate request is allowed.
+                # outage still sees the in-flight state — otherwise a
+                # retry whose Redis SET raises falls through to
+                # ``_local_acquire`` against an empty map and acquires
+                # the lock again, allowing a duplicate LLM call.
                 # Uses ``_local_mirror`` (not ``_local_acquire``) so Redis
-                # is always authoritative and we never reject on stale
-                # local state.
+                # stays authoritative and we never reject on stale local
+                # state.
                 _local_mirror(key, ttl_sec, owner_token=owner_token)
                 _emit_metric("acquired", "redis")
                 return True

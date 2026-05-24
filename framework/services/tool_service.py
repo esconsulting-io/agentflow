@@ -130,7 +130,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         # The persisted ``display_name`` is the decorator-time label
         # (no tenant override applies to tools); pass it as ``label`` so
         # the rehydrated Tool's ``self.label`` matches what the @tool
-        # decorator originally set.
+        # decorator set at definition time.
         "label": config.get("display_name"),
         "tags": config.get("tags", []),
         "group": config.get("group"),

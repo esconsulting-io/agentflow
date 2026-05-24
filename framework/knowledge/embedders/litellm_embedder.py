@@ -163,7 +163,7 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         Cost and the recorded model name are pinned to ``resolved_model`` so
         BYO tenant policy remaps are billed against the model the provider
-        actually served, not the one originally requested."""
+        actually served, not the one the caller requested."""
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
         rate = self._embedding_input_cost_per_token(resolved_model)

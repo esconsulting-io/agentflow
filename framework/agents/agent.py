@@ -14,7 +14,7 @@ from functools import cached_property
 import json
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
 import uuid
 
 import litellm.exceptions
@@ -543,7 +543,7 @@ class Agent(PromptMixin, Executable):
         if agent_id not in self._sub_agent_ids:
             self._sub_agent_ids.append(agent_id)
 
-    async def get_sub_agent(self, agent_id: str) -> Optional["Agent"]:
+    async def get_sub_agent(self, agent_id: str) -> "Agent | None":
         """
         Lazy load a sub-agent by ID (database-driven architecture).
 
@@ -1588,12 +1588,12 @@ class Agent(PromptMixin, Executable):
             normal_chat_done = True
             # Force a final checkpoint so trailing chars below the coalescing
             # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)
-            # actually land in the durable row before the next stage runs.
-            # Without this, the gap between "stream finished cleanly" and
+            # land in the durable row before the next stage runs. The gap
+            # between "stream finished cleanly" and
             # `_persist_final_assistant_turn` (which can be many awaits later
-            # in the chat-turn loop) lets a cancellation or process crash
-            # drop those last chars — the in-memory `content_buffer` is
-            # already correct, but durable storage lags behind.
+            # in the chat-turn loop) is wide enough that a cancellation or
+            # process crash would drop those last chars from durable storage
+            # even though the in-memory `content_buffer` is correct.
             if durable_text_part_id and not durable_finalized:
                 await _checkpoint_durable_text(force=True)
         except OperationCancelled:
@@ -2816,15 +2816,11 @@ class Agent(PromptMixin, Executable):
                     "agent.turns": str(run_state.turn_state.turn),
                 },
             )
-        except Exception as e:  # noqa: BLE001 — observability annotation must never break the run loop
-            # Caller is ``_do``'s ``finally`` block; a propagating exception here
-            # would mask the original error that triggered the unwind.
+        except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
             logger.warning(f"LLMObs completion annotation failed for agent '{self.name}': {e}")
-        # Same finally-block reasoning as the annotation guard above: any
-        # exception out of ``handle.close()`` would mask the original error.
         try:
             run_state.llmobs_handle.close()
-        except Exception as e:  # noqa: BLE001 — best-effort observability close
+        except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
             logger.warning(f"LLMObs span close failed for agent '{self.name}': {e}")
 
     # --- Persistence helpers: history rebuild + segment recording ---
@@ -3082,7 +3078,6 @@ class Agent(PromptMixin, Executable):
 
     # =========================================================================
     # Capabilities — plan / retrieve / reflect / call_tool / KB registration
-    # (formerly framework/agents/_capability_mixin.py)
     # =========================================================================
 
     async def register_knowledge_base(self, knowledge_base) -> None:

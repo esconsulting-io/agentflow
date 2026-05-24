@@ -309,10 +309,10 @@ class SubAgent(Agent):
             cancellation_token: Parent's cancellation token. Forwarded so a
                 ``cancel_call`` on the root propagates into this sub-agent's
                 ``_do`` loop (between turns, LLM chunks, tool dispatches).
-                Without this, invoking a sub-agent from inside a tool (e.g.
-                the ``jedi_council`` tool dispatching ``JediAgent``) registers
-                a fresh token under the sub-agent's own ``call_id`` and the
-                parent's cancel signal never reaches it.
+                Required when a sub-agent is invoked from inside a tool
+                (e.g. the ``jedi_council`` tool dispatching ``JediAgent``):
+                a fresh token registered under the sub-agent's own
+                ``call_id`` would never receive the parent's cancel signal.
         """
         if model is not None:
             model = normalize_supported_model_id(model, field_name="sub-agent model override")

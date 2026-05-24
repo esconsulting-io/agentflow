@@ -40,11 +40,11 @@ _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 #      ``https://`` prepend.
 #
 #   2. The colon must NOT be followed by an all-digit port-shape
-#      (``\d+`` then end-of-string or ``/?#``). Without this guard
-#      ``localhost:3000`` looks like ``scheme=localhost, path=3000`` and
-#      passes through unchanged. The lookahead lets ``host:port`` fall
-#      through to the ``https://`` branch while still keeping ``ftp:foo``,
-#      ``mailto:x@y``, ``tel:+1…`` schemed.
+#      (``\d+`` then end-of-string or ``/?#``). The lookahead disqualifies
+#      ``localhost:3000`` (which would otherwise look like
+#      ``scheme=localhost, path=3000`` and pass through unchanged) and
+#      lets ``host:port`` fall through to the ``https://`` branch while
+#      keeping ``ftp:foo``, ``mailto:x@y``, ``tel:+1…`` schemed.
 _SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-]*:(?!\d+(?:$|[/?#]))")
 
 

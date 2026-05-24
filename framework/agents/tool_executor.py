@@ -482,8 +482,8 @@ class ToolExecutor:
 
             # On abort (timeout/cancel) cancel running tool tasks, drain
             # their late events (error events from tool except/finally),
-            # then flush. Without this, the LLM sees an assistant tool_calls
-            # message on the next turn with no matching tool-result message.
+            # then flush so every assistant tool_calls message has a
+            # matching tool-result message before the next turn.
             if abort:
                 for task in spawned_tasks:
                     if not task.done():

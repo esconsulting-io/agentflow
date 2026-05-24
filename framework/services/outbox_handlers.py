@@ -1,20 +1,18 @@
 """Outbox handler registrations for durable background writes.
 
-Streaming-path handlers (three) cover the writes that ``fire_and_forget``
-used to dispatch directly from the hot path: ``complete_execution_part``,
-``record_text_segment`` (now writes ``agent_text``), and
-``record_reasoning_segment`` (now writes ``agent_reasoning``). The fourth
-handler, ``record_llm_usage``, writes one row per LiteLLM call into
-``llm_usage_events`` (wired from the LiteLLM writer in a follow-up PR).
+Three streaming-path handlers cover the hot-path writes that go through
+the outbox: ``complete_execution_part``, ``record_text_segment`` (writes
+``agent_text``), and ``record_reasoning_segment`` (writes
+``agent_reasoning``). The fourth handler, ``record_llm_usage``, writes
+one row per LiteLLM call into ``llm_usage_events``.
 
 Registering every handler here — at import time — keeps the outbox worker
 honest: any row it picks up maps to a known handler, and any call site
 that enqueues an unknown name fails loudly.
 
-For the streaming-path three, the handler functions are the SAME
-``ExecutionService`` methods the original callers invoked. Only the
-dispatch shape changed: the synchronous enqueue is the durability commit,
-and the background apply is an optimisation for low happy-path latency.
+The streaming-path three delegate to ``ExecutionService`` methods. The
+synchronous enqueue is the durability commit, and the background apply
+is an optimisation for low happy-path latency.
 
 **Idempotency contract.** ``record_text_segment`` / ``record_reasoning_
 segment`` payloads carry a caller-supplied ``part_id`` (generated once at

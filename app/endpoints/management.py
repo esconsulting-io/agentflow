@@ -962,21 +962,20 @@ async def update_tool(
         update_data = request.model_dump(exclude_unset=True)
         expected_revision = update_data.pop("expected_revision", None)
         # Capture presence before popping — "field not in payload" and
-        # "field explicitly set to null" are different intents. Without this
-        # distinction, `{"description": null}` (clear-the-description) gets
-        # rejected as an empty update.
+        # "field explicitly set to null" are different intents, so
+        # `{"description": null}` (clear-the-description) can be told
+        # apart from a payload that omits the field entirely.
         description_provided = "description" in update_data
         function_code_provided = "function_code" in update_data
         description = update_data.pop("description", None)
         function_code = update_data.pop("function_code", None)
         # ``ToolUpdateRequest.secure_execution`` is ``bool | None``, so a
-        # caller can send ``{"secure_execution": null}``. The previous
-        # ``is False`` check let that bypass the guard: ``None is False`` is
-        # ``False``, so the request fell through, the ``None`` landed in the
-        # tool's config blob, and on read-back ``config.get("secure_execution",
-        # True)`` returned ``None`` (key exists, default not used) — falsy,
-        # so the tool ran outside the secure sandbox. Reject anything other
-        # than ``True`` for an explicitly-provided value.
+        # caller can send ``{"secure_execution": null}``. Reject anything
+        # other than ``True`` for an explicitly-provided value: a ``None``
+        # landing in the tool's config blob would read back as falsy via
+        # ``config.get("secure_execution", True)`` (key exists so the
+        # default is bypassed) and the tool would run outside the secure
+        # sandbox.
         if "secure_execution" in update_data and update_data["secure_execution"] is not True:
             raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
         # Omitted or null client_dependencies leaves existing dependencies unchanged.

@@ -193,9 +193,8 @@ class SharedCache:
                     try:
                         value = json.loads(raw)
                         # Populate the local LRU so the NEXT same-worker
-                        # read short-circuits and serves from local.
-                        # Without this, every read pays a Redis round
-                        # trip, defeating the point of the local tier.
+                        # read short-circuits and serves from local
+                        # instead of paying another Redis round trip.
                         self._local.set(key, value)
                         _emit_metric(self._cache_name, hit=True, backend="redis")
                         return value

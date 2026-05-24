@@ -19,8 +19,8 @@ async def refresh_knowledge_base(
 
         if not kb._initialized:
             # Skip initialize()'s implicit crawl — build_or_load(force_rebuild=True)
-            # below performs a single fresh crawl. Without this, an uninitialized
-            # website KB would crawl twice on the first refresh.
+            # below performs a single fresh crawl, so the uninitialized
+            # website KB only crawls once on the first refresh.
             await kb.initialize(load_source=False)
 
         existing_document_ids: set[str] = set()

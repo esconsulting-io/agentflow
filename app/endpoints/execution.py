@@ -534,8 +534,8 @@ async def _search_knowledge_bases_best_effort(
     except HTTPException:
         # Surface user-facing errors verbatim (e.g. the 409 raised by
         # `raise_if_any_website_requires_refresh` when a website KB needs a
-        # recrawl). Without this re-raise the broad `except Exception` below
-        # would swallow the 409 as a non-fatal warning and proceed silently.
+        # recrawl). The explicit re-raise keeps the broad `except Exception`
+        # below from swallowing the 409 as a non-fatal warning.
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
@@ -1992,10 +1992,10 @@ async def chat_with_agent(
                     )
 
                 # Flip the cancel token on any in-flight run for this
-                # conversation BEFORE we cascade-mark its rows replaced.
-                # Without this, the prior turn's tools keep firing side
-                # effects and its assistant text keeps streaming into rows
-                # the cascade is about to mark replaced_at.
+                # conversation BEFORE we cascade-mark its rows replaced,
+                # so the prior turn's tools stop firing side effects and
+                # its assistant text stops streaming into rows the cascade
+                # is about to mark replaced_at.
                 cancelled_root_call_ids = await cancel_active_runs_for_conversation(
                     conversation_id,
                     tenant=current_user.tenant_name,
@@ -2788,9 +2788,9 @@ async def run_tool_directly(
             )
 
         # Wrap *everything* between the lock acquisition and the existing
-        # streaming/non-streaming try-finally blocks. Without this outer
-        # try/finally, an exception in `run_kwargs` construction or
-        # `tool.run()` would skip release and leak the lock for `ttl_sec`.
+        # streaming/non-streaming try-finally blocks in this outer
+        # try/finally so an exception in `run_kwargs` construction or
+        # `tool.run()` releases the lock instead of leaking it for `ttl_sec`.
         # The streaming path takes ownership via `release_handled_by_stream`
         # so the generator's own finally (which releases on stream end or
         # client disconnect) doesn't double-release.

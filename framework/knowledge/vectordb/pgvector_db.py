@@ -691,20 +691,16 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         # DELETE + INSERT + per-field UPDATEs all share one transaction so
         # re-ingesting can't leave stale rows, and so a mid-ingest failure
         # can't commit new chunks without their title/field embeddings.
-        # Pre-PR, ``ON CONFLICT DO UPDATE`` preserved old title embeddings
-        # on conflicting rows; the DELETE path removes them, so the
-        # UPDATEs are now mandatory to restore the columns. Running them
-        # outside the transaction would regress to data loss on a dropped
-        # connection after the INSERT commits.
+        # The per-field UPDATEs must run inside the same transaction as the
+        # INSERT — a dropped connection after the INSERT commits would
+        # otherwise leave chunks without their title/field embeddings.
         async with self._pool.acquire() as conn, conn.transaction():
             # Snapshot existing chunks' ``created_at`` by canonical id so the
             # DELETE-then-INSERT round-trip preserves the original timestamp
             # on chunks that survive re-ingest (same kb + document + chunk
-            # index). Without this, ``apply_freshness_boost`` would rank
-            # every re-ingested document as brand-new and ``get_document_info``
-            # would report wrong first-seen dates. Matches the ``ON CONFLICT
-            # DO UPDATE`` semantics this path replaced, which left
-            # ``created_at`` out of the SET clause.
+            # index). Preserving ``created_at`` keeps ``apply_freshness_boost``
+            # ranking and ``get_document_info`` first-seen dates correct
+            # across re-ingests.
             existing_created_at: dict[str, Any] = {}
             existing_rows = await conn.fetch(
                 f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",

@@ -1127,8 +1127,8 @@ def _resolve_usage_agent_name(context: Any | None = None) -> str | None:
     # Mirrors ``_resolve_usage_agent_id`` — when the LLM call's context
     # doesn't carry the name (which is the common path for Agent.run loops
     # whose ExecutionContext has no agent_name field), fall back to the
-    # contextvar Agent.run sets at turn entry. Without this fallback every
-    # sub-agent call ends up labeled "Unattributed" in the cost dashboard.
+    # contextvar Agent.run sets at turn entry so sub-agent calls attribute
+    # to the right agent in the cost dashboard.
     return get_agent_name()
 
 
@@ -1951,7 +1951,7 @@ class LiteLLMService:
         On any failure before/after the wrap, exactly one release runs:
         ``aclose`` the wrapped stream if it exists, else release the raw
         semaphore. This is the single source of truth for the precise
-        slot-ownership handoff (previously duplicated verbatim in both paths).
+        slot-ownership handoff across both paths.
         """
         await self._llm_semaphore.acquire()
         handle = _StreamSlotHandle()

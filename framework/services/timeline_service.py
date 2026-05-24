@@ -273,11 +273,10 @@ class TimelineBuilder:
             else None
         )
         dm = ep.display_metadata or {}
-        # ``display_metadata`` was stamped from the executable's
+        # ``display_metadata`` is stamped from the executable's
         # ``label or name`` at event time, so ``display_name`` is the
-        # only authoritative field here. Falling back to ``tool_name``
-        # guards against ancient persisted events from before this
-        # field was always populated.
+        # authoritative field here. The ``tool_name`` fallback covers
+        # persisted events that lack a ``display_name``.
         display_label = dm.get("display_name") or ep.tool_name
         call_type = self._call_type(ep.part_type)
         input_payload = ep.input_data if isinstance(ep.input_data, dict) else {}

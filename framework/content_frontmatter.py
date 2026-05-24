@@ -2,9 +2,7 @@
 Shared YAML-frontmatter parser used by prompt and skill filesystem discovery.
 
 PROMPT.md and SKILL.md both use the ``---\\nYAML\\n---\\nbody`` convention. One
-parser prevents the two discovery paths from drifting (they did before this
-was extracted — skills trimmed the body with ``.strip()``; prompts used
-``.lstrip("\\n").rstrip()``; neither was wrong, but inconsistency is a smell).
+parser keeps the two discovery paths consistent in how they parse and trim.
 
 Caller picks body trimming. Returns the raw body text so each kind of file
 can apply its own whitespace policy (skills preserve nothing; prompts

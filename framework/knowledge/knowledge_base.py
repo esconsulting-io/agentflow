@@ -557,11 +557,11 @@ class KnowledgeBase:
         """
         async with self._init_lock:
             # Re-entry: connection already opened, but the new caller wants
-            # source loading too. Promote without re-running embedder /
-            # save / orchestrator setup. Without this, a connection-only
-            # ``initialize(load_source=False)`` leaves ``_initialized=True``
-            # and the next caller's ``load_source=True`` short-circuits
-            # before ``build_or_load`` runs.
+            # source loading too. Promote by running ``build_or_load`` once
+            # without re-running embedder / save / orchestrator setup. A
+            # connection-only ``initialize(load_source=False)`` leaves
+            # ``_initialized=True``, so a follow-up ``load_source=True``
+            # call must still load sources here.
             if self._initialized:
                 if load_source and self.source_paths and not self._source_loaded:
                     await self.build_or_load()
