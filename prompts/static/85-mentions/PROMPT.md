@@ -1,5 +1,6 @@
 ---
 agents:
+- MainAgent
 - MeetingsAgent
 - EmailsAgent
 - RecordsAgent

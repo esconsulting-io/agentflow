@@ -17,7 +17,6 @@ from config.settings import (
     DEFAULT_TOOL_LLM_MODEL,
     DEFAULT_TOOL_LLM_TEMPERATURE,
     DEFAULT_TOOL_MAX_TOKENS,
-    MAIN_AGENT_NAME,
 )
 from framework import tool
 from framework.base_client import depends_on_client
@@ -128,7 +127,7 @@ Choose the most appropriate recommendation type from the list. Use \
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Account Summary",
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",

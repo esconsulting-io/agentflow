@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
@@ -41,7 +40,7 @@ query AccountHealth($accountId: ID!) {
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Account Health",
     tags=["account", "health", "intelligence", "artifact"],
     group="Account Intelligence",

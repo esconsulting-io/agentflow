@@ -11,7 +11,6 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -153,7 +152,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Update Plan",
     tags=["planning", "update"],
     group="Plan Management",

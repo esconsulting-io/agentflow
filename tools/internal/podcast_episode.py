@@ -15,7 +15,6 @@ import warnings
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
 from framework.attachments import ingest_bytes
@@ -593,7 +592,7 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Create Podcast Episode",
     description=(

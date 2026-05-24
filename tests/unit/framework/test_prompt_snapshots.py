@@ -1,16 +1,17 @@
 """
 Byte-for-byte prompt snapshot tests.
 
-These guard the incremental refactor from content-primitives Phase 1 through
-Phase 2. Phase 1 was internal-only; Phase 2 swapped the inclusion mechanism
-(AGENT_BLOCKS literal → registry-derived) and reorganizes files. The rendered
-system prompt for every seeded agent must stay byte-identical across both,
-so LLM provider prompt caches (Anthropic cache_control, OpenAI prefix cache)
-do not invalidate on deploy and no semantic drift creeps in unnoticed.
+These lock the rendered system prompt every agent hands to the LLM. The
+resolution mirrors ``PromptMixin.system_prompt`` at runtime: when the agent's
+``@agent`` / ``@sub_agent`` decorator pre-resolved a ``system_prompt`` (e.g.
+via ``role=`` / ``blocks=`` overrides), the fixture locks that decorator
+output; otherwise it locks the ``build_prompt(agent_name=...)`` fallback. The
+prompt that goes to the LLM must stay byte-identical across refactors so
+provider prompt caches (Anthropic cache_control, OpenAI prefix cache) do not
+invalidate on deploy and no semantic drift creeps in unnoticed.
 
-If the rendered prompt legitimately changes, re-capture the fixture with the
-helper in ``scripts/capture_prompt_snapshots.py`` (or any equivalent script
-that calls ``build_prompt``). Regenerating must be a deliberate act.
+If the rendered prompt legitimately changes, re-capture the fixture with
+``scripts/capture_prompt_snapshots.py``. Regenerating must be a deliberate act.
 """
 
 from __future__ import annotations
@@ -19,12 +20,29 @@ from pathlib import Path
 
 import pytest
 
+from agents import register_agent_implementations
+from framework.agents.agent_factory import AgentFactory
 from framework.prompts import build_prompt
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 _FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "rendered_prompts"
 _AGENT_NAMES = sorted(p.stem for p in _FIXTURES_DIR.glob("*.txt"))
+
+
+def _resolve_system_prompt(agent_name: str) -> str:
+    """Mirror ``PromptMixin.system_prompt``'s decorator-aware resolution."""
+    impl = AgentFactory.list_implementations().get(agent_name)
+    config = getattr(impl, "_agent_config", None) if impl is not None else None
+    decorated = getattr(config, "system_prompt", None)
+    if isinstance(decorated, str) and decorated:
+        return decorated
+    return build_prompt(agent_name=agent_name).prompt
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _ensure_agents_registered() -> None:
+    register_agent_implementations()
 
 
 @pytest.mark.parametrize("agent_name", _AGENT_NAMES)
@@ -37,7 +55,7 @@ def test_rendered_prompt_matches_fixture(agent_name: str) -> None:
     )
 
     expected = fixture.read_text()
-    actual = build_prompt(agent_name=agent_name).prompt
+    actual = _resolve_system_prompt(agent_name)
 
     if actual != expected:
         # Show a short diff preview so CI failures are actionable.

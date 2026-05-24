@@ -159,7 +159,7 @@ def get_duckdb_connection():
 
 
 # @tool(
-#     agent=MAIN_AGENT_NAME,
+#     agent=["MainAgent"],
 #     name="load_data",
 #     label="Load Data",
 #     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
@@ -310,7 +310,7 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
 
 
 # @tool(
-#     agent=MAIN_AGENT_NAME,
+#     agent=["MainAgent"],
 #     name="list_tables",
 #     label="List Tables",
 #     description="List all available tables in the DuckDB database with their schema information.",

@@ -4,7 +4,6 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
@@ -24,7 +23,7 @@ def _require_query(value: Any) -> str:
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "ResearchAgent", "JediAgent"],
+    agent=["MainAgent", "ResearchAgent", "JediAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],

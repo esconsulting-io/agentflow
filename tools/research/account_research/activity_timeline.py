@@ -12,7 +12,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_bearer_token
@@ -156,7 +155,7 @@ def _require_id(value: Any, field_name: str) -> str:
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Account Activity Timeline",
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
@@ -191,7 +190,7 @@ async def get_account_activity_timeline(
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Contact Activity Timeline",
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",
@@ -257,7 +256,7 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Opportunity Activity Timeline",
     tags=["opportunity", "activity", "timeline", "artifact"],
     group="Account Intelligence",

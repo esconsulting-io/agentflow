@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import tool
 from framework.batch.job_store import (
     get_results,
@@ -250,7 +250,7 @@ async def _wait_for_sub_agent_reply(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Background Task Status",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -317,7 +317,7 @@ async def get_background_sub_agent_result(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Fetch Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -454,7 +454,7 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Message Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",

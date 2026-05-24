@@ -15,7 +15,6 @@ from typing import Annotated, Any, Literal, get_args
 from fastapi import HTTPException
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
 from framework.context.tool_context import (
     get_agent_id,
@@ -375,7 +374,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="read_file",
     label="Read File",
     description=(
@@ -563,7 +562,7 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="list_directory",
     label="List Directory",
     description=(
@@ -707,7 +706,7 @@ async def list_directory(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="write_file",
     label="Write File",
     description="Create or overwrite a tenant/user workspace file.",
@@ -751,7 +750,7 @@ async def write_file(path: FileToolPath, content: FileToolContent) -> str:
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="edit_file",
     label="Edit File",
     description="Replace exact text in a tenant/user workspace file.",
@@ -803,7 +802,7 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="search_attachments",
     label="Search Attachments",
     description=(

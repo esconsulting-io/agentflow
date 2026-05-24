@@ -12,7 +12,6 @@ import uuid
 
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
@@ -164,7 +163,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "JediAgent"],
+    agent=["MainAgent", "JediAgent"],
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
@@ -301,7 +300,7 @@ async def retrieval(
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "JediAgent"],
+    agent=["MainAgent", "JediAgent"],
     label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",

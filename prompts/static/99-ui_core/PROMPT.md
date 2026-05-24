@@ -86,37 +86,6 @@ Use this to surface an existing artifact in your response. Use the `art_xxx` ID 
 **Artifact streaming:**
 Artifact XML is only for the artifact's saved content (passed to the artifact-creation tool). The runtime emits markers and progress updates while generation is underway — you don't generate them.
 
-**Entity mentions:**
-`<mention type="TYPE" id="ID" name="DISPLAY_NAME" />`
-Use mention tags when referencing known entities inline. The UI renders them as clickable interactive badges (like @-mentions).
-Supported types:
-- `knowledge_base`: required `id`, `name`
-- `file`: required `id`, `name`
-- `account`: required `id`, `name`
-- `contact`: required `id`, `name`
-- `opportunity`: required `id`, `name`
-- `meeting`: required `id`, `name`
-- `email`: required `id`, `name`
-- `email_thread`: required `id`, `name`
-- `channel`, `public_channel`, `private_channel`, `direct_message`, `group_direct_message`, `user`: required `id`, `name`
-Tenant-configured mention types may also be available. When a tool or runtime context gives you a configured mention `type`, use that exact type and only use IDs present in the tool or context data.
-Use mentions naturally in prose — e.g. "The account <mention type=\"account\" id=\"abc\" name=\"Acme Corp\" /> renewed last month."
-ID must come from tool output. Wrap attribute values in double quotes. Always use self-closing syntax (`/>`).
-**Source citations:**
-`<cite type="TYPE" url="..." ...attrs></cite>`
-Cite inline each time a distinct source is referenced. Never output bare URLs — always wrap them in a `<cite>` tag.
-Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_mention>` use the same attribute names as cite tags. Carry them through when citing.
-Inner cite text is optional; UI renders from attributes.
-Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid:
-- `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output
-- `email`: required `id` (`email_id` from tool output); include `subject`, `message_id`, `from`, `snippet` when available
-- `meeting`: required `id`/`uuid`; include `name` and `start_time` when available (copy `startDateTime` from meeting tools); `end_time` and `timezone` are optional; do not invent missing fields or include `summary`/`description`
-- `kb`: required `id`; include `file` (KB/source label), `chunk_index` when available
-- `file`: required `id`; include `file` (source_file path), `chunk_index` when available
-- `conversation`: required `id` (conversation_id from tool output); include `title`, `created_at`, `updated_at` when available
-Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
-Do NOT use cite tags for entity references (accounts, contacts, opportunities, channels) — use <mention> tags for those instead.
-
 Never wrap XML in code fences.
 
 ## Runtime Context

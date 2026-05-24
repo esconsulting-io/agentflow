@@ -28,7 +28,6 @@ from typing import Any
 import aiohttp
 import trafilatura
 
-from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.knowledge.sources.url_safety import (
@@ -192,7 +191,7 @@ async def fetch_url_text(
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "ResearchAgent", "JediAgent"],
+    agent=["MainAgent", "ResearchAgent", "JediAgent"],
     label="Get URL Context",
     tags=["web", "search", "url"],
     group="Web & Search",

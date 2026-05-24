@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
+from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework import tool
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
@@ -473,7 +473,7 @@ async def _create_canvas_artifact(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="create_html_canvas",
     label="Create HTML Canvas",
     description=(
@@ -519,7 +519,7 @@ async def create_html_canvas(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="create_motion_html_canvas",
     label="Create Motion Canvas",
     description=(

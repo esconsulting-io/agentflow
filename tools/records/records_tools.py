@@ -16,7 +16,6 @@ from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.context.tool_context import ensure_request_cache
 from framework.decorators import tool
@@ -2562,7 +2561,7 @@ async def get_record(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[RECORDS_AGENT_NAME, MAIN_AGENT_NAME],
+    agent=["RecordsAgent", "MainAgent"],
     name="list_views",
     label="List Views",
     description=(

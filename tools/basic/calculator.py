@@ -4,7 +4,6 @@ import logging
 import math
 from typing import Literal
 
-from config.settings import MAIN_AGENT_NAME
 from framework.decorators import tool
 from framework.exceptions import ToolError
 
@@ -13,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="calculator",
     label="Calculator",
     description="Performs basic calculations with two numbers using standard mathematical operators",

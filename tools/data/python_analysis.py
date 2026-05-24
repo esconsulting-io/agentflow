@@ -113,7 +113,7 @@ def _execution_output_text(execution_result: Any) -> str:
 
 
 # @tool(
-#     agent=MAIN_AGENT_NAME,
+#     agent=["MainAgent"],
 #     name="python_analysis",
 #     label="Python Analysis",
 #     description=(
@@ -404,7 +404,7 @@ def execute_analysis():
 
 
 # @tool(
-#     agent=MAIN_AGENT_NAME,
+#     agent=["MainAgent"],
 #     name="python_stats",
 #     label="Python Statistics",
 #     description="Generate comprehensive statistical analysis of a dataset using Python.",

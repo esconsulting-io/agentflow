@@ -60,6 +60,46 @@ def test_register_agent_implementations_uses_decorator_names():
             AgentFactory.register_implementation(name, impl)
 
 
+def test_register_agent_implementations_orders_root_first_then_alphabetical():
+    """Discovery must register the root ``Agent`` (``MainAgent``) ahead of any
+    ``SubAgent`` subclass, then sub-agents in alphabetical order.
+
+    Iteration order on ``AgentFactory.list_implementations()`` reflects
+    registration order — downstream code that iterates the factory (e.g.
+    chat-surface tool catalogues) depends on the orchestrator coming first
+    and the rest being deterministic.
+    """
+    from agents import register_agent_implementations
+    from framework.agents.sub_agent import SubAgent
+
+    original_implementations = AgentFactory.list_implementations()
+    try:
+        AgentFactory.clear_registrations()
+        register_agent_implementations()
+
+        registered_names = list(AgentFactory.list_implementations().keys())
+        assert registered_names, "register_agent_implementations registered nothing"
+
+        first_name = registered_names[0]
+        first_impl = AgentFactory.list_implementations()[first_name]
+        assert not issubclass(first_impl, SubAgent), (
+            f"first registered agent {first_name!r} is a SubAgent — root Agent must come first"
+        )
+
+        sub_agent_names = [
+            name for name in registered_names[1:] if issubclass(AgentFactory.list_implementations()[name], SubAgent)
+        ]
+        assert sub_agent_names == sorted(sub_agent_names), f"sub-agents not in alphabetical order: {sub_agent_names}"
+        # All sub-agents come after the root Agent — there is no interleaving.
+        assert registered_names[1:] == sub_agent_names, (
+            f"non-sub-agent registered after a sub-agent: {registered_names}"
+        )
+    finally:
+        AgentFactory.clear_registrations()
+        for name, impl in original_implementations.items():
+            AgentFactory.register_implementation(name, impl)
+
+
 @pytest.mark.asyncio
 async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pytest.MonkeyPatch):
     """DB-scoped tool loading must not re-add disabled capability tools."""

@@ -35,7 +35,6 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from agents.jedi_agent import JediAgent
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.cancellation import OperationCancelled
@@ -657,7 +656,7 @@ async def _stream_synthesis(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="jedi_council",
     label="Convene the Jedi Council",
     description=(

@@ -10,7 +10,7 @@ import uuid
 
 from pydantic import Field
 
-from config.settings import DEFAULT_PLANNING_LLM_CONFIG, MAIN_AGENT_NAME
+from config.settings import DEFAULT_PLANNING_LLM_CONFIG
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
@@ -32,7 +32,7 @@ PlanningQuery = Annotated[str, Field(min_length=1, max_length=MAX_PLANNING_QUERY
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Create Plan",
     tags=["planning", "capability"],
     group="Agent Capabilities",

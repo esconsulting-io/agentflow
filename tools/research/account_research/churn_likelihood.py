@@ -12,7 +12,6 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
@@ -36,7 +35,7 @@ _VALID_RISK_BANDS = {"low", "medium", "high"}
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Churn Likelihood",
     tags=["account", "churn", "intelligence", "artifact", "graphql"],
     group="Account Intelligence",

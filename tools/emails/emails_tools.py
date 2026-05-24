@@ -17,7 +17,6 @@ from bs4 import BeautifulSoup
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.decorators import tool
@@ -1082,7 +1081,7 @@ async def manage_email(
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="send_email",
     label="Send Email",
     description=(

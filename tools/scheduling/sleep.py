@@ -12,7 +12,6 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -67,7 +66,7 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
 
 @tool(
     name="sleep",
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Sleep",
     description=(
         "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "

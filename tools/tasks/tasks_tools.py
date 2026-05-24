@@ -4,7 +4,6 @@ from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
@@ -440,7 +439,7 @@ query TasksQuery($query: QueryPayload) {
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="create_task",
     label="Create Task",
     description=(

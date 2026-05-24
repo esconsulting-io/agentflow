@@ -467,7 +467,7 @@ async def get_slack_thread_replies(
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="post_meeting_notes_to_slack",
     label="Post Meeting Notes",
     description=(
@@ -575,7 +575,7 @@ async def _send_slack_message_via_graphql(
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="send_slack_message",
     label="Send Slack Message",
     description=(

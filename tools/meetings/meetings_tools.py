@@ -6,7 +6,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_user_id
 from framework.decorators import tool
@@ -1086,7 +1085,7 @@ async def check_availability(
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name="create_meeting",
     label="Create Meeting",
     description=(

@@ -772,5 +772,6 @@ def test_meeting_tool_schemas_advertise_bounds_and_enums():
 def test_create_meeting_remains_main_agent_only_for_approval_flow():
     agent_value = _tool_agent_keyword_value("create_meeting")
 
-    assert isinstance(agent_value, ast.Name)
-    assert agent_value.id == "MAIN_AGENT_NAME"
+    assert isinstance(agent_value, ast.List), f"expected list literal, got {type(agent_value).__name__}"
+    names = [elt.value for elt in agent_value.elts if isinstance(elt, ast.Constant)]
+    assert names == ["MainAgent"]

@@ -4,7 +4,6 @@ from typing import Annotated, Any, Literal, NoReturn
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.models.core_models import RetryConfig, RetryStrategy
@@ -66,7 +65,7 @@ def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: st
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Current Weather",
     icon="cloud",
     icon_color="blue",
@@ -149,7 +148,7 @@ async def get_current_weather(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Weather Forecast",
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],

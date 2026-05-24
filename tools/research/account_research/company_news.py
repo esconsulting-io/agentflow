@@ -18,7 +18,6 @@ from config.settings import (
     DEFAULT_TOOL_LLM_MODEL,
     DEFAULT_TOOL_LLM_TEMPERATURE,
     DEFAULT_TOOL_MAX_TOKENS,
-    MAIN_AGENT_NAME,
 )
 from framework import tool
 from framework.base_client import depends_on_client
@@ -145,7 +144,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 
 @depends_on_client("graphql")
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",

@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, MAIN_AGENT_NAME
+from config.settings import DEFAULT_REFLECTION_LLM_CONFIG
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
@@ -34,7 +34,7 @@ ReflectionQuery = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_Q
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Evaluate Response",
     tags=["reflection", "evaluation"],
     group="Agent Capabilities",

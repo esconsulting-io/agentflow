@@ -6,51 +6,40 @@ import os
 import pkgutil
 import sys
 
-from agents.emails_agent import EmailsAgent
-from agents.jedi_agent import JediAgent
-from agents.main_agent import MainAgent
-from agents.meetings_agent import MeetingsAgent
-from agents.records_agent import RecordsAgent
-from agents.research_agent import ResearchAgent
-from agents.snowflake_agent import SnowflakeAgent
-from agents.tasks_agent import TasksAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_EXPORTED_AGENT_IMPLEMENTATIONS = (
-    MainAgent,
-    MeetingsAgent,
-    EmailsAgent,
-    RecordsAgent,
-    TasksAgent,
-    ResearchAgent,
-    JediAgent,
-    SnowflakeAgent,
-)
-
 
 def _decorated_agent_name(agent_class: type) -> str:
-    config = getattr(agent_class, "_agent_config", None)
-    agent_name = getattr(config, "name", None)
-    if not isinstance(agent_name, str) or not agent_name:
-        raise ValueError(f"Agent class {agent_class.__name__} is missing decorator configuration")
-    return agent_name
+    """Return the name stamped on the class by @agent / @sub_agent.
+
+    Callers gate on ``_agent_config is not None`` first, and the decorator
+    pipes through ``AgentConfig`` (Pydantic-validated, ``name: str`` required),
+    so the attribute is guaranteed by the type contract.
+    """
+    return agent_class._agent_config.name
 
 
 def register_agent_implementations() -> None:
-    """
-    Register all agent implementations with the factory from decorator config.
-    """
+    """Register all agent implementations with the factory from decorator config."""
     for agent_class in _discover_agent_implementations():
         agent_name = _decorated_agent_name(agent_class)
         AgentFactory.register_implementation(agent_name, agent_class)
 
 
 def _discover_agent_implementations() -> tuple[type, ...]:
-    """Import ``agents/*.py`` and return decorated Agent/SubAgent classes."""
+    """Import ``agents/*.py`` and return decorated Agent/SubAgent classes.
+
+    Ordering: the root ``Agent`` (non-``SubAgent``) classes first, then
+    sub-agents alphabetically. This is a stable structural rule — there
+    is only one root ``Agent`` in production today (``MainAgent``) — so
+    callers iterating ``AgentFactory`` see the orchestrator before any
+    sub-agent.
+    """
     from framework.agents.agent import Agent
+    from framework.agents.sub_agent import SubAgent
 
     package = importlib.import_module(__name__)
     for _, module_name, is_pkg in pkgutil.iter_modules(package.__path__):
@@ -67,8 +56,7 @@ def _discover_agent_implementations() -> tuple[type, ...]:
                 continue
             if not issubclass(candidate, Agent):
                 continue
-            config = getattr(candidate, "_agent_config", None)
-            if config is None:
+            if getattr(candidate, "_agent_config", None) is None:
                 continue
             agent_name = _decorated_agent_name(candidate)
             existing = implementations.get(agent_name)
@@ -79,32 +67,15 @@ def _discover_agent_implementations() -> tuple[type, ...]:
                 )
             implementations[agent_name] = candidate
 
-    # Preserve the current explicit ordering first, then append any newly added
-    # system agent modules so bootstrap remains stable while discovery removes
-    # the manual-registration footgun.
-    ordered: list[type] = []
-    seen: set[str] = set()
-    for candidate in _EXPORTED_AGENT_IMPLEMENTATIONS:
-        agent_name = _decorated_agent_name(candidate)
-        if agent_name in implementations:
-            ordered.append(implementations[agent_name])
-            seen.add(agent_name)
-    for agent_name in sorted(set(implementations) - seen):
-        ordered.append(implementations[agent_name])
-    return tuple(ordered)
+    return tuple(
+        sorted(
+            implementations.values(),
+            key=lambda cls: (issubclass(cls, SubAgent), _decorated_agent_name(cls)),
+        )
+    )
 
 
-__all__ = [
-    "MainAgent",
-    "MeetingsAgent",
-    "EmailsAgent",
-    "RecordsAgent",
-    "TasksAgent",
-    "ResearchAgent",
-    "JediAgent",
-    "SnowflakeAgent",
-    "register_agent_implementations",
-]
+__all__ = ["register_agent_implementations"]
 
 
 # Demo agents — registered only when explicitly enabled via env var.

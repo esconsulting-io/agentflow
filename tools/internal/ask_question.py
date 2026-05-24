@@ -12,7 +12,6 @@ import uuid
 from pydantic import ValidationError
 from typing_extensions import NotRequired, TypedDict
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError, ToolExecutionError
@@ -24,7 +23,7 @@ from framework.services.question_manager import get_question_manager
 logger = get_logger()
 
 _QUESTION_AGENT_NAMES = (
-    MAIN_AGENT_NAME,
+    "MainAgent",
     "MeetingsAgent",
     "EmailsAgent",
     "RecordsAgent",

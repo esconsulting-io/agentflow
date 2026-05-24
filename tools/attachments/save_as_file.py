@@ -18,7 +18,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.attachment_formats import (
     ARTIFACT_DEFAULT_FORMAT,
     ARTIFACT_FORMATS,
@@ -113,7 +112,7 @@ class SavedFileResult(BaseModel):
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Save As File",
     description=(

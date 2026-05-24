@@ -12,7 +12,6 @@ from typing import Annotated, Any, Literal
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -26,7 +25,7 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     label="Get User Location",
     icon="map_pin",
     icon_color="green",

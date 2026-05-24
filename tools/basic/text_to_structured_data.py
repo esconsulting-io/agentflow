@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG, MAIN_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
@@ -22,7 +22,7 @@ StructuredFieldDescription = Annotated[str, Field(min_length=1, max_length=MAX_S
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=["MainAgent"],
     icon="table",
     name="convert_text_to_structured_data",
     label="Convert Text to Structured Data",
