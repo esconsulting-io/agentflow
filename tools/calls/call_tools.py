@@ -8,10 +8,12 @@ import httpx
 from config.settings import MAIN_AGENT_NAME, settings
 from framework import tool
 from framework.context.tool_context import get_tenant_context
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.utils.async_tasks import fire_and_forget
 from tools.calls.call_state import duration_seconds_from_vapi_data
+from tools.calls.phone import normalize_phone_number
 
 logger = get_logger()
 
@@ -19,39 +21,22 @@ VAPI_BASE_URL = "https://api.vapi.ai"
 POLL_INTERVAL_SECONDS = 5
 POLL_TIMEOUT_SECONDS = 600
 TOOL_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 60
-_E164_PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
-_PHONE_ALLOWED_CHARS_RE = re.compile(r"^[+()\-.\s\d]+$")
-_PHONE_EXTENSION_RE = re.compile(r"(?:\bext\b|extension|[;,#]|(?:^|\s)x\s*\d)", re.IGNORECASE)
+_TOOL_NAME = "make_call"
 _PHONE_IN_TEXT_RE = re.compile(r"(?<!\w)\+?[1-9]\d{7,14}(?!\w)")
 
 
 def _vapi_headers() -> dict[str, str]:
     if not settings.VAPI_API_KEY:
-        raise ValueError("VAPI_API_KEY not configured in settings")
+        raise ToolError(
+            "VAPI_API_KEY not configured in settings",
+            tool_name=_TOOL_NAME,
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
     return {
         "Authorization": f"Bearer {settings.VAPI_API_KEY}",
         "Content-Type": "application/json",
     }
-
-
-def _normalize_phone_number(phone_number: str) -> str:
-    if not isinstance(phone_number, str):
-        raise ValueError("phone_number must be a string in E.164 format, e.g. +14155551234")
-
-    raw_phone = phone_number.strip()
-    if not raw_phone:
-        raise ValueError("phone_number is required in E.164 format, e.g. +14155551234")
-    if _PHONE_EXTENSION_RE.search(raw_phone):
-        raise ValueError("phone_number must not include extensions; use E.164 format, e.g. +14155551234")
-    if not _PHONE_ALLOWED_CHARS_RE.fullmatch(raw_phone):
-        raise ValueError("phone_number contains unsupported characters; use E.164 format, e.g. +14155551234")
-
-    normalized = re.sub(r"[\s().-]", "", raw_phone)
-    if normalized.startswith("00"):
-        normalized = f"+{normalized[2:]}"
-    if not _E164_PHONE_RE.fullmatch(normalized):
-        raise ValueError("phone_number must be E.164 format with country code, e.g. +14155551234")
-    return normalized
 
 
 def _mask_phone_number(phone_number: str) -> str:
@@ -101,7 +86,12 @@ async def _initiate_call(
     contact_name: str | None,
 ) -> dict[str, Any]:
     if not settings.VAPI_PHONE_NUMBER_ID:
-        raise ValueError("VAPI_PHONE_NUMBER_ID not configured in settings")
+        raise ToolError(
+            "VAPI_PHONE_NUMBER_ID not configured in settings",
+            tool_name=_TOOL_NAME,
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
     phone_number_id = settings.VAPI_PHONE_NUMBER_ID
 
     assistant_config: dict[str, Any] = {
@@ -142,7 +132,12 @@ async def _initiate_call(
             json=payload,
         )
         if response.status_code not in (200, 201):
-            raise RuntimeError(f"Vapi API error (status {response.status_code}): {_redacted_vapi_response(response)}")
+            raise ToolError(
+                f"Vapi API error (status {response.status_code}): {_redacted_vapi_response(response)}",
+                tool_name=_TOOL_NAME,
+                error_type="PROVIDER_ERROR",
+                is_retryable=True,
+            )
         return response.json()
 
 
@@ -198,7 +193,12 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
             if data.get("status") == "ended":
                 return data
 
-    raise TimeoutError(f"Call {call_id} did not complete within {POLL_TIMEOUT_SECONDS}s")
+    raise ToolError(
+        f"Call {call_id} did not complete within {POLL_TIMEOUT_SECONDS}s",
+        tool_name=_TOOL_NAME,
+        error_type="TIMEOUT",
+        is_retryable=True,
+    )
 
 
 async def _poll_call_status_background(call_id: str) -> None:
@@ -293,7 +293,7 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
 
 @tool(
     agent=MAIN_AGENT_NAME,
-    name="make_call",
+    name=_TOOL_NAME,
     label="Make Call",
     description=(
         "Place an outbound voice call to a phone number. "
@@ -330,11 +330,16 @@ async def make_call(
     Returns:
         dict: Call outcome including status, transcript, summary, duration, and recording URL
     """
-    normalized_phone = _normalize_phone_number(phone_number)
+    normalized_phone = normalize_phone_number(phone_number, tool_name=_TOOL_NAME)
     system_message = _build_system_message(objective, context, contact_name)
     tenant_id, user_id = get_tenant_context()
     if not tenant_id or not user_id:
-        raise ValueError("Voice calls require tenant and user execution context")
+        raise ToolError(
+            "Voice calls require tenant and user execution context",
+            tool_name=_TOOL_NAME,
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
 
     logger.info(f"Initiating voice call to {_mask_phone_number(normalized_phone)}")
     call_data = await _initiate_call(normalized_phone, system_message, first_message, contact_name)

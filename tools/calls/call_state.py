@@ -17,6 +17,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from tools.calls.phone import normalize_phone_number
 
 logger = get_logger()
 
@@ -58,29 +59,16 @@ def _phone_index_key(tenant_id: str, phone_number: str) -> str:
     return f"agentflow:{_namespace()}:vapi_call:phone:{_redis_key_segment(tenant_id)}:{phone_number}"
 
 
-def _phone_lookup_key(phone_number: str) -> str:
-    digits = "".join(ch for ch in phone_number.strip() if ch.isdigit())
-    if not digits:
-        return ""
-    if digits.startswith("00"):
-        digits = digits[2:]
-    return f"+{digits}"
-
-
-def _is_terminal_status(status: str | None) -> bool:
+def is_terminal_status(status: str | None) -> bool:
     return str(status or "").strip().lower() in _TERMINAL_STATUSES
 
 
 def _should_ignore_status_update(current_status: str | None, incoming_status: str | None) -> bool:
-    return _is_terminal_status(current_status) and not _is_terminal_status(incoming_status)
-
-
-def is_terminal_status(status: str | None) -> bool:
-    return _is_terminal_status(status)
+    return is_terminal_status(current_status) and not is_terminal_status(incoming_status)
 
 
 def _ttl_for_state(state: "VapiCallState") -> int:
-    return _TERMINAL_TTL_SECONDS if _is_terminal_status(state.status) else _ACTIVE_TTL_SECONDS
+    return _TERMINAL_TTL_SECONDS if is_terminal_status(state.status) else _ACTIVE_TTL_SECONDS
 
 
 async def _get_redis() -> Any | None:
@@ -123,7 +111,7 @@ class VapiCallState:
             "call_id": self.vapi_call_id,
             "vapi_call_id": self.vapi_call_id,
             "status": self.status,
-            "live": not _is_terminal_status(self.status),
+            "live": not is_terminal_status(self.status),
             "status_path": f"/api/v1/calls/{self.vapi_call_id}",
             "phone_number": self.phone_number,
             "contact_name": self.contact_name,
@@ -163,6 +151,13 @@ class VapiCallState:
 
     @classmethod
     def from_storage_dict(cls, data: dict[str, Any]) -> "VapiCallState":
+        """Reconstruct a ``VapiCallState`` from a Redis/local-store payload.
+
+        Writers route ``phone_number`` through :func:`normalize_phone_number`, so
+        stored values are always strict E.164. Re-normalize on read so corrupt
+        or pre-normalization blobs surface as ``ToolError`` for the caller (the
+        Redis load path treats that as malformed state and discards the row).
+        """
         transcript_messages = data.get("transcript_messages")
         if not isinstance(transcript_messages, list):
             transcript_messages = []
@@ -182,11 +177,16 @@ class VapiCallState:
         if not isinstance(cost, float):
             cost = None
 
+        phone_number = normalize_phone_number(
+            str(data.get("phone_number") or ""),
+            tool_name="call_state.from_storage_dict",
+        )
+
         now = time.time()
         state = cls(
             vapi_call_id=str(data["vapi_call_id"]),
             status=str(data.get("status") or "queued"),
-            phone_number=_phone_lookup_key(str(data.get("phone_number") or "")),
+            phone_number=phone_number,
             tenant_id=str(data.get("tenant_id") or ""),
             user_id=str(data.get("user_id") or ""),
             contact_name=data.get("contact_name"),
@@ -216,7 +216,7 @@ class VapiCallState:
         return {
             "type": "tool_result_delta",
             "result_type": "vapi_call_transcript",
-            "live": not _is_terminal_status(self.status),
+            "live": not is_terminal_status(self.status),
             "call_id": self.vapi_call_id,
             "vapi_call_id": self.vapi_call_id,
             "status": self.status,
@@ -268,7 +268,7 @@ async def _save_state_to_redis(state: VapiCallState) -> None:
         ttl = _ttl_for_state(state)
         await redis.setex(_state_key(state.vapi_call_id), ttl, payload)
         if state.tenant_id and state.phone_number:
-            phone_index_key = _phone_index_key(state.tenant_id, _phone_lookup_key(state.phone_number))
+            phone_index_key = _phone_index_key(state.tenant_id, state.phone_number)
             await _write_phone_index(redis, phone_index_key, state.vapi_call_id, state.updated_at)
     except Exception as exc:  # noqa: BLE001 - Redis is optional; local fallback remains usable
         logger.warning(
@@ -397,7 +397,7 @@ async def register_call(
     state = VapiCallState(
         vapi_call_id=vapi_call_id,
         status="queued",
-        phone_number=_phone_lookup_key(phone_number),
+        phone_number=normalize_phone_number(phone_number, tool_name="make_call"),
         tenant_id=tenant_id,
         user_id=user_id,
         contact_name=contact_name,
@@ -455,22 +455,6 @@ async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) ->
         filtered = _normalized_messages(messages)
         if len(filtered) > len(state.transcript_messages):
             state.transcript_messages = filtered
-    elif not state.transcript_messages:
-        transcript = vapi_data.get("transcript")
-        if transcript and isinstance(transcript, str) and transcript.strip():
-            parsed = []
-            for line in transcript.split("\n"):
-                line = line.strip()
-                if not line:
-                    continue
-                if line.startswith("AI: "):
-                    parsed.append({"role": "assistant", "content": line[4:]})
-                elif line.startswith("User: "):
-                    parsed.append({"role": "user", "content": line[6:]})
-                else:
-                    parsed.append({"role": "user", "content": line})
-            if parsed:
-                state.transcript_messages = parsed
 
     ended_reason = vapi_data.get("endedReason")
     if ended_reason:
@@ -521,7 +505,6 @@ async def finalize_call(
     ended_reason: str | None = None,
     summary: str | None = None,
     recording_url: str | None = None,
-    transcript: str | None = None,
     messages: list[dict[str, Any]] | None = None,
     duration_seconds: int | None = None,
     cost: float | None = None,
@@ -543,8 +526,6 @@ async def finalize_call(
         state.cost = cost
     if messages:
         state.transcript_messages = _normalized_messages(messages)
-    elif transcript:
-        state.transcript_messages = [{"role": "assistant", "content": transcript}]
     state.partial_transcript = None
     state.updated_at = time.time()
     await _commit_state(state)
@@ -556,16 +537,20 @@ async def find_active_by_phone(
     tenant_id: str,
     user_id: str | None = None,
 ) -> VapiCallState | None:
-    """Find the most recent scoped call for a phone number, preferring live calls."""
+    """Find the most recent scoped call for a phone number, preferring live calls.
+
+    Raises:
+        ToolError: if ``phone_number`` is not a valid E.164 number. Callers should
+            surface this as a bad-input response (HTTP 400) and reserve a ``None``
+            return value for the genuine not-found case.
+    """
 
     def _matches_scope(state: VapiCallState) -> bool:
         if state.tenant_id != tenant_id:
             return False
         return user_id is None or state.user_id == user_id
 
-    phone_key = _phone_lookup_key(phone_number)
-    if not phone_key:
-        return None
+    phone_key = normalize_phone_number(phone_number, tool_name="lookup_call_by_phone")
     redis_states = await _load_states_by_phone_from_redis(phone_key, tenant_id)
     async with _lock:
         _prune_local_store_locked(time.time())
@@ -577,15 +562,11 @@ async def find_active_by_phone(
         if existing is None or state.updated_at > existing.updated_at:
             states_by_id[state.vapi_call_id] = state
 
-    scoped = [
-        state
-        for state in states_by_id.values()
-        if _phone_lookup_key(state.phone_number) == phone_key and _matches_scope(state)
-    ]
+    scoped = [state for state in states_by_id.values() if state.phone_number == phone_key and _matches_scope(state)]
     scoped.sort(key=lambda state: state.updated_at, reverse=True)
 
     for state in scoped:
-        if not _is_terminal_status(state.status):
+        if not is_terminal_status(state.status):
             return state
     if scoped:
         return scoped[0]

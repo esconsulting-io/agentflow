@@ -87,10 +87,18 @@ async def convert_text_to_structured_data(
         {"role": "user", "content": template},
     ]
 
-    # Use centralized tool LLM defaults, allow hidden overrides via kwargs
-    target_model = kwargs.get("model") or DEFAULT_TOOL_LLM_CONFIG["model"]
-    target_temperature = kwargs.get("temperature", DEFAULT_TOOL_LLM_CONFIG["temperature"])
-    target_max_tokens = kwargs.get("max_tokens", DEFAULT_TOOL_LLM_CONFIG["max_tokens"])
+    # Use centralized tool LLM defaults, allow hidden overrides via kwargs.
+    # Treat explicit None/empty-string overrides as "use default" so callers
+    # that pass through framework kwargs without a real value don't bypass the
+    # centralized config. Temperature uses None-only because 0.0 is a valid override.
+    model_override = kwargs.get("model")
+    target_model = model_override if model_override else DEFAULT_TOOL_LLM_CONFIG["model"]
+    temperature_override = kwargs.get("temperature")
+    target_temperature = (
+        temperature_override if temperature_override is not None else DEFAULT_TOOL_LLM_CONFIG["temperature"]
+    )
+    max_tokens_override = kwargs.get("max_tokens")
+    target_max_tokens = max_tokens_override if max_tokens_override else DEFAULT_TOOL_LLM_CONFIG["max_tokens"]
 
     completion = await llm_service.create_chat_completion(
         messages=messages,

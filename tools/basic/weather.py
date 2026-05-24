@@ -1,8 +1,7 @@
 from datetime import datetime
-import ssl
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
-import aiohttp
+import httpx
 from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
@@ -38,10 +37,32 @@ def _validate_location(location: Any, *, tool_name: str) -> str:
     return location
 
 
-async def _provider_error(response: aiohttp.ClientResponse) -> dict:
-    error_text = await response.text()
-    redacted = redact_text(error_text, max_chars=MAX_WEATHER_ERROR_CHARS)
-    return {"error": f"Weather API error: {response.status} - {redacted}"}
+def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: str) -> NoReturn:
+    if status == 404:
+        message = (
+            f"Location '{location}' not found. Try using full state names for "
+            "US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+        )
+        error_type = "VALIDATION_ERROR"
+        is_retryable = False
+    elif status == 401:
+        message = "Invalid OpenWeatherMap API key."
+        error_type = "CONFIGURATION_ERROR"
+        is_retryable = False
+    else:
+        # Other non-2xx (4xx that isn't 404/401, or 5xx). 5xx is retryable; the
+        # framework retry set covers network/timeout errors but not HTTPStatusError,
+        # so we surface a structured ToolError here rather than raise_for_status().
+        redacted = redact_text(raw, max_chars=MAX_WEATHER_ERROR_CHARS)
+        message = f"Weather API error: {status} - {redacted}"
+        error_type = "PROVIDER_ERROR"
+        is_retryable = True
+    raise ToolError(
+        message,
+        tool_name=tool_name,
+        error_type=error_type,
+        is_retryable=is_retryable,
+    )
 
 
 @tool(
@@ -78,40 +99,31 @@ async def get_current_weather(
 
     api_key = await resolve_external_api_key("openweather")
     if not api_key:
-        return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
+        raise ToolError(
+            "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable.",
+            tool_name="get_current_weather",
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
 
-    # Current weather endpoint
     weather_url = "https://api.openweathermap.org/data/2.5/weather"
-
     params = {"q": location, "appid": api_key, "units": units}
 
-    # Configure headers and timeout to prevent connection issues
-    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"}
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0, connect=10.0),
+        headers={"User-Agent": "AgentFlow-Weather-Tool/1.0"},
+    ) as client:
+        response = await client.get(weather_url, params=params)
+        if response.status_code != 200:
+            _raise_provider_error(
+                response.status_code,
+                tool_name="get_current_weather",
+                location=location,
+                raw=response.text,
+            )
 
-    # Create SSL context and connector for better reliability
-    ssl_context = ssl.create_default_context()
-    connector = aiohttp.TCPConnector(ssl=ssl_context, limit=10, limit_per_host=2)
-    timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        data = response.json()
 
-    async with (
-        aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session,
-        session.get(weather_url, params=params) as response,
-    ):
-        if response.status == 404:
-            return {
-                "error": (
-                    f"Location '{location}' not found. Try using full state names for "
-                    "US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
-                )
-            }
-        elif response.status == 401:
-            return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
-        elif response.status != 200:
-            return await _provider_error(response)
-
-        data = await response.json()
-
-        # Format the response
         return {
             "location": f"{data['name']}, {data['sys']['country']}",
             "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -169,38 +181,30 @@ async def get_weather_forecast(
 
     api_key = await resolve_external_api_key("openweather")
     if not api_key:
-        return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
+        raise ToolError(
+            "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable.",
+            tool_name="get_weather_forecast",
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
 
-    # 5-day forecast endpoint
     forecast_url = "https://api.openweathermap.org/data/2.5/forecast"
-
     params = {"q": location, "appid": api_key, "units": units}
 
-    # Configure headers and timeout to prevent connection issues
-    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"}
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0, connect=10.0),
+        headers={"User-Agent": "AgentFlow-Weather-Tool/1.0"},
+    ) as client:
+        response = await client.get(forecast_url, params=params)
+        if response.status_code != 200:
+            _raise_provider_error(
+                response.status_code,
+                tool_name="get_weather_forecast",
+                location=location,
+                raw=response.text,
+            )
 
-    # Create SSL context and connector for better reliability
-    ssl_context = ssl.create_default_context()
-    connector = aiohttp.TCPConnector(ssl=ssl_context, limit=10, limit_per_host=2)
-    timeout = aiohttp.ClientTimeout(total=30, connect=10)
-
-    async with (
-        aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session,
-        session.get(forecast_url, params=params) as response,
-    ):
-        if response.status == 404:
-            return {
-                "error": (
-                    f"Location '{location}' not found. Try using full state names for "
-                    "US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
-                )
-            }
-        elif response.status == 401:
-            return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
-        elif response.status != 200:
-            return await _provider_error(response)
-
-        data = await response.json()
+        data = response.json()
 
         # Process forecast data
         forecasts = []

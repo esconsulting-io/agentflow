@@ -4,8 +4,10 @@ import httpx
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
+from tools.calls.phone import normalize_phone_number
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
@@ -132,26 +134,26 @@ async def test_rest_poll_ignores_non_terminal_status_after_terminal() -> None:
 
 
 class TestPhoneNumberHardening:
-    """Pre-fix make_call passed the raw phone string straight to Vapi and
-    logged it verbatim; there was no E.164 validation or masking."""
+    """make_call routes the raw phone string through ``normalize_phone_number``
+    so outbound Vapi payloads and log lines only ever see strict E.164."""
 
     def test_normalizes_formatted_international_number(self) -> None:
-        assert call_tools._normalize_phone_number("+1 (415) 555-1234") == "+14155551234"
+        assert normalize_phone_number("+1 (415) 555-1234", tool_name="make_call") == "+14155551234"
 
     def test_normalizes_00_international_prefix(self) -> None:
-        assert call_tools._normalize_phone_number("0044 20 7946 0958") == "+442079460958"
+        assert normalize_phone_number("0044 20 7946 0958", tool_name="make_call") == "+442079460958"
 
     def test_rejects_non_e164_garbage(self) -> None:
-        with pytest.raises(ValueError, match="E.164"):
-            call_tools._normalize_phone_number("call my office")
+        with pytest.raises(ToolError, match="E.164"):
+            normalize_phone_number("call my office", tool_name="make_call")
 
     def test_rejects_extension(self) -> None:
-        with pytest.raises(ValueError, match="extension"):
-            call_tools._normalize_phone_number("+14155551234 ext 99")
+        with pytest.raises(ToolError, match="extension"):
+            normalize_phone_number("+14155551234 ext 99", tool_name="make_call")
 
     def test_rejects_empty(self) -> None:
-        with pytest.raises(ValueError, match="required"):
-            call_tools._normalize_phone_number("   ")
+        with pytest.raises(ToolError, match="required"):
+            normalize_phone_number("   ", tool_name="make_call")
 
     def test_mask_keeps_only_last_four(self) -> None:
         masked = call_tools._mask_phone_number("+14155559876")

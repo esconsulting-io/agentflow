@@ -121,19 +121,19 @@ async def test_location_rejects_ip_mode_direct_call() -> None:
         await location.get_user_location(method="ip")
 
 
-@pytest.mark.asyncio
-async def test_weather_provider_error_is_redacted_and_bounded() -> None:
-    class Response:
-        status = 500
+def test_weather_provider_error_is_redacted_and_bounded() -> None:
+    raw = "api_key=plaintext-secret " + ("x" * 2000)
 
-        async def text(self) -> str:
-            return "api_key=plaintext-secret " + ("x" * 2000)
+    with pytest.raises(ToolError) as exc_info:
+        weather._raise_provider_error(500, tool_name="get_current_weather", location="Boston", raw=raw)
 
-    result = await weather._provider_error(Response())
-
-    assert "plaintext-secret" not in result["error"]
-    assert "[REDACTED]" in result["error"]
-    assert len(result["error"]) < 700
+    error = exc_info.value
+    assert error.error_type == "PROVIDER_ERROR"
+    assert error.is_retryable is True
+    message = error.message
+    assert "plaintext-secret" not in message
+    assert "[REDACTED]" in message
+    assert len(message) < 700
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import local_development_features_enabled, settings
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from tools.calls.call_state import (
     VapiCallState,
@@ -134,7 +135,6 @@ async def vapi_webhook(request: Request) -> JSONResponse:
             ended_reason=ended_reason,
             summary=artifact.get("summary") or call_obj.get("summary"),
             recording_url=recording_url,
-            transcript=artifact.get("transcript"),
             messages=raw_messages,
             duration_seconds=duration,
             cost=call_obj.get("cost"),
@@ -151,11 +151,14 @@ async def lookup_call_by_phone(
 ) -> JSONResponse:
     """Find the most recent call to a phone number. Used by the frontend before vapi_call_id is known."""
     is_tenant_admin = await _is_tenant_admin(current_user)
-    state = await find_active_by_phone(
-        phone_number,
-        tenant_id=current_user.tenant_name,
-        user_id=None if is_tenant_admin else current_user.auth0_user_id,
-    )
+    try:
+        state = await find_active_by_phone(
+            phone_number,
+            tenant_id=current_user.tenant_name,
+            user_id=None if is_tenant_admin else current_user.auth0_user_id,
+        )
+    except ToolError as exc:
+        return JSONResponse(status_code=400, content={"error": exc.message})
     if not state:
         return JSONResponse(status_code=404, content={"error": "No call found for this number"})
     return JSONResponse(status_code=200, content=state.to_dict())
