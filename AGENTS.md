@@ -143,7 +143,7 @@ make db-shell     # psql shell
 | `framework/knowledge/knowledge_base.py` | Core KB implementation (~1626 lines) |
 | `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |
 | `framework/database/postgresql.py` | PostgreSQL layer (~2767 lines) |
-| `framework/database/tenant_database.py` | Multi-tenant DB management |
+| `framework/database/connection.py` | Multi-tenant DB cache + canonical session acquisition (`get_async_session()` / `tenant_context()`) — request handlers and workers go through here |
 | `framework/llm/litellm_service.py` | Multi-provider LLM abstraction (~2654 lines) |
 | `framework/llm/http_client.py` | Shared LiteLLM HTTP client, provider prewarm, stale-client healing, and shutdown-safe cancellation/draining |
 | `framework/prompts/block_registry.py` | Prompt block registry, decorators, cache behavior, and metadata |

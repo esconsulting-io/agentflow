@@ -3,16 +3,10 @@ Database module for AgentFlow.
 
 This module exposes the tenant-scoped PostgreSQL database contracts and helpers.
 
-For multi-tenant deployments, use TenantDatabase:
-    from framework.database import TenantDatabase
-
-    db = TenantDatabase(tenant_name)
-    async with db.session() as session:
-        # All queries scoped to tenant's database
-        ...
-
-For application code, use get_database() which returns the tenant-scoped database
-instance based on Auth0 request context (or TENANT env var for workers/scripts).
+Use get_database() for the tenant-scoped database instance based on Auth0 request
+context (or TENANT env var for workers/scripts). The same cache backs every
+caller in the process, so workers and request handlers share one pgbouncer pool
+per tenant.
 """
 
 from framework.database.base import (
@@ -34,7 +28,6 @@ from framework.database.connection import (
     set_current_tenant,
 )
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.database.tenant_database import TenantDatabase, get_tenant_db
 from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
 
 __all__ = [
@@ -55,9 +48,6 @@ __all__ = [
     "health_check_database",
     "set_current_tenant",
     "get_current_tenant",
-    # Multi-tenant database
-    "TenantDatabase",
-    "get_tenant_db",
     # Tenant provisioning
     "TenantProvisioner",
     "provision_tenant_handler",

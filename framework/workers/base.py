@@ -10,7 +10,6 @@ import asyncio
 import os
 
 from framework.agents.agent_factory import AgentFactory
-from framework.database.tenant_database import TenantDatabase
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -39,16 +38,21 @@ class TenantWorker(ABC):
     """
     Base class for tenant-scoped background workers.
 
-    Reads TENANT from environment variable and initializes
-    a TenantDatabase connection for that tenant.
+    Reads TENANT from environment variable and shares the tenant database
+    pool with request handlers via ``framework.database.connection``.
 
     Subclasses must implement the `run()` method with their
-    specific worker logic.
+    specific worker logic. To acquire a session, use
+    ``framework.database.connection.get_async_session()`` inside
+    ``tenant_context(self.tenant)`` (the lifespan-managed workers
+    already wrap each poll in ``tenant_context``).
 
     Usage:
+        from framework.database.connection import get_async_session, tenant_context
+
         class MyWorker(TenantWorker):
             async def run(self):
-                async with self.db.session() as session:
+                async with tenant_context(self.tenant), get_async_session() as session:
                     # Do work...
                     pass
 
@@ -69,16 +73,8 @@ class TenantWorker(ABC):
             tenant: Optional tenant name. If not provided, reads from TENANT environment variable.
         """
         self.tenant = tenant or get_tenant_from_env()
-        self._db: TenantDatabase | None = None
 
         logger.info(f"Initializing {self.__class__.__name__} for tenant '{self.tenant}'")
-
-    @property
-    def db(self) -> TenantDatabase:
-        """Get the tenant database connection (lazy initialization)."""
-        if self._db is None:
-            self._db = TenantDatabase(self.tenant)
-        return self._db
 
     @abstractmethod
     async def run(self) -> None:
