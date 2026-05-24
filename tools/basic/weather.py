@@ -1,31 +1,47 @@
 from datetime import datetime
 import ssl
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 import aiohttp
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
+from framework.exceptions import ToolError
 from framework.models.core_models import RetryConfig, RetryStrategy
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
+MAX_WEATHER_LOCATION_CHARS = 200
+MAX_WEATHER_ERROR_CHARS = 500
 
-class WeatherInput(BaseModel):
-    location: str = Field(
-        description=(
-            "Location to get weather for. IMPORTANT: Use FULL state names for US cities, "
-            "not abbreviations. Examples: 'Wolfeboro, New Hampshire', "
-            "'Boston, Massachusetts', 'London, UK', 'Paris, France'"
+WeatherLocation = Annotated[str, Field(min_length=1, max_length=MAX_WEATHER_LOCATION_CHARS)]
+
+
+def _validate_location(location: Any, *, tool_name: str) -> str:
+    if not isinstance(location, str):
+        raise ToolError("location must be a string", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if location != location.strip():
+        raise ToolError(
+            "location must not have surrounding whitespace",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
         )
-    )
-    units: str | None = Field(
-        default="metric",
-        description=(
-            "Temperature units: 'metric' (Celsius), 'imperial' (Fahrenheit), or 'kelvin'. "
-            "Use 'imperial' for US cities to get Fahrenheit."
-        ),
-    )
+    if not location:
+        raise ToolError("location is required", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if len(location) > MAX_WEATHER_LOCATION_CHARS:
+        raise ToolError(
+            f"location cannot exceed {MAX_WEATHER_LOCATION_CHARS} characters",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return location
+
+
+async def _provider_error(response: aiohttp.ClientResponse) -> dict:
+    error_text = await response.text()
+    redacted = redact_text(error_text, max_chars=MAX_WEATHER_ERROR_CHARS)
+    return {"error": f"Weather API error: {response.status} - {redacted}"}
 
 
 @tool(
@@ -43,7 +59,10 @@ class WeatherInput(BaseModel):
         max_retry_time=30.0,
     ),
 )
-async def get_current_weather(location: str, units: Literal["metric", "imperial", "kelvin"] = "imperial") -> dict:
+async def get_current_weather(
+    location: WeatherLocation,
+    units: Literal["metric", "imperial", "kelvin"] = "imperial",
+) -> dict:
     """
     Get current weather conditions for a location using OpenWeatherMap API.
 
@@ -55,6 +74,7 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
     Returns:
         dict: Current weather information including temperature, conditions, humidity, etc.
     """
+    location = _validate_location(location, tool_name="get_current_weather")
 
     api_key = await resolve_external_api_key("openweather")
     if not api_key:
@@ -87,8 +107,7 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
         elif response.status == 401:
             return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
         elif response.status != 200:
-            error_text = await response.text()
-            return {"error": f"Weather API error: {response.status} - {error_text}"}
+            return await _provider_error(response)
 
         data = await response.json()
 
@@ -131,7 +150,10 @@ async def get_current_weather(location: str, units: Literal["metric", "imperial"
         max_retry_time=30.0,
     ),
 )
-async def get_weather_forecast(location: str, units: Literal["metric", "imperial", "kelvin"] = "metric") -> dict:
+async def get_weather_forecast(
+    location: WeatherLocation,
+    units: Literal["metric", "imperial", "kelvin"] = "metric",
+) -> dict:
     """
     Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
 
@@ -143,6 +165,7 @@ async def get_weather_forecast(location: str, units: Literal["metric", "imperial
     Returns:
         dict: 5-day forecast with 3-hour intervals, includes daily summaries
     """
+    location = _validate_location(location, tool_name="get_weather_forecast")
 
     api_key = await resolve_external_api_key("openweather")
     if not api_key:
@@ -175,8 +198,7 @@ async def get_weather_forecast(location: str, units: Literal["metric", "imperial
         elif response.status == 401:
             return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
         elif response.status != 200:
-            error_text = await response.text()
-            return {"error": f"Weather API error: {response.status} - {error_text}"}
+            return await _provider_error(response)
 
         data = await response.json()
 

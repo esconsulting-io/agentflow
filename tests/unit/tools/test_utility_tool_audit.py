@@ -1,0 +1,392 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from requests import Session
+from youtube_transcript_api import TranscriptsDisabled
+
+from framework.exceptions import ToolError
+from framework.tools import result_summarizers
+from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
+from tools.youtube import client_singleton, youtube_tools
+
+pytestmark = [pytest.mark.unit]
+
+
+def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
+    field = schema["properties"][field_name]
+    if field.get("type") == schema_type:
+        return field
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("type") == schema_type:
+            return branch
+    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+def test_calculator_schema_and_approval_are_side_effect_free() -> None:
+    tool = calculator.calculator.get()
+
+    assert tool.requires_approval() is False
+    assert "number2" not in tool.input_schema_openai["required"]
+    assert "operator" in tool.input_schema_openai["required"]
+
+
+@pytest.mark.asyncio
+async def test_calculator_sqrt_does_not_require_dummy_operand() -> None:
+    assert await calculator.calculator(9, operator="sqrt") == "Result: 3"
+
+
+def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
+    assert file_operations.write_file.get().requires_approval() is True
+    assert file_operations.edit_file.get().requires_approval() is True
+
+    write_schema = file_operations.write_file.get().input_schema_openai
+    assert write_schema["required"] == ["path", "content"]
+    assert "operation" not in write_schema["properties"]
+    assert "old_text" not in write_schema["properties"]
+    assert "new_text" not in write_schema["properties"]
+    assert write_schema["properties"]["content"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
+
+    edit_schema = file_operations.edit_file.get().input_schema_openai
+    assert edit_schema["required"] == ["path", "old_text", "new_text"]
+    assert "operation" not in edit_schema["properties"]
+    assert edit_schema["properties"]["old_text"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
+    assert edit_schema["properties"]["new_text"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
+
+    read_schema = file_operations.read_file.get().input_schema_openai
+    assert read_schema["properties"]["path"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
+    assert read_schema["properties"]["max_lines"]["maximum"] == file_operations.MAX_FILE_MAX_LINES
+
+    search_schema = file_operations.search_attachments.get().input_schema_openai
+    assert search_schema["properties"]["limit"]["maximum"] == file_operations.MAX_ATTACHMENT_SEARCH_LIMIT
+    assert search_schema["properties"]["query"]["maxLength"] == file_operations.MAX_ATTACHMENT_SEARCH_CHARS
+
+    directory_schema = file_operations.list_directory.get().input_schema_openai
+    assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
+
+
+@pytest.mark.asyncio
+async def test_search_attachments_rejects_invalid_limit_before_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_search_attachment_files(**_kwargs):
+        raise AssertionError("search_attachment_files should not run for invalid limits")
+
+    monkeypatch.setattr(file_operations, "search_attachment_files", fail_search_attachment_files)
+
+    with pytest.raises(ToolError, match="limit must be"):
+        await file_operations.search_attachments(limit=0)
+    with pytest.raises(ToolError, match="limit must be"):
+        await file_operations.search_attachments(limit=file_operations.MAX_ATTACHMENT_SEARCH_LIMIT + 1)
+
+
+@pytest.mark.asyncio
+async def test_file_tools_reject_padded_structured_inputs() -> None:
+    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
+        await file_operations.read_file(" notes.txt ")
+    with pytest.raises(ToolError, match="directory must not have surrounding whitespace"):
+        await file_operations.list_directory(" . ")
+    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
+        await file_operations.write_file(" notes.txt ", "hello")
+    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
+        await file_operations.edit_file(" notes.txt ", "hello", "hi")
+    with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
+        await file_operations.search_attachments(query=" sales ")
+    with pytest.raises(ToolError, match="conversation_id must not have surrounding whitespace"):
+        await file_operations.search_attachments(conversation_id=" conv-123 ")
+
+
+@pytest.mark.asyncio
+async def test_kb_s3_size_guard_rejects_oversized_object_before_download() -> None:
+    class FakeS3:
+        async def get_file_metadata(self, _s3_key: str) -> dict:
+            return {"size": file_operations.MAX_KB_DOCUMENT_BYTES + 1}
+
+    with pytest.raises(ToolError, match="too large"):
+        await file_operations._ensure_kb_s3_size_allowed(FakeS3(), "large-object")
+
+
+def test_location_schema_does_not_offer_ip_mode() -> None:
+    schema = location.get_user_location.get().input_schema_openai
+
+    assert schema["properties"]["method"]["enum"] == ["auto", "manual"]
+    assert _schema_branch(schema, "latitude", "number")["minimum"] == -90
+    assert _schema_branch(schema, "longitude", "number")["maximum"] == 180
+
+
+@pytest.mark.asyncio
+async def test_location_rejects_ip_mode_direct_call() -> None:
+    with pytest.raises(ToolError, match="method must be"):
+        await location.get_user_location(method="ip")
+
+
+@pytest.mark.asyncio
+async def test_weather_provider_error_is_redacted_and_bounded() -> None:
+    class Response:
+        status = 500
+
+        async def text(self) -> str:
+            return "api_key=plaintext-secret " + ("x" * 2000)
+
+    result = await weather._provider_error(Response())
+
+    assert "plaintext-secret" not in result["error"]
+    assert "[REDACTED]" in result["error"]
+    assert len(result["error"]) < 700
+
+
+@pytest.mark.asyncio
+async def test_weather_rejects_padded_location_before_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_resolve_external_api_key(_provider: str) -> str:
+        raise AssertionError("provider key lookup should not run for invalid location")
+
+    monkeypatch.setattr(weather, "resolve_external_api_key", fail_resolve_external_api_key)
+
+    with pytest.raises(ToolError, match="location must not have surrounding whitespace"):
+        await weather.get_current_weather(" Boston, Massachusetts ")
+
+
+def test_youtube_tool_schemas_expose_bounds() -> None:
+    search_schema = youtube_tools.search_youtube_videos.get().input_schema_openai
+    assert search_schema["properties"]["query"]["maxLength"] == youtube_tools.MAX_YOUTUBE_QUERY_CHARS
+    assert search_schema["properties"]["max_results"]["maximum"] == youtube_tools.MAX_YOUTUBE_RESULTS
+
+    list_schema = youtube_tools.list_youtube_videos.get().input_schema_openai
+    assert _schema_branch(list_schema, "video_ids", "array")["maxItems"] == youtube_tools.MAX_YOUTUBE_VIDEO_IDS
+
+    transcript_schema = youtube_tools.get_youtube_transcript.get().input_schema_openai
+    assert transcript_schema["properties"]["video_url_or_id"]["maxLength"] == youtube_tools.MAX_YOUTUBE_VIDEO_REF_CHARS
+    assert transcript_schema["properties"]["max_chars"]["maximum"] == youtube_tools.MAX_YOUTUBE_TRANSCRIPT_CHARS
+    assert (
+        _schema_branch(transcript_schema, "languages", "array")["maxItems"] == youtube_tools.MAX_YOUTUBE_LANGUAGE_CODES
+    )
+
+
+@pytest.mark.asyncio
+async def test_youtube_video_ids_validate_before_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_get_youtube_client():
+        raise AssertionError("client should not be initialized for invalid IDs")
+
+    monkeypatch.setattr(youtube_tools, "get_youtube_client", fail_get_youtube_client)
+
+    with pytest.raises(ToolError, match="video_ids must contain valid"):
+        await youtube_tools.list_youtube_videos(["not-a-video-id"])
+    with pytest.raises(ToolError, match="valid 11-character"):
+        await youtube_tools.list_youtube_videos(["  "])
+    with pytest.raises(ToolError, match="valid 11-character"):
+        await youtube_tools.list_youtube_videos([" dQw4w9WgXcQ "])
+    with pytest.raises(ToolError, match="duplicate video ID"):
+        await youtube_tools.list_youtube_videos(["dQw4w9WgXcQ", "dQw4w9WgXcQ"])
+
+
+@pytest.mark.asyncio
+async def test_youtube_search_validates_order_before_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_get_youtube_client():
+        raise AssertionError("client should not be initialized for invalid order")
+
+    monkeypatch.setattr(youtube_tools, "get_youtube_client", fail_get_youtube_client)
+
+    with pytest.raises(ToolError, match="order must be one of"):
+        await youtube_tools.search_youtube_videos("agentflow", order="popular")
+    with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
+        await youtube_tools.search_youtube_videos(" agentflow ")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "dQw4w9WgXcQ"),
+        ("https://youtu.be/dQw4w9WgXcQ?si=abc", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/shorts/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://music.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+    ],
+)
+def test_youtube_transcript_extracts_video_id(value: str, expected: str) -> None:
+    assert youtube_tools._extract_video_id(value) == expected
+
+
+@pytest.mark.asyncio
+async def test_youtube_transcript_fetches_bounded_timestamped_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Fetched:
+        language = "English"
+        language_code = "en"
+        is_generated = False
+
+        def __len__(self) -> int:
+            return 2
+
+        def to_raw_data(self) -> list[dict]:
+            return [
+                {"text": " hello\nworld ", "start": 0.0, "duration": 1.0},
+                {"text": "second segment", "start": 62.3, "duration": 2.0},
+            ]
+
+    def fake_fetch(video_id: str, languages: list[str]) -> Fetched:
+        assert video_id == "dQw4w9WgXcQ"
+        assert languages == ["en", "es"]
+        return Fetched()
+
+    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fake_fetch)
+
+    result = await youtube_tools.get_youtube_transcript(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        languages=["en", "es"],
+        max_chars=1000,
+    )
+
+    assert result["videoId"] == "dQw4w9WgXcQ"
+    assert result["language_code"] == "en"
+    assert result["transcript"] == "[00:00] hello world\n[01:02] second segment"
+    assert result["truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_youtube_transcript_validates_before_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_fetch(_video_id: str, _languages: list[str]):
+        raise AssertionError("transcript fetch should not run for invalid input")
+
+    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fail_fetch)
+
+    with pytest.raises(ToolError, match="valid YouTube video URL"):
+        await youtube_tools.get_youtube_transcript("https://example.com/watch?v=dQw4w9WgXcQ")
+    with pytest.raises(ToolError, match="must not have surrounding whitespace"):
+        await youtube_tools.get_youtube_transcript(" dQw4w9WgXcQ ")
+    with pytest.raises(ToolError, match="valid language codes"):
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=["not a code"])
+    with pytest.raises(ToolError, match="valid language codes"):
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=[" en "])
+    with pytest.raises(ToolError, match="duplicate language code"):
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=["en", "en"])
+    with pytest.raises(ToolError, match="max_chars must be"):
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", max_chars=999)
+
+
+@pytest.mark.asyncio
+async def test_youtube_transcript_unavailable_error_is_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_fetch(_video_id: str, _languages: list[str]):
+        raise TranscriptsDisabled("dQw4w9WgXcQ")
+
+    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fake_fetch)
+
+    with pytest.raises(ToolError) as exc_info:
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
+
+    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_UNAVAILABLE"
+    assert exc_info.value.is_retryable is False
+
+
+@pytest.mark.asyncio
+async def test_youtube_transcript_timeout_is_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow_to_thread(*_args, **_kwargs):
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(youtube_tools.asyncio, "to_thread", slow_to_thread)
+    monkeypatch.setattr(youtube_tools, "YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS", 0.001)
+
+    with pytest.raises(ToolError) as exc_info:
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
+
+    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_TIMEOUT"
+    assert exc_info.value.is_retryable is True
+
+
+@pytest.mark.asyncio
+async def test_youtube_transcript_requests_timeout_is_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def timeout_fetch(_video_id: str, _languages: list[str]):
+        raise youtube_tools.RequestsTimeout("timed out")
+
+    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", timeout_fetch)
+
+    with pytest.raises(ToolError) as exc_info:
+        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
+
+    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_TIMEOUT"
+    assert exc_info.value.is_retryable is True
+
+
+def test_youtube_transcript_session_sets_http_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_request(self, method: str, url: str, **kwargs) -> object:
+        captured["timeout"] = kwargs.get("timeout")
+        return object()
+
+    monkeypatch.setattr(Session, "request", fake_request)
+
+    youtube_tools._TranscriptTimeoutSession().request("GET", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert captured["timeout"] == youtube_tools.YOUTUBE_TRANSCRIPT_HTTP_TIMEOUT_SECONDS
+
+
+def test_youtube_transcript_cache_summary_is_registered() -> None:
+    config = result_summarizers._REGISTRY["get_youtube_transcript"]
+    summary = config.summarizer(
+        {
+            "videoId": "dQw4w9WgXcQ",
+            "language": "English",
+            "language_code": "en",
+            "is_generated": False,
+            "requested_languages": ["en"],
+            "transcript": "x" * 1300,
+            "truncated": True,
+            "character_count": 1300,
+            "segment_count": 10,
+        }
+    )
+
+    assert config.items_key == "transcript"
+    assert summary["videoId"] == "dQw4w9WgXcQ"
+    assert summary["transcript_truncated"] is True
+    assert summary["preview"].endswith("... [truncated]")
+
+
+@pytest.mark.asyncio
+async def test_youtube_http_error_redacts_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "key=AIza" in str(request.url)
+        return httpx.Response(403, request=request, text="authorization: Bearer secret-token-value")
+
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return "AIza" + ("a" * 35)
+
+    monkeypatch.setattr(client_singleton, "resolve_external_api_key", fake_resolve_external_api_key)
+
+    client = client_singleton.YouTubeClient()
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url=client.BASE_URL,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(ToolError) as exc_info:
+            await client.search_videos("agentflow", max_results=1)
+    finally:
+        await client.close()
+
+    assert "AIza" not in str(exc_info.value)
+    assert "secret-token-value" not in str(exc_info.value.details)
+
+
+@pytest.mark.asyncio
+async def test_text_to_structured_data_validation_and_json_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeLlm:
+        async def create_chat_completion(self, **kwargs):
+            assert kwargs["response_format"] == {"type": "json_object"}
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))],
+            )
+
+    monkeypatch.setattr(text_to_structured_data.ServiceRegistry, "get", lambda *_args, **_kwargs: FakeLlm())
+
+    with pytest.raises(ToolError, match="invalid JSON"):
+        await text_to_structured_data.convert_text_to_structured_data(
+            input_text="The account renewed on Friday.",
+            description_of_fields_and_attributes="Return renewal status.",
+        )
+    with pytest.raises(ToolError, match="input_text cannot exceed"):
+        await text_to_structured_data.convert_text_to_structured_data(
+            input_text="x" * (text_to_structured_data.MAX_STRUCTURED_INPUT_CHARS + 1),
+            description_of_fields_and_attributes="Return fields.",
+        )

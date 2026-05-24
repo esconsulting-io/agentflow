@@ -171,6 +171,30 @@ def _summarize_slack_thread_history(result: dict) -> dict:
     return _summarize_slack_messages(result, title="Slack thread history", item_label="reply")
 
 
+def _summarize_youtube_transcript(result: dict) -> dict:
+    transcript = result.get("transcript")
+    transcript_text = transcript if isinstance(transcript, str) else ""
+    preview = transcript_text[:1200]
+    if len(transcript_text) > len(preview):
+        preview += "... [truncated]"
+    character_count = result.get("character_count")
+    segment_count = result.get("segment_count")
+    subtitle = f"{character_count} returned chars" if isinstance(character_count, int) else ""
+    return {
+        "title": "YouTube transcript",
+        "subtitle": subtitle,
+        "videoId": result.get("videoId"),
+        "language": result.get("language"),
+        "language_code": result.get("language_code"),
+        "is_generated": result.get("is_generated"),
+        "requested_languages": result.get("requested_languages"),
+        "segment_count": segment_count,
+        "character_count": character_count,
+        "transcript_truncated": result.get("truncated"),
+        "preview": preview,
+    }
+
+
 def _summarize_record_fields(result: dict) -> dict:
     """Summarize record field metadata."""
     fields = result.get("fields", [])
@@ -280,6 +304,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
+    "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
     "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
     "get_account_information": _CacheConfig(

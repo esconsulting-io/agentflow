@@ -249,7 +249,7 @@ class LocationResult(BaseModel):
     country_code: str | None = None
     timezone: str | None = None
     accuracy_meters: float | None = None
-    detection_method: str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
+    detection_method: str  # "browser_geolocation" or "manual"
     formatted_address: str | None = None
     map_url: str | None = None
 

@@ -15,6 +15,7 @@ import tempfile
 
 import pytest
 
+from framework.exceptions import ToolError
 from framework.llm.model_registry import is_supported_model
 from tools.basic.file_operations import (
     list_directory,
@@ -69,7 +70,7 @@ class TestFileOperationsAcrossModelProviders:
 
         try:
             # Write file
-            write_result = await write_file(test_file, "write", content=test_content)
+            write_result = await write_file(test_file, test_content)
             assert "Successfully wrote" in write_result, f"write_file failed for {model_provider}"
 
             # Read file back
@@ -105,7 +106,7 @@ class TestToolCallSequencesWithFiles:
                 f"Contains AgentFlow info: {'AgentFlow' in read_result}"
             )
 
-            write_result = await write_file("readme_analysis.txt", "write", content=analysis_content)
+            write_result = await write_file("readme_analysis.txt", analysis_content)
             assert "Successfully wrote" in write_result, "Should write analysis file"
 
             # Step 4: Verify analysis file was created
@@ -210,8 +211,8 @@ class TestCrossSystemIntegration:
         assert "Error" in result or "not found" in result, "Should handle invalid UUIDs gracefully"
 
         # Test 3: Permission denied (try to write to restricted location)
-        result = await write_file("/root/test_permission.txt", "write", content="test")
-        assert "Error" in result or "Permission" in result, "Should handle permission errors gracefully"
+        with pytest.raises(ToolError):
+            await write_file("/root/test_permission.txt", "test")
 
 
 if __name__ == "__main__":

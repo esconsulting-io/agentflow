@@ -3,11 +3,16 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from dotenv import load_dotenv
 import httpx
 
 from framework.base_client import BaseClientSingleton, client
+from framework.exceptions import ToolError
+from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
+
+MAX_YOUTUBE_RESULTS = 50
+MAX_YOUTUBE_VIDEO_IDS = 50
+MAX_YOUTUBE_DESCRIPTION_CHARS = 500
 
 
 class YouTubeClient:
@@ -19,11 +24,7 @@ class YouTubeClient:
     BASE_URL = "https://www.googleapis.com/youtube/v3"
 
     def __init__(self) -> None:
-        # Load .env to ensure GOOGLE_API_KEY is available
-        with contextlib.suppress(Exception):
-            load_dotenv(override=True)
-
-        # Single shared AsyncClient; no retries or backoff to keep minimal
+        # Single shared AsyncClient; no retries or backoff to keep minimal.
         self._client = httpx.AsyncClient(base_url=self.BASE_URL, timeout=30.0)
 
     async def close(self) -> None:
@@ -36,15 +37,14 @@ class YouTubeClient:
             "part": "snippet",
             "q": query,
             "type": "video",
-            "maxResults": max(1, min(int(max_results or 10), 50)),
-            "order": order or "relevance",
+            "maxResults": max_results,
+            "order": order,
             "key": api_key,
         }
-        r = await self._client.get("/search", params=params)
-        r.raise_for_status()
+        r = await self._get("/search", params=params)
         data = r.json()
 
-        # Normalize to a compact list the tools can return directly
+        # Map the provider response into the compact shape returned by the tool.
         items = data.get("items", [])
         results: list[dict[str, Any]] = []
         for it in items:
@@ -55,11 +55,11 @@ class YouTubeClient:
                     {
                         "videoId": vid,
                         "title": snip.get("title"),
-                        "description": snip.get("description"),
+                        "description": _description_preview(snip.get("description")),
                         "publishedAt": snip.get("publishedAt"),
                         "channelId": snip.get("channelId"),
                         "channelTitle": snip.get("channelTitle"),
-                        "thumbnails": snip.get("thumbnails"),
+                        "thumbnail": _thumbnail_url(snip.get("thumbnails")),
                     }
                 )
         return {"results": results}
@@ -68,14 +68,13 @@ class YouTubeClient:
         if not video_ids:
             return {"videos": []}
         api_key = await self._resolve_api_key()
-        ids_csv = ",".join([v for v in video_ids if v])
+        ids_csv = ",".join(video_ids)
         params = {
             "part": "snippet,contentDetails,statistics",
             "id": ids_csv,
             "key": api_key,
         }
-        r = await self._client.get("/videos", params=params)
-        r.raise_for_status()
+        r = await self._get("/videos", params=params)
         data = r.json()
 
         items = data.get("items", [])
@@ -90,21 +89,50 @@ class YouTubeClient:
                     {
                         "videoId": vid,
                         "title": snip.get("title"),
-                        "description": snip.get("description"),
+                        "description": _description_preview(snip.get("description")),
                         "publishedAt": snip.get("publishedAt"),
                         "channelId": snip.get("channelId"),
                         "channelTitle": snip.get("channelTitle"),
-                        "thumbnails": snip.get("thumbnails"),
+                        "thumbnail": _thumbnail_url(snip.get("thumbnails")),
                         "duration": details.get("duration"),
                         "statistics": stats,
                     }
                 )
         return {"videos": videos}
 
+    async def _get(self, path: str, *, params: dict[str, Any]) -> httpx.Response:
+        try:
+            response = await self._client.get(path, params=params)
+            response.raise_for_status()
+            return response
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            body = redact_text(exc.response.text, max_chars=500)
+            raise ToolError(
+                f"YouTube API request failed with status {status_code}",
+                tool_name="youtube",
+                details={"status": status_code, "response": body},
+                is_retryable=500 <= status_code < 600,
+                error_type="YOUTUBE_API_ERROR",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ToolError(
+                "YouTube API request failed",
+                tool_name="youtube",
+                details={"error": redact_text(str(exc), max_chars=500)},
+                is_retryable=True,
+                error_type="YOUTUBE_API_ERROR",
+            ) from exc
+
     async def _resolve_api_key(self) -> str:
         api_key = await resolve_external_api_key("youtube")
         if not api_key:
-            raise ValueError("Missing GOOGLE_API_KEY for YouTube Data API")
+            raise ToolError(
+                "Missing YouTube API key",
+                tool_name="youtube",
+                is_retryable=False,
+                error_type="YOUTUBE_API_KEY_MISSING",
+            )
         return api_key
 
 
@@ -128,3 +156,21 @@ async def get_youtube_client() -> YouTubeClient:
 
 
 __all__ = ["get_youtube_client", "YouTubeClient"]
+
+
+def _description_preview(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if len(value) <= MAX_YOUTUBE_DESCRIPTION_CHARS:
+        return value
+    return value[:MAX_YOUTUBE_DESCRIPTION_CHARS] + "... [truncated]"
+
+
+def _thumbnail_url(thumbnails: Any) -> str | None:
+    if not isinstance(thumbnails, dict):
+        return None
+    for key in ("medium", "default", "high"):
+        item = thumbnails.get(key)
+        if isinstance(item, dict) and isinstance(item.get("url"), str):
+            return item["url"]
+    return None

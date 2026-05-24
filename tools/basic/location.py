@@ -7,9 +7,10 @@ Server-side IP geolocation is intentionally not used because it resolves the
 backend egress IP, not the end user's device location.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -23,6 +24,10 @@ _LATITUDE_KEYS = ("latitude", "lat")
 _LONGITUDE_KEYS = ("longitude", "lon", "lng")
 _ACCURACY_KEYS = ("accuracy_meters", "accuracy")
 
+LocationMethod = Literal["auto", "manual"]
+Latitude = Annotated[float | None, Field(ge=-90, le=90)]
+Longitude = Annotated[float | None, Field(ge=-180, le=180)]
+
 
 @tool(
     agent=MAIN_AGENT_NAME,
@@ -34,9 +39,9 @@ _ACCURACY_KEYS = ("accuracy_meters", "accuracy")
     description="Resolve a user location from browser/client-provided coordinates",
 )
 async def get_user_location(
-    method: Literal["auto", "ip", "manual"] = "auto",
-    latitude: float | None = None,  # For manual location setting
-    longitude: float | None = None,  # For manual location setting
+    method: LocationMethod = "auto",
+    latitude: Latitude = None,  # For manual location setting
+    longitude: Longitude = None,  # For manual location setting
     **_kwargs,  # Framework-injected context
 ) -> LocationResult:
     """
@@ -50,7 +55,7 @@ async def get_user_location(
     IPs, so reporting that as the user's location would be misleading.
 
     Args:
-        method (str): Detection method - "auto", "ip", "manual". "ip" is disabled server-side.
+        method (str): Detection method - "auto" or "manual".
         latitude (float, optional): Manual latitude for precise location
         longitude (float, optional): Manual longitude for precise location
         **kwargs: Framework-injected context parameters
@@ -65,6 +70,13 @@ async def get_user_location(
     logger.info(f"Starting location detection with method: {method}")
 
     try:
+        if method not in {"auto", "manual"}:
+            raise ToolError(
+                "method must be 'auto' or 'manual'. Server-side IP geolocation is disabled.",
+                tool_name="get_user_location",
+                error_type="INVALID_LOCATION_METHOD",
+                is_retryable=False,
+            )
         if method == "manual" or latitude is not None or longitude is not None:
             if latitude is None or longitude is None:
                 raise ToolError(
@@ -73,9 +85,9 @@ async def get_user_location(
                     error_type="LOCATION_COORDINATES_REQUIRED",
                     is_retryable=False,
                 )
-            latitude, longitude = _normalize_coordinates(latitude, longitude)
+            latitude, longitude = _validate_coordinates(latitude, longitude)
 
-            logger.info(f"Using manual location: {latitude}, {longitude}")
+            logger.info("Using manual location coordinates")
 
             location_data = await _reverse_geocode(latitude, longitude)
 
@@ -156,7 +168,7 @@ def _coerce_coordinate(value: Any, *, field_name: str) -> float:
         ) from exc
 
 
-def _normalize_coordinates(latitude: Any, longitude: Any) -> tuple[float, float]:
+def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float]:
     latitude = _coerce_coordinate(latitude, field_name="latitude")
     longitude = _coerce_coordinate(longitude, field_name="longitude")
     if not -90 <= latitude <= 90:
@@ -208,7 +220,7 @@ def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dic
             error_type="LOCATION_COORDINATES_REQUIRED",
             is_retryable=False,
         )
-    latitude, longitude = _normalize_coordinates(latitude, longitude)
+    latitude, longitude = _validate_coordinates(latitude, longitude)
     return latitude, longitude, candidate
 
 

@@ -189,16 +189,18 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     )
 
     try:
-        write_result = await file_operations.write_file("notes.txt", "write", content="hello")
+        write_result = await file_operations.write_file("notes.txt", "hello world")
+        edit_result = await file_operations.edit_file("notes.txt", " world", "")
         read_result = await file_operations.read_file("notes.txt")
         with pytest.raises(ToolError):
             await file_operations.read_file("/etc/passwd")
         with pytest.raises(ToolError):
-            await file_operations.write_file(".env", "write", content="SECRET=value")
+            await file_operations.write_file(".env", "SECRET=value")
     finally:
         clear_context()
 
     assert "Successfully wrote" in write_result
+    assert "Successfully edited" in edit_result
     assert read_result == "hello"
     workspace = tmp_path / "tenant-a" / "auth0_owner"
     output_file = workspace / "notes.txt"
@@ -218,7 +220,7 @@ async def test_list_directory_allows_workspace_root(monkeypatch, tmp_path):
     )
 
     try:
-        await file_operations.write_file("notes.txt", "write", content="hello")
+        await file_operations.write_file("notes.txt", "hello")
         output = await file_operations.list_directory(".")
     finally:
         clear_context()

@@ -18,7 +18,7 @@ except ImportError:
 @pytest.mark.integration
 @pytest.mark.skipif(httpx is None, reason="httpx not available")
 @pytest.mark.asyncio
-async def test_calculator_tool_requires_approval_via_api():
+async def test_calculator_tool_runs_without_approval_via_api():
     base = os.getenv("AGENTFLOW_BASE_URL", "http://localhost:8000")
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:  # type: ignore
@@ -52,8 +52,8 @@ async def test_calculator_tool_requires_approval_via_api():
             r.raise_for_status()
             data = r.json()
             events = data.get("events", [])
-            assert any(e.get("type") == "approval_required" for e in events), (
-                "API should return approval_required event for calculator"
+            assert not any(e.get("type") == "approval_required" for e in events), (
+                "Calculator should not require approval because it has no side effects"
             )
     except (json.JSONDecodeError, ValueError) as e:
         pytest.skip(f"Skipping approval API test due to environment/server availability: {e}")

@@ -19,9 +19,8 @@ logger = logging.getLogger(__name__)
     tags=["math", "arithmetic", "calculation"],
     group="Calculator",
     icon="calculator",
-    require_approval=True,
 )
-async def calculator(number1: float, number2: float, operator: Literal["+", "-", "*", "/", "^", "sqrt"]) -> str:
+async def calculator(number1: float, number2: float = 0, *, operator: Literal["+", "-", "*", "/", "^", "sqrt"]) -> str:
     """Performs basic calculations with two numbers.
 
     Args:

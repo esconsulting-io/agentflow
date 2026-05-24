@@ -2,15 +2,17 @@
 
 import contextlib
 import glob
+import itertools
 import logging
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
-from typing import Literal
+from typing import Annotated, Any, Literal, get_args
 
 from fastapi import HTTPException
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import get_attachment_content, search_attachment_files
@@ -30,12 +32,25 @@ from framework.knowledge.kb_lookup import list_knowledge_bases as list_registere
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.validation import require_int_range
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
 
-# Type alias for file operation enum - generates proper OpenAI schema enum
-FileOperation = Literal["write", "edit"]
+DirectoryPattern = Literal[
+    "*",
+    "*.txt",
+    "*.csv",
+    "*.json",
+    "*.md",
+    "*.yaml",
+    "*.yml",
+    "*.html",
+    "*.xml",
+    "*.pdf",
+    "*.docx",
+    "*.xlsx",
+]
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
@@ -49,7 +64,13 @@ TOOL_WORKSPACE_BASE = Path(
 ).resolve()
 MAX_FILE_READ_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_READ_CHARS", "262144"))
 MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
+MAX_FILE_PATH_CHARS = 512
+MAX_FILE_MAX_LINES = 10000
+MAX_KB_DOCUMENT_BYTES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(MAX_FILE_READ_CHARS * 4)))
 MAX_DIRECTORY_ENTRIES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_DIRECTORY_ENTRIES", "200"))
+MAX_ATTACHMENT_SEARCH_CHARS = 200
+MAX_ATTACHMENT_CONVERSATION_ID_CHARS = 256
+MAX_ATTACHMENT_SEARCH_LIMIT = 50
 ALLOWED_FILE_EXTENSIONS = frozenset(
     ext.strip().lower()
     for ext in os.getenv(
@@ -59,6 +80,50 @@ ALLOWED_FILE_EXTENSIONS = frozenset(
     if ext.strip()
 )
 DISALLOWED_PATH_PARTS = {"..", ".env", ".git", "__pycache__"}
+ALLOWED_DIRECTORY_PATTERNS = get_args(DirectoryPattern)
+
+FileToolPath = Annotated[str, Field(min_length=1, max_length=MAX_FILE_PATH_CHARS)]
+FileToolContent = Annotated[str, Field(max_length=MAX_FILE_WRITE_CHARS)]
+FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
+AttachmentSearchText = Annotated[str, Field(max_length=MAX_ATTACHMENT_SEARCH_CHARS)]
+AttachmentConversationId = Annotated[str, Field(max_length=MAX_ATTACHMENT_CONVERSATION_ID_CHARS)]
+AttachmentSearchLimit = Annotated[int, Field(ge=1, le=MAX_ATTACHMENT_SEARCH_LIMIT)]
+
+
+def _validate_text_field(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_chars: int,
+    required: bool = False,
+    preserve_whitespace: bool = False,
+    reject_surrounding_whitespace: bool = False,
+) -> str:
+    if not isinstance(value, str):
+        raise ToolError(tool_name=tool_name, message=f"{field_name} must be a string")
+    if reject_surrounding_whitespace and value != value.strip():
+        raise ToolError(tool_name=tool_name, message=f"{field_name} must not have surrounding whitespace")
+    validated = value if preserve_whitespace or reject_surrounding_whitespace else value.strip()
+    if required and not validated.strip():
+        raise ToolError(tool_name=tool_name, message=f"{field_name} is required")
+    if len(validated) > max_chars:
+        raise ToolError(tool_name=tool_name, message=f"{field_name} cannot exceed {max_chars} characters")
+    return validated
+
+
+def _validate_int_range(value: Any, *, field_name: str, tool_name: str, min_value: int, max_value: int) -> int:
+    try:
+        return require_int_range(value, minimum=min_value, maximum=max_value, field_name=field_name)
+    except ValueError as exc:
+        raise ToolError(tool_name=tool_name, message=str(exc)) from exc
+
+
+def _validate_directory_pattern(value: Any) -> DirectoryPattern:
+    if value not in ALLOWED_DIRECTORY_PATTERNS:
+        choices = ", ".join(ALLOWED_DIRECTORY_PATTERNS)
+        raise ToolError(tool_name="list_directory", message=f"pattern must be one of: {choices}")
+    return value
 
 
 def _ensure_private_directory(path: Path) -> None:
@@ -151,7 +216,7 @@ def _validate_workspace_file_path(candidate: Path, *, original_path: str, requir
         raise ValueError("Hidden, environment, and internal paths are not allowed")
     suffix = candidate.suffix
     if require_extension:
-        # File operations (``read_file``, ``write_file``) require a known
+        # File operations (``read_file``, ``write_file``, ``edit_file``) require a known
         # extension so extensionless filenames like ``Makefile``,
         # ``credentials``, or ``script`` can't slip past the allowlist.
         # Directory operations (``list_directory(".")``) opt out via the
@@ -166,7 +231,7 @@ def _validate_workspace_file_path(candidate: Path, *, original_path: str, requir
         # from passing pre-resolution.
         allowed = ", ".join(sorted(ALLOWED_FILE_EXTENSIONS))
         raise ValueError(f"File extension '{suffix}' is not allowed. Allowed extensions: {allowed}")
-    if len(original_path.encode("utf-8")) > 512:
+    if len(original_path.encode("utf-8")) > MAX_FILE_PATH_CHARS:
         raise ValueError("Path is too long")
 
 
@@ -218,6 +283,7 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
         raise ToolError(tool_name="read_file", message="Tenant context required for KB document access")
 
     s3_service = get_s3_service(tenant)
+    await _ensure_kb_s3_size_allowed(s3_service, reference["s3_key"])
     content = await s3_service.download_file(reference["s3_key"], return_content=True)
     if not isinstance(content, (bytes, bytearray)):
         raise ToolError(
@@ -258,6 +324,21 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
     return full_content
 
 
+async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str) -> None:
+    get_file_metadata = getattr(s3_service, "get_file_metadata", None)
+    if not callable(get_file_metadata):
+        return
+    metadata = await get_file_metadata(s3_key)
+    size = metadata.get("size") if isinstance(metadata, dict) else None
+    if isinstance(size, int) and size > MAX_KB_DOCUMENT_BYTES:
+        raise ToolError(
+            tool_name="read_file",
+            message=(
+                f"KB document is too large to read directly ({size:,} bytes). Use retrieval/search snippets instead."
+            ),
+        )
+
+
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:
     """Resolve a path and ensure it stays inside the tool workspace root.
 
@@ -269,7 +350,10 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Path is required")
 
-    raw_path = path.strip()
+    if path != path.strip():
+        raise ValueError("Path must not have surrounding whitespace")
+
+    raw_path = path
     candidate = Path(raw_path)
     if candidate.is_absolute() or "~" in candidate.parts:
         raise ValueError("File tool paths must be relative to the tenant workspace")
@@ -304,7 +388,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     icon="aws_s3",
     evictable=True,
 )
-async def read_file(path: str, max_lines: int = 0) -> str:
+async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
     """Read a file from disk, an attachment, an SQL query result, or a KB source document.
 
     IMPORTANT: For uploaded attachments, always use the UUID identifier, not the filename.
@@ -326,17 +410,29 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         # Uploaded attachment UUID (PREFERRED for attachments)
         read_file("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
 
-        # Regular file path
-        read_file("/path/to/file.txt")
-
         # SQL query result UUID
         read_file("550e8400-e29b-41d4-a716-446655440000")
     """
     try:
-        kb_match = _KB_RE.match(path.strip())
+        path = _validate_text_field(
+            path,
+            field_name="path",
+            tool_name="read_file",
+            max_chars=MAX_FILE_PATH_CHARS,
+            required=True,
+            reject_surrounding_whitespace=True,
+        )
+        max_lines = _validate_int_range(
+            max_lines,
+            field_name="max_lines",
+            tool_name="read_file",
+            min_value=0,
+            max_value=MAX_FILE_MAX_LINES,
+        )
+        kb_match = _KB_RE.match(path)
         if kb_match:
-            kb_id = kb_match.group(1).strip()
-            doc_id = kb_match.group(2).strip()
+            kb_id = kb_match.group(1)
+            doc_id = kb_match.group(2)
             if not kb_id or not doc_id:
                 raise ToolError(
                     tool_name="read_file",
@@ -487,8 +583,8 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     icon="folder",
 )
 async def list_directory(
-    directory: str,
-    pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*",
+    directory: FileToolPath,
+    pattern: DirectoryPattern = "*",
     show_details: bool = True,
 ) -> str:
     """List files in a filesystem directory with detailed metadata.
@@ -505,8 +601,8 @@ async def list_directory(
         # List current directory with details
         list_directory(".")
 
-        # List specific directory
-        list_directory("/home/user/documents")
+        # List a workspace subdirectory
+        list_directory("documents")
 
         # Filter for specific file types
         list_directory(".", "*.csv")
@@ -514,6 +610,17 @@ async def list_directory(
     Note: For uploaded attachments, use search_attachments instead.
     """
     try:
+        directory = _validate_text_field(
+            directory,
+            field_name="directory",
+            tool_name="list_directory",
+            max_chars=MAX_FILE_PATH_CHARS,
+            required=True,
+            reject_surrounding_whitespace=True,
+        )
+        pattern = _validate_directory_pattern(pattern)
+        if not isinstance(show_details, bool):
+            raise ToolError(tool_name="list_directory", message="show_details must be true or false")
         # Check if directory parameter is a UUID (attachment ID)
         if UUID_PATTERN.match(directory):
             raise ToolError(
@@ -531,7 +638,7 @@ async def list_directory(
 
         def list_sync():
             search_pattern = os.path.join(str(dir_path), pattern)
-            files = glob.glob(search_pattern)
+            files = list(itertools.islice(glob.iglob(search_pattern), MAX_DIRECTORY_ENTRIES + 1))
 
             if not files:
                 return f"No files found matching {directory}/{pattern}"
@@ -591,10 +698,9 @@ async def list_directory(
                     else:
                         file_list.append(f"📄 {rel_path}")
 
-            if len(file_list) > MAX_DIRECTORY_ENTRIES:
-                omitted = len(file_list) - MAX_DIRECTORY_ENTRIES
+            if len(files) > MAX_DIRECTORY_ENTRIES or len(file_list) > MAX_DIRECTORY_ENTRIES:
                 file_list = file_list[:MAX_DIRECTORY_ENTRIES]
-                file_list.append(f"... [truncated, {omitted} additional entries omitted] ...")
+                file_list.append("... [truncated, additional entries omitted] ...")
             return "\n".join(file_list)
 
         result = await run_with_timeout(
@@ -615,47 +721,96 @@ async def list_directory(
     agent=MAIN_AGENT_NAME,
     name="write_file",
     label="Write File",
-    description="Write or edit files with support for creating new files and targeted edits",
-    tags=["file", "filesystem", "write", "edit"],
+    description="Create or overwrite a tenant/user workspace file.",
+    tags=["file", "filesystem", "write"],
     group="File Operations",
     icon="document_text",
+    require_approval=True,
 )
-async def write_file(
-    path: str, operation: FileOperation, content: str = "", old_text: str = "", new_text: str = ""
-) -> str:
-    """Write or edit a file.
+async def write_file(path: FileToolPath, content: FileToolContent) -> str:
+    """Create or overwrite a workspace file.
 
     Args:
-        path: The file path to write to or edit
-        operation: The operation to perform ('write' or 'edit')
-        content: Content to write (for write operation)
-        old_text: Text to replace (for edit operation)
-        new_text: Replacement text (for edit operation)
+        path: The workspace-relative file path to write.
+        content: Content to write.
 
     Returns:
-        Result of the operation as string
+        Result of the write operation.
     """
     try:
-        if operation == "write":
-            if not content:
-                raise ToolError(tool_name="write_file", message="content parameter is required for write operation")
-            return await _write_file(path, content)
-        elif operation == "edit":
-            if not old_text:
-                raise ToolError(tool_name="write_file", message="old_text parameter is required for edit operation")
-            if not new_text:
-                raise ToolError(tool_name="write_file", message="new_text parameter is required for edit operation")
-            return await _edit_file(path, old_text, new_text)
-        else:
-            raise ToolError(
-                tool_name="write_file",
-                message=f"Unsupported operation '{operation}'. Use 'write' or 'edit'.",
-            )
+        path = _validate_text_field(
+            path,
+            field_name="path",
+            tool_name="write_file",
+            max_chars=MAX_FILE_PATH_CHARS,
+            required=True,
+            reject_surrounding_whitespace=True,
+        )
+        content = _validate_text_field(
+            content,
+            field_name="content",
+            tool_name="write_file",
+            max_chars=MAX_FILE_WRITE_CHARS,
+            preserve_whitespace=True,
+        )
+        return await _write_file(path, content)
     except ToolError:
         raise
     except Exception as e:
-        logger.error(f"Write file operation failed: {e}")
-        raise ToolError(tool_name="write_file", message=f"Write file operation failed: {e}") from e
+        logger.error(f"Write file failed: {e}")
+        raise ToolError(tool_name="write_file", message=f"Write file failed: {e}") from e
+
+
+@tool(
+    agent=MAIN_AGENT_NAME,
+    name="edit_file",
+    label="Edit File",
+    description="Replace exact text in a tenant/user workspace file.",
+    tags=["file", "filesystem", "edit"],
+    group="File Operations",
+    icon="pencil_square",
+    require_approval=True,
+)
+async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: FileToolContent) -> str:
+    """Replace exact text in a workspace file.
+
+    Args:
+        path: The workspace-relative file path to edit.
+        old_text: Exact text to replace.
+        new_text: Replacement text. May be empty to delete the matched text.
+
+    Returns:
+        Result of the edit operation.
+    """
+    try:
+        path = _validate_text_field(
+            path,
+            field_name="path",
+            tool_name="edit_file",
+            max_chars=MAX_FILE_PATH_CHARS,
+            required=True,
+            reject_surrounding_whitespace=True,
+        )
+        old_text = _validate_text_field(
+            old_text,
+            field_name="old_text",
+            tool_name="edit_file",
+            max_chars=MAX_FILE_WRITE_CHARS,
+            preserve_whitespace=True,
+        )
+        new_text = _validate_text_field(
+            new_text,
+            field_name="new_text",
+            tool_name="edit_file",
+            max_chars=MAX_FILE_WRITE_CHARS,
+            preserve_whitespace=True,
+        )
+        return await _edit_file(path, old_text, new_text)
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(f"Edit file failed: {e}")
+        raise ToolError(tool_name="edit_file", message=f"Edit file failed: {e}") from e
 
 
 @tool(
@@ -670,7 +825,12 @@ async def write_file(
     group="File Operations",
     icon="aws_s3",
 )
-async def search_attachments(query: str = "", file_type: str = "", conversation_id: str = "", limit: int = 10) -> str:
+async def search_attachments(
+    query: AttachmentSearchText = "",
+    file_type: AttachmentSearchText = "",
+    conversation_id: AttachmentConversationId = "",
+    limit: AttachmentSearchLimit = 10,
+) -> str:
     """Search for uploaded file attachments matching the criteria.
 
     Args:
@@ -696,6 +856,34 @@ async def search_attachments(query: str = "", file_type: str = "", conversation_
         search_attachments(conversation_id="conv-123")
     """
     try:
+        query = _validate_text_field(
+            query,
+            field_name="query",
+            tool_name="search_attachments",
+            max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
+            reject_surrounding_whitespace=True,
+        )
+        file_type = _validate_text_field(
+            file_type,
+            field_name="file_type",
+            tool_name="search_attachments",
+            max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
+            reject_surrounding_whitespace=True,
+        )
+        conversation_id = _validate_text_field(
+            conversation_id,
+            field_name="conversation_id",
+            tool_name="search_attachments",
+            max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
+            reject_surrounding_whitespace=True,
+        )
+        limit = _validate_int_range(
+            limit,
+            field_name="limit",
+            tool_name="search_attachments",
+            min_value=1,
+            max_value=MAX_ATTACHMENT_SEARCH_LIMIT,
+        )
         tenant_id = get_tenant_id()
         if not tenant_id:
             raise ToolError(tool_name="search_attachments", message="Tenant context is required")
@@ -788,27 +976,29 @@ async def _write_file(path: str, content: str) -> str:
 
 async def _edit_file(path: str, old_text: str, new_text: str) -> str:
     """Make targeted changes to a file."""
+    if old_text == "":
+        raise ToolError(tool_name="edit_file", message="old_text is required")
     if len(old_text) > MAX_FILE_WRITE_CHARS or len(new_text) > MAX_FILE_WRITE_CHARS:
-        raise ToolError(tool_name="write_file", message="edit text exceeds the maximum allowed size")
+        raise ToolError(tool_name="edit_file", message="edit text exceeds the maximum allowed size")
     file_path = _resolve_workspace_path(path, allow_missing=True)
 
     if not file_path.exists():
-        raise ToolError(tool_name="write_file", message=f"File not found at {path}")
+        raise ToolError(tool_name="edit_file", message=f"File not found at {path}")
     if not file_path.is_file():
-        raise ToolError(tool_name="write_file", message=f"{path} is not a file")
+        raise ToolError(tool_name="edit_file", message=f"{path} is not a file")
 
     def edit_sync():
         with open(file_path, encoding="utf-8", errors="replace") as f:
             content = f.read()
 
         if old_text not in content:
-            raise ToolError(tool_name="write_file", message=f"The specified text was not found in {path}")
+            raise ToolError(tool_name="edit_file", message=f"The specified text was not found in {path}")
 
         count = content.count(old_text)
         new_content = content.replace(old_text, new_text)
         if len(new_content) > MAX_FILE_WRITE_CHARS:
             raise ToolError(
-                tool_name="write_file",
+                tool_name="edit_file",
                 message=f"edited file would exceed the maximum allowed size of {MAX_FILE_WRITE_CHARS} characters",
             )
 
