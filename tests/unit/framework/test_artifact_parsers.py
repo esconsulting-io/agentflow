@@ -71,6 +71,23 @@ def test_parse_scheduled_task_json_artifact() -> None:
     assert parsed["timezone"] == "America/New_York"
 
 
+def test_parse_calendar_cache_ref_json_preserves_view_attrs() -> None:
+    xml_content = (
+        '<calendar start_date="2026-05-18" end_date="2026-05-24" view="week" ref="cr_meetings">'
+        '{"meetings":[],"_cache_id":"cr_meetings"}'
+        "</calendar>"
+    )
+
+    parsed = parse_artifact_xml("calendar", xml_content)
+
+    assert parsed["meetings"] == []
+    assert parsed["_cache_id"] == "cr_meetings"
+    assert parsed["start_date"] == "2026-05-18"
+    assert parsed["end_date"] == "2026-05-24"
+    assert parsed["view"] == "week"
+    assert "ref" not in parsed
+
+
 def test_parse_xml_fields_with_attributes_preserves_raw_nested_text() -> None:
     """Field extraction should support attributed tags and preserve nested XML-like text."""
     xml_content = (

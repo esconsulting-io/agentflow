@@ -4,13 +4,17 @@ Covers the attachment passthrough that bridges
 ``draft_meeting_invite.content.attachments`` (materialized to ``file_id``
 by the streaming middleware) into the GraphQL ``NewMeetingInput.attachments``
 field. The tool's snake_case ``file_id`` keys map to the GraphQL schema's
-camelCase ``fileId`` keys; entries without a ``file_id`` are filtered out
-defensively.
+camelCase ``fileId`` keys; entries without a ``file_id`` are rejected at
+validation time.
 """
+
+import ast
+import inspect
 
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from tools.meetings import meetings_tools
 
 
@@ -51,7 +55,7 @@ async def test_search_meetings_defaults_calendar_wide_queries_to_current_user(mo
         endDateTime="2026-05-21T00:00:00+00:00",
     )
 
-    assert result == {"count": 0, "meetings": []}
+    assert result == {"count": 0, "total": 0, "limit": 25, "meetings": []}
     assert captured["operation_name"] == "SearchSynclyMeetings"
     assert captured["kwargs"]["tool_name"] == "search_meetings"
     assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|calendar-user"]
@@ -90,6 +94,26 @@ async def test_search_meetings_all_rep_scope_omits_attendee_user_filter(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_search_meetings_attendee_email_defaults_to_current_user_calendar(monkeypatch):
+    captured: dict = {}
+    _set_calendar_user("auth0|attendee-filter-user")
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        return _empty_meeting_search_response()
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.search_meetings(attendeeEmail="external@example.com")
+
+    assert result["count"] == 0
+    assert captured["operation_name"] == "SearchSynclyMeetings"
+    assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|attendee-filter-user"]
+    assert captured["variables"]["input"]["offset"] == 0
+
+
+@pytest.mark.asyncio
 async def test_search_meetings_account_scope_preserves_global_account_lookup(monkeypatch):
     captured: dict = {}
     _set_calendar_user()
@@ -104,6 +128,27 @@ async def test_search_meetings_account_scope_preserves_global_account_lookup(mon
 
     assert captured["variables"]["input"]["accountId"] == "account-123"
     assert "attendeeUserIds" not in captured["variables"]["input"]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_rejects_malformed_filters_before_broadening_scope():
+    with pytest.raises(ToolError, match="attendeeEmail is required"):
+        await meetings_tools.search_meetings(attendeeEmail="")
+
+    with pytest.raises(ToolError, match="recordIds\\[\\] cannot contain surrounding whitespace"):
+        await meetings_tools.search_meetings(recordIds=["account-123", " "])
+
+    with pytest.raises(ToolError, match="recordId is required"):
+        await meetings_tools.search_meetings(recordId="")
+
+    with pytest.raises(ToolError, match="recordId cannot contain surrounding whitespace"):
+        await meetings_tools.search_meetings(recordId=" account-123 ")
+
+    with pytest.raises(ToolError, match="repIds\\[\\] cannot contain surrounding whitespace"):
+        await meetings_tools.search_meetings(repIds=[" self "])
+
+    with pytest.raises(ToolError, match="meetingUuids\\[\\] cannot contain surrounding whitespace"):
+        await meetings_tools.search_meetings(meetingUuids=[" meeting-1 "])
 
 
 @pytest.mark.asyncio
@@ -129,6 +174,59 @@ async def test_check_availability_scopes_busy_blocks_to_current_user(monkeypatch
     assert captured["operation_name"] == "AvailabilitySearch"
     assert captured["kwargs"]["tool_name"] == "check_availability"
     assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|availability-user"]
+
+
+@pytest.mark.asyncio
+async def test_check_availability_rejects_invalid_ranges_before_graphql(monkeypatch):
+    _set_calendar_user("auth0|availability-user")
+
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid ranges")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="endDateTime must be after startDateTime"):
+        await meetings_tools.check_availability(
+            startDateTime="2026-05-20T10:00:00+00:00",
+            endDateTime="2026-05-20T09:00:00+00:00",
+        )
+
+
+@pytest.mark.asyncio
+async def test_check_availability_rejects_unbounded_ranges_before_graphql(monkeypatch):
+    _set_calendar_user("auth0|availability-user")
+
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for unbounded availability ranges")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="Date range cannot exceed 62 days"):
+        await meetings_tools.check_availability(
+            startDateTime="2026-05-01T09:00:00+00:00",
+            endDateTime="2026-08-01T09:00:00+00:00",
+        )
+
+
+@pytest.mark.asyncio
+async def test_check_availability_rejects_partial_busy_event_pages(monkeypatch):
+    _set_calendar_user("auth0|availability-user")
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        return {
+            "searchSynclyMeetings": {
+                "data": [{"startDateTime": "2026-05-20T09:00:00+00:00", "endDateTime": "2026-05-20T09:30:00+00:00"}],
+                "pagination": {"total": 2},
+            }
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="too many busy events"):
+        await meetings_tools.check_availability(
+            startDateTime="2026-05-20T09:00:00+00:00",
+            endDateTime="2026-05-20T10:00:00+00:00",
+        )
 
 
 @pytest.mark.asyncio
@@ -163,7 +261,174 @@ async def test_create_meeting_passes_attachments_to_graphql_input(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_meeting_skips_malformed_attachments(monkeypatch):
+async def test_search_meetings_pages_for_attendee_filters(monkeypatch):
+    captured_offsets: list[int] = []
+    _set_calendar_user()
+    monkeypatch.setattr(meetings_tools, "MEETING_SEARCH_PAGE_SIZE", 1)
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "SearchSynclyMeetings":
+            offset = variables["input"].get("offset", 0)
+            captured_offsets.append(offset)
+            meeting_id = f"meeting-{offset + 1}"
+            return {
+                "searchSynclyMeetings": {
+                    "data": [{"uuid": meeting_id, "name": f"Meeting {offset + 1}"}],
+                    "pagination": {"total": 2},
+                }
+            }
+        if operation_name == "MeetingsByUuids":
+            meeting_id = variables["uuids"][0]
+            attendees = (
+                [{"email": "target@example.com", "name": "Target", "isInternal": False}]
+                if meeting_id == "meeting-2"
+                else [{"email": "other@example.com", "name": "Other", "isInternal": False}]
+            )
+            return {
+                "meetingsByUuids": [
+                    {
+                        "uuid": meeting_id,
+                        "name": meeting_id,
+                        "startDateTime": "2026-05-20T09:00:00+00:00",
+                        "endDateTime": "2026-05-20T09:30:00+00:00",
+                        "attendees": attendees,
+                    }
+                ]
+            }
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.search_meetings(attendeeEmail="target@example.com", limit=1)
+
+    assert captured_offsets == [0, 1]
+    assert result["count"] == 1
+    assert result["total"] == 1
+    assert result["searched_count"] == 2
+    assert result["partial"] is False
+    assert result["meetings"][0]["uuid"] == "meeting-2"
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_rejects_blank_title_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid meeting title")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="name is required"):
+        await meetings_tools.create_meeting(
+            name=" ",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_rejects_duplicate_attendee_emails(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for duplicate attendees")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="duplicate email address"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attendeeEmails=["Alex@Example.com", "alex@example.com"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_preserves_attendee_email_values(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["variables"] = variables
+        return {"newMeeting": {"meeting": {"uuid": "m_2", "name": "Sync"}}}
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    await meetings_tools.create_meeting(
+        name="Sync",
+        startDateTime="2026-05-04T15:00:00Z",
+        endDateTime="2026-05-04T15:30:00Z",
+        attendeeEmails=["Alex@Example.com", "SAM@example.com"],
+    )
+
+    assert captured["variables"]["input"]["attendeeEmails"] == ["Alex@Example.com", "SAM@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_rejects_invalid_attendee_email_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid attendees")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="invalid email"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attendeeEmails=["not-an-email"],
+        )
+
+    with pytest.raises(Exception, match="surrounding whitespace"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attendeeEmails=[" alex@example.com "],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_rejects_malformed_attachments(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for malformed attachments")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="attachments\\[1\\].file_id is required"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attachments=[
+                {"file_id": "file_ok", "name": "Real.pdf"},
+                {"name": "no-file-id.pdf"},
+            ],
+        )
+
+    with pytest.raises(ToolError, match="attachments\\[0\\] must be an object"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attachments=["not-a-dict"],
+        )
+
+    with pytest.raises(ToolError, match="attachments\\[0\\] contains unsupported fields: fileId"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attachments=[{"file_id": "file_ok", "fileId": "file_camelcase"}],
+        )
+
+    with pytest.raises(ToolError, match="attachments\\[0\\].name must be a non-empty string"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+            attachments=[{"file_id": "file_ok", "name": " Real.pdf "}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_maps_valid_attachment_models(monkeypatch):
     captured: dict = {}
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
@@ -178,9 +443,6 @@ async def test_create_meeting_skips_malformed_attachments(monkeypatch):
         endDateTime="2026-05-04T15:30:00Z",
         attachments=[
             {"file_id": "file_ok", "name": "Real.pdf"},
-            {"name": "no-file-id.pdf"},  # missing file_id
-            {"file_id": "", "name": "empty-file-id.pdf"},  # empty file_id
-            "not-a-dict",  # wrong shape
             {"file_id": "file_ok2"},  # name optional
         ],
     )
@@ -232,22 +494,231 @@ async def test_create_meeting_omits_attachments_when_empty_list(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_meeting_omits_attachments_when_all_malformed(monkeypatch):
-    """All-malformed-entries collapses to no ``attachments`` key, not an empty list."""
-
-    captured: dict = {}
+async def test_update_meeting_resolves_add_remove_attendees_with_validation(monkeypatch):
+    calls: list[tuple[str, dict]] = []
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        captured["variables"] = variables
-        return {"newMeeting": {"meeting": {"uuid": "m_5", "name": "Sync"}}}
+        calls.append((operation_name, variables))
+        if operation_name == "MeetingDetail":
+            return {
+                "meeting": {
+                    "uuid": "meeting-1",
+                    "attendees": [
+                        {"email": "Current@Example.com"},
+                        {"email": "drop@example.com"},
+                    ],
+                }
+            }
+        if operation_name == "UpdateMeeting":
+            return {"updateMeeting": {"success": True, "meeting": {"uuid": "meeting-1", "name": "Sync"}}}
+        raise AssertionError(f"unexpected operation {operation_name}")
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
-    await meetings_tools.create_meeting(
-        name="Sync",
-        startDateTime="2026-05-04T15:00:00Z",
-        endDateTime="2026-05-04T15:30:00Z",
-        attachments=[{"name": "no-id"}, "string-entry", None],  # type: ignore[list-item]
+    await meetings_tools.update_meeting(
+        meetingUuid="meeting-1",
+        addAttendeeEmails=["New@Example.com", "current@example.com"],
+        removeAttendeeEmails=["drop@example.com"],
     )
 
-    assert "attachments" not in captured["variables"]["input"]
+    update_input = calls[-1][1]["input"]
+    assert update_input["meetingUuid"] == "meeting-1"
+    assert update_input["attendeeEmails"] == ["Current@Example.com", "New@Example.com"]
+
+
+@pytest.mark.asyncio
+async def test_update_meeting_rejects_invalid_attendee_email_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid attendees")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="invalid email"):
+        await meetings_tools.update_meeting(
+            meetingUuid="meeting-1",
+            attendeeEmails=["not-an-email"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_manage_recording_bot_rejects_unknown_action():
+    with pytest.raises(ToolError, match="action must be 'schedule' or 'remove'"):
+        await meetings_tools.manage_recording_bot("meeting-1", "destroy")
+
+
+@pytest.mark.asyncio
+async def test_get_transcript_bounds_large_text_and_reports_metadata(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        return {
+            "meeting": {
+                "uuid": "meeting-1",
+                "transcripts": [
+                    {
+                        "raw": "x" * (meetings_tools.MAX_TRANSCRIPT_TEXT_CHARS + 10),
+                        "participantNames": ["Alex"],
+                    }
+                ],
+            }
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    async def fake_fetch_users():
+        return []
+
+    monkeypatch.setattr(meetings_tools, "fetch_users", fake_fetch_users)
+
+    result = await meetings_tools.get_transcript("meeting-1")
+
+    assert len(result["text"]) == meetings_tools.MAX_TRANSCRIPT_TEXT_CHARS
+    assert result["text_char_count"] == meetings_tools.MAX_TRANSCRIPT_TEXT_CHARS + 10
+    assert result["text_truncated"] is True
+    assert result["text_char_limit"] == meetings_tools.MAX_TRANSCRIPT_TEXT_CHARS
+
+
+@pytest.mark.asyncio
+async def test_edit_meeting_purpose_rejects_ambiguous_selector_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for ambiguous purpose selectors")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="not both"):
+        await meetings_tools.edit_meeting_purpose(
+            uuid="meeting-1",
+            purposeName="Demo",
+            purposeUuid="purpose-1",
+        )
+
+
+def test_resolve_meeting_purpose_value_rejects_partial_or_padded_matches():
+    options = [
+        {"value": "purpose-demo", "label": "Demo", "color": None},
+        {"value": "purpose-demo-follow-up", "label": "Demo Follow-up", "color": None},
+    ]
+
+    with pytest.raises(ToolError, match="No purpose matching"):
+        meetings_tools._resolve_meeting_purpose_value(
+            purpose_name="dem",
+            purpose_uuid=None,
+            options=options,
+            tool_name="edit_meeting_purpose",
+        )
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        meetings_tools._resolve_meeting_purpose_value(
+            purpose_name=None,
+            purpose_uuid=" purpose-demo ",
+            options=options,
+            tool_name="edit_meeting_purpose",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_rejects_naive_datetimes_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for naive datetimes")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="timezone offset or Z"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime="2026-05-04T15:00:00",
+            endDateTime="2026-05-04T15:30:00Z",
+        )
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            startDateTime=" 2026-05-04T15:00:00Z",
+            endDateTime="2026-05-04T15:30:00Z",
+        )
+
+
+@pytest.mark.asyncio
+async def test_search_transcripts_bounds_limit_and_days_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid transcript search bounds")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(Exception, match="limit must be between 1 and 50"):
+        await meetings_tools.search_transcripts("pricing", limit=0)
+
+    with pytest.raises(Exception, match="days must be between 1 and 365"):
+        await meetings_tools.search_transcripts("pricing", days=366)
+
+
+def _schema_for(tool_func):
+    return tool_func.get().input_schema_openai
+
+
+def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
+    field = schema["properties"][field_name]
+    if field.get("type") == schema_type:
+        return field
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("type") == schema_type:
+            return branch
+    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+def _tool_agent_keyword_value(function_name: str) -> ast.AST:
+    module = ast.parse(inspect.getsource(meetings_tools))
+    for node in module.body:
+        if not isinstance(node, ast.AsyncFunctionDef) or node.name != function_name:
+            continue
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call):
+                continue
+            decorator_name = decorator.func.id if isinstance(decorator.func, ast.Name) else None
+            if decorator_name != "tool":
+                continue
+            for keyword in decorator.keywords:
+                if keyword.arg == "agent":
+                    return keyword.value
+    raise AssertionError(f"No @tool(agent=...) decorator found for {function_name}")
+
+
+def test_meeting_tool_schemas_advertise_bounds_and_enums():
+    search_schema = _schema_for(meetings_tools.search_meetings)
+    assert search_schema["properties"]["limit"]["minimum"] == 1
+    assert search_schema["properties"]["limit"]["maximum"] == 100
+    meeting_uuid_schema = _schema_branch(search_schema, "meetingUuids", "array")
+    assert meeting_uuid_schema["minItems"] == 1
+    assert meeting_uuid_schema["maxItems"] == meetings_tools.MAX_MEETING_UUIDS
+    attendee_email_schema = _schema_branch(search_schema, "attendeeEmail", "string")
+    assert attendee_email_schema["pattern"] == meetings_tools.EMAIL_PATTERN
+
+    availability_schema = _schema_for(meetings_tools.check_availability)
+    assert availability_schema["properties"]["minDurationMinutes"]["minimum"] == 1
+    assert availability_schema["properties"]["minDurationMinutes"]["maximum"] == 480
+
+    transcript_schema = _schema_for(meetings_tools.search_transcripts)
+    assert transcript_schema["properties"]["limit"]["minimum"] == 1
+    assert transcript_schema["properties"]["limit"]["maximum"] == 50
+    assert transcript_schema["properties"]["days"]["minimum"] == 1
+    assert transcript_schema["properties"]["days"]["maximum"] == 365
+
+    update_schema = _schema_for(meetings_tools.update_meeting)
+    assert update_schema["properties"]["scope"]["anyOf"][0]["enum"] == ["INSTANCE", "SERIES"]
+    assert update_schema["properties"]["sendUpdates"]["anyOf"][0]["enum"] == ["all", "externalOnly", "none"]
+    attendee_list_schema = _schema_branch(update_schema, "addAttendeeEmails", "array")
+    assert attendee_list_schema["maxItems"] == meetings_tools.MAX_ATTENDEE_EMAILS
+    assert attendee_list_schema["items"]["pattern"] == meetings_tools.EMAIL_PATTERN
+
+    create_schema = _schema_for(meetings_tools.create_meeting)
+    attachments_schema = _schema_branch(create_schema, "attachments", "array")
+    assert attachments_schema["maxItems"] == meetings_tools.MAX_MEETING_ATTACHMENTS
+    assert attachments_schema["items"]["additionalProperties"] is False
+    assert attachments_schema["items"]["required"] == ["file_id"]
+    assert attachments_schema["items"]["properties"]["file_id"]["minLength"] == 1
+    assert attachments_schema["items"]["properties"]["name"]["anyOf"][0]["minLength"] == 1
+
+
+def test_create_meeting_remains_main_agent_only_for_approval_flow():
+    agent_value = _tool_agent_keyword_value("create_meeting")
+
+    assert isinstance(agent_value, ast.Name)
+    assert agent_value.id == "MAIN_AGENT_NAME"

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timedelta
-from typing import Any, Literal
+from datetime import datetime, timedelta, timezone
+import re
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
@@ -10,6 +12,7 @@ from framework.context.tool_context import get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from tools.meetings.transcript_summary import extract_transcript_text
 from tools.users.user_tools import fetch_users, match_users_by_name
@@ -37,6 +40,33 @@ ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
 BotAction = Literal["schedule", "remove"]
 SELF_REP_ID = "self"
 GLOBAL_REP_ID = "all"
+MAX_MEETING_UUIDS = 100
+MAX_ATTENDEE_EMAILS = 100
+MAX_MEETING_ATTACHMENTS = 20
+MEETING_ATTACHMENT_FIELDS = frozenset({"file_id", "name"})
+MAX_AVAILABILITY_RANGE_DAYS = 62
+MAX_ATTENDEE_FILTER_SCAN = 500
+MEETING_SEARCH_PAGE_SIZE = 100
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+MAX_TRANSCRIPT_TEXT_CHARS = 40_000
+EMAIL_RE = re.compile(EMAIL_PATTERN)
+EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
+MeetingSearchLimit = Annotated[int, Field(ge=1, le=100)]
+AvailabilityDurationMinutes = Annotated[int, Field(ge=1, le=480)]
+TranscriptSearchLimit = Annotated[int, Field(ge=1, le=50)]
+TranscriptSearchDays = Annotated[int, Field(ge=1, le=365)]
+MeetingUuidList = Annotated[list[str], Field(min_length=1, max_length=MAX_MEETING_UUIDS)]
+AttendeeEmailList = Annotated[list[EmailAddress], Field(max_length=MAX_ATTENDEE_EMAILS)]
+
+
+class MeetingAttachment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(min_length=1)
+    name: str | None = Field(default=None, min_length=1)
+
+
+MeetingAttachmentList = Annotated[list[MeetingAttachment], Field(max_length=MAX_MEETING_ATTACHMENTS)]
 
 
 # ---------- Helpers ----------
@@ -54,7 +84,185 @@ def _current_user_id_for_calendar(*, tool_name: str) -> str:
     return user_id.strip()
 
 
-def _normalize_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> list[str] | None:
+def _required_text(value: str, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(
+            f"{field_name} is required.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return value.strip()
+
+
+def _validate_required_id(value: str, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(
+            f"{field_name} is required.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    if value != value.strip():
+        raise ToolError(
+            f"{field_name} cannot contain surrounding whitespace.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return value
+
+
+def _validate_int_range(value: int, *, field_name: str, min_value: int, max_value: int, tool_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(
+            f"{field_name} must be an integer between {min_value} and {max_value}.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    if value < min_value or value > max_value:
+        raise ToolError(
+            f"{field_name} must be between {min_value} and {max_value}.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return value
+
+
+def _parse_iso_datetime(value: str, *, field_name: str, tool_name: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ToolError(
+            f"{field_name} is required.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    if value != value.strip():
+        raise ToolError(
+            f"{field_name} cannot contain surrounding whitespace.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ToolError(
+            f"{field_name} must be a valid ISO 8601 datetime.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        ) from exc
+    if parsed.tzinfo is None:
+        raise ToolError(
+            f"{field_name} must include a timezone offset or Z.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return parsed
+
+
+def _parse_optional_iso_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _validate_time_range(
+    start_datetime: str,
+    end_datetime: str,
+    *,
+    tool_name: str,
+    max_days: int | None = None,
+) -> tuple[datetime, datetime]:
+    start = _parse_iso_datetime(start_datetime, field_name="startDateTime", tool_name=tool_name)
+    end = _parse_iso_datetime(end_datetime, field_name="endDateTime", tool_name=tool_name)
+    if end <= start:
+        raise ToolError(
+            "endDateTime must be after startDateTime.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    if max_days is not None and end - start > timedelta(days=max_days):
+        raise ToolError(
+            f"Date range cannot exceed {max_days} days.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return start, end
+
+
+def _validate_email_address(email: str, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(email, str):
+        raise ToolError(f"{field_name} must be a string.", tool_name=tool_name)
+    if not email:
+        raise ToolError(f"{field_name} is required.", tool_name=tool_name)
+    if email != email.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace.", tool_name=tool_name)
+    if not EMAIL_RE.fullmatch(email):
+        raise ToolError(f"{field_name} contains an invalid email address: {email}", tool_name=tool_name)
+    return email
+
+
+def _validate_email_list(
+    emails: list[str] | None,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_count: int = MAX_ATTENDEE_EMAILS,
+) -> list[str] | None:
+    if emails is None:
+        return None
+    if not isinstance(emails, list):
+        raise ToolError(f"{field_name} must be a list of email addresses.", tool_name=tool_name)
+    if len(emails) > max_count:
+        raise ToolError(f"{field_name} cannot include more than {max_count} email addresses.", tool_name=tool_name)
+
+    addresses: list[str] = []
+    seen: set[str] = set()
+    for email in emails:
+        address = _validate_email_address(email, field_name=f"{field_name}[]", tool_name=tool_name)
+        dedupe_key = address.lower()
+        if dedupe_key in seen:
+            raise ToolError(f"{field_name} contains duplicate email address `{address}`", tool_name=tool_name)
+        seen.add(dedupe_key)
+        addresses.append(address)
+
+    return addresses
+
+
+def _validate_meeting_uuid_list(meeting_uuids: list[str], *, tool_name: str) -> list[str]:
+    if not isinstance(meeting_uuids, list):
+        raise ToolError("meetingUuids must be a list of UUID strings.", tool_name=tool_name)
+    if not meeting_uuids:
+        raise ToolError("meetingUuids must include at least one UUID.", tool_name=tool_name)
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for meeting_uuid in meeting_uuids:
+        candidate = _validate_required_id(meeting_uuid, field_name="meetingUuids[]", tool_name=tool_name)
+        if candidate in seen:
+            raise ToolError(f"meetingUuids contains duplicate id `{candidate}`", tool_name=tool_name)
+        seen.add(candidate)
+        validated.append(candidate)
+
+    if len(validated) > MAX_MEETING_UUIDS:
+        raise ToolError(f"meetingUuids cannot include more than {MAX_MEETING_UUIDS} ids.", tool_name=tool_name)
+    return validated
+
+
+def _validate_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> list[str] | None:
     if rep_ids is None:
         return None
     if not isinstance(rep_ids, list):
@@ -62,24 +270,22 @@ def _normalize_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) ->
     if not rep_ids:
         return None
 
-    normalized: list[str] = []
+    validated: list[str] = []
     for rep_id in rep_ids:
-        if not isinstance(rep_id, str):
+        if not isinstance(rep_id, str) or not rep_id:
             raise ToolError("repIds must be a list of strings", tool_name=tool_name)
-        rep_id = rep_id.strip()
-        if not rep_id:
-            raise ToolError("repIds cannot contain empty strings", tool_name=tool_name)
-
-        lowered = rep_id.lower()
-        if lowered == GLOBAL_REP_ID:
+        if rep_id != rep_id.strip():
+            raise ToolError("repIds[] cannot contain surrounding whitespace", tool_name=tool_name)
+        if rep_id == GLOBAL_REP_ID:
             return []
-        if lowered == SELF_REP_ID:
+        if rep_id == SELF_REP_ID:
             rep_id = _current_user_id_for_calendar(tool_name=tool_name)
 
-        if rep_id not in normalized:
-            normalized.append(rep_id)
+        if rep_id in validated:
+            raise ToolError(f"repIds contains duplicate id `{rep_id}`", tool_name=tool_name)
+        validated.append(rep_id)
 
-    return normalized
+    return validated
 
 
 def _should_default_to_current_user_calendar(
@@ -87,14 +293,12 @@ def _should_default_to_current_user_calendar(
     record_name: str | None,
     record_id: str | None,
     record_ids: list[str],
-    attendee_email: str | None,
 ) -> bool:
     return not any(
         (
             record_name,
             record_id,
             record_ids,
-            attendee_email,
         )
     )
 
@@ -115,8 +319,16 @@ def _format_meeting(meeting: dict) -> dict:
             result["uuid"] = uuid
         return result
 
-    start = datetime.fromisoformat(start_raw)
-    end = datetime.fromisoformat(end_raw)
+    start = _parse_optional_iso_datetime(start_raw)
+    end = _parse_optional_iso_datetime(end_raw)
+    if start is None or end is None:
+        result = {
+            "uuid": uuid,
+            "name": meeting.get("name", "Unknown"),
+            "startDateTime": start_raw,
+            "endDateTime": end_raw,
+        }
+        return {k: v for k, v in result.items() if v is not None}
     duration = int((end - start).total_seconds() / 60)
     attendees = meeting.get("attendees") or []
 
@@ -164,43 +376,34 @@ def _format_meeting(meeting: dict) -> dict:
     return result
 
 
-async def _fetch_meeting_detail(uuid: str) -> dict[str, Any] | None:
+async def _fetch_meeting_for_update(uuid: str) -> dict[str, Any] | None:
     """Fetch a single meeting's full details via ``meeting(uuid)``."""
-    try:
-        data = await execute_graphql(
-            "MeetingDetail",
-            MEETING_DETAIL_QUERY,
-            {"uuid": uuid},
-            tool_name="search_meetings",
-        )
-        return data.get("meeting") if isinstance(data, dict) else None
-    except (RuntimeError, ValueError, KeyError):
-        logger.debug(f"Failed to fetch meeting detail uuid={uuid}")
-        return None
+    data = await execute_graphql(
+        "MeetingDetail",
+        MEETING_DETAIL_QUERY,
+        {"uuid": uuid},
+        tool_name="update_meeting",
+    )
+    return data.get("meeting") if isinstance(data, dict) else None
 
 
-async def _fetch_meetings_by_uuid(
-    uuids: list[str],
-    *,
-    return_raw: bool = False,
-) -> list[dict[str, Any]] | dict[str, Any]:
+async def _fetch_raw_meetings_by_uuid(uuids: list[str]) -> list[dict[str, Any]]:
     """Batch-fetch full meeting details in a single GraphQL call."""
     if not uuids:
-        return [] if return_raw else {"count": 0, "meetings": []}
-    try:
-        data = await execute_graphql(
-            "MeetingsByUuids",
-            MEETINGS_BATCH_QUERY,
-            {"uuids": uuids},
-            tool_name="search_meetings",
-        )
-        meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
-    except (RuntimeError, ValueError, KeyError):
-        logger.debug("Batch meeting fetch failed, falling back to individual queries")
-        results = await asyncio.gather(*(_fetch_meeting_detail(u) for u in uuids))
-        meetings = [m for m in results if isinstance(m, dict)]
-    if return_raw:
-        return meetings
+        return []
+    data = await execute_graphql(
+        "MeetingsByUuids",
+        MEETINGS_BATCH_QUERY,
+        {"uuids": uuids},
+        tool_name="search_meetings",
+    )
+    meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
+    return [meeting for meeting in meetings if isinstance(meeting, dict)]
+
+
+async def _fetch_meetings_by_uuid(uuids: list[str]) -> dict[str, Any]:
+    """Batch-fetch and format full meeting details."""
+    meetings = await _fetch_raw_meetings_by_uuid(uuids)
     formatted = [_format_meeting(m) for m in meetings]
     return {"count": len(formatted), "meetings": formatted}
 
@@ -231,6 +434,132 @@ def _apply_client_side_filters(
 
         out.append(m)
     return out
+
+
+def _meeting_ids_from_search_rows(rows: list[dict[str, Any]]) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        meeting_id = row.get("uuid") or row.get("meetingId")
+        if isinstance(meeting_id, str) and meeting_id and meeting_id not in seen:
+            seen.add(meeting_id)
+            ids.append(meeting_id)
+    return ids
+
+
+def _accounts_by_meeting_id(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    accounts_by_id: dict[str, list[dict[str, Any]]] = {}
+    for meeting in rows:
+        if not isinstance(meeting, dict):
+            continue
+        accounts = meeting.get("accounts")
+        if not isinstance(accounts, list):
+            continue
+        for meeting_id in (
+            meeting.get("uuid"),
+            meeting.get("meetingId"),
+            meeting.get("sourceRecordId"),
+        ):
+            if isinstance(meeting_id, str) and meeting_id:
+                accounts_by_id[meeting_id] = accounts
+    return accounts_by_id
+
+
+def _restore_search_accounts(
+    meetings: list[dict[str, Any]],
+    accounts_by_id: dict[str, list[dict[str, Any]]],
+) -> None:
+    for meeting in meetings:
+        if not isinstance(meeting, dict) or isinstance(meeting.get("accounts"), list):
+            continue
+        for meeting_id in (
+            meeting.get("uuid"),
+            meeting.get("meetingId"),
+            meeting.get("sourceRecordId"),
+        ):
+            if not isinstance(meeting_id, str) or not meeting_id:
+                continue
+            cached_accounts = accounts_by_id.get(meeting_id)
+            if isinstance(cached_accounts, list):
+                meeting["accounts"] = cached_accounts
+                break
+
+
+def _pagination_total(payload: dict[str, Any]) -> int | None:
+    pagination = payload.get("pagination") if isinstance(payload, dict) else None
+    total = pagination.get("total") if isinstance(pagination, dict) else None
+    return total if isinstance(total, int) else None
+
+
+async def _search_meetings_with_detail_filters(
+    *,
+    search_input: dict[str, Any],
+    limit: int,
+    attendee_email: str | None,
+    external_only: bool | None,
+    internal_only: bool | None,
+    response_status: str | None,
+    tool_name: str,
+) -> dict[str, Any]:
+    matched: list[dict[str, Any]] = []
+    searched_count = 0
+    source_total: int | None = None
+    offset = 0
+
+    while searched_count < MAX_ATTENDEE_FILTER_SCAN and len(matched) < limit:
+        page_input = {
+            **search_input,
+            "limit": min(MEETING_SEARCH_PAGE_SIZE, MAX_ATTENDEE_FILTER_SCAN - searched_count),
+            "offset": offset,
+        }
+        data = await execute_graphql(
+            "SearchSynclyMeetings",
+            SEARCH_MEETINGS_QUERY,
+            {"input": page_input},
+            tool_name=tool_name,
+        )
+        payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
+        raw = [row for row in (payload.get("data") or []) if isinstance(row, dict)]
+        if source_total is None:
+            source_total = _pagination_total(payload)
+        if not raw:
+            break
+
+        searched_count += len(raw)
+        accounts_by_uuid = _accounts_by_meeting_id(raw)
+        detailed = await _fetch_raw_meetings_by_uuid(_meeting_ids_from_search_rows(raw))
+        _restore_search_accounts(detailed, accounts_by_uuid)
+        matched.extend(
+            _apply_client_side_filters(
+                detailed,
+                attendee_email=attendee_email,
+                external_only=external_only,
+                internal_only=internal_only,
+                response_status=response_status,
+            )
+        )
+
+        offset += len(raw)
+        if len(raw) < page_input["limit"] or (source_total is not None and searched_count >= source_total):
+            break
+
+    has_more = source_total is not None and searched_count < source_total
+    if searched_count >= MAX_ATTENDEE_FILTER_SCAN and (source_total is None or searched_count < source_total):
+        has_more = True
+
+    formatted = [_format_meeting(m) for m in matched[:limit]]
+    return {
+        "count": len(formatted),
+        "total": len(matched) if not has_more else None,
+        "limit": limit,
+        "meetings": formatted,
+        "searched_count": searched_count,
+        "source_total": source_total,
+        "has_more": has_more,
+        "partial": has_more,
+    }
 
 
 RESOLVE_ACCOUNT_QUERY = """
@@ -266,7 +595,7 @@ async def _resolve_record_id(record_name: str) -> str:
 
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
-    """Load the meeting_purpose custom field mapping and normalized options."""
+    """Load the meeting_purpose custom field mapping and options."""
     data = await execute_graphql(
         "GetFieldMappings",
         GET_FIELD_MAPPINGS_QUERY,
@@ -293,14 +622,14 @@ async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, li
     if not isinstance(options, list):
         options = []
 
-    normalized_options: list[dict[str, Any]] = []
+    field_options: list[dict[str, Any]] = []
     for option in options:
         if not isinstance(option, dict):
             continue
         value = option.get("value")
         if value is None:
             continue
-        normalized_options.append(
+        field_options.append(
             {
                 "value": str(value),
                 "label": str(option.get("label") or value),
@@ -308,7 +637,7 @@ async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, li
             }
         )
 
-    return str(field_id), normalized_options
+    return str(field_id), field_options
 
 
 def _resolve_meeting_purpose_value(
@@ -320,20 +649,21 @@ def _resolve_meeting_purpose_value(
 ) -> dict[str, Any]:
     """Resolve user-provided purposeName/purposeUuid to a concrete option value."""
     if purpose_uuid is not None:
-        wanted = purpose_uuid.strip()
-        if not wanted:
+        if not purpose_uuid:
             raise ToolError("purposeUuid cannot be empty", tool_name=tool_name)
+        if purpose_uuid != purpose_uuid.strip():
+            raise ToolError("purposeUuid cannot contain surrounding whitespace", tool_name=tool_name)
 
         if not options:
-            return {"value": wanted, "label": wanted, "color": None}
+            return {"value": purpose_uuid, "label": purpose_uuid, "color": None}
 
-        exact = next((opt for opt in options if opt["value"] == wanted), None)
+        exact = next((opt for opt in options if opt["value"] == purpose_uuid), None)
         if exact:
             return exact
 
         available = [opt["value"] for opt in options]
         raise ToolError(
-            f"Unknown purposeUuid '{wanted}'. Available values: {available}",
+            f"Unknown purposeUuid '{purpose_uuid}'. Available values: {available}",
             tool_name=tool_name,
         )
 
@@ -351,18 +681,58 @@ def _resolve_meeting_purpose_value(
     if exact:
         return exact
 
-    partial = next(
-        (opt for opt in options if needle in opt["label"].lower() or needle in opt["value"].lower()),
-        None,
-    )
-    if partial:
-        return partial
-
     available = [opt["label"] for opt in options]
     raise ToolError(
         f"No purpose matching '{purpose_name}'. Available: {available}",
         tool_name=tool_name,
     )
+
+
+def _calendar_attachments_payload(
+    attachments: list[MeetingAttachment | dict[str, Any]] | None,
+    *,
+    tool_name: str,
+) -> list[dict[str, str | None]] | None:
+    if attachments is None:
+        return None
+    if not attachments:
+        return None
+    if not isinstance(attachments, list):
+        raise ToolError("attachments must be a list of {file_id, name} objects.", tool_name=tool_name)
+    if len(attachments) > MAX_MEETING_ATTACHMENTS:
+        raise ToolError(
+            f"attachments cannot include more than {MAX_MEETING_ATTACHMENTS} files.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    mapped: list[dict[str, str | None]] = []
+    for index, attachment in enumerate(attachments):
+        if isinstance(attachment, MeetingAttachment):
+            file_id = attachment.file_id
+            name = attachment.name
+        elif isinstance(attachment, dict):
+            unsupported_fields = sorted(set(attachment) - MEETING_ATTACHMENT_FIELDS)
+            if unsupported_fields:
+                field_list = ", ".join(unsupported_fields)
+                raise ToolError(f"attachments[{index}] contains unsupported fields: {field_list}", tool_name=tool_name)
+            file_id = attachment.get("file_id")
+            name = attachment.get("name")
+        else:
+            raise ToolError(f"attachments[{index}] must be an object.", tool_name=tool_name)
+
+        file_id = _validate_required_id(file_id, field_name=f"attachments[{index}].file_id", tool_name=tool_name)
+        if name is not None and not isinstance(name, str):
+            raise ToolError(f"attachments[{index}].name must be a string when provided.", tool_name=tool_name)
+        if isinstance(name, str) and (not name or name != name.strip()):
+            raise ToolError(
+                f"attachments[{index}].name must be a non-empty string without surrounding whitespace.",
+                tool_name=tool_name,
+            )
+        mapped.append({"fileId": file_id, "name": name})
+
+    return mapped
 
 
 # ---------- GraphQL Documents ----------
@@ -458,11 +828,7 @@ query MeetingTranscript($uuid: ID!) {
   meeting(uuid: $uuid) {
     uuid
     transcripts {
-      meetingId botId createdAt participantNames raw
-    }
-    attendees {
-      name
-      email
+      meetingId botId createdAt participantNames raw text
     }
   }
 }
@@ -488,6 +854,7 @@ AVAILABILITY_SEARCH_QUERY = """
 query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
   searchSynclyMeetings(input: $input) {
     data { startDateTime endDateTime }
+    pagination { total }
   }
 }
 """
@@ -524,20 +891,20 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     source_type="meetings",
 )
 async def search_meetings(
-    meetingUuids: list[str] | None = None,
+    meetingUuids: MeetingUuidList | None = None,
     name: str | None = None,
     recordName: str | None = None,
     recordId: str | None = None,
     recordIds: list[str] | None = None,
     startDateTime: str | None = None,
     endDateTime: str | None = None,
-    attendeeEmail: str | None = None,
+    attendeeEmail: EmailAddress | None = None,
     externalOnly: bool | None = None,
     internalOnly: bool | None = None,
     fullDay: bool | None = None,
     repIds: list[str] | None = None,
     responseStatus: ResponseStatus | None = None,
-    limit: int = 25,
+    limit: MeetingSearchLimit = 25,
 ) -> dict[str, Any]:
     """
     Search meetings with flexible filters. Also accepts meetingUuids for direct lookup.
@@ -560,30 +927,56 @@ async def search_meetings(
         responseStatus: Filter by the attendee's calendar response.
         limit: Max meetings to return.
     """
+    tool_name = "search_meetings"
+    limit = _validate_int_range(limit, field_name="limit", min_value=1, max_value=100, tool_name=tool_name)
+
     if externalOnly and internalOnly:
-        raise ToolError("externalOnly and internalOnly cannot both be true.")
+        raise ToolError("externalOnly and internalOnly cannot both be true.", tool_name=tool_name)
 
-    if isinstance(recordId, str):
-        recordId = recordId.strip() or None
+    if startDateTime is not None:
+        _parse_iso_datetime(startDateTime, field_name="startDateTime", tool_name=tool_name)
+    if endDateTime is not None:
+        _parse_iso_datetime(endDateTime, field_name="endDateTime", tool_name=tool_name)
+    if startDateTime is not None and endDateTime is not None:
+        _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
 
-    normalized_record_ids = [
-        candidate.strip() for candidate in (recordIds or []) if isinstance(candidate, str) and candidate.strip()
-    ]
+    attendeeEmail = (
+        _validate_email_address(attendeeEmail, field_name="attendeeEmail", tool_name=tool_name)
+        if attendeeEmail is not None
+        else None
+    )
 
-    if recordId is not None and normalized_record_ids:
+    if name is not None:
+        name = _required_text(name, field_name="name", tool_name=tool_name)
+    if recordName is not None:
+        recordName = _required_text(recordName, field_name="recordName", tool_name=tool_name)
+    if recordId is not None:
+        recordId = _validate_required_id(recordId, field_name="recordId", tool_name=tool_name)
+
+    validated_record_ids: list[str] = []
+    if recordIds is not None:
+        if not isinstance(recordIds, list):
+            raise ToolError("recordIds must be a list of account ID strings.", tool_name=tool_name)
+        for candidate in recordIds:
+            validated_candidate = _validate_required_id(candidate, field_name="recordIds[]", tool_name=tool_name)
+            if validated_candidate in validated_record_ids:
+                raise ToolError(f"recordIds contains duplicate id `{validated_candidate}`", tool_name=tool_name)
+            validated_record_ids.append(validated_candidate)
+
+    if recordId is not None and validated_record_ids:
         raise ToolError(
             "Provide either recordId or recordIds, not both.",
             tool_name="search_meetings",
         )
 
-    if recordName and not recordId and not normalized_record_ids:
+    if recordName and not recordId and not validated_record_ids:
         recordId = await _resolve_record_id(recordName)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
     if meetingUuids:
-        return await _fetch_meetings_by_uuid(meetingUuids)
+        return await _fetch_meetings_by_uuid(_validate_meeting_uuid_list(meetingUuids, tool_name=tool_name))
 
-    normalized_rep_ids = _normalize_calendar_rep_ids(repIds, tool_name="search_meetings")
+    validated_rep_ids = _validate_calendar_rep_ids(repIds, tool_name=tool_name)
 
     # Build searchSynclyMeetings input
     search_input: dict[str, Any] = {"limit": limit}
@@ -592,24 +985,23 @@ async def search_meetings(
         search_input["query"] = name
     if recordId is not None:
         search_input["accountId"] = recordId
-    elif normalized_record_ids:
-        if len(normalized_record_ids) > 1:
+    elif validated_record_ids:
+        if len(validated_record_ids) > 1:
             raise ToolError(
-                "search_meetings currently supports a single account filter. "
+                "search_meetings currently supports one account filter per call. "
                 "Run one call per recordId when filtering multiple accounts.",
                 tool_name="search_meetings",
             )
-        search_input["accountId"] = normalized_record_ids[0]
-    if normalized_rep_ids is not None:
-        if normalized_rep_ids:
-            search_input["attendeeUserIds"] = normalized_rep_ids
+        search_input["accountId"] = validated_record_ids[0]
+    if validated_rep_ids is not None:
+        if validated_rep_ids:
+            search_input["attendeeUserIds"] = validated_rep_ids
     elif _should_default_to_current_user_calendar(
         record_name=recordName,
         record_id=recordId,
-        record_ids=normalized_record_ids,
-        attendee_email=attendeeEmail,
+        record_ids=validated_record_ids,
     ):
-        search_input["attendeeUserIds"] = [_current_user_id_for_calendar(tool_name="search_meetings")]
+        search_input["attendeeUserIds"] = [_current_user_id_for_calendar(tool_name=tool_name)]
 
     es_filters: list[dict[str, Any]] = []
     if startDateTime is not None:
@@ -623,18 +1015,6 @@ async def search_meetings(
 
     search_input["sorting"] = {"field": "startDateTime", "order": "asc"}
 
-    data = await execute_graphql(
-        "SearchSynclyMeetings",
-        SEARCH_MEETINGS_QUERY,
-        {"input": search_input},
-        tool_name="search_meetings",
-    )
-    payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
-    raw = payload.get("data") or []
-
-    if not raw:
-        return {"count": 0, "meetings": []}
-
     # Attendee-based filters require full meeting details (not in the search index).
     needs_detail = any(
         v is not None
@@ -647,51 +1027,36 @@ async def search_meetings(
     )
 
     if needs_detail:
-        accounts_by_uuid: dict[str, Any] = {}
-        for meeting in raw:
-            if not isinstance(meeting, dict):
-                continue
-            accounts = meeting.get("accounts")
-            if not isinstance(accounts, list):
-                continue
-            for meeting_id in (
-                meeting.get("uuid"),
-                meeting.get("meetingId"),
-                meeting.get("sourceRecordId"),
-            ):
-                if isinstance(meeting_id, str) and meeting_id:
-                    accounts_by_uuid[meeting_id] = accounts
-
-        uuids = [m.get("uuid") or m.get("meetingId") for m in raw]
-        uuids = [u for u in uuids if u]
-        detailed = await _fetch_meetings_by_uuid(uuids, return_raw=True)
-        for meeting in detailed:
-            if not isinstance(meeting, dict):
-                continue
-            existing_accounts = meeting.get("accounts")
-            if isinstance(existing_accounts, list):
-                continue
-            for meeting_id in (
-                meeting.get("uuid"),
-                meeting.get("meetingId"),
-                meeting.get("sourceRecordId"),
-            ):
-                if not isinstance(meeting_id, str) or not meeting_id:
-                    continue
-                cached_accounts = accounts_by_uuid.get(meeting_id)
-                if isinstance(cached_accounts, list):
-                    meeting["accounts"] = cached_accounts
-                    break
-        raw = _apply_client_side_filters(
-            detailed,
+        return await _search_meetings_with_detail_filters(
+            search_input=search_input,
+            limit=limit,
             attendee_email=attendeeEmail,
             external_only=externalOnly,
             internal_only=internalOnly,
             response_status=responseStatus,
+            tool_name=tool_name,
         )
 
+    data = await execute_graphql(
+        "SearchSynclyMeetings",
+        SEARCH_MEETINGS_QUERY,
+        {"input": search_input},
+        tool_name=tool_name,
+    )
+    payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
+    raw = [row for row in (payload.get("data") or []) if isinstance(row, dict)]
+
+    if not raw:
+        return {"count": 0, "total": 0, "limit": limit, "meetings": []}
+
     formatted = [_format_meeting(m) for m in raw]
-    return {"count": len(formatted), "meetings": formatted}
+    total = _pagination_total(payload)
+    return {
+        "count": len(formatted),
+        "total": total if isinstance(total, int) else len(formatted),
+        "limit": limit,
+        "meetings": formatted,
+    }
 
 
 @depends_on_client("graphql")
@@ -711,7 +1076,7 @@ async def search_meetings(
 async def check_availability(
     startDateTime: str,
     endDateTime: str,
-    minDurationMinutes: int = 30,
+    minDurationMinutes: AvailabilityDurationMinutes = 30,
 ) -> dict[str, Any]:
     """
     Check calendar availability and return free time slots.
@@ -721,6 +1086,21 @@ async def check_availability(
         endDateTime: Range end in ISO 8601.
         minDurationMinutes: Minimum slot duration in minutes.
     """
+    tool_name = "check_availability"
+    range_start, range_end = _validate_time_range(
+        startDateTime,
+        endDateTime,
+        tool_name=tool_name,
+        max_days=MAX_AVAILABILITY_RANGE_DAYS,
+    )
+    minDurationMinutes = _validate_int_range(
+        minDurationMinutes,
+        field_name="minDurationMinutes",
+        min_value=1,
+        max_value=480,
+        tool_name=tool_name,
+    )
+
     search_input: dict[str, Any] = {
         "attendeeUserIds": [_current_user_id_for_calendar(tool_name="check_availability")],
         "filters": [
@@ -734,13 +1114,18 @@ async def check_availability(
         "AvailabilitySearch",
         AVAILABILITY_SEARCH_QUERY,
         {"input": search_input},
-        tool_name="check_availability",
+        tool_name=tool_name,
     )
     payload = data.get("searchSynclyMeetings", {}) if isinstance(data, dict) else {}
-    events = payload.get("data") or []
-
-    range_start = datetime.fromisoformat(startDateTime)
-    range_end = datetime.fromisoformat(endDateTime)
+    events = [event for event in (payload.get("data") or []) if isinstance(event, dict)]
+    total_events = _pagination_total(payload)
+    if total_events is not None and total_events > len(events):
+        raise ToolError(
+            "Availability range has too many busy events to compute safely. Narrow the date range and try again.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
 
     intervals: list[tuple[datetime, datetime]] = []
     for event in events:
@@ -748,10 +1133,9 @@ async def check_availability(
         event_end_raw = event.get("endDateTime")
         if not isinstance(event_start_raw, str) or not isinstance(event_end_raw, str):
             continue
-        try:
-            event_start = datetime.fromisoformat(event_start_raw)
-            event_end = datetime.fromisoformat(event_end_raw)
-        except ValueError:
+        event_start = _parse_optional_iso_datetime(event_start_raw)
+        event_end = _parse_optional_iso_datetime(event_end_raw)
+        if event_start is None or event_end is None:
             continue
         if event_end <= range_start or event_start >= range_end:
             continue
@@ -827,10 +1211,10 @@ async def create_meeting(
     meetingLink: str | None = None,
     recurrence: dict[str, Any] | None = None,
     purposeUuid: str | None = None,
-    attendeeEmails: list[str] | None = None,
+    attendeeEmails: AttendeeEmailList | None = None,
     sendUpdates: SendUpdates | None = None,
     createMeetLink: bool = True,
-    attachments: list[dict[str, Any]] | None = None,
+    attachments: MeetingAttachmentList | None = None,
 ) -> dict[str, Any]:
     """
     Create a meeting in the user's connected calendar.
@@ -850,9 +1234,13 @@ async def create_meeting(
         createMeetLink: Auto-create a video meeting link for the event.
         attachments: List of ``{file_id, name}`` dicts. When provided, the
             corresponding files are attached to the calendar event (Google Drive
-            links for Google Calendar; inline attachments for Outlook). Entries
-            without a ``file_id`` are skipped.
+            links for Google Calendar; inline attachments for Outlook).
     """
+    tool_name = "create_meeting"
+    name = _required_text(name, field_name="name", tool_name=tool_name)
+    _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
+    attendeeEmails = _validate_email_list(attendeeEmails, field_name="attendeeEmails", tool_name=tool_name)
+
     input_payload: dict[str, Any] = {
         "name": name,
         "startDateTime": startDateTime,
@@ -877,22 +1265,17 @@ async def create_meeting(
         input_payload["attendeeEmails"] = attendeeEmails
     if sendUpdates is not None:
         input_payload["sendUpdates"] = sendUpdates
-    if attachments:
-        mapped = [
-            {"fileId": a["file_id"], "name": a.get("name")}
-            for a in attachments
-            if isinstance(a, dict) and a.get("file_id")
-        ]
-        if mapped:
-            input_payload["attachments"] = mapped
+    attachment_payload = _calendar_attachments_payload(attachments, tool_name=tool_name)
+    if attachment_payload is not None:
+        input_payload["attachments"] = attachment_payload
 
     data = await execute_graphql(
         "NewMeeting",
         CREATE_MEETING_MUTATION,
         {"input": input_payload},
-        tool_name="create_meeting",
+        tool_name=tool_name,
     )
-    result = extract_graphql_payload(data, "newMeeting", tool_name="create_meeting")
+    result = extract_graphql_payload(data, "newMeeting", tool_name=tool_name)
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
         "meeting": _format_meeting(meeting) if meeting else None,
@@ -924,9 +1307,9 @@ async def update_meeting(
     timezone: str | None = None,
     startDateTime: str | None = None,
     endDateTime: str | None = None,
-    attendeeEmails: list[str] | None = None,
-    addAttendeeEmails: list[str] | None = None,
-    removeAttendeeEmails: list[str] | None = None,
+    attendeeEmails: AttendeeEmailList | None = None,
+    addAttendeeEmails: AttendeeEmailList | None = None,
+    removeAttendeeEmails: AttendeeEmailList | None = None,
 ) -> dict[str, Any]:
     """
     Update a calendar meeting.
@@ -944,24 +1327,47 @@ async def update_meeting(
         addAttendeeEmails: Email addresses to add to the existing attendee list.
         removeAttendeeEmails: Email addresses to remove from the existing attendee list.
     """
+    tool_name = "update_meeting"
+    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    if name is not None:
+        name = _required_text(name, field_name="name", tool_name=tool_name)
+    if startDateTime is not None:
+        _parse_iso_datetime(startDateTime, field_name="startDateTime", tool_name=tool_name)
+    if endDateTime is not None:
+        _parse_iso_datetime(endDateTime, field_name="endDateTime", tool_name=tool_name)
+    if startDateTime is not None and endDateTime is not None:
+        _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
+
     # Resolve add/remove into a full attendee list by fetching current attendees.
-    resolved_attendees = attendeeEmails
+    resolved_attendees = _validate_email_list(attendeeEmails, field_name="attendeeEmails", tool_name=tool_name)
     if addAttendeeEmails or removeAttendeeEmails:
         if attendeeEmails is not None:
             raise ToolError(
                 "Cannot use attendeeEmails with addAttendeeEmails/removeAttendeeEmails. Use one or the other.",
-                tool_name="update_meeting",
+                tool_name=tool_name,
             )
-        meeting_detail = await _fetch_meeting_detail(meetingUuid)
+        emails_to_add = _validate_email_list(addAttendeeEmails, field_name="addAttendeeEmails", tool_name=tool_name)
+        emails_to_remove = _validate_email_list(
+            removeAttendeeEmails, field_name="removeAttendeeEmails", tool_name=tool_name
+        )
+        meeting_detail = await _fetch_meeting_for_update(meetingUuid)
         if not meeting_detail:
-            raise ToolError(f"Meeting {meetingUuid} not found", tool_name="update_meeting")
+            raise ToolError(f"Meeting {meetingUuid} not found", tool_name=tool_name)
 
-        current = {(a.get("email") or "").lower() for a in (meeting_detail.get("attendees") or []) if a.get("email")}
-        if addAttendeeEmails:
-            current |= {e.lower() for e in addAttendeeEmails}
-        if removeAttendeeEmails:
-            current -= {e.lower() for e in removeAttendeeEmails}
-        resolved_attendees = sorted(current)
+        current_by_address = {
+            email.lower(): email
+            for attendee in meeting_detail.get("attendees") or []
+            if isinstance(attendee, dict)
+            and isinstance(email := attendee.get("email"), str)
+            and EMAIL_RE.fullmatch(email)
+        }
+        if emails_to_add:
+            for email in emails_to_add:
+                current_by_address.setdefault(email.lower(), email)
+        if emails_to_remove:
+            for email in emails_to_remove:
+                current_by_address.pop(email.lower(), None)
+        resolved_attendees = sorted(current_by_address.values(), key=str.lower)
 
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
@@ -985,9 +1391,9 @@ async def update_meeting(
         "UpdateMeeting",
         UPDATE_MEETING_MUTATION,
         {"input": input_payload},
-        tool_name="update_meeting",
+        tool_name=tool_name,
     )
-    result = extract_graphql_payload(data, "updateMeeting", tool_name="update_meeting")
+    result = extract_graphql_payload(data, "updateMeeting", tool_name=tool_name)
     meeting = result.get("meeting") if isinstance(result, dict) else None
     return {
         "success": result.get("success", False),
@@ -1022,6 +1428,8 @@ async def delete_meeting(
         scope: For recurring events: delete one instance or the whole series.
         sendUpdates: Email notification mode.
     """
+    tool_name = "delete_meeting"
+    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
         input_payload["scope"] = scope
@@ -1032,9 +1440,9 @@ async def delete_meeting(
         "DeleteMeeting",
         DELETE_MEETING_MUTATION,
         {"input": input_payload},
-        tool_name="delete_meeting",
+        tool_name=tool_name,
     )
-    result = extract_graphql_payload(data, "deleteMeeting", tool_name="delete_meeting")
+    result = extract_graphql_payload(data, "deleteMeeting", tool_name=tool_name)
     return {
         "success": result.get("success", False),
         "deletedCount": result.get("deletedMeetingsCount", 0),
@@ -1048,9 +1456,9 @@ async def delete_meeting(
     name="get_transcript",
     label="Get Meeting Transcript",
     description=(
-        "Get the full transcript text for a meeting. Returns readable text with speaker "
-        "labels and participant names. Use get_transcript_summary instead when you need "
-        "a concise overview with action items."
+        "Get bounded transcript text for a meeting. Returns up to the first 40,000 characters "
+        "with speaker labels, participant names, and truncation metadata. Use get_transcript_summary "
+        "when you need a concise overview with action items."
     ),
     tags=["meetings", "recall", "transcript", "graphql"],
     group="Meetings",
@@ -1058,32 +1466,37 @@ async def delete_meeting(
 )
 async def get_transcript(meetingId: str) -> dict[str, Any]:
     """
-    Get meeting transcript text with speaker labels.
+    Get meeting transcript text with speaker labels, bounded for chat context.
 
     Args:
         meetingId: UUID of the meeting.
     """
-    if not meetingId or not meetingId.strip():
-        raise ToolError(
-            "meetingId is required.",
-            tool_name="get_transcript",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+    tool_name = "get_transcript"
+    meetingId = _validate_required_id(meetingId, field_name="meetingId", tool_name=tool_name)
 
     data = await execute_graphql(
         "MeetingTranscript",
         GET_MEETING_TRANSCRIPT_QUERY,
-        {"uuid": meetingId.strip()},
-        tool_name="get_transcript",
+        {"uuid": meetingId},
+        tool_name=tool_name,
     )
     meeting = data.get("meeting") if isinstance(data, dict) else None
     if not meeting:
-        raise ToolError(f"Meeting {meetingId} not found.", tool_name="get_transcript")
+        raise ToolError(f"Meeting {meetingId} not found.", tool_name=tool_name)
     transcripts = meeting.get("transcripts") or []
     if not transcripts:
-        return {"meeting_id": meetingId, "text": "", "participants": []}
+        return {
+            "meeting_id": meetingId,
+            "text": "",
+            "participants": [],
+            "text_char_count": 0,
+            "text_truncated": False,
+        }
     text = extract_transcript_text(transcripts) or ""
+    text_char_count = len(text)
+    text_truncated = text_char_count > MAX_TRANSCRIPT_TEXT_CHARS
+    if text_truncated:
+        text = text[:MAX_TRANSCRIPT_TEXT_CHARS]
 
     participant_names: list[str] = []
     for t in transcripts:
@@ -1112,7 +1525,14 @@ async def get_transcript(meetingId: str) -> dict[str, Any]:
         else:
             participants.append({"name": name})
 
-    return {"meeting_id": meetingId, "text": text, "participants": participants}
+    return {
+        "meeting_id": meetingId,
+        "text": text,
+        "participants": participants,
+        "text_char_count": text_char_count,
+        "text_truncated": text_truncated,
+        "text_char_limit": MAX_TRANSCRIPT_TEXT_CHARS,
+    }
 
 
 @depends_on_client("graphql")
@@ -1142,18 +1562,27 @@ async def manage_recording_bot(
         action: 'schedule' to add a bot, 'remove' to cancel it.
         forAllFutureInstances: Apply to future recurring instances too (default: false).
     """
+    tool_name = "manage_recording_bot"
+    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    if action not in ("schedule", "remove"):
+        raise ToolError(
+            "action must be 'schedule' or 'remove'.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
     if action == "schedule":
         return await execute_graphql(
             "ScheduleBotForMeeting",
             SCHEDULE_BOT_FOR_MEETING_MUTATION,
             {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
-            tool_name="manage_recording_bot",
+            tool_name=tool_name,
         )
     return await execute_graphql(
         "DeleteBotForMeeting",
         DELETE_BOT_FOR_MEETING_MUTATION,
         {"input": {"meetingUuid": meetingUuid, "forAllFutureInstances": forAllFutureInstances}},
-        tool_name="manage_recording_bot",
+        tool_name=tool_name,
     )
 
 
@@ -1209,16 +1638,17 @@ async def edit_meeting_purpose(
         purposeName: Purpose name (e.g. "Demo"). Resolved automatically. Provide purposeName or purposeUuid.
         purposeUuid: Purpose UUID. Provide purposeName or purposeUuid.
     """
-    meeting_uuid = uuid.strip() if isinstance(uuid, str) else ""
-    if not meeting_uuid:
-        raise ToolError("uuid is required", tool_name="edit_meeting_purpose")
+    tool_name = "edit_meeting_purpose"
+    meeting_uuid = _validate_required_id(uuid, field_name="uuid", tool_name=tool_name)
+    if purposeName is not None and purposeUuid is not None:
+        raise ToolError("Provide purposeName or purposeUuid, not both.", tool_name=tool_name)
 
-    field_uuid, options = await _get_meeting_purpose_field_mapping(tool_name="edit_meeting_purpose")
+    field_uuid, options = await _get_meeting_purpose_field_mapping(tool_name=tool_name)
     purpose = _resolve_meeting_purpose_value(
         purpose_name=purposeName,
         purpose_uuid=purposeUuid,
         options=options,
-        tool_name="edit_meeting_purpose",
+        tool_name=tool_name,
     )
 
     data = await execute_graphql(
@@ -1232,13 +1662,13 @@ async def edit_meeting_purpose(
                 "value": purpose["value"],
             }
         },
-        tool_name="edit_meeting_purpose",
+        tool_name=tool_name,
     )
     payload = data.get("upsertFieldObjectValue", {}) if isinstance(data, dict) else {}
     if not isinstance(payload, dict) or not payload.get("success"):
         raise ToolError(
             "Failed to set meeting purpose via upsertFieldObjectValue",
-            tool_name="edit_meeting_purpose",
+            tool_name=tool_name,
         )
 
     return {
@@ -1298,25 +1728,20 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
     Args:
         meetingUuid: UUID of the meeting to get the note for.
     """
-    if not meetingUuid or not meetingUuid.strip():
-        raise ToolError(
-            "meetingUuid is required.",
-            tool_name="get_meeting_note",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+    tool_name = "get_meeting_note"
+    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
 
     data = await execute_graphql(
         "GetMeetingNote",
         GET_MEETING_NOTE_QUERY,
-        {"uuid": meetingUuid.strip()},
-        tool_name="get_meeting_note",
+        {"uuid": meetingUuid},
+        tool_name=tool_name,
     )
     meeting = data.get("meeting") if isinstance(data, dict) else None
     if not isinstance(meeting, dict):
         raise ToolError(
             f"Meeting not found: {meetingUuid}",
-            tool_name="get_meeting_note",
+            tool_name=tool_name,
             is_retryable=False,
             error_type="NOT_FOUND",
         )
@@ -1374,13 +1799,8 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
         meetingId: UUID of the meeting to summarize.
         force: Regenerate the summary from the transcript even if a cached summary exists.
     """
-    if not meetingId or not meetingId.strip():
-        raise ToolError(
-            "meetingId is required.",
-            tool_name="get_transcript_summary",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+    tool_name = "get_transcript_summary"
+    meeting_id = _validate_required_id(meetingId, field_name="meetingId", tool_name=tool_name)
 
     from tools.meetings.transcript_summary import (
         NoTranscriptError,
@@ -1391,12 +1811,11 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
         summarize_transcript,
     )
 
-    normalized_meeting_id = meetingId.strip()
     try:
-        result = await summarize_transcript(normalized_meeting_id, force=force)
+        result = await summarize_transcript(meeting_id, force=force)
     except TranscriptNotFoundError:
         return {
-            "meeting_id": normalized_meeting_id,
+            "meeting_id": meeting_id,
             "has_transcript": False,
             "reason": "meeting_not_found",
             "summary": None,
@@ -1405,7 +1824,7 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
         }
     except NoTranscriptError:
         return {
-            "meeting_id": normalized_meeting_id,
+            "meeting_id": meeting_id,
             "has_transcript": False,
             "reason": "no_transcript",
             "summary": None,
@@ -1414,7 +1833,7 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
         }
     except TranscriptPendingError:
         return {
-            "meeting_id": normalized_meeting_id,
+            "meeting_id": meeting_id,
             "has_transcript": False,
             "reason": "transcript_pending",
             "summary": None,
@@ -1422,9 +1841,9 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
             "risks": [],
         }
     except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
-        logger.warning(f"Transcript summary generation failed for meeting {normalized_meeting_id}: {exc}")
+        logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {redact_text(str(exc))}")
         return {
-            "meeting_id": normalized_meeting_id,
+            "meeting_id": meeting_id,
             "has_transcript": True,
             "reason": "generation_failed",
             "summary": None,
@@ -1450,8 +1869,8 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
 )
 async def search_transcripts(
     query: str,
-    limit: int = 10,
-    days: int = 90,
+    limit: TranscriptSearchLimit = 10,
+    days: TranscriptSearchDays = 90,
 ) -> dict[str, Any]:
     """
     Search meeting transcript text by keyword.
@@ -1461,13 +1880,15 @@ async def search_transcripts(
         limit: Max results to return (default 10).
         days: Only search transcripts from the last N days (default 90).
     """
-    if not query or not query.strip():
-        raise ToolError("query is required", tool_name="search_transcripts")
+    tool_name = "search_transcripts"
+    query = _required_text(query, field_name="query", tool_name=tool_name)
+    limit = _validate_int_range(limit, field_name="limit", min_value=1, max_value=50, tool_name=tool_name)
+    days = _validate_int_range(days, field_name="days", min_value=1, max_value=365, tool_name=tool_name)
 
     variables = {
         "input": {
-            "query": query.strip(),
-            "limit": min(limit, 50),
+            "query": query,
+            "limit": limit,
             "days": days,
         }
     }
@@ -1476,9 +1897,9 @@ async def search_transcripts(
         "SearchTranscripts",
         SEARCH_TRANSCRIPTS_QUERY,
         variables,
-        tool_name="search_transcripts",
+        tool_name=tool_name,
     )
-    payload = extract_graphql_payload(data, "searchTranscripts", tool_name="search_transcripts")
+    payload = extract_graphql_payload(data, "searchTranscripts", tool_name=tool_name)
     results = payload.get("results", [])
 
     return {

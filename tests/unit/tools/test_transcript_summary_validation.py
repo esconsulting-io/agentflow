@@ -40,32 +40,33 @@ def test_value_preview_redacts_string_content(ts):
     assert "customer" not in preview
 
 
-def test_coerce_array_payload_logs_invalid_json_string(ts, monkeypatch):
+def test_summary_list_payload_logs_string_mismatch(ts, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
 
-    result = ts._coerce_array_payload("{not-json", field_name="action_items", meeting_id="m-1")
+    result = ts._summary_list_payload("{not-json", field_name="action_items", meeting_id="m-1")
 
     assert result == []
     assert len(warnings) == 1
-    assert "failed JSON decode" in warnings[0]
+    assert "type mismatch" in warnings[0]
+    assert "actual=str" in warnings[0]
     assert "action_items" in warnings[0]
     assert "m-1" in warnings[0]
 
 
-def test_coerce_array_payload_logs_non_array_json(ts, monkeypatch):
+def test_summary_list_payload_logs_non_array_mismatch(ts, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
 
-    result = ts._coerce_array_payload('{"a":1}', field_name="risks", meeting_id="m-2")
+    result = ts._summary_list_payload({"a": 1}, field_name="risks", meeting_id="m-2")
 
     assert result == []
     assert len(warnings) == 1
-    assert "decoded JSON was not an array" in warnings[0]
-    assert "decoded_type=dict" in warnings[0]
+    assert "type mismatch" in warnings[0]
+    assert "actual=dict" in warnings[0]
 
 
-def test_normalize_llm_summary_payload_requires_non_empty_summary(ts):
+def test_validate_llm_summary_payload_requires_non_empty_summary(ts):
     payload = {
         "summary": "   ",
         "action_items": [{"description": "Do thing"}],
@@ -73,7 +74,7 @@ def test_normalize_llm_summary_payload_requires_non_empty_summary(ts):
     }
 
     with pytest.raises(ValueError) as exc_info:
-        ts._normalize_llm_summary_payload(payload, "meeting-1")
+        ts._validate_llm_summary_payload(payload, "meeting-1")
 
     message = str(exc_info.value)
     assert "missing non-empty summary" in message
@@ -81,8 +82,8 @@ def test_normalize_llm_summary_payload_requires_non_empty_summary(ts):
     assert "summary_preview=type=str,len=3" in message
 
 
-def test_normalize_action_items_requires_title(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_requires_title(ts):
+    result = ts._summary_action_items(
         [{"owner": "Sam", "description": "Prepare draft", "due": None}],
         "meeting-no-title",
     )
@@ -90,27 +91,17 @@ def test_normalize_action_items_requires_title(ts):
     assert result == []
 
 
-def test_normalize_action_items_accepts_name_alias(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_requires_title_field(ts):
+    result = ts._summary_action_items(
         [{"name": "Prepare draft", "owner": "Sam", "description": "Prepare draft for review", "due": None}],
-        "meeting-name-alias",
+        "meeting-title-required",
     )
 
-    assert result == [
-        {
-            "title": "Prepare draft",
-            "owner": "Sam",
-            "description": "Prepare draft for review",
-            "due": None,
-            "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
-        }
-    ]
+    assert result == []
 
 
-def test_normalize_action_items_keeps_valid_linked_account(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_keeps_valid_linked_account(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -138,8 +129,8 @@ def test_normalize_action_items_keeps_valid_linked_account(ts):
     ]
 
 
-def test_normalize_action_items_overrides_valid_linked_account_name_from_context(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_overrides_valid_linked_account_name_from_context(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -168,8 +159,8 @@ def test_normalize_action_items_overrides_valid_linked_account_name_from_context
     ]
 
 
-def test_normalize_action_items_drops_unknown_linked_account(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_drops_unknown_linked_account(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -198,8 +189,8 @@ def test_normalize_action_items_drops_unknown_linked_account(ts):
     ]
 
 
-def test_normalize_action_items_drops_linked_account_without_authoritative_name(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_drops_linked_account_without_authoritative_name(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -228,8 +219,8 @@ def test_normalize_action_items_drops_linked_account_without_authoritative_name(
     ]
 
 
-def test_normalize_action_items_drops_ungrounded_linked_account_without_context(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_drops_ungrounded_linked_account_without_context(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -257,8 +248,8 @@ def test_normalize_action_items_drops_ungrounded_linked_account_without_context(
     ]
 
 
-def test_normalize_action_items_can_preserve_existing_linked_account_fields(ts):
-    result = ts._normalize_action_items(
+def test_summary_action_items_can_preserve_existing_linked_account_fields(ts):
+    result = ts._summary_action_items(
         [
             {
                 "title": "Send renewal plan",
@@ -287,41 +278,44 @@ def test_normalize_action_items_can_preserve_existing_linked_account_fields(ts):
     ]
 
 
-def test_normalize_action_items_legacy_description_fallback_only_when_enabled(ts):
-    legacy_item = [{"owner": "Sam", "description": "Prepare draft for review", "due": None}]
+def test_summary_action_items_drops_description_only_items(ts):
+    description_only_item = [{"owner": "Sam", "description": "Prepare draft for review", "due": None}]
 
-    default_result = ts._normalize_action_items(legacy_item, "meeting-legacy-default")
-    fallback_result = ts._normalize_action_items(
-        legacy_item,
-        "meeting-legacy-fallback",
-        allow_legacy_description_title_fallback=True,
-    )
-
-    assert default_result == []
-    assert fallback_result == [
-        {
-            "title": "Prepare draft for review",
-            "owner": "Sam",
-            "description": "Prepare draft for review",
-            "due": None,
-            "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
-        }
-    ]
+    assert ts._summary_action_items(description_only_item, "meeting-description-only") == []
 
 
-def test_normalize_risks_coerces_invalid_severity_without_drop(ts, monkeypatch):
+def test_summary_risks_drops_invalid_severity(ts, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
 
-    result = ts._normalize_risks(
+    result = ts._summary_risks(
         [{"description": "Potential blocker", "severity": "urgent"}],
         "meeting-3",
     )
 
-    assert result == [{"description": "Potential blocker", "severity": None}]
-    assert any("severity_normalized_to_null=1" in warning for warning in warnings)
+    assert result == []
+    assert any("dropped_invalid_severity=1" in warning for warning in warnings)
+
+
+def test_summary_action_items_drops_invalid_priority(ts, monkeypatch):
+    warnings: list[str] = []
+    monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
+
+    result = ts._summary_action_items(
+        [
+            {
+                "title": "Send plan",
+                "owner": "Sam",
+                "description": "Send the plan.",
+                "due": None,
+                "priority": "urgent",
+            }
+        ],
+        "meeting-invalid-priority",
+    )
+
+    assert result == []
+    assert any("dropped_invalid_priority=1" in warning for warning in warnings)
 
 
 def test_build_due_date_context_includes_reference_date_contract(ts):
@@ -456,19 +450,18 @@ async def test_summarize_transcript_raises_execution_error_before_validation(ts,
 
 
 @pytest.mark.asyncio
-async def test_summarize_transcript_cached_summary_normalizes_invalid_action_items(ts, monkeypatch):
+async def test_summarize_transcript_cached_summary_drops_invalid_action_items(ts, monkeypatch):
     async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
-        if operation_name == "MeetingWithTranscript":
+        if operation_name == "MeetingTranscriptSummary":
             return {
                 "meeting": {
                     "uuid": "meeting-cached",
                     "transcriptSummary": "Cached summary",
                     "transcriptActionItems": "not-json",
-                    "transcriptRisks": [],
-                    "transcripts": [{"raw": "speaker: hello world"}],
+                    "transcriptRisks": "not-json",
                 }
             }
-        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+        raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
 
@@ -478,47 +471,141 @@ async def test_summarize_transcript_cached_summary_normalizes_invalid_action_ite
     assert result["summary"] == "Cached summary"
     assert result["has_transcript"] is True
     assert result["action_items"] == []
+    assert result["risks"] == []
 
 
 @pytest.mark.asyncio
-async def test_summarize_transcript_cached_summary_keeps_legacy_items_without_title(ts, monkeypatch):
-    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+async def test_summarize_transcript_fetches_transcript_only_after_cache_miss(ts, monkeypatch):
+    operations: list[str] = []
+    saved_inputs: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, _query, variables, **_kwargs):
+        operations.append(operation_name)
+        if operation_name == "MeetingTranscriptSummary":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cache-miss",
+                    "transcriptSummary": None,
+                    "transcriptActionItems": None,
+                    "transcriptRisks": None,
+                }
+            }
         if operation_name == "MeetingWithTranscript":
             return {
                 "meeting": {
-                    "uuid": "meeting-cached-legacy",
+                    "uuid": "meeting-cache-miss",
+                    "transcriptSummary": None,
+                    "transcriptActionItems": None,
+                    "transcriptRisks": None,
+                    "transcripts": [{"raw": "Sam: Send the plan."}],
+                }
+            }
+        if operation_name == "SaveTranscriptSummary":
+            saved_inputs.append(variables["input"])
+            return {"saveTranscriptSummary": {"success": True, "meetingUuid": variables["input"]["meetingUuid"]}}
+        raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
+
+    async def fake_execute_operation(_config, tenant_id=None):  # noqa: ARG001
+        return [
+            {
+                "id": "meeting-cache-miss",
+                "result": {
+                    "summary": "The plan was discussed.",
+                    "action_items": [
+                        {
+                            "title": "Send plan",
+                            "owner": "Sam",
+                            "description": "Send the plan.",
+                            "due": None,
+                            "priority": "medium",
+                            "linked_account_id": None,
+                            "linked_account_name": None,
+                        }
+                    ],
+                    "risks": [],
+                },
+            }
+        ]
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ts, "execute_operation", fake_execute_operation)
+
+    result = await ts.summarize_transcript("meeting-cache-miss", force=False)
+
+    assert operations == ["MeetingTranscriptSummary", "MeetingWithTranscript", "SaveTranscriptSummary"]
+    assert result["summary"] == "The plan was discussed."
+    assert saved_inputs[0]["meetingUuid"] == "meeting-cache-miss"
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_logs_unsuccessful_writeback(ts, monkeypatch):
+    warnings: list[str] = []
+
+    async def fake_execute_graphql(operation_name, _query, variables, **_kwargs):
+        if operation_name == "MeetingWithTranscript":
+            return {
+                "meeting": {
+                    "uuid": "meeting-writeback-false",
+                    "transcriptSummary": None,
+                    "transcriptActionItems": None,
+                    "transcriptRisks": None,
+                    "transcripts": [{"raw": "Sam: Send the plan."}],
+                }
+            }
+        if operation_name == "SaveTranscriptSummary":
+            return {"saveTranscriptSummary": {"success": False, "meetingUuid": variables["input"]["meetingUuid"]}}
+        raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
+
+    async def fake_execute_operation(_config, tenant_id=None):  # noqa: ARG001
+        return [
+            {
+                "id": "meeting-writeback-false",
+                "result": {
+                    "summary": "The plan was discussed.",
+                    "action_items": [],
+                    "risks": [],
+                },
+            }
+        ]
+
+    monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ts, "execute_operation", fake_execute_operation)
+    monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
+
+    result = await ts.summarize_transcript("meeting-writeback-false", force=True)
+
+    assert result["summary"] == "The plan was discussed."
+    assert any("writeback reported unsuccessful" in message for message in warnings)
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_cached_summary_drops_items_without_title(ts, monkeypatch):
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        if operation_name == "MeetingTranscriptSummary":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached-missing-title",
                     "transcriptSummary": "Cached summary",
                     "transcriptActionItems": [{"owner": "Sam", "description": "Prepare draft for review", "due": None}],
                     "transcriptRisks": [],
-                    "transcripts": [{"raw": "speaker: hello world"}],
                 }
             }
-        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+        raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
 
-    result = await ts.summarize_transcript("meeting-cached-legacy", force=False)
+    result = await ts.summarize_transcript("meeting-cached-missing-title", force=False)
 
-    assert result["meeting_id"] == "meeting-cached-legacy"
+    assert result["meeting_id"] == "meeting-cached-missing-title"
     assert result["summary"] == "Cached summary"
     assert result["has_transcript"] is True
-    assert result["action_items"] == [
-        {
-            "title": "Prepare draft for review",
-            "owner": "Sam",
-            "description": "Prepare draft for review",
-            "due": None,
-            "priority": "medium",
-            "linked_account_id": None,
-            "linked_account_name": None,
-        }
-    ]
+    assert result["action_items"] == []
 
 
 @pytest.mark.asyncio
 async def test_summarize_transcript_cached_summary_preserves_linked_account_fields(ts, monkeypatch):
     async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
-        if operation_name == "MeetingWithTranscript":
+        if operation_name == "MeetingTranscriptSummary":
             return {
                 "meeting": {
                     "uuid": "meeting-cached-linked-account",
@@ -535,10 +622,9 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
                         }
                     ],
                     "transcriptRisks": [],
-                    "transcripts": [{"raw": "speaker: hello world"}],
                 }
             }
-        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+        raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
 
@@ -563,7 +649,7 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
     monkeypatch,
 ):
     async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
-        if operation_name == "MeetingWithTranscript":
+        if operation_name == "MeetingTranscriptSummary":
             return {
                 "meeting": {
                     "uuid": "meeting-cached-linked-account",
@@ -580,10 +666,9 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
                         }
                     ],
                     "transcriptRisks": [],
-                    "transcripts": [{"raw": "speaker: hello world"}],
                 }
             }
-        raise AssertionError("Only MeetingWithTranscript should be queried for cached summary path")
+        raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
 

@@ -13,11 +13,12 @@ import asyncio
 from collections import OrderedDict
 import json
 import re
-from typing import Any
+from typing import Any, cast
 from xml.parsers.expat import ExpatError
 
 import asyncpg
 import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
 
 from framework.artifacts.defaults import load_artifact_defaults
@@ -89,7 +90,7 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
     """
     lock = _tenant_refresh_locks.setdefault(tenant_id, asyncio.Lock())
     async with lock:
-        db = await get_database()
+        db = cast(Any, await get_database())
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.text("SELECT name, supports_streaming FROM artifacts WHERE is_active = true")
@@ -109,7 +110,7 @@ async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
     """
     try:
         await refresh_tenant_artifact_types(tenant_id)
-    except (RuntimeError, OSError, asyncpg.PostgresError, sa.exc.SQLAlchemyError) as exc:
+    except (RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
         logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
 
 
@@ -232,6 +233,19 @@ def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: st
     return xml_content[opening_tag_match.end() : closing_tag_index]
 
 
+def _merge_calendar_attrs(parsed_payload: dict[str, Any], xml_content: str) -> dict[str, Any]:
+    """Preserve calendar view attrs that cache-ref expansion keeps on the XML tag."""
+    opening_tag_match = re.search(r"<calendar\s+([^>]*)>", xml_content, re.IGNORECASE)
+    if not opening_tag_match:
+        return parsed_payload
+
+    attrs = dict(re.findall(r'([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"', opening_tag_match.group(1)))
+    for key in ("start_date", "end_date", "view"):
+        if key in attrs and key not in parsed_payload:
+            parsed_payload[key] = attrs[key]
+    return parsed_payload
+
+
 def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
     """
     Parse a JSON object/array payload from artifact inner text.
@@ -332,6 +346,8 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
         if inner_content is not None:
             parsed_json_payload = _parse_json_payload(inner_content)
             if parsed_json_payload is not None:
+                if artifact_type == "calendar":
+                    return _merge_calendar_attrs(parsed_json_payload, xml_content)
                 return parsed_json_payload
 
             # Mid path: extract <key>value</key> pairs as raw text.
