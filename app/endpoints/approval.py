@@ -472,25 +472,11 @@ async def cleanup_expired_approvals(current_user: Auth0User = Depends(get_curren
     """
     try:
         approval_manager = get_approval_manager()
-
-        # Get expired requests before cleanup
-        pending = await approval_manager.get_pending_approvals(include_expired=True)
-        expired_before = len([a for a in pending if a.is_expired()])
-
-        # Perform cleanup
-        await approval_manager.cleanup_expired_requests()
-
-        # Count remaining
-        pending_after = await approval_manager.get_pending_approvals(include_expired=True)
-        expired_after = len([a for a in pending_after if a.is_expired()])
-
-        cleaned_up = expired_before - expired_after
+        cleaned_up = await approval_manager.cleanup_expired_requests()
 
         return {
             "success": True,
             "message": f"Cleaned up {cleaned_up} expired approval requests",
-            "expired_before": expired_before,
-            "expired_after": expired_after,
             "cleaned_up": cleaned_up,
             "performed_by": current_user.auth0_user_id,
         }

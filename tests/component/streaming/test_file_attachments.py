@@ -516,8 +516,8 @@ def test_json_parser():
 
         assert "text" in result
         assert "JSON File" in result["text"]
-        assert "structured" in result
-        assert result["structured"]["data"]["name"] == "John"
+        assert '"name": "John"' in result["text"]
+        assert "summary" in result
 
 
 def test_image_parser_basic():

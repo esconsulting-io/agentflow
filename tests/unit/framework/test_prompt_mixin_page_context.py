@@ -364,56 +364,6 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
 
 
 # ---------------------------------------------------------------------------
-# _extract_runtime_block
-# ---------------------------------------------------------------------------
-
-
-def test_extract_runtime_block_returns_content_when_present():
-    reminder = PromptMixin._extract_runtime_block(
-        {"runtime_prompt_blocks": {"page": "<page_context>home</page_context>"}},
-        "page",
-    )
-    assert reminder == "<page_context>home</page_context>"
-
-
-def test_extract_runtime_block_returns_none_when_no_request_context():
-    assert PromptMixin._extract_runtime_block(None, "page") is None
-    assert PromptMixin._extract_runtime_block({}, "page") is None
-
-
-def test_extract_runtime_block_returns_none_when_runtime_blocks_missing():
-    assert PromptMixin._extract_runtime_block({"user_name": "Ada"}, "page") is None
-
-
-def test_extract_runtime_block_returns_none_when_key_missing():
-    assert PromptMixin._extract_runtime_block({"runtime_prompt_blocks": {"crm_context": "c"}}, "page") is None
-
-
-def test_extract_runtime_block_returns_none_for_non_string_value():
-    assert PromptMixin._extract_runtime_block({"runtime_prompt_blocks": {"page": {"x": 1}}}, "page") is None
-
-
-def test_extract_runtime_block_returns_none_for_whitespace_only():
-    assert PromptMixin._extract_runtime_block({"runtime_prompt_blocks": {"page": "   \n  "}}, "page") is None
-
-
-def test_extract_runtime_block_strips_surrounding_whitespace():
-    reminder = PromptMixin._extract_runtime_block(
-        {"runtime_prompt_blocks": {"page": "\n  <page_context>home</page_context>  \n"}},
-        "page",
-    )
-    assert reminder == "<page_context>home</page_context>"
-
-
-def test_extract_runtime_block_works_for_selection_key_too():
-    reminder = PromptMixin._extract_runtime_block(
-        {"runtime_prompt_blocks": {"selection": "<selection_context>acct_123</selection_context>"}},
-        "selection",
-    )
-    assert reminder == "<selection_context>acct_123</selection_context>"
-
-
-# ---------------------------------------------------------------------------
 # _build_runtime_system_context_blocks integration
 # ---------------------------------------------------------------------------
 

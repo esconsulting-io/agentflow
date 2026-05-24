@@ -240,8 +240,8 @@ class ApprovalManager:
         """Get approval statistics for all tools."""
         return self.approval_stats.copy()
 
-    async def cleanup_expired_requests(self):
-        """Clean up expired approval requests."""
+    async def cleanup_expired_requests(self) -> int:
+        """Clean up expired approval requests; returns the number cleaned up."""
         expired_requests = [
             request for request in await self.get_pending_approvals(include_expired=True) if request.is_expired()
         ]
@@ -255,8 +255,10 @@ class ApprovalManager:
                     reason=f"Request timed out after {request.timeout_seconds} seconds",
                 ),
             )
-        if expired_requests:
-            logger.info(f"Cleaned up {len(expired_requests)} expired requests")
+        cleaned_up = len(expired_requests)
+        if cleaned_up:
+            logger.info(f"Cleaned up {cleaned_up} expired requests")
+        return cleaned_up
 
     async def _should_auto_approve(self, request: ApprovalRequest, config: ApprovalConfig) -> bool:
         """Check if request should be auto-approved based on history."""

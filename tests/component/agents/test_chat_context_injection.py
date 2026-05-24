@@ -132,7 +132,12 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             context_refs,
             managed_access_grant_sources,
         )
-        return True, SimpleNamespace(id=requested_conversation_id or "conv_test", origin_type=origin_type, metadata={})
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(
+                id=requested_conversation_id or "conv_test", origin_type=origin_type, metadata={}
+            ),
+        )
 
     async def _fake_fetch_user_profile():
         return {}

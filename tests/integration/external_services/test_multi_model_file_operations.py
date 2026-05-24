@@ -18,6 +18,7 @@ import pytest
 from framework.exceptions import ToolError
 from framework.llm.model_registry import is_supported_model
 from tools.basic.file_operations import (
+    MAX_FILE_READ_CHARS,
     list_directory,
     read_file,
     search_attachments,
@@ -171,14 +172,15 @@ class TestFileOperationsUnderStress:
             temp_path = f.name
 
         try:
-            # Test reading large file
+            # Test reading large file — capped at MAX_FILE_READ_CHARS.
             result = await read_file(temp_path)
-            assert len(result) > 900000, "Should read most of the large file content"
 
-            # Test reading with line limit
+            assert len(result) <= MAX_FILE_READ_CHARS + 200, "Large reads are capped by MAX_FILE_READ_CHARS"
+
+            # Test reading with line limit — same cap applies. A single-line file
+            # with no newlines still produces a line-limited read up to the cap.
             limited_result = await read_file(temp_path, max_lines=10)
-            # Compare by character count since the file has no newlines
-            assert len(limited_result) < len(result), "Limited read should be shorter"
+            assert len(limited_result) <= MAX_FILE_READ_CHARS, "Limited read is capped by MAX_FILE_READ_CHARS"
 
         finally:
             os.unlink(temp_path)

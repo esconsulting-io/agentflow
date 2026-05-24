@@ -199,7 +199,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
             new=AsyncMock(return_value=[]),
         ),
         patch(
-            "framework.agents.agent.Agent._build_sub_agent_scoped_history",
+            "framework.batch.processor.build_sub_agent_scoped_history",
             return_value=[],
         ),
         patch(

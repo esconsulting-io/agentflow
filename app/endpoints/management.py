@@ -181,13 +181,13 @@ async def _build_agent_info(
     callers (e.g. ``GET /agent/{id}``) get an automatic lookup so the
     response stays consistent with the list endpoint.
     """
-    from framework.utils.icon_resolver import IconResolver
+    from framework.utils.icon_resolver import get_icon_metadata
 
     if isinstance(tenant_override, _MissingOverride):
         tenant_override = await get_agent_display_name_override(agent.name)
 
     icon_color = getattr(agent, "icon_color", None) or getattr(agent.config, "icon_color", None)
-    icon_metadata = IconResolver.get_icon_metadata(
+    icon_metadata = get_icon_metadata(
         icon=agent.icon,
         icon_type=agent.icon_type,
         icon_color=icon_color,
@@ -282,13 +282,10 @@ async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
 
 
 async def _get_persisted_tool_for_runtime_tool(runtime_tool):
-    """Resolve the persisted tools row for a runtime tool by ID, then name."""
+    """Resolve the persisted tools row for a runtime tool by ID."""
     from framework.services.tool_service import ToolService
 
-    persisted = await ToolService.get_tool(runtime_tool.id)
-    if persisted is None:
-        persisted = await ToolService.get_tool_by_name(runtime_tool.name)
-    return persisted
+    return await ToolService.get_tool(runtime_tool.id)
 
 
 async def _apply_agent_config_updates(
@@ -689,58 +686,57 @@ async def register_tool(
 
 
 def _build_args_schema_from_code(code_str: str) -> dict:
-    """Parse a Python function and return a JSON Schema dict for its parameters."""
-    try:
-        tree = ast.parse(code_str)
-        func = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                func = node
-                break
-        if not func:
-            return {}
-        properties = {}
-        required = []
+    """Parse a Python function and return a JSON Schema dict for its parameters.
 
-        def map_type(ann: str) -> str:
-            t = ann.lower()
-            if t in {"int", "float"}:
-                return "number"
-            if t in {"str", "path", "text"}:
-                return "string"
-            if t in {"bool", "boolean"}:
-                return "boolean"
-            if t in {"list", "tuple", "set", "sequence"}:
-                return "array"
-            if t in {"dict", "mapping"}:
-                return "object"
-            return "string"
-
-        for arg in func.args.args:
-            if arg.arg in ("self", "cls"):
-                continue
-            has_default = False
-            if func.args.defaults:
-                arg_index = func.args.args.index(arg)
-                defaults_start = len(func.args.args) - len(func.args.defaults)
-                if arg_index >= defaults_start:
-                    has_default = True
-            ann = ""
-            try:
-                if arg.annotation is not None:
-                    ann = ast.unparse(arg.annotation)  # type: ignore
-            except (ValueError, TypeError):
-                ann = ""
-            json_type = map_type(ann) if ann else "string"
-            properties[arg.arg] = {"type": json_type}
-            if not has_default:
-                required.append(arg.arg)
-        schema = {"type": "object", "properties": properties}
-        if required:
-            schema["required"] = required
-        return schema
-    except (SyntaxError, ValueError, TypeError):
+    Raises ``SyntaxError`` if ``code_str`` doesn't parse — the caller is
+    expected to surface this to the user (HTTP 422) rather than silently
+    register a malformed tool.
+    """
+    tree = ast.parse(code_str)
+    func = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            func = node
+            break
+    if not func:
         return {}
+    properties = {}
+    required = []
+
+    def map_type(ann: str) -> str:
+        t = ann.lower()
+        if t in {"int", "float"}:
+            return "number"
+        if t in {"str", "path", "text"}:
+            return "string"
+        if t in {"bool", "boolean"}:
+            return "boolean"
+        if t in {"list", "tuple", "set", "sequence"}:
+            return "array"
+        if t in {"dict", "mapping"}:
+            return "object"
+        return "string"
+
+    for arg in func.args.args:
+        if arg.arg in ("self", "cls"):
+            continue
+        has_default = False
+        if func.args.defaults:
+            arg_index = func.args.args.index(arg)
+            defaults_start = len(func.args.args) - len(func.args.defaults)
+            if arg_index >= defaults_start:
+                has_default = True
+        ann = ""
+        if arg.annotation is not None:
+            ann = ast.unparse(arg.annotation)
+        json_type = map_type(ann) if ann else "string"
+        properties[arg.arg] = {"type": json_type}
+        if not has_default:
+            required.append(arg.arg)
+    schema = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return schema
 
 
 @router.post("/{id}/tools/generate")
@@ -861,7 +857,16 @@ async def generate_tool_code(
                 },
             )
 
-        args_schema = _build_args_schema_from_code(code_text)
+        try:
+            args_schema = _build_args_schema_from_code(code_text)
+        except SyntaxError as e:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_type": "TOOL_CODE_PARSE_ERROR",
+                    "message": f"Generated tool code did not parse: {e}",
+                },
+            ) from e
 
         return {
             "function_code": code_text,

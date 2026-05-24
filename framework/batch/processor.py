@@ -17,6 +17,7 @@ import uuid
 
 import aiohttp
 
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.batch.job_store import (
     count_item_statuses,
     get_pending_items,
@@ -906,7 +907,6 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             f"Conversation '{conversation_id}' is missing an agent_id required for scheduled sleep follow-up."
         )
 
-    from framework.agents.agent import Agent
     from framework.agents.agent_factory import AgentFactory
 
     main_agent = await AgentFactory.create_from_db(conversation.agent_id)
@@ -952,7 +952,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         tool_name=sub_agent_name,
         before_seq=start_seq,
     )
-    scoped_history = Agent._build_sub_agent_scoped_history(prior_parts)
+    scoped_history = build_sub_agent_scoped_history(prior_parts)
 
     part_completed = False
     try:

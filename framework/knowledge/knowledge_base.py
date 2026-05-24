@@ -130,15 +130,30 @@ class KnowledgeBase:
         See KBConfig for parameter documentation. ``KBConfig`` is built
         internally from the kwargs you pass; you don't construct it yourself.
         """
+        # KBConfig list/dict fields use ``field(default_factory=...)``; only
+        # forward optional collection kwargs when caller supplied a value so
+        # ``None`` doesn't override the dataclass default.
+        optional_collections: dict[str, Any] = {}
+        if source_paths is not None:
+            optional_collections["source_paths"] = source_paths
+        if tags is not None:
+            optional_collections["tags"] = tags
+        if kb_metadata is not None:
+            optional_collections["kb_metadata"] = kb_metadata
+        if multi_vector_fields is not None:
+            optional_collections["multi_vector_fields"] = multi_vector_fields
+        if query_processor_config is not None:
+            optional_collections["query_processor_config"] = query_processor_config
+        if source_config is not None:
+            optional_collections["source_config"] = source_config
+
         cfg = KBConfig(
             name=name,
             description=description,
-            source_paths=source_paths or [],
             source_type=source_type,
             is_public=is_public,
             created_by_user_id=created_by_user_id,
             tenant=tenant,
-            tags=tags or [],
             group=group,
             icon=icon,
             icon_variant=icon_variant,
@@ -149,19 +164,16 @@ class KnowledgeBase:
             chunking_strategy=chunking_strategy,
             vector_db_type=vector_db_type,
             collection_name=collection_name,
-            kb_metadata=kb_metadata or {},
             chunk_context_model=chunk_context_model,
             enrichment_schema=enrichment_schema,
             reranker_model=reranker_model,
-            multi_vector_fields=multi_vector_fields or [],
             contextual_mode=contextual_mode,
             contextual_batch_size=contextual_batch_size,
             context_max_chars=context_max_chars,
             default_title_alpha=default_title_alpha,
             default_field_alphas=default_field_alphas,
             reranker_top_n=reranker_top_n,
-            query_processor_config=query_processor_config or {},
-            source_config=source_config or {},
+            **optional_collections,
         )
 
         self._config = cfg
@@ -1263,33 +1275,28 @@ class KnowledgeBase:
                 continue
 
             mode = self.contextual_mode.lower()
-            if mode == "prepend":
+            if mode in ("prepend", "field"):
                 processed_chunks = await self.contextual_processor.process_document(
                     document_content=document_content,
                     chunks=chunks,
                     document_id=source_file,
                 )
-                processed_docs.extend(processed_chunks)
-            elif mode == "field":
-                processed_chunks = await self.contextual_processor.process_document(
-                    document_content=document_content,
-                    chunks=chunks,
-                    document_id=source_file,
-                )
-                ctx_by_id: dict[str, str] = {}
-                for pc in processed_chunks:
-                    ctx = (pc.metadata or {}).get("context", "")  # type: ignore[union-attr]
-                    if ctx and isinstance(ctx, str):
-                        ctx = ctx.strip()
-                        if len(ctx) > self.context_max_chars:
-                            ctx = ctx[: self.context_max_chars].rstrip()
-                    ctx_by_id[pc.id] = ctx
+                if mode == "prepend":
+                    processed_docs.extend(processed_chunks)
+                else:  # field
+                    ctx_by_id: dict[str, str] = {}
+                    for pc in processed_chunks:
+                        ctx = (pc.metadata or {}).get("context", "")  # type: ignore[union-attr]
+                        if ctx and isinstance(ctx, str):
+                            ctx = ctx.strip()
+                            if len(ctx) > self.context_max_chars:
+                                ctx = ctx[: self.context_max_chars].rstrip()
+                        ctx_by_id[pc.id] = ctx
 
-                for c in chunks:
-                    ctx = ctx_by_id.get(c.id, "")
-                    c.metadata["context"] = ctx
+                    for c in chunks:
+                        c.metadata["context"] = ctx_by_id.get(c.id, "")
 
-                processed_docs.extend(chunks)
+                    processed_docs.extend(chunks)
             elif mode == "overview":
                 processed_docs.extend(chunks)
                 overview_content, overview_ctx = await self.contextual_processor.process_single_chunk(
@@ -1335,21 +1342,9 @@ class KnowledgeBase:
 
             for doc in doc_list:
                 doc.chunk_index = global_chunk_index
-
-                custom = getattr(doc.metadata, "custom", None)
-                if isinstance(custom, dict):
-                    custom["chunk_index"] = global_chunk_index
-                    custom["kb_chunk_index"] = global_chunk_index
-                    custom["total_kb_chunks"] = total_chunks
-
-                    if "source" in custom:
-                        doc.metadata.source = custom["source"]
-
-                elif isinstance(doc.metadata, dict):
-                    doc.metadata["chunk_index"] = global_chunk_index
-                    doc.metadata["kb_chunk_index"] = global_chunk_index
-                    doc.metadata["total_kb_chunks"] = total_chunks
-
+                doc.metadata["chunk_index"] = global_chunk_index
+                doc.metadata["kb_chunk_index"] = global_chunk_index
+                doc.metadata["total_kb_chunks"] = total_chunks
                 global_chunk_index += 1
 
     async def search(

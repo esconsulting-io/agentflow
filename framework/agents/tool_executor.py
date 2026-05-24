@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ValidationError
 
 from framework.agents.conversation_memory import HistoryBudgetExceeded
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -1024,14 +1025,12 @@ class ToolExecutor:
                                     context, "ConversationService.get_sub_agent_history", history_result
                                 )
                             else:
-                                from framework.agents.agent import Agent
-
                                 if history_result:
-                                    # ``_build_sub_agent_scoped_history`` is a pure
+                                    # ``build_sub_agent_scoped_history`` is a pure
                                     # O(parts) CPU pass; keep it off the event loop
                                     # so it never blocks the sub-agent's first token.
                                     memoized_history = await asyncio.to_thread(
-                                        Agent._build_sub_agent_scoped_history, history_result
+                                        build_sub_agent_scoped_history, history_result
                                     )
                                 else:
                                     memoized_history = []

@@ -507,7 +507,10 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 
     init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
     resolve_or_create_conversation = AsyncMock(
-        return_value=(True, SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}))
+        return_value=execution_endpoints.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+        )
     )
 
     async def _fake_fetch_user_profile():

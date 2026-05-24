@@ -177,12 +177,11 @@ class JSONParser:
 
             text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
 
-            return {"text": text, "structured": {"data": data}, "summary": "JSON file"}
+            return {"text": text, "summary": "JSON file"}
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             logger.error(f"Error parsing JSON file {file_path}: {e}")
             return {
                 "text": f"Error reading JSON file: {str(e)}",
-                "structured": None,
                 "summary": "Error reading JSON file",
             }
 

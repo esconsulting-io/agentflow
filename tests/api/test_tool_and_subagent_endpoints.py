@@ -1451,7 +1451,9 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     agent_id = test_registry.register(master)
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=False))
-    resolve_conversation = AsyncMock(return_value=(True, None))
+    resolve_conversation = AsyncMock(
+        return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
+    )
     monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
 
     transport = ASGITransport(app=app)
@@ -1475,7 +1477,11 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     master.register_tool(Tool(name="stream_capacity_tool", description="d", func=lambda: {"ok": True}))
     agent_id = test_registry.register(master)
 
-    resolve_conversation = AsyncMock(return_value=(False, types.SimpleNamespace(id="conv-capacity")))
+    resolve_conversation = AsyncMock(
+        return_value=execution_endpoints.ConversationResolveResult(
+            was_created=False, conversation=types.SimpleNamespace(id="conv-capacity")
+        )
+    )
     start_run = AsyncMock(return_value=("run-tool-capacity", "marker-tool-capacity"))
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))

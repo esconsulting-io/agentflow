@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
@@ -40,7 +42,7 @@ async def get_kb_content_summary(
             "supports_contextual_retrieval": bool(kb.contextual_model),
             "supports_multi_vector": bool(kb.multi_vector_fields),
         },
-        "last_analyzed": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "last_analyzed": datetime.now(timezone.utc).isoformat(),
     }
     logger.info(f"Generated content summary for knowledge base '{id}'")
     return summary

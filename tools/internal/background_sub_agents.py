@@ -127,7 +127,7 @@ def _build_progress_context(parts: list[Any]) -> list[dict[str, str]]:
     recent = parts[-_PROGRESS_MAX_PARTS:] if len(parts) > _PROGRESS_MAX_PARTS else parts
     for part in recent:
         pt = getattr(part, "part_type", None)
-        content = getattr(part, "content", None) or ""
+        content = getattr(part, "content", None)
         tool_name = getattr(part, "tool_name", None)
         input_data = getattr(part, "input_data", None)
         output_data = getattr(part, "output_data", None)

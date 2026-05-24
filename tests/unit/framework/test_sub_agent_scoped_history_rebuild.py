@@ -1,14 +1,10 @@
-"""Tests for ``Agent._build_sub_agent_scoped_history`` rewrite.
+"""Tests for ``build_sub_agent_scoped_history``.
 
 The rebuild produces proper LLM chat-history shape from persisted
 conversation_parts: each iteration's ``agent_text`` becomes one assistant
 message with its tool_calls attached; ``tool_request``/``tool_response``
 rows become ``tool`` messages keyed by ``tool_call_id``; the final
 iteration's assistant message has no tool_calls.
-
-Replaces the old behavior of concatenating all ``agent_text`` rows into a
-single merged assistant message (which dropped tool calls + results
-entirely from the re-invoked sub-agent's view).
 """
 
 from datetime import datetime, timezone
@@ -16,7 +12,7 @@ import json
 
 import pytest
 
-from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.database.base import ConversationPartData
 
 pytestmark = pytest.mark.unit
@@ -127,8 +123,8 @@ def _tool_response_part(
 
 
 def test_rebuild_empty_parts_returns_empty_history():
-    assert Agent._build_sub_agent_scoped_history([]) == []
-    assert Agent._build_sub_agent_scoped_history(None) == []
+    assert build_sub_agent_scoped_history([]) == []
+    assert build_sub_agent_scoped_history(None) == []
 
 
 def test_rebuild_single_iteration_no_tools_produces_user_assistant_pair():
@@ -137,7 +133,7 @@ def test_rebuild_single_iteration_no_tools_produces_user_assistant_pair():
         _user_part(1, "what's the answer?"),
         _agent_text_part(2, "42", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     assert history == [
         {"role": "user", "content": "what's the answer?"},
         {"role": "assistant", "content": "42"},
@@ -153,7 +149,7 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
         _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": ["a", "b"]}),
         _agent_text_part(5, "Found 2 results.", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
 
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
 
@@ -191,7 +187,7 @@ def test_rebuild_multi_iteration_with_multiple_tool_calls_per_iteration():
         _tool_response_part(6, call_id="tc_b", tool_name="do_b", output={"ok": "b"}),
         _agent_text_part(7, "Done both A and B.", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
 
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "tool", "assistant"]
 
@@ -212,7 +208,7 @@ def test_rebuild_reasoning_attaches_to_assistant_message():
         _agent_reasoning_part(2, "Pondering options..."),
         _agent_text_part(3, "After reflection: 42.", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
 
     assert [m["role"] for m in history] == ["user", "assistant"]
     final = history[1]
@@ -226,7 +222,7 @@ def test_rebuild_no_tool_calls_means_no_tool_calls_field_on_final_message():
         _user_part(1, "ping"),
         _agent_text_part(2, "pong", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     final = history[-1]
     assert final["role"] == "assistant"
     assert "tool_calls" not in final
@@ -239,7 +235,7 @@ def test_rebuild_does_not_concatenate_consecutive_agent_text_rows():
         _agent_text_part(2, "first iteration text"),
         _agent_text_part(3, "second iteration text", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
 
     # New shape: 1 user + 2 assistants (one per iteration).
     assert [m["role"] for m in history] == ["user", "assistant", "assistant"]
@@ -257,7 +253,7 @@ def test_rebuild_two_invocations_alternates_user_assistant():
         _user_part(10, "follow-up question"),
         _agent_text_part(11, "follow-up answer", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
     assert history[0]["content"] == "first question"
     assert history[1]["content"] == "first answer"
@@ -277,7 +273,7 @@ def test_rebuild_tool_request_without_matching_response_synthesizes_placeholder(
         # No matching tool_response.
         _agent_text_part(4, "gave up", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
     iter1 = history[1]
     assert "tool_calls" in iter1
@@ -300,7 +296,7 @@ def test_rebuild_restores_thinking_blocks_from_extra_metadata():
         _user_part(1, "explain"),
         _agent_text_part(2, "here is my answer", final=True, thinking_blocks=blocks),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     assert [m["role"] for m in history] == ["user", "assistant"]
     asst = history[1]
     assert asst.get("thinking_blocks") == blocks
@@ -313,6 +309,6 @@ def test_rebuild_assistant_without_thinking_blocks_omits_field():
         _user_part(1, "ping"),
         _agent_text_part(2, "pong", final=True),
     ]
-    history = Agent._build_sub_agent_scoped_history(parts)
+    history = build_sub_agent_scoped_history(parts)
     asst = history[1]
     assert "thinking_blocks" not in asst

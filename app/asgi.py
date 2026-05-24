@@ -154,23 +154,22 @@ def _message_from_detail(detail) -> str:
     return str(detail)
 
 
+_STATUS_CODE_TO_ERROR_CODE: dict[int, str] = {
+    400: "bad_request",
+    401: "authentication_required",
+    403: "permission_denied",
+    404: "not_found",
+    409: "conflict",
+    413: "request_too_large",
+    422: "validation_error",
+    429: "rate_limited",
+}
+
+
 def _default_error_code(status_code: int) -> str:
-    if status_code == 400:
-        return "bad_request"
-    if status_code == 401:
-        return "authentication_required"
-    if status_code == 403:
-        return "permission_denied"
-    if status_code == 404:
-        return "not_found"
-    if status_code == 409:
-        return "conflict"
-    if status_code == 413:
-        return "request_too_large"
-    if status_code == 422:
-        return "validation_error"
-    if status_code == 429:
-        return "rate_limited"
+    code = _STATUS_CODE_TO_ERROR_CODE.get(status_code)
+    if code is not None:
+        return code
     if status_code >= 500:
         return "server_error"
     return f"http_{status_code}"

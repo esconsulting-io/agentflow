@@ -407,25 +407,19 @@ class PromptMixin:
             if datetime_block:
                 context_blocks.append(datetime_block)
 
-        for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
-            context_block = self._extract_runtime_block(request_context, key)
-            if context_block:
-                context_blocks.append(context_block)
+        runtime_prompt_blocks = (
+            request_context.get("runtime_prompt_blocks") if isinstance(request_context, dict) else None
+        )
+        if isinstance(runtime_prompt_blocks, dict):
+            for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
+                block = runtime_prompt_blocks.get(key)
+                if not isinstance(block, str):
+                    continue
+                stripped = block.strip()
+                if stripped:
+                    context_blocks.append(stripped)
 
         return context_blocks
-
-    @staticmethod
-    def _extract_runtime_block(request_context: dict[str, Any] | None, key: str) -> str | None:
-        if not isinstance(request_context, dict):
-            return None
-        runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
-        if not isinstance(runtime_prompt_blocks, dict):
-            return None
-        block = runtime_prompt_blocks.get(key)
-        if not isinstance(block, str):
-            return None
-        stripped = block.strip()
-        return stripped or None
 
     @staticmethod
     def _build_runtime_context_block_or_none(

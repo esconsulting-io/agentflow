@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import Any, NamedTuple
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
@@ -88,7 +88,7 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
 )
-from framework.database.base import AGENT_TEXT_PART_TYPE, CONVERSATION_RUN_TERMINAL_STATUSES
+from framework.database.base import AGENT_TEXT_PART_TYPE, CONVERSATION_RUN_TERMINAL_STATUSES, ConversationData
 from framework.database.connection import get_database
 from framework.execution.attachments import (
     build_user_content,
@@ -671,6 +671,11 @@ def _require_conversation_agent_scope(conversation: Any, expected_agent_id: str,
         )
 
 
+class ConversationResolveResult(NamedTuple):
+    was_created: bool
+    conversation: ConversationData
+
+
 async def _resolve_or_create_conversation(
     *,
     requested_conversation_id: str | None,
@@ -684,7 +689,7 @@ async def _resolve_or_create_conversation(
     access_grants: list[dict[str, Any]] | None = None,
     context_refs: list[dict[str, Any]] | None = None,
     managed_access_grant_sources: frozenset[str] | None = None,
-) -> tuple[bool, Any]:
+) -> ConversationResolveResult:
     """Resolve a conversation handle for a request, creating it when absent.
 
     Continuations require editor access because this path appends a new turn.
@@ -702,7 +707,7 @@ async def _resolve_or_create_conversation(
             required_access_level="editor",
         )
         require_conversation_agent_scope(existing, agent_id)
-        return False, existing
+        return ConversationResolveResult(was_created=False, conversation=existing)
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
@@ -730,7 +735,7 @@ async def _resolve_or_create_conversation(
                     conversation_id=conv.id,
                     context_refs=context_refs,
                 )
-        return was_created, conv
+        return ConversationResolveResult(was_created=was_created, conversation=conv)
 
     conv = await ConversationService.create_conversation(
         owner_user_id=current_user.auth0_user_id,
@@ -743,7 +748,7 @@ async def _resolve_or_create_conversation(
         access_grants=access_grants,
         context_refs=context_refs,
     )
-    return True, conv
+    return ConversationResolveResult(was_created=True, conversation=conv)
 
 
 async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
@@ -1917,7 +1922,7 @@ async def chat_with_agent(
             default_origin_type="user_chat",
             default_surface="playground",
         )
-        is_new_conversation, conversation = await _resolve_or_create_conversation(
+        resolve_result = await _resolve_or_create_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
             agent_id=agent_db_id,
@@ -1930,6 +1935,8 @@ async def chat_with_agent(
             context_refs=context_refs,
             managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
+        is_new_conversation = resolve_result.was_created
+        conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
         if not request.stream and not request.regenerate_after_user_part_id:
@@ -2823,18 +2830,20 @@ async def run_tool_directly(
             )
             if request.conversation_id is None and idempotency_key:
                 origin_id = f"{id}:{tool_id}:{idempotency_key}"
-            _, conversation = await _resolve_or_create_conversation(
-                requested_conversation_id=request.conversation_id,
-                current_user=current_user,
-                agent_id=agent_scope_id,
-                metadata=conv_metadata,
-                origin_type=origin_type,
-                origin_id=origin_id,
-                origin_metadata=origin_metadata,
-                access_grants=access_grants,
-                context_refs=context_refs,
-                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
-            )
+            conversation = (
+                await _resolve_or_create_conversation(
+                    requested_conversation_id=request.conversation_id,
+                    current_user=current_user,
+                    agent_id=agent_scope_id,
+                    metadata=conv_metadata,
+                    origin_type=origin_type,
+                    origin_id=origin_id,
+                    origin_metadata=origin_metadata,
+                    access_grants=access_grants,
+                    context_refs=context_refs,
+                    managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+                )
+            ).conversation
             conversation_id = conversation.id
             _direct_tool_conversation_id = conversation_id
             runtime_call_id = build_call_id("tool")
@@ -3091,7 +3100,7 @@ async def run_sub_agent_directly(
                 "sub_agent_id": subagent_id,
             },
         )
-        is_new_conversation, conversation = await _resolve_or_create_conversation(
+        resolve_result = await _resolve_or_create_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
             agent_id=sub_agent_db_id,
@@ -3103,6 +3112,8 @@ async def run_sub_agent_directly(
             context_refs=context_refs,
             managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
+        is_new_conversation = resolve_result.was_created
+        conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
         _require_conversation_agent_scope(

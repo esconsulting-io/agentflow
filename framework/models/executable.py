@@ -26,7 +26,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.progress import is_live_stream_content_type
-from framework.utils.icon_resolver import IconResolver
+from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
@@ -1056,7 +1056,7 @@ class Executable(ABC):
         tenant overrides and " Agent" suffixing.
         """
         # Resolve icon metadata
-        icon_metadata = IconResolver.get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
+        icon_metadata = get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
 
         return {
             "name": self.name,

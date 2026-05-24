@@ -268,11 +268,8 @@ class RelatedEmail(BaseModel):
 
 
 class EmailQueryRequest(BaseModel):
-    account_id: str | None = None
     account_ids: list[str] | None = None
-    sender_email: str | None = None
     sender_emails: list[str] | None = None
-    recipient_email: str | None = None
     recipient_emails: list[str] | None = None
     days: int = Field(default=60, ge=1, le=365)
     limit: int = Field(default=20, ge=1, le=100)
@@ -400,25 +397,18 @@ async def query_emails(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch emails using flexible filters backed by GraphQL searchSynclyEmails."""
-    account_ids = [value.strip() for value in (request.account_ids or []) if isinstance(value, str) and value.strip()]
-    if request.account_id and request.account_id.strip():
-        account_ids.append(request.account_id.strip())
-    account_ids = list(dict.fromkeys(account_ids))
-
-    recipient_emails = normalize_emails(request.recipient_emails)
-    if request.recipient_email and request.recipient_email.strip():
-        recipient_emails.append(request.recipient_email.strip().lower())
-    recipient_emails = list(dict.fromkeys(recipient_emails))
-
-    sender_emails = normalize_emails(request.sender_emails)
-    if request.sender_email and request.sender_email.strip():
-        sender_emails.append(request.sender_email.strip().lower())
-    sender_emails = list(dict.fromkeys(sender_emails))
+    account_ids = list(
+        dict.fromkeys(
+            value.strip() for value in (request.account_ids or []) if isinstance(value, str) and value.strip()
+        )
+    )
+    recipient_emails = list(dict.fromkeys(normalize_emails(request.recipient_emails)))
+    sender_emails = list(dict.fromkeys(normalize_emails(request.sender_emails)))
 
     if not account_ids and not recipient_emails and not sender_emails:
         raise HTTPException(
             status_code=400,
-            detail="At least one of account_id(s), recipient_email(s), or sender_email(s) is required",
+            detail="At least one of account_ids, recipient_emails, or sender_emails is required",
         )
 
     client = await get_graphql_client()

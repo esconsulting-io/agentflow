@@ -58,6 +58,17 @@ _FIELD_PROBE_MIN_WEIGHT = float(os.getenv("PGVECTOR_FIELD_PROBE_MIN_WEIGHT", "0.
 _VALID_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def _parse_command_tag_count(result: str | None, command: str) -> int:
+    """Parse the row-count suffix off an asyncpg command-tag (e.g. ``DELETE 5``).
+
+    Returns 0 if ``result`` doesn't start with the expected command or is
+    empty.
+    """
+    if result and result.startswith(command):
+        return int(result.split()[-1])
+    return 0
+
+
 def _vec_to_literal(vec: list[float] | Any) -> str:
     """Convert an embedding vector to a pgvector-compatible string literal."""
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
@@ -793,8 +804,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
             )
 
-            # Extract row count from result
-            deleted_count = int(result.split()[-1]) if result and result.startswith("DELETE") else 0
+            deleted_count = _parse_command_tag_count(result, "DELETE")
 
         logger.info(f"Deleted {deleted_count} chunks for document '{document_id}' from KB '{self.kb_id}'")
 
@@ -963,8 +973,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 document_id,
             )
 
-            # Extract updated count from result string
-            updated_count = int(result.split()[-1]) if result and result.startswith("UPDATE") else 0
+            updated_count = _parse_command_tag_count(result, "UPDATE")
 
         logger.info(f"Updated metadata for {updated_count} chunks in document '{document_id}'")
         return updated_count
@@ -1007,7 +1016,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 filter_json,
             )
 
-            deleted_count = int(result.split()[-1]) if result and result.startswith("DELETE") else 0
+            deleted_count = _parse_command_tag_count(result, "DELETE")
 
         logger.info(f"Deleted {deleted_count} chunks matching metadata filter")
 
@@ -1385,7 +1394,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                 self.kb_id,
                 fingerprint,
             )
-        return int(result.split()[-1]) if result and result.startswith("UPDATE") else 0
+        return _parse_command_tag_count(result, "UPDATE")
 
     async def fetch_document_by_id(self, doc_id: str) -> Document | None:
         """Look up one document by id.

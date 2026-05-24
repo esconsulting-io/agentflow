@@ -80,7 +80,10 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
         return {}, fake_agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
-        return True, SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={})
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+        )
 
     async def _fake_fetch_user_profile():
         return {}
@@ -189,7 +192,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         metadata = {}
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
-        return False, _FakeConversation()
+        return exec_mod.ConversationResolveResult(was_created=False, conversation=_FakeConversation())
 
     # Existing-conversation path triggers an Agent._rebuild_llm_history_from_parts
     # call. Without stubbing it the test reaches the real PostgreSQL session and

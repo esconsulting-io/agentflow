@@ -7,6 +7,7 @@ Extracted from Agent._do() and Agent.chat() to keep orchestration code
 focused on its own concerns.
 """
 
+from functools import cached_property
 from typing import Any
 
 from framework.llm.utils import extract_provider
@@ -44,7 +45,10 @@ class ResponseChainManager:
     ):
         self._context = context
         self._provider = provider
-        self._is_root = bool(context.conversation_id and not context.parent_call_id)
+
+    @cached_property
+    def _is_root(self) -> bool:
+        return bool(self._context.conversation_id and not self._context.parent_call_id)
 
     # -- Load ------------------------------------------------------------------
 

@@ -110,7 +110,7 @@ def _patch_common_chat_dependencies(
     attachment_error: Exception | None = None,
     runtime_kwargs_error: Exception | None = None,
     fake_agent: _FakeAgent | None = None,
-    ensure_conversation_result: tuple[bool, Any] | None = None,
+    ensure_conversation_result: Any | None = None,
 ):
     fake_agent = fake_agent or _FakeAgent()
 
@@ -124,7 +124,10 @@ def _patch_common_chat_dependencies(
         # so downstream code (title generation, memory scheduling, SSE relay)
         # sees the same id the lock keyed on.
         resolved_id = kwargs.get("requested_conversation_id") or "conv_test"
-        return True, SimpleNamespace(id=resolved_id, origin_type=kwargs.get("origin_type"), metadata={})
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id=resolved_id, origin_type=kwargs.get("origin_type"), metadata={}),
+        )
 
     async def _fake_fetch_user_profile():
         return {}
@@ -215,7 +218,10 @@ def _patch_direct_subagent_lock_dependencies(
     async def _fake_resolve_or_create_conversation(**kwargs):
         if resolve_side_effect is not None:
             raise resolve_side_effect
-        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+        )
 
     try_lock_mock = AsyncMock(return_value=lock_acquired)
     release_lock_mock = AsyncMock(return_value=None)
@@ -363,7 +369,10 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         return _FakeSubAgent()
 
     async def _fake_resolve_or_create_conversation(**kwargs):
-        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+        )
 
     async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
         requested = kwargs.get("requested_kb_ids")
@@ -444,7 +453,10 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         return _FakeSubAgent()
 
     async def _fake_resolve_or_create_conversation(**kwargs):
-        return True, SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated")
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+        )
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
@@ -572,9 +584,11 @@ async def test_chat_schedules_title_for_existing_placeholder_conversation(monkey
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        ensure_conversation_result=(
-            False,
-            SimpleNamespace(id="conv_untitled", origin_type="user_chat", metadata={}, title="New Conversation"),
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(
+                id="conv_untitled", origin_type="user_chat", metadata={}, title="New Conversation"
+            ),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -607,9 +621,9 @@ async def test_chat_does_not_regenerate_existing_custom_title(monkeypatch):
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        ensure_conversation_result=(
-            False,
-            SimpleNamespace(id="conv_titled", origin_type="user_chat", metadata={}, title="QBR Prep"),
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv_titled", origin_type="user_chat", metadata={}, title="QBR Prep"),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -642,7 +656,10 @@ async def test_existing_conversation_origin_controls_day_at_a_glance_side_effect
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        ensure_conversation_result=(False, SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={})),
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+        ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
     schedule_memory_mock = Mock()

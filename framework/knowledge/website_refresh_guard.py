@@ -13,14 +13,6 @@ from fastapi import HTTPException
 MAX_PROCESSING_ERROR_DETAIL_LENGTH = 240
 
 
-def _format_processing_error(value: Any) -> str:
-    """Keep user-facing crawl errors compact and single-line."""
-    message = " ".join(str(value or "").split())
-    if len(message) <= MAX_PROCESSING_ERROR_DETAIL_LENGTH:
-        return message
-    return f"{message[:MAX_PROCESSING_ERROR_DETAIL_LENGTH].rstrip()}..."
-
-
 def website_requires_refresh(kb: Any) -> bool:
     """True if ``kb`` is a website KB that has been edited since its last crawl."""
     if getattr(kb, "source_type", None) != "website":
@@ -42,7 +34,10 @@ def _website_search_block(kb: Any) -> tuple[str, str] | None:
         return ("processing", f"Website knowledge base '{kb_name}' is still processing and cannot be searched yet")
 
     if processing_status == "failed":
-        error = _format_processing_error(website_config.get("processing_error"))
+        # Keep user-facing crawl errors compact and single-line.
+        error = " ".join(str(website_config.get("processing_error") or "").split())
+        if len(error) > MAX_PROCESSING_ERROR_DETAIL_LENGTH:
+            error = f"{error[:MAX_PROCESSING_ERROR_DETAIL_LENGTH].rstrip()}..."
         suffix = f": {error}" if error else ""
         return ("failed", f"Website knowledge base '{kb_name}' failed to process{suffix}")
 

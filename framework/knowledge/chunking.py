@@ -153,7 +153,12 @@ def get_supported_chunking_strategies() -> list[dict[str, Any]]:
 
 
 def parse_chunking_strategy(name: str | None) -> ChunkingStrategy | None:
-    """Parse a user-supplied chunking strategy, raising ValueError for invalid names."""
+    """Parse a user-supplied chunking strategy, raising ValueError for invalid names.
+
+    Returns ``None`` for any of: ``None``, an empty/whitespace string, or the
+    literal sentinel ``"auto"``. All three mean "let the KB pick the default
+    based on document type" — they are intentionally collapsed.
+    """
     if name is None:
         return None
     normalized = str(name).strip().lower()
@@ -353,13 +358,13 @@ class BaseChunker(ABC):  # noqa: B024
             # Absolute mode (180 = 180 chars)
             return int(self.config.overlap)
 
-    def _validate_chunk_quality(self, chunk: str, check_max_tokens: bool = True) -> bool:
+    def _validate_chunk_quality(self, chunk: str) -> bool:
         """Validate if chunk meets quality requirements."""
         if self._use_token_counting:
             token_count = self._count_tokens(chunk)
             if token_count < self.config.min_tokens_per_chunk:
                 return False
-            if check_max_tokens and token_count > self.config.max_tokens_per_chunk:
+            if token_count > self.config.max_tokens_per_chunk:
                 return False
 
         return not len(chunk.strip()) < self.config.min_chunk_size

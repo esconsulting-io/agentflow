@@ -123,9 +123,8 @@ def _build_messages(req: LLMChatRequest, current_user: Auth0User) -> list[dict[s
 
     # Inject request-scoped user identity as a system hint (does not require DB persistence).
     # This allows the model to answer "what is my name" and to use signatures reliably.
-    display_name = (getattr(current_user, "name", None) or "").strip()
-    if not display_name:
-        display_name = (getattr(current_user, "email", None) or "").strip()
+    # Strip both candidates so whitespace-only ``name`` falls through to ``email``.
+    display_name = (current_user.name or "").strip() or (current_user.email or "").strip()
     if display_name:
         messages.insert(0, {"role": "system", "content": f"<current_user>\nname: {display_name}\n</current_user>"})
     return messages

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.icon_resolver import IconResolver
+from framework.utils.icon_resolver import get_icon_metadata, resolve_icon
 from framework.utils.serialization import cleanup_json_response, safe_json_loads
 
 # ── cleanup_json_response ──
@@ -133,59 +133,59 @@ class TestUtcNowNaive:
         assert before <= result <= after
 
 
-# ── IconResolver ──
+# ── icon_resolver ──
 
 
 class TestIconResolver:
     def test_none_icon_returns_default(self):
-        result = IconResolver.resolve_icon_url(None)
+        result = resolve_icon(None)
         assert result["type"] == "heroicon"
         assert result["icon"] == "beaker"
         assert result["url"] is None
         assert result["display"] == "beaker"
 
     def test_heroicon_default_type(self):
-        result = IconResolver.resolve_icon_url("envelope")
+        result = resolve_icon("envelope")
         assert result["type"] == "heroicon"
         assert result["icon"] == "envelope"
         assert result["url"] is None
         assert result["display"] == "envelope"
 
     def test_heroicon_explicit_type(self):
-        result = IconResolver.resolve_icon_url("envelope", icon_type="heroicon")
+        result = resolve_icon("envelope", icon_type="heroicon")
         assert result["type"] == "heroicon"
         assert result["url"] is None
 
     def test_custom_svg(self):
-        result = IconResolver.resolve_icon_url("salesforce", icon_type="custom")
+        result = resolve_icon("salesforce", icon_type="custom")
         assert result["type"] == "custom"
         assert result["icon"] == "salesforce"
         assert result["url"] is None
         assert result["display"] == "salesforce"
 
     def test_custom_svg_strips_extension(self):
-        result = IconResolver.resolve_icon_url("salesforce.svg", icon_type="custom")
+        result = resolve_icon("salesforce.svg", icon_type="custom")
         assert result["icon"] == "salesforce"
         assert result["url"] is None
 
     def test_provider_icon_default_white(self):
-        result = IconResolver.resolve_icon_url("openai", icon_type="provider")
+        result = resolve_icon("openai", icon_type="provider")
         assert result["type"] == "provider"
         assert result["url"] is None
         assert result["variant"] == "white"
 
     def test_provider_icon_black_variant(self):
-        result = IconResolver.resolve_icon_url("openai", icon_type="provider", variant="black")
+        result = resolve_icon("openai", icon_type="provider", variant="black")
         assert result["url"] is None
         assert result["variant"] == "black"
 
     def test_provider_icon_strips_extension(self):
-        result = IconResolver.resolve_icon_url("openai.svg", icon_type="provider")
+        result = resolve_icon("openai.svg", icon_type="provider")
         assert result["icon"] == "openai"
         assert result["url"] is None
 
     def test_emoji_type(self):
-        result = IconResolver.resolve_icon_url("\U0001f4da", icon_type="emoji")
+        result = resolve_icon("\U0001f4da", icon_type="emoji")
         assert result["type"] == "emoji"
         assert result["icon"] == "\U0001f4da"
         assert result["url"] is None
@@ -193,18 +193,18 @@ class TestIconResolver:
 
     def test_url_type(self):
         url = "https://example.com/icon.png"
-        result = IconResolver.resolve_icon_url(url, icon_type="url")
+        result = resolve_icon(url, icon_type="url")
         assert result["type"] == "url"
         assert result["url"] == url
         assert result["display"] == url
 
     def test_unknown_type_falls_back_to_heroicon(self):
-        result = IconResolver.resolve_icon_url("some-icon", icon_type="nonexistent")
+        result = resolve_icon("some-icon", icon_type="nonexistent")
         assert result["type"] == "heroicon"
         assert result["url"] is None
 
     def test_get_icon_metadata_includes_color_and_animation(self):
-        meta = IconResolver.get_icon_metadata(
+        meta = get_icon_metadata(
             "envelope",
             icon_type="heroicon",
             icon_color="blue",
@@ -215,7 +215,7 @@ class TestIconResolver:
         assert meta["animation"] == "pulse_subtle"
 
     def test_get_icon_metadata_none_icon(self):
-        meta = IconResolver.get_icon_metadata(None)
+        meta = get_icon_metadata(None)
         assert meta["icon"] == "beaker"
         assert meta["color"] is None
         assert meta["animation"] is None

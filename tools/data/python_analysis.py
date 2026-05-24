@@ -506,9 +506,4 @@ else:
     result = {"error": "No data available for analysis"}
 """
 
-    resp = python_analysis(code=analysis_code, table_name=table_name)
-    if isinstance(resp, dict) and resp.get("status") == "success":
-        inner = resp.get("result")
-        if isinstance(inner, dict) and isinstance(inner.get("result"), dict):
-            resp = {**resp, "result": inner["result"]}
-    return resp
+    return python_analysis(code=analysis_code, table_name=table_name)

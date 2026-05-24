@@ -281,7 +281,7 @@ async def get_s3_download_url(
         if not exists:
             raise HTTPException(status_code=404, detail=f"File not found: {file_key}")
 
-        # Generate presigned URL
+        # Generate presigned URL (sync — does not return a coroutine).
         download_url = s3_service.generate_presigned_url(file_key, expiration=expiration)
 
         logger.info(f"Generated download URL for: {file_key}")
@@ -316,8 +316,14 @@ async def cleanup_temp_files(
 
         deleted_files = []
         for file_info in temp_files:
-            # Parse last modified time
-            file_time = datetime.fromisoformat(file_info["last_modified"])
+            raw = file_info.get("last_modified")
+            if not raw:
+                # ListObjectsV2 always populates LastModified in practice; this
+                # guard keeps one malformed page from aborting the whole cleanup
+                # run rather than masking a real bug.
+                logger.warning(f"S3 temp file missing last_modified, skipping: {file_info.get('key')}")
+                continue
+            file_time = datetime.fromisoformat(raw)
 
             if file_time < cutoff_time:
                 try:

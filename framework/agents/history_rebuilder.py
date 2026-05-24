@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
@@ -801,3 +802,201 @@ class _HistoryRebuilder:
             msg["content"] = ""
         self._append(msg, seq_hint)
         self._append_tool_results(tool_parts)
+
+
+# ---------------------------------------------------------------------------
+# Sub-agent scoped history rebuild (pure, no I/O).
+# ---------------------------------------------------------------------------
+
+
+def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
+    """Reconstruct an OpenAI-format tool_call dict from a persisted tool_request part."""
+    call_id = part.call_id or part.id
+    if not call_id:
+        return None
+    tool_name = part.tool_name or ""
+    arguments = part.input_data if isinstance(part.input_data, dict) else {}
+    try:
+        arguments_json = json.dumps(arguments)
+    except (TypeError, ValueError):
+        arguments_json = "{}"
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "arguments": arguments_json,
+        },
+    }
+
+
+def format_tool_response_content(part: Any) -> str:
+    """Serialize a persisted tool_response part's output into a tool-message content string."""
+    if part.output_data is not None:
+        try:
+            return json.dumps(part.output_data)
+        except (TypeError, ValueError):
+            return str(part.output_data)
+    if part.error_info is not None:
+        try:
+            return json.dumps(part.error_info)
+        except (TypeError, ValueError):
+            return str(part.error_info)
+    return part.content or ""
+
+
+def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
+    """Rebuild proper LLM chat-history shape from persisted sub-agent parts.
+
+    Each iteration of a sub-agent's run loop writes:
+      - one ``agent_text`` row (pre-tool text, may be empty when only
+        tool calls are emitted)
+      - zero or more ``tool_request`` rows (the iteration's tool calls)
+      - matching ``tool_response`` rows (tool results)
+      - optional ``agent_reasoning`` row attached as ``reasoning_content``
+
+    The final iteration writes an ``agent_text`` row WITHOUT trailing
+    ``tool_request`` rows; that row carries ``final_response: True`` in
+    ``extra_metadata`` (set by ``_persist_final_assistant_turn``).
+
+    Output shape matches the OpenAI chat-completions format the LLM
+    actually sees on a live turn:
+
+        [
+          {role: user, content: <delegated query>},
+          {role: assistant, content: <iter 1 text>, tool_calls: [...]},
+          {role: tool, tool_call_id: ..., content: <result_a>},
+          {role: tool, tool_call_id: ..., content: <result_b>},
+          {role: assistant, content: <iter 2 text>, tool_calls: [...]},
+          ...
+          {role: assistant, content: <final iter text>},
+        ]
+
+    Reasoning rows attach to the corresponding assistant message's
+    ``reasoning_content`` field, mirroring how live turns build the
+    assistant_msg in ``ToolExecutor`` (see tool_executor.py:341-349).
+    """
+    if not parts:
+        return []
+
+    # Index tool_response rows by call_id for matching against the
+    # tool_request rows in the same iteration.
+    responses_by_call_id: dict[str, Any] = {}
+    for part in parts:
+        if part.part_type == "tool_response" and part.call_id:
+            responses_by_call_id[part.call_id] = part
+
+    history: list[dict[str, Any]] = []
+    # Buffer for the iteration currently being assembled. ``pending_reasoning``
+    # accumulates reasoning rows that come BEFORE the agent_text row of the
+    # iteration they belong to (the persistence order is reasoning → text);
+    # those rows attach to the next agent_text we encounter. ``pending_assistant``
+    # plus ``pending_tool_calls`` are flushed when we see the NEXT agent_text
+    # (signal of a new iteration starting) or run out of parts.
+    pending_assistant: dict[str, Any] | None = None
+    pending_tool_calls: list[dict[str, Any]] = []
+    pending_reasoning: str | None = None
+
+    def _flush_assistant() -> None:
+        nonlocal pending_assistant, pending_tool_calls
+        if pending_assistant is None and not pending_tool_calls:
+            return
+        assistant_msg: dict[str, Any] = (
+            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
+        )
+        if pending_tool_calls:
+            assistant_msg["tool_calls"] = pending_tool_calls
+        history.append(assistant_msg)
+        for tool_call in pending_tool_calls:
+            call_id = tool_call.get("id")
+            response = responses_by_call_id.get(call_id) if call_id else None
+            if response is not None:
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": tool_call.get("function", {}).get("name", ""),
+                        "content": format_tool_response_content(response),
+                    }
+                )
+                continue
+            # Synthesize a placeholder tool message so the chat-completion
+            # contract is satisfied: each ``tool_calls`` entry on an
+            # assistant message must be followed by a ``tool`` message
+            # with a matching ``tool_call_id``. This happens when a
+            # prior sub-agent run was interrupted (cancellation, crash,
+            # abort) and the tool_response row was never written.
+            history.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_call.get("function", {}).get("name", ""),
+                    "content": "Tool execution was interrupted before completion.",
+                }
+            )
+        pending_assistant = None
+        pending_tool_calls = []
+
+    for part in parts:
+        if part.part_type == "user":
+            _flush_assistant()
+            pending_reasoning = None  # orphaned reasoning before a user turn — drop
+            if part.content:
+                history.append({"role": "user", "content": part.content})
+            continue
+        if part.part_type == AGENT_REASONING_PART_TYPE:
+            if part.content:
+                pending_reasoning = f"{pending_reasoning}\n\n{part.content}" if pending_reasoning else part.content
+            continue
+        if part.part_type == AGENT_TEXT_PART_TYPE:
+            # New iteration starts here — flush the previous iteration's
+            # assistant + tool messages.
+            _flush_assistant()
+            pending_assistant = {"role": "assistant", "content": part.content or ""}
+            # Reasoning rows persisted before this agent_text belong to
+            # this iteration — attach now and clear the buffer.
+            if pending_reasoning:
+                pending_assistant["reasoning_content"] = pending_reasoning
+                pending_reasoning = None
+            # Anthropic extended-thinking blocks (when present) must
+            # round-trip on chained calls. They were persisted on the
+            # text row's ``extra_metadata`` by ``_complete_or_record_turn_text``.
+            extra_metadata = getattr(part, "extra_metadata", None)
+            if isinstance(extra_metadata, dict):
+                thinking_blocks = extra_metadata.get("thinking_blocks")
+                if isinstance(thinking_blocks, list) and thinking_blocks:
+                    pending_assistant["thinking_blocks"] = thinking_blocks
+            continue
+        if part.part_type == "tool_request":
+            tool_call = tool_call_from_request_part(part)
+            if tool_call is not None:
+                pending_tool_calls.append(tool_call)
+            continue
+        # tool_response is consumed during ``_flush_assistant``; other part
+        # types (system_event, sub_agent_request, etc.) aren't meaningful
+        # to a sub-agent's own LLM history.
+
+    _flush_assistant()
+    return history
+
+
+def history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:
+    def _role(msg: dict[str, Any]) -> str:
+        r = msg.get("role")
+        return r.value if hasattr(r, "value") else str(r)
+
+    awaiting_follow_up = False
+    for message in messages:
+        role = _role(message)
+        if role == "assistant":
+            has_tool_calls = isinstance(message.get("tool_calls"), list) and message["tool_calls"]
+            if has_tool_calls:
+                awaiting_follow_up = True
+            elif awaiting_follow_up:
+                awaiting_follow_up = False
+            continue
+        if role == "tool":
+            continue
+        if role == "user" and awaiting_follow_up:
+            return True
+    return awaiting_follow_up

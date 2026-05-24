@@ -1,6 +1,7 @@
 """File operation tools for reading, writing, and listing files."""
 
 import contextlib
+from datetime import datetime
 import glob
 import itertools
 import logging
@@ -542,15 +543,6 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             wrap_errors=False,
         )
 
-        # If a line-limited read returned a single extremely long line (common for large files
-        # without newlines), ensure the limited read is actually shorter by truncating to a safe
-        # character cap. This satisfies integration tests expecting limited reads to be shorter
-        # even for single-line files.
-        if max_lines > 0 and isinstance(content, str) and "\n" not in content:
-            char_cap = min(MAX_FILE_READ_CHARS, 10000)
-            if len(content) > char_cap:
-                content = content[:char_cap] + f"... [truncated to first {char_cap} chars due to single-line file] ..."
-
         # Add helpful header for query result files
         if UUID_PATTERN.match(path):
             file_size = file_path.stat().st_size
@@ -670,9 +662,9 @@ async def list_directory(
                 else:
                     if show_details:
                         try:
-                            stat = path_obj.stat()
-                            size = stat.st_size
-                            mtime = stat.st_mtime
+                            file_stat = path_obj.stat()
+                            size = file_stat.st_size
+                            mtime = file_stat.st_mtime
 
                             # Format file size
                             if size < 1024:
@@ -684,10 +676,7 @@ async def list_directory(
                             else:
                                 size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
-                            # Format date
-                            import datetime
-
-                            date_str = datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+                            date_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
 
                             # Get file extension
                             ext = path_obj.suffix.lower()

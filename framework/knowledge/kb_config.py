@@ -89,20 +89,6 @@ class KBConfig:
 
     def __post_init__(self):
         """Validate and normalize config after initialization."""
-        # Ensure lists are not None
-        if self.source_paths is None:
-            self.source_paths = []
-        if self.tags is None:
-            self.tags = []
-        if self.multi_vector_fields is None:
-            self.multi_vector_fields = []
-        if self.kb_metadata is None:
-            self.kb_metadata = {}
-        if self.query_processor_config is None:
-            self.query_processor_config = {}
-        if self.source_config is None:
-            self.source_config = {}
-
         # Set collection_name default
         if self.collection_name is None:
             self.collection_name = self.name

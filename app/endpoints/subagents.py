@@ -28,7 +28,7 @@ from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
 )
-from framework.utils.icon_resolver import IconResolver
+from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
 
@@ -163,7 +163,7 @@ async def _build_sub_agent_response(
     """
     if isinstance(tenant_override, _Sentinel):
         tenant_override = await get_agent_display_name_override(agent.name)
-    icon_metadata = IconResolver.get_icon_metadata(
+    icon_metadata = get_icon_metadata(
         icon=agent.icon,
         icon_type=agent.icon_type,
         icon_color=agent.icon_color,

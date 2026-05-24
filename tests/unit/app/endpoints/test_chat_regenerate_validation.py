@@ -123,7 +123,10 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_resolve_or_create_conversation(*, requested_conversation_id: str | None, **_: Any):
         # Default — return existing conversation; tests that need ``was_created=True``
         # override this fixture-level stub via monkeypatch.
-        return False, _make_conversation(metadata=captured["conversation_metadata"])
+        return execution_module.ConversationResolveResult(
+            was_created=False,
+            conversation=_make_conversation(metadata=captured["conversation_metadata"]),
+        )
 
     async def _stub_mark_parts_replaced(conversation_id: str, from_seq: int) -> int:
         captured["marked_replaced_calls"].append((conversation_id, from_seq))
@@ -329,7 +332,10 @@ def test_regenerate_returns_404_in_new_conversation(regenerate_client, monkeypat
         # Simulate the "no continuation token → fresh conversation" path,
         # which the chat handler treats as a new conversation. Regenerate
         # cannot run there because the target user part does not exist.
-        return True, _make_conversation(metadata=captured["conversation_metadata"])
+        return execution_module.ConversationResolveResult(
+            was_created=True,
+            conversation=_make_conversation(metadata=captured["conversation_metadata"]),
+        )
 
     monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _resolve_returns_new)
 

@@ -8,7 +8,7 @@ detection) that regressions in would cause silent user-visible failures:
 - ``_stringify_user_input_for_capabilities`` normalizes vision-turn
   content-part arrays so planning/retrieval/reflection tools keep
   receiving plain strings.
-- ``_history_contains_interrupted_tool_turn`` gates response_id chain
+- ``history_contains_interrupted_tool_turn`` gates response_id chain
   clearing — missing it would cause the Responses API to reject the
   next request with a "No tool output found" error.
 
@@ -26,6 +26,7 @@ from framework.agents.agent import (
     _reflection_attempt_metadata,
     _stringify_user_input_for_capabilities,
 )
+from framework.agents.history_rebuilder import history_contains_interrupted_tool_turn
 from framework.models.enums import MessageRole
 
 pytestmark = pytest.mark.unit
@@ -134,12 +135,12 @@ def test_stringify_list_of_strings_falls_back_to_str():
 
 
 # ---------------------------------------------------------------------------
-# Agent._history_contains_interrupted_tool_turn
+# history_contains_interrupted_tool_turn
 # ---------------------------------------------------------------------------
 
 
 def test_history_interrupted_empty_list_is_false():
-    assert Agent._history_contains_interrupted_tool_turn([]) is False
+    assert history_contains_interrupted_tool_turn([]) is False
 
 
 def test_history_interrupted_detects_orphaned_tool_calls_at_end():
@@ -150,7 +151,7 @@ def test_history_interrupted_detects_orphaned_tool_calls_at_end():
         {"role": "user", "content": "do it"},
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is True
+    assert history_contains_interrupted_tool_turn(history) is True
 
 
 def test_history_interrupted_detects_user_turn_before_tool_response():
@@ -160,7 +161,7 @@ def test_history_interrupted_detects_user_turn_before_tool_response():
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
         {"role": "user", "content": "actually cancel"},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is True
+    assert history_contains_interrupted_tool_turn(history) is True
 
 
 def test_history_interrupted_false_when_tool_results_follow():
@@ -170,7 +171,7 @@ def test_history_interrupted_false_when_tool_results_follow():
         {"role": "tool", "tool_call_id": "c1", "content": "done"},
         {"role": "assistant", "content": "all set"},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is False
+    assert history_contains_interrupted_tool_turn(history) is False
 
 
 def test_history_interrupted_false_when_assistant_responds_without_tool_calls():
@@ -182,7 +183,7 @@ def test_history_interrupted_false_when_assistant_responds_without_tool_calls():
         {"role": "assistant", "content": "finished"},
         {"role": "user", "content": "thanks"},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is False
+    assert history_contains_interrupted_tool_turn(history) is False
 
 
 def test_history_interrupted_handles_enum_roles():
@@ -192,7 +193,7 @@ def test_history_interrupted_handles_enum_roles():
         {"role": MessageRole.USER, "content": "do it"},
         {"role": MessageRole.ASSISTANT, "content": "", "tool_calls": [{"id": "c1"}]},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is True
+    assert history_contains_interrupted_tool_turn(history) is True
 
 
 def test_history_interrupted_assistant_without_tool_calls_never_triggers():
@@ -201,7 +202,7 @@ def test_history_interrupted_assistant_without_tool_calls_never_triggers():
         {"role": "assistant", "content": "hello"},
         {"role": "user", "content": "more"},
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is False
+    assert history_contains_interrupted_tool_turn(history) is False
 
 
 def test_history_interrupted_ignores_intermediate_tool_messages():
@@ -214,7 +215,7 @@ def test_history_interrupted_ignores_intermediate_tool_messages():
         {"role": "tool", "tool_call_id": "c1", "content": "partial"},
         # Still awaiting an assistant response after the tool — interrupted.
     ]
-    assert Agent._history_contains_interrupted_tool_turn(history) is True
+    assert history_contains_interrupted_tool_turn(history) is True
 
 
 # ---------------------------------------------------------------------------

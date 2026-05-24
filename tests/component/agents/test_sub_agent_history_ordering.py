@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
@@ -56,7 +57,7 @@ def _make_part(
 
 
 class TestScopedHistoryOrdering:
-    """Verify _build_sub_agent_scoped_history produces correct user→assistant order.
+    """Verify build_sub_agent_scoped_history produces correct user→assistant order.
 
     The rebuild produces proper LLM chat-history shape: each iteration's
     ``agent_text`` becomes an assistant message; each ``agent_text`` followed
@@ -71,7 +72,7 @@ class TestScopedHistoryOrdering:
             _make_part("user", "What is the status?", seq=101, parent_call_id="inv1"),
             _make_part("agent_text", "Here is the status.", seq=105, parent_call_id="inv1", call_id="inv1"),
         ]
-        history = Agent._build_sub_agent_scoped_history(parts)
+        history = build_sub_agent_scoped_history(parts)
         assert len(history) == 2
         assert history[0]["role"] == "user"
         assert history[1]["role"] == "assistant"
@@ -85,7 +86,7 @@ class TestScopedHistoryOrdering:
             _make_part("agent_text", "First answer", seq=105, parent_call_id="inv1", call_id="inv1"),
             _make_part("user", "Follow-up question", seq=201, parent_call_id="inv2"),
         ]
-        history = Agent._build_sub_agent_scoped_history(parts)
+        history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
         assert history[0] == {"role": "user", "content": "First question"}
         assert history[1] == {"role": "assistant", "content": "First answer"}
@@ -102,7 +103,7 @@ class TestScopedHistoryOrdering:
             _make_part("agent_text", "I'll create that.", seq=105, parent_call_id="inv1", call_id="inv1"),
             _make_part("agent_text", "Task created successfully.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
-        history = Agent._build_sub_agent_scoped_history(parts)
+        history = build_sub_agent_scoped_history(parts)
         # Old behavior: 1 user + 1 merged-assistant. New: 1 user + 2 assistants.
         assert [m["role"] for m in history] == ["user", "assistant", "assistant"]
         assert history[1]["content"] == "I'll create that."
@@ -119,7 +120,7 @@ class TestScopedHistoryOrdering:
             _make_part("agent_text", "Task B created.", seq=210, parent_call_id="inv2", call_id="inv2"),
             _make_part("user", "What tasks exist?", seq=301, parent_call_id="inv3"),
         ]
-        history = Agent._build_sub_agent_scoped_history(parts)
+        history = build_sub_agent_scoped_history(parts)
         assert [m["role"] for m in history] == [
             "user",
             "assistant",
@@ -135,8 +136,8 @@ class TestScopedHistoryOrdering:
         assert history[5]["content"] == "Task B created."
 
     def test_empty_parts(self):
-        assert Agent._build_sub_agent_scoped_history([]) == []
-        assert Agent._build_sub_agent_scoped_history(None) == []
+        assert build_sub_agent_scoped_history([]) == []
+        assert build_sub_agent_scoped_history(None) == []
 
     def test_unrelated_part_types_ignored(self):
         """sub_agent_request / system_event rows aren't part of the LLM history."""
@@ -146,7 +147,7 @@ class TestScopedHistoryOrdering:
             _make_part("system_event", "<system_events>x</system_events>", seq=106, parent_call_id="inv1"),
             _make_part("agent_text", "Done.", seq=110, parent_call_id="inv1", call_id="inv1"),
         ]
-        history = Agent._build_sub_agent_scoped_history(parts)
+        history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
         assert history[0]["role"] == "user"
         assert history[1] == {"role": "assistant", "content": "Will do."}
@@ -555,7 +556,7 @@ class TestScopedHistoryMemoization:
             agent_name=master.name,
         )
 
-        real_rebuild = Agent._build_sub_agent_scoped_history
+        real_rebuild = build_sub_agent_scoped_history
         rebuild_calls: list[int] = []
 
         def _counting_rebuild(parts):
@@ -590,7 +591,7 @@ class TestScopedHistoryMemoization:
                 get_history,
             ),
             patch(
-                "framework.agents.agent.Agent._build_sub_agent_scoped_history",
+                "framework.agents.tool_executor.build_sub_agent_scoped_history",
                 staticmethod(_counting_rebuild),
             ),
             patch("framework.agents.tool_executor.asyncio.to_thread", _recording_to_thread),

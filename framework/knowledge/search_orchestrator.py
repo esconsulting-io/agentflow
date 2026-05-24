@@ -594,16 +594,13 @@ class ResultProcessor:
 
     def _convert_to_documents(self, results: list[SearchResult], request: SearchParams) -> list[Document]:
         """Convert SearchResult objects to final Document format."""
-        documents = []
-
-        for _i, result in enumerate(results):
-            doc = result.to_document(
+        return [
+            result.to_document(
                 kb_name=self.kb.name,
                 enable_surrounding_chunks=request.enable_surrounding_chunks,
             )
-            documents.append(doc)
-
-        return documents
+            for result in results
+        ]
 
     async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
         """Apply reranking if reranker is available."""
