@@ -5,10 +5,8 @@ Centralized registry of model specifications including context lengths and reaso
 from dataclasses import dataclass
 from typing import Annotated, Any, Mapping, TypeAlias
 
-import litellm
 from pydantic import BeforeValidator, Field
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.llm.utils import extract_provider
 
 
@@ -557,78 +555,6 @@ def normalize_temperature_for_model(model: str, temperature: float | None) -> fl
 
     # Clamp to model's valid range (if min==max, this enforces a fixed temperature)
     return max(spec.min_temperature, min(spec.max_temperature, temperature))
-
-
-def list_supported_models() -> dict[str, ModelSpec]:
-    """
-    Get all supported models and their specifications.
-
-    Returns:
-        Dictionary of model identifiers to ModelSpec objects
-    """
-    return MODEL_REGISTRY.copy()
-
-
-def get_context_window_usage(messages: list, model: str | None = None) -> tuple[int, int | None, float | None]:
-    """
-    Calculate context window usage for a conversation using LiteLLM.
-
-    Args:
-        messages: List of message objects for the conversation
-        model: Model identifier (defaults to DEFAULT_AGENT_LLM_MODEL)
-
-    Returns:
-        Tuple of (tokens_used, context_window_size, usage_percentage)
-        context_window_size and usage_percentage will be None if model not found
-
-    Raises:
-        RuntimeError: If LiteLLM token counting fails
-    """
-    if not messages:
-        return 0, None, None
-
-    target_model = model or DEFAULT_AGENT_LLM_MODEL
-
-    try:
-        tokens_used = litellm.token_counter(  # type: ignore[attr-defined]
-            model=target_model, messages=messages
-        )
-    except Exception as e:
-        raise RuntimeError(f"LiteLLM message token counting failed for model '{target_model}': {e}") from e
-
-    context_window = get_model_context_window(target_model)
-
-    if context_window is None:
-        return tokens_used, None, None
-
-    usage_percentage = (tokens_used / context_window) * 100.0
-    return tokens_used, context_window, usage_percentage
-
-
-def get_context_info(messages: list, model: str | None = None) -> dict[str, Any]:
-    """
-    Get comprehensive context window information using LiteLLM.
-
-    Args:
-        messages: List of message objects for the conversation
-        model: Model identifier (defaults to DEFAULT_AGENT_LLM_MODEL)
-
-    Returns:
-        Dictionary with context window usage information
-
-    Raises:
-        RuntimeError: If LiteLLM token counting fails
-    """
-    target_model = model or DEFAULT_AGENT_LLM_MODEL
-    tokens_used, context_window, usage_percentage = get_context_window_usage(messages, target_model)
-
-    return {
-        "tokens_used": tokens_used,
-        "context_window_size": context_window,
-        "context_usage_percentage": usage_percentage,
-        "model": target_model,
-        "has_context_limit": context_window is not None,
-    }
 
 
 def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None:

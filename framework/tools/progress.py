@@ -85,26 +85,6 @@ def _payload_type(payload: Any) -> str | None:
     return payload_type if isinstance(payload_type, str) else None
 
 
-def is_tool_progress_payload(payload: Any) -> bool:
-    """Return True when a payload should be treated as live tool progress."""
-    return _payload_type(payload) == TOOL_PROGRESS_CONTENT_TYPE
-
-
-def is_tool_result_delta_payload(payload: Any) -> bool:
-    """Return True when a payload is a live tool result delta."""
-    return _payload_type(payload) == TOOL_RESULT_DELTA_CONTENT_TYPE
-
-
-def is_artifact_progress_payload(payload: Any) -> bool:
-    """Return True when a payload is live artifact progress."""
-    return _payload_type(payload) == ARTIFACT_PROGRESS_CONTENT_TYPE
-
-
-def is_artifact_result_delta_payload(payload: Any) -> bool:
-    """Return True when a payload is a live artifact result delta."""
-    return _payload_type(payload) == ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-
-
 def get_live_stream_content_type(payload: Any) -> str | None:
     """Return the exact live stream content type for a supported payload."""
     payload_type = _payload_type(payload)
@@ -168,28 +148,6 @@ async def persist_live_stream_delta(
         conversation_id=conversation_id,
         tool_name=tool_name,
         label=label,
-    )
-
-
-async def report_tool_progress(
-    output_data: dict[str, Any],
-    *,
-    call_id: str | None,
-    conversation_id: str | None,
-    tool_name: str | None = None,
-) -> bool:
-    """Persist live progress for a running tool request row.
-
-    Tools can usually just yield progress dicts from an async generator. This
-    helper is for progress arriving outside that generator path, such as
-    webhooks or provider callbacks.
-    """
-    return await persist_live_stream_delta(
-        output_data,
-        content_type=TOOL_PROGRESS_CONTENT_TYPE,
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name=tool_name,
     )
 
 

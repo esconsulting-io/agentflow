@@ -1224,30 +1224,6 @@ def _normalize_responses_input_content(content: Any, model_name: str | None) -> 
     return content
 
 
-def _normalize_messages_for_model(messages: list[dict[str, Any]], model_name: str) -> list[dict[str, Any]]:
-    """Apply model-specific message shape fixes before sending provider requests."""
-    if not _uses_openai_responses_content_schema(model_name):
-        return messages
-
-    normalized: list[dict[str, Any]] = []
-    for message in messages:
-        next_message = dict(message)
-        role = str(next_message.get("role", ""))
-        content = next_message.get("content")
-
-        # OpenAI Responses expects user content to be structured input parts.
-        # Normalize any legacy user content shapes (string, dict, list).
-        if role == "user":
-            if isinstance(content, str):
-                next_message["content"] = [{"type": "input_text", "text": content}]
-            elif isinstance(content, dict):
-                next_message["content"] = [_normalize_content_part_for_openai_responses(content)]
-            elif isinstance(content, list):
-                next_message["content"] = [_normalize_content_part_for_openai_responses(part) for part in content]
-        normalized.append(next_message)
-    return normalized
-
-
 def _is_anthropic_model(model_name: str | None) -> bool:
     """Return True when the target model should honour Anthropic prompt caching."""
     if not isinstance(model_name, str):

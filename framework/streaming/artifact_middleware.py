@@ -2188,34 +2188,3 @@ class ArtifactMiddleware:
         self.buffer = ""
         self._advance_markdown_code_context(output)
         return output
-
-
-async def wrap_stream_with_artifact_middleware(
-    stream: Any,
-    conversation_id: str,
-    message_id: str,
-) -> Any:
-    """Wrap an async generator stream with artifact middleware.
-
-    This is a convenience function to wrap any async generator that yields
-    string chunks with artifact processing.
-
-    Args:
-        stream: Async generator yielding string chunks
-        conversation_id: The conversation ID
-        message_id: The assistant message ID
-
-    Yields:
-        Processed chunks with artifact references
-    """
-    middleware = ArtifactMiddleware(conversation_id, message_id)
-
-    async for chunk in stream:
-        processed = await middleware.process_chunk(chunk)
-        if processed:
-            yield processed
-
-    # Flush remaining content
-    final = await middleware.flush()
-    if final:
-        yield final

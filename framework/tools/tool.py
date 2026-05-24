@@ -540,14 +540,6 @@ class Tool(Executable):
 
             raise enhanced_error from validation_error
 
-    def set_available_tools(self, available_tools: list[str]) -> None:
-        """
-        Set the list of available tools for error context.
-
-        This is used by the error propagation system to suggest alternative tools.
-        """
-        self._available_tools = available_tools
-
     def get_parameter_info(self) -> dict[str, Any]:
         """
         Get detailed information about tool parameters for debugging.
@@ -780,9 +772,6 @@ class Tool(Executable):
             except (asyncio.CancelledError, OperationCancelled):
                 raise
             except Exception as e:
-                # Enhance error with context for LLM recovery
-                getattr(self, "_available_tools", None)
-
                 # Create or enhance the error
                 if not isinstance(e, ToolExecutionError):
                     error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None

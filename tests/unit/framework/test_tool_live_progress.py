@@ -15,7 +15,6 @@ from framework.tools.progress import (
     ArtifactResultDelta,
     ToolProgress,
     ToolResultDelta,
-    is_tool_progress_payload,
 )
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
@@ -95,7 +94,6 @@ async def test_tool_result_delta_async_generator_persists_without_progress_class
     )
     delta_event = next(event for event in events if event.metadata.content_type == TOOL_RESULT_DELTA_CONTENT_TYPE)
     assert delta_event.content == {"type": "tool_result_delta", "result_type": "partial_text", "text": "hello"}
-    assert is_tool_progress_payload(delta_event.content) is False
 
 
 async def test_live_stream_deltas_are_not_aggregated_into_tool_result(
@@ -193,11 +191,6 @@ async def test_live_progress_requires_terminal_non_live_result(monkeypatch: pyte
     assert error_event.type == EventType.ERROR
     assert error_event.content["error_type"] == "ToolExecutionError"
     assert error_event.content["error_info"]["error_type"] == "MISSING_TERMINAL_RESULT"
-
-
-async def test_tool_progress_detection_is_exact() -> None:
-    assert is_tool_progress_payload({"type": "tool_progress", "phase": "running"}) is True
-    assert is_tool_progress_payload({"type": "search_web_progress", "phase": "running"}) is False
 
 
 async def test_artifact_live_deltas_from_tool_persist(
