@@ -10,6 +10,8 @@ from html import escape
 import logging
 from typing import Any
 
+import httpx
+
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
 
@@ -64,19 +66,21 @@ async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
             {"limit": DIRECTORY_LIMIT},
             tool_name="slack_context_service",
         )
-        users = data.get("slackUsers", [])
-        if not isinstance(users, list):
-            raise TypeError("SlackUsers response is malformed")
-
-        directory: dict[str, dict[str, Any]] = {}
-        for u in users:
-            if not isinstance(u, dict) or not u.get("id"):
-                continue
-            directory[u["id"]] = u
-        return directory
-    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
+    except (ToolError, httpx.HTTPError) as exc:
         logger.warning(f"Failed to fetch Slack user directory: {exc}")
         return {}
+
+    users = data.get("slackUsers", [])
+    if not isinstance(users, list):
+        logger.warning("SlackUsers response is malformed (expected list); returning empty directory")
+        return {}
+
+    directory: dict[str, dict[str, Any]] = {}
+    for u in users:
+        if not isinstance(u, dict) or not u.get("id"):
+            continue
+        directory[u["id"]] = u
+    return directory
 
 
 def _resolve_display_name(directory: dict[str, dict[str, Any]], user_id: str) -> str:
@@ -100,42 +104,45 @@ async def _fetch_channel_context(
             {"channel": channel_id, "limit": CONTEXT_HISTORY_LIMIT},
             tool_name="slack_context_service",
         )
-        history = data.get("slackChannelHistory")
-        if not isinstance(history, dict):
-            raise TypeError("SlackChannelHistory response is malformed")
-        messages = history.get("messages", [])
-        if not isinstance(messages, list):
-            raise TypeError("SlackChannelHistory.messages response is malformed")
+    except (ToolError, httpx.HTTPError) as exc:
+        logger.warning(f"Failed to fetch Slack channel context for {channel_id}: {exc}")
+        return None
 
-        if not messages:
-            return {
-                "system": "slack",
-                "type": "channel",
-                "id": channel_id,
-                "name": name,
-                "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
-            }
+    history = data.get("slackChannelHistory")
+    if not isinstance(history, dict):
+        logger.warning(f"SlackChannelHistory response is malformed for {channel_id} (expected dict); skipping")
+        return None
+    messages = history.get("messages", [])
+    if not isinstance(messages, list):
+        logger.warning(f"SlackChannelHistory.messages is malformed for {channel_id} (expected list); skipping")
+        return None
 
-        lines = [f'<slack_channel id="{_xml_attr(channel_id)}" name="{_xml_attr(name)}">']
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            user_id = msg.get("user", "unknown")
-            text = msg.get("text", "")
-            if text:
-                lines.append(f"[{_xml_text(_resolve_display_name(directory, user_id))}]: {_xml_text(text)}")
-        lines.append("</slack_channel>")
-
+    if not messages:
         return {
             "system": "slack",
             "type": "channel",
             "id": channel_id,
             "name": name,
-            "content": "\n".join(lines),
+            "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
         }
-    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(f"Failed to fetch Slack channel context for {channel_id}: {exc}")
-        return None
+
+    lines = [f'<slack_channel id="{_xml_attr(channel_id)}" name="{_xml_attr(name)}">']
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        user_id = msg.get("user", "unknown")
+        text = msg.get("text", "")
+        if text:
+            lines.append(f"[{_xml_text(_resolve_display_name(directory, user_id))}]: {_xml_text(text)}")
+    lines.append("</slack_channel>")
+
+    return {
+        "system": "slack",
+        "type": "channel",
+        "id": channel_id,
+        "name": name,
+        "content": "\n".join(lines),
+    }
 
 
 def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dict[str, Any]:
@@ -177,24 +184,26 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
             {"query": name, "limit": 5},
             tool_name="slack_context_service",
         )
-        users = data.get("slackUsers", [])
-        if not isinstance(users, list):
-            raise TypeError("SlackUsers response is malformed")
-
-        matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
-        if not matched:
-            return {
-                "system": "slack",
-                "type": "user",
-                "id": user_id,
-                "name": name,
-                "content": f"Slack user {_xml_text(name)} ({_xml_text(user_id)}).",
-            }
-
-        return _format_user_entity(user_id, name, matched)
-    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
+    except (ToolError, httpx.HTTPError) as exc:
         logger.warning(f"Failed to fetch Slack user context for {user_id}: {exc}")
         return None
+
+    users = data.get("slackUsers", [])
+    if not isinstance(users, list):
+        logger.warning(f"SlackUsers response is malformed for {user_id} (expected list); skipping")
+        return None
+
+    matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
+    if not matched:
+        return {
+            "system": "slack",
+            "type": "user",
+            "id": user_id,
+            "name": name,
+            "content": f"Slack user {_xml_text(name)} ({_xml_text(user_id)}).",
+        }
+
+    return _format_user_entity(user_id, name, matched)
 
 
 async def get_slack_entity_contexts(

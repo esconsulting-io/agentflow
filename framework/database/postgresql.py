@@ -4394,7 +4394,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             owner_user_id=db_conversation.owner_user_id,
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
-            metadata=db_conversation.extra_metadata,
+            metadata=db_conversation.extra_metadata if db_conversation.extra_metadata is not None else {},
             origin_type=db_conversation.origin_type,
             origin_id=db_conversation.origin_id,
             origin_metadata=db_conversation.origin_metadata,

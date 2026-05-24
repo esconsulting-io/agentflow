@@ -53,7 +53,7 @@ def _make_conversation(metadata: dict[str, Any] | None = None) -> ConversationDa
         id=_CONVERSATION_ID,
         user_id=_USER_ID,
         agent_id=_AGENT_ID,
-        metadata=metadata,
+        metadata=metadata if metadata is not None else {},
         created_at=now,
         updated_at=now,
     )

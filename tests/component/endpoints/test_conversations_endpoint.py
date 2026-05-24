@@ -1157,48 +1157,6 @@ def test_get_conversation_timeline_returns_correct_structure():
     assert assistant_message["feedback_updated_at"] == feedback_updated_at.isoformat()
 
 
-def test_get_conversation_timeline_normalizes_nullable_metadata():
-    """Regression: UI consumers expect conversation metadata to be an object."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    conv = _make_conversation(conversation_id="conv_null_metadata")
-    conv.metadata = None
-    user_part = _make_part(part_id="p1", conversation_id="conv_null_metadata", part_type="user", seq=0, content="Hi")
-
-    mock_db = AsyncMock()
-    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
-    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
-
-    with (
-        patch.object(
-            conversations,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "get_conversation",
-            new=AsyncMock(return_value=conv),
-        ),
-        patch.object(
-            conversations,
-            "get_database",
-            new=AsyncMock(return_value=mock_db),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "get_conversation_parts",
-            new=AsyncMock(return_value=[user_part]),
-        ),
-    ):
-        response = client.get("/conversations/conv_null_metadata/timeline")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["conversation"]["metadata"] == {}
-
-
 @pytest.mark.asyncio
 async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops():
     conv = _make_conversation(conversation_id="conv_stream_done")

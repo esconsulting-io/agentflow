@@ -686,7 +686,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "created_at": conversation.created_at.isoformat(),
         "updated_at": conversation.updated_at.isoformat(),
         "is_active": conversation.is_active,
-        "metadata": conversation.metadata or {},
+        "metadata": conversation.metadata,
         "origin_type": getattr(conversation, "origin_type", None),
         "origin_id": getattr(conversation, "origin_id", None),
         "origin_metadata": getattr(conversation, "origin_metadata", None),

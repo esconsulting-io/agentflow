@@ -1176,8 +1176,7 @@ class ConversationService:
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
             return None
-        metadata = conversation.metadata or {}
-        checkpoint = metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        checkpoint = conversation.metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
         return checkpoint if isinstance(checkpoint, dict) else None
 
     @staticmethod
@@ -1202,21 +1201,11 @@ class ConversationService:
         Returns True if checkpoint was written, False if compare condition failed.
         """
         db = await get_database()
-        cas_method = getattr(db, "compare_and_set_memory_checkpoint", None)
-        if callable(cas_method):
-            return await cas_method(  # type: ignore[misc]
-                conversation_id=conversation_id,
-                checkpoint=checkpoint,
-                expected_updated_at=expected_updated_at,
-            )
-
-        current = await ConversationService.get_memory_checkpoint(conversation_id)
-        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
-        if expected_updated_at is not None and current_updated_at != expected_updated_at:
-            return False
-
-        await ConversationService.set_memory_checkpoint(conversation_id, checkpoint)
-        return True
+        return await db.compare_and_set_memory_checkpoint(
+            conversation_id=conversation_id,
+            checkpoint=checkpoint,
+            expected_updated_at=expected_updated_at,
+        )
 
     @staticmethod
     async def get_last_response_id(
@@ -1227,9 +1216,8 @@ class ConversationService:
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
             return None
-        metadata = conversation.metadata or {}
         state = ConversationService._deserialize_last_response_state(
-            metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+            conversation.metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
         )
         if state is None:
             return None

@@ -215,16 +215,12 @@ class SubAgentService:
     async def list_sub_agents(parent_agent_id: str, include_system_agents: bool = True) -> list[AgentConfig]:
         """List sub-agents assigned to a parent agent in the current tenant."""
         db = await get_database()
-        try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
-                    {"parent_id": parent_agent_id},
-                )
-                child_ids = [str(row[0]) for row in result.fetchall()]
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Could not load agent subagents: {e}")
-            child_ids = []
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
+                {"parent_id": parent_agent_id},
+            )
+            child_ids = [str(row[0]) for row in result.fetchall()]
 
         loaded = await asyncio.gather(*(db.get_agent(cid) for cid in child_ids), return_exceptions=True)
         sub_agents = []

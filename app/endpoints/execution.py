@@ -2039,8 +2039,7 @@ async def chat_with_agent(
                         ),
                     )
 
-                conv_meta_for_checkpoint = conversation.metadata or {}
-                checkpoint_raw = conv_meta_for_checkpoint.get(
+                checkpoint_raw = conversation.metadata.get(
                     ConversationService.MEMORY_CHECKPOINT_METADATA_KEY,
                 )
                 covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
@@ -2611,12 +2610,8 @@ async def chat_with_agent_internal(
 async def _load_sub_agent_child_ids() -> set[str]:
     """Return agent IDs that are children in agent_subagents."""
     db = await get_database()
-    session_factory = getattr(db, "async_session_factory", None)
-    if session_factory is None:
-        return set()
-
     try:
-        async with session_factory() as session:
+        async with db.async_session_factory() as session:
             rows = await session.execute(text("SELECT DISTINCT child_id::text FROM agent_subagents"))
             return {str(row[0]) for row in rows if row and row[0]}
     except (RuntimeError, ValueError, OSError) as exc:

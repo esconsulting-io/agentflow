@@ -250,10 +250,7 @@ async def get_database() -> DatabaseInterface:
 async def get_async_session():
     """Yield an async SQLAlchemy session for the current tenant database."""
     db = await get_database()
-    factory = getattr(db, "async_session_factory", None)
-    if factory is None:
-        raise RuntimeError("Current database backend does not expose async_session_factory.")
-    async with factory() as session:
+    async with db.async_session_factory() as session:
         yield session
 
 

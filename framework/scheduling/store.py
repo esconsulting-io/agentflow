@@ -36,10 +36,7 @@ _WAKEUP_COLUMNS = (
 @asynccontextmanager
 async def _wakeup_session() -> AsyncIterator[Any]:
     db = await get_database()
-    factory = getattr(db, "async_session_factory", None)
-    if factory is None:
-        raise RuntimeError("Scheduled wakeups require a database backend exposing async_session_factory.")
-    async with factory() as session:
+    async with db.async_session_factory() as session:
         yield session
 
 

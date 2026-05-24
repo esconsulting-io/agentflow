@@ -129,13 +129,9 @@ class BypassManager:
 
         # Evaluate rules in priority order
         for rule in self._rules:
-            try:
-                if rule.condition(context, request):
-                    logger.info(f"Approval bypass triggered by rule '{rule.name}': {rule.reason}")
-                    return True, rule.reason
-            except (ConnectionError, TimeoutError, ValueError) as e:
-                logger.warning(f"Error evaluating bypass rule '{rule.name}': {e}")
-                continue
+            if rule.condition(context, request):
+                logger.info(f"Approval bypass triggered by rule '{rule.name}': {rule.reason}")
+                return True, rule.reason
 
         logger.debug(f"No bypass rules matched for tool {request.tool_name}")
         return False, None
@@ -201,43 +197,29 @@ class BypassManager:
 
     def _is_jupyter_environment(self) -> bool:
         """Detect if running in Jupyter notebook/lab."""
-        try:
-            # Check for IPython kernel
-            if "ipykernel" in sys.modules:
-                return True
+        # Check for IPython kernel
+        if "ipykernel" in sys.modules:
+            return True
 
-            # Check for Jupyter runtime directory
-            if os.getenv("JUPYTER_RUNTIME_DIR") or os.getenv("JUPYTER_DATA_DIR"):
-                return True
+        # Check for Jupyter runtime directory
+        if os.getenv("JUPYTER_RUNTIME_DIR") or os.getenv("JUPYTER_DATA_DIR"):
+            return True
 
-            # Check for IPython session
-            if self._get_ipython_shell() is not None:
-                return True
-
-        except (ValueError, TypeError, RuntimeError):
-            pass
-
-        return False
+        # Check for IPython session
+        return self._get_ipython_shell() is not None
 
     def _is_interactive_jupyter(self) -> bool:
         """Check if Jupyter session is interactive."""
-        try:
-            ipython = self._get_ipython_shell()
-            if ipython is None:
-                return False
+        ipython = self._get_ipython_shell()
+        if ipython is None:
+            return False
 
-            # Check if we're in a kernel with active execution
-            if hasattr(ipython, "kernel"):
-                return True
+        # Check if we're in a kernel with active execution
+        if hasattr(ipython, "kernel"):
+            return True
 
-            # Check for active input/output
-            if hasattr(ipython, "execution_count") and ipython.execution_count > 0:
-                return True
-
-        except (ValueError, TypeError, RuntimeError):
-            pass
-
-        return False
+        # Check for active input/output
+        return bool(hasattr(ipython, "execution_count") and ipython.execution_count > 0)
 
     def _get_ipython_shell(self) -> Any | None:
         ipython_module = sys.modules.get("IPython")
@@ -248,14 +230,11 @@ class BypassManager:
 
     def _is_script_environment(self) -> bool:
         """Detect if running as a standalone script."""
-        try:
-            # Invoked via a .py entrypoint
-            if sys.argv and sys.argv[0].endswith(".py"):
-                # Common server launchers should NOT be treated as scripts
-                argv0 = sys.argv[0].lower()
-                return not any(x in argv0 for x in ("uvicorn", "gunicorn", "hypercorn"))
-        except (ValueError, TypeError, RuntimeError):
-            pass
+        # Invoked via a .py entrypoint
+        if sys.argv and sys.argv[0].endswith(".py"):
+            # Common server launchers should NOT be treated as scripts
+            argv0 = sys.argv[0].lower()
+            return not any(x in argv0 for x in ("uvicorn", "gunicorn", "hypercorn"))
 
         # Default: not a script (treat as API/UI unless explicitly detected)
         return False

@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from framework.models.enums import ExecutionType
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import sessionmaker
+
     from framework.memory.recall import ArchivalBlockMatch
     from framework.models.agent_models import AgentConfig
 
@@ -187,7 +189,7 @@ class ConversationData(BaseModel):
     owner_user_id: str | None = None  # Auth0 user ID string
     title: str | None = None
     agent_id: str | None = None
-    metadata: dict[str, Any] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
     origin_type: str | None = None
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
@@ -590,6 +592,11 @@ class DatabaseInterface(ABC):
     def __init__(self, config: DatabaseConfig):
         self.config = config
 
+    @property
+    @abstractmethod
+    def async_session_factory(self) -> "sessionmaker":
+        """Return the SQLAlchemy async session factory bound to this backend."""
+
     @abstractmethod
     async def initialize(self) -> None:
         """Initialize the database connection and schema."""
@@ -675,6 +682,20 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
         """Atomically merge metadata_delta into a conversation's metadata."""
+        pass
+
+    @abstractmethod
+    async def compare_and_set_memory_checkpoint(
+        self,
+        conversation_id: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """Atomically compare-and-set the llm_memory_checkpoint inside conversation metadata.
+
+        Returns True if the checkpoint was written, False if the compare
+        condition failed (a concurrent writer already advanced the checkpoint).
+        """
         pass
 
     @abstractmethod
