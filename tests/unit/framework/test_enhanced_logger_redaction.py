@@ -4,11 +4,11 @@ import json
 import logging
 import sys
 
-from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, redact_for_logging
+from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, _redact_for_logging
 
 
 def test_redact_for_logging_masks_nested_secret_values() -> None:
-    payload = redact_for_logging(
+    payload = _redact_for_logging(
         {
             "api_key": "sk-live",
             "openai_api_key": "sk-live-prefixed",

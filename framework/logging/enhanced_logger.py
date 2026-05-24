@@ -64,7 +64,7 @@ message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 
-def redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
+def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
     """Best-effort recursive redaction for values emitted to logs."""
     if isinstance(value, (bytes, bytearray)):
         return f"<bytes of len {len(value)}>"
@@ -109,7 +109,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             "timestamp": log_timestamp,
             "level": record.levelname,
             "logger": record.name,
-            "message": redact_for_logging(record.getMessage()),
+            "message": _redact_for_logging(record.getMessage()),
         }
 
         conversation_id = getattr(record, "conversation_id", conversation_id_var.get(None))
@@ -135,7 +135,7 @@ class EnhancedJSONFormatter(logging.Formatter):
 
         data = getattr(record, "data", None)
         if data:
-            log_data["data"] = redact_for_logging(data)
+            log_data["data"] = _redact_for_logging(data)
             if isinstance(data, dict) and "call_id" in data and not log_data.get("call_id"):
                 log_data["call_id"] = data["call_id"]
 
@@ -160,7 +160,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             pass
 
         if record.exc_info:
-            log_data["exception"] = redact_for_logging(self.formatException(record.exc_info))
+            log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))
 
         try:
             # ensure_ascii=False keeps non-ASCII characters (em-dashes,
@@ -233,7 +233,7 @@ class DatadogHandler(logging.Handler):
     def _format_record(self, record: logging.LogRecord) -> dict:
         """Convert a LogRecord into a Datadog-compatible JSON dict."""
         entry: dict[str, Any] = {
-            "message": redact_for_logging(record.getMessage()),
+            "message": _redact_for_logging(record.getMessage()),
             "level": record.levelname,
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
@@ -254,13 +254,13 @@ class DatadogHandler(logging.Handler):
 
         data = getattr(record, "data", None)
         if data:
-            entry["data"] = redact_for_logging(data)
+            entry["data"] = _redact_for_logging(data)
 
         if record.exc_info:
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
-                "message": redact_for_logging(str(record.exc_info[1])),
-                "stack": redact_for_logging(
+                "message": _redact_for_logging(str(record.exc_info[1])),
+                "stack": _redact_for_logging(
                     self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info)
                 ),
             }
@@ -315,13 +315,6 @@ class EnhancedLogger:
         self.min_level = level
         self.logger.setLevel(self.min_level)
 
-        self.enabled_event_types: set[str] = set()
-        self.enabled_agents: set[str] = set()
-        self.enabled_tools: set[str] = set()
-
-        self._startup_mode = True
-        self._registered_tools = {}
-
         if not self.logger.handlers:
             has_json_formatter = any(isinstance(h.formatter, EnhancedJSONFormatter) for h in self.logger.handlers)
             if not has_json_formatter:
@@ -357,81 +350,6 @@ class EnhancedLogger:
         # Use getLevelName for int -> str conversion
         logging.info(f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}")
 
-    def register_tool(self, tool_name: str, agent_name: str):
-        """Register a tool for summary logging."""
-        self._registered_tools[tool_name] = {"agent": agent_name}
-
-    def disable_startup_mode(self):
-        """Disable startup mode and log registration summary."""
-        if not self._startup_mode:
-            return
-
-        self._startup_mode = False
-
-        # Group tools by agent
-        agent_tools = {}
-        for tool_name, tool_info in self._registered_tools.items():
-            agent_name = tool_info.get("agent", "unknown")
-            if agent_name not in agent_tools:
-                agent_tools[agent_name] = []
-            agent_tools[agent_name].append(tool_name)
-
-        # Log single summary
-        summary = ["=== Registration Summary ==="]
-        for agent_name in sorted(agent_tools.keys()):
-            tools = agent_tools[agent_name]
-            summary.append(f"{agent_name}: {len(tools)} tools")
-        summary.append("=====================")
-
-        self.info("\n".join(summary))
-
-    def enable_event_types(self, event_types: list[str]):
-        """Enable specific event types for logging."""
-        self.enabled_event_types.update(event_types)
-
-    def disable_event_types(self, event_types: list[str]):
-        """Disable specific event types for logging."""
-        self.enabled_event_types.difference_update(event_types)
-
-    def enable_all_event_types(self):
-        """Enable all event types for logging."""
-        self.enabled_event_types = set()
-
-    def enable_agents(self, agent_names: list[str]):
-        """Enable logging for specific agents."""
-        self.enabled_agents.update(agent_names)
-
-    def disable_agents(self, agent_names: list[str]):
-        """Disable logging for specific agents."""
-        self.enabled_agents.difference_update(agent_names)
-
-    def enable_tools(self, tool_names: list[str]):
-        """Enable logging for specific tools."""
-        self.enabled_tools.update(tool_names)
-
-    def disable_tools(self, tool_names: list[str]):
-        """Disable logging for specific tools."""
-        self.enabled_tools.difference_update(tool_names)
-
-    def should_log(self, level: str, event: str | None = None) -> bool:
-        """Determine if a message should be logged based on startup mode and event type."""
-        if not self._startup_mode:
-            # When not in startup mode, only filter out debug logs
-            return level != "DEBUG"
-
-        # During startup, only log critical events
-        if level in ("ERROR", "CRITICAL"):
-            return True
-
-        # Only allow specific startup messages
-        allowed_messages = {
-            "Success Agents server starting up",
-            "Starting server on port",
-            "Lifespan startup complete",
-        }
-
-        return any(msg in str(event) for msg in allowed_messages)
-
     def _log(
         self,
         level: int,
@@ -446,20 +364,12 @@ class EnhancedLogger:
         call_id: str | None = None,
         **kwargs,  # noqa: ARG002
     ):
-        """Internal logging method with context and filtering."""
+        """Internal logging method with context."""
         if level < self.min_level:
             return
 
-        if self.enabled_event_types and event not in self.enabled_event_types:
-            return
-
         log_agent = agent or agent_var.get(None)
-        if self.enabled_agents and log_agent not in self.enabled_agents:
-            return
-
         log_tool = tool or tool_var.get(None)
-        if self.enabled_tools and log_tool not in self.enabled_tools:
-            return
 
         extra_context = {
             "event": event,
@@ -568,47 +478,6 @@ class EnhancedLogger:
     ):
         """Log a message at the specified level."""
         self._log(level, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
-
-    def with_context(
-        self,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        call_id: str | None = None,
-        agent: str | None = None,
-        tool: str | None = None,
-    ):
-        """
-        Create a context manager for setting log context variables.
-        Usage:
-            with logger.with_context(conversation_id="abc", message_id="xyz", call_id="123"):
-                logger.info("Processing request")
-        """
-
-        class ContextManager:
-            def __init__(self, logger, conversation_id, message_id, call_id, agent, tool):
-                self.logger = logger
-                self.tokens = {}
-                self.vars = {
-                    "conversation_id": (conversation_id_var, conversation_id),
-                    "message_id": (message_id_var, message_id),
-                    "call_id": (call_id_var, call_id),
-                    "agent": (agent_var, agent),
-                    "tool": (tool_var, tool),
-                }
-
-            def __enter__(self):
-                for name, (var, value) in self.vars.items():
-                    if value is not None:
-                        self.tokens[name] = var.set(value)
-                return self.logger
-
-            def __exit__(self, _exc_type, _exc_val, _exc_tb):
-                for name, token in self.tokens.items():
-                    var, _ = self.vars[name]
-                    var.reset(token)
-                self.tokens.clear()
-
-        return ContextManager(self, conversation_id, message_id, call_id, agent, tool)
 
 
 _enhanced_logger_singleton = None
