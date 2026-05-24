@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from datetime import date, datetime
 import json
 import re
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -37,15 +37,7 @@ from tools.records.validation import require_non_empty_string as _require_non_em
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
-RecordObjectType = Literal["accounts", "opportunities", "contacts"]
-RecordObjectTypeInput = Literal[
-    "account",
-    "accounts",
-    "opportunity",
-    "opportunities",
-    "contact",
-    "contacts",
-]
+RecordObjectType = Literal["accounts", "contacts", "opportunities"]
 FieldKind = Literal["builtin", "custom", "metric"]
 SortOrder = Literal["asc", "desc"]
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
@@ -521,34 +513,21 @@ def _require_offset(offset: int, *, tool_name: str) -> int:
     )
 
 
-def _coerce_record_object_type_or_none(value: Any) -> RecordObjectType | None:
-    if not isinstance(value, str):
-        return None
-    normalized_value = value.strip().lower()
-    aliases: dict[str, RecordObjectType] = {
-        "account": "accounts",
-        "accounts": "accounts",
-        "contact": "contacts",
-        "contacts": "contacts",
-        "opportunity": "opportunities",
-        "opportunities": "opportunities",
-    }
-    return aliases.get(normalized_value)
+_RECORD_OBJECT_TYPE_VALUES: frozenset[str] = frozenset(get_args(RecordObjectType))
 
 
 def _normalize_object_type(value: str, *, tool_name: str) -> RecordObjectType:
     raw_value = _require_non_empty_string(value, field_name="object_type", tool_name=tool_name)
-    normalized = _coerce_record_object_type_or_none(raw_value)
-    if normalized is None:
+    if raw_value not in _RECORD_OBJECT_TYPE_VALUES:
         raise ToolError(
-            "object_type must be one of: account/accounts, contact/contacts, opportunity/opportunities",
+            "object_type must be one of: accounts, contacts, opportunities",
             tool_name=tool_name,
         )
-    return normalized
+    return cast(RecordObjectType, raw_value)
 
 
 def _normalize_object_types(
-    objects: list[RecordObjectTypeInput],
+    objects: list[RecordObjectType],
     *,
     tool_name: str,
 ) -> list[RecordObjectType]:
@@ -566,6 +545,12 @@ def _normalize_object_types(
     return normalized
 
 
+def _record_object_type_or_none(value: Any) -> RecordObjectType | None:
+    if isinstance(value, str) and value in _RECORD_OBJECT_TYPE_VALUES:
+        return cast(RecordObjectType, value)
+    return None
+
+
 def _infer_unambiguous_record_object_type(
     requested_object_types: list[RecordObjectType],
     records: list[dict[str, Any]],
@@ -576,7 +561,7 @@ def _infer_unambiguous_record_object_type(
     observed_object_types = {
         object_type
         for record in records
-        if (object_type := _coerce_record_object_type_or_none(record.get("object_type"))) is not None
+        if (object_type := _record_object_type_or_none(record.get("object_type"))) is not None
     }
     if len(observed_object_types) == 1:
         return next(iter(observed_object_types))
@@ -1492,29 +1477,18 @@ def _find_in_list_by_name(
 def _find_field_mapping(
     field_mappings: list[dict[str, Any]],
     *,
-    field_name: str | None,
-    field_id: str | None,
+    field_id: str,
     tool_name: str,
 ) -> dict[str, Any]:
-    if field_id is not None:
-        normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
-        for mapping in field_mappings:
-            if isinstance(mapping, dict) and str(mapping.get("id")) == normalized_id:
-                return mapping
-        raise ToolError(
-            f"No field mapping found for field_id `{normalized_id}`. "
-            "field_id must be a mapping id from get_record_fields(); use field_name for field names.",
-            tool_name=tool_name,
-        )
-
-    if field_name is None:
-        raise ToolError("Provide field_name or field_id", tool_name=tool_name)
-
-    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
-    result = _find_in_list_by_name(field_mappings, normalized_name)
-    if result is not None:
-        return result
-    raise ToolError(f"No field mapping found for field_name `{field_name}`", tool_name=tool_name)
+    normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
+    for mapping in field_mappings:
+        if isinstance(mapping, dict) and str(mapping.get("id")) == normalized_id:
+            return mapping
+    raise ToolError(
+        f"No field mapping found for field_id `{normalized_id}`. "
+        "field_id must be a mapping id from get_record_fields().",
+        tool_name=tool_name,
+    )
 
 
 def _find_field_mapping_or_none(
@@ -1736,89 +1710,13 @@ def _build_mapping_field_reference(mapping: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _build_builtin_field_reference(
-    field_definition: dict[str, Any],
-    field_mapping: dict[str, Any] | None,
-) -> dict[str, Any]:
-    field_name = str(field_definition.get("name"))
-    field_uuid = (
-        str(field_mapping.get("id"))
-        if isinstance(field_mapping, dict) and field_mapping.get("id") is not None
-        else field_name
-    )
-    readonly = field_mapping.get("readonly") if isinstance(field_mapping, dict) else False
-    return {
-        "field_uuid": field_uuid,
-        "name": field_name,
-        "label": field_definition.get("label"),
-        "type": field_mapping.get("type") if isinstance(field_mapping, dict) else field_definition.get("type"),
-        "category": field_mapping.get("category") if isinstance(field_mapping, dict) else None,
-        "readonly": readonly,
-        "system_locked": field_mapping.get("systemLocked") if isinstance(field_mapping, dict) else True,
-        "aggregate_children": field_mapping.get("aggregateChildren") if isinstance(field_mapping, dict) else None,
-        "metadata": field_mapping.get("metadata") if isinstance(field_mapping, dict) else None,
-        "options": field_mapping.get("options") if isinstance(field_mapping, dict) else None,
-        "permissions": field_mapping.get("permissions") if isinstance(field_mapping, dict) else None,
-        "source_system": field_mapping.get("sourceSystem") if isinstance(field_mapping, dict) else None,
-        "source_field_path": field_mapping.get("sourceFieldPath") if isinstance(field_mapping, dict) else None,
-        "crm_api_field_name": field_mapping.get("crmApiFieldName") if isinstance(field_mapping, dict) else None,
-        "kind": "builtin",
-        "has_mapping": isinstance(field_mapping, dict),
-        "field_options": _field_options_from_mapping(field_mapping) if isinstance(field_mapping, dict) else None,
-    }
-
-
 def _resolve_upsert_field_reference(
     field_mappings: list[dict[str, Any]],
-    object_definition: list[dict[str, Any]],
     *,
-    field_name: str | None,
-    field_id: str | None,
+    field_id: str,
     tool_name: str,
 ) -> dict[str, Any]:
-    if field_id is not None:
-        normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
-        for mapping in field_mappings:
-            if not isinstance(mapping, dict):
-                continue
-            if str(mapping.get("id")) == normalized_id:
-                return _build_mapping_field_reference(mapping)
-
-        raise ToolError(
-            f"No field mapping found for field_id `{normalized_id}`. "
-            "field_id must be a mapping id from get_record_fields(); use field_name for field names.",
-            tool_name=tool_name,
-        )
-
-    if field_name is None:
-        raise ToolError(
-            "Provide field_name or field_id",
-            tool_name=tool_name,
-        )
-
-    normalized_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
-    builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_name)
-    if builtin_field is not None:
-        matching_mapping = _find_field_mapping_or_none(
-            field_mappings,
-            field_name=str(builtin_field.get("name") or normalized_name),
-        )
-        if matching_mapping is None:
-            raise ToolError(
-                f"Builtin field `{normalized_name}` is not writable through update_record_field. "
-                "Use a dedicated records write tool or a mapped field from get_record_fields().",
-                tool_name=tool_name,
-            )
-        return _build_builtin_field_reference(builtin_field, matching_mapping)
-
-    mapping = _find_field_mapping_or_none(field_mappings, field_name=normalized_name)
-    if mapping is not None:
-        return _build_mapping_field_reference(mapping)
-
-    raise ToolError(
-        f"No field mapping found for field_name `{field_name}`",
-        tool_name=tool_name,
-    )
+    return _build_mapping_field_reference(_find_field_mapping(field_mappings, field_id=field_id, tool_name=tool_name))
 
 
 def _metadata_flag_is_true(value: Any, *keys: str) -> bool:
@@ -1886,12 +1784,6 @@ def _validate_update_field_reference(field_reference: dict[str, Any], *, tool_na
     if _field_reference_is_readonly(field_reference):
         raise ToolError(
             f"Field `{field_name}` is readonly",
-            tool_name=tool_name,
-        )
-
-    if field_reference.get("kind") == "builtin" and not field_reference.get("has_mapping"):
-        raise ToolError(
-            f"Builtin field `{field_name}` is not writable through update_record_field",
             tool_name=tool_name,
         )
 
@@ -2053,7 +1945,7 @@ def _normalize_update_value(value: Any, field_reference: dict[str, Any], *, tool
 async def _search_records_impl(
     *,
     query: str,
-    objects: list[RecordObjectTypeInput],
+    objects: list[RecordObjectType],
     rep_ids: list[str] | None,
     limit: int,
     tool_name: str,
@@ -2581,7 +2473,7 @@ def _build_view_list_records_input(
 )
 async def search_records(
     query: str,
-    objects: list[RecordObjectTypeInput],
+    objects: list[RecordObjectType],
     rep_ids: list[str] | None = None,
     limit: RecordSearchLimit = 10,
 ) -> dict[str, Any]:
@@ -2590,7 +2482,8 @@ async def search_records(
 
     Args:
         query: Fuzzy name search string (e.g. "Acme", "John").
-        objects: Object types to search. Use ["accounts"] for account
+        objects: Object types to search. Use plural form: "accounts",
+            "contacts", or "opportunities". Use ["accounts"] for account
             lookups, or multiple types when the category is unknown.
         rep_ids: Scope to records owned by these reps.
             Pass ["self"] for the current user.
@@ -2612,8 +2505,7 @@ async def search_records(
     label="List Records",
     description=(
         "Search or filter warehouse-backed account, opportunity, or contact records. "
-        "`object_type` accepts account/accounts, contact/contacts, "
-        "opportunity/opportunities. Returns "
+        "`object_type` is one of: accounts, contacts, opportunities. Returns "
         "{records: [{id, name, fields...}], total: int, hasMore: bool}."
     ),
     tags=["records", "list", "graphql"],
@@ -2622,7 +2514,7 @@ async def search_records(
     source_type="records",
 )
 def list_records(
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
     query: str | None = None,
     rep_ids: list[str] | None = None,
     field_filters: list[dict[str, Any]] | None = None,
@@ -2636,7 +2528,8 @@ def list_records(
     Search or filter records for one object type.
 
     Args:
-        object_type: Record type to query.
+        object_type: Record type to query. Use plural form: "accounts",
+            "contacts", or "opportunities".
         query: Fuzzy name search string to filter records by display name.
         rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
         field_filters: Filter objects. Operators: eq, neq, gt, gte,
@@ -2672,7 +2565,7 @@ def list_records(
 
 async def _list_records_stream(
     *,
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
     query: str | None,
     rep_ids: list[str] | None,
     field_filters: list[dict[str, Any]] | None,
@@ -2718,16 +2611,13 @@ async def _list_records_stream(
     icon="list_bullet",
     source_type="records",
 )
-async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any]:
+async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
     """
     Load field metadata before filtering on custom fields or metrics.
 
-    Accepted object_type values: account/accounts, contact/contacts,
-    opportunity/opportunities. The API contract is canonicalized to the
-    plural forms: accounts, contacts, opportunities.
-
     Args:
         object_type: Record type whose field catalog should be loaded.
+            Use plural form: "accounts", "contacts", or "opportunities".
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="get_record_fields")
     field_mappings, object_definition = await _load_record_metadata(
@@ -2777,14 +2667,15 @@ async def get_record_fields(object_type: RecordObjectTypeInput) -> dict[str, Any
     source_type="records",
 )
 async def get_record(
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
     record_id: str,
 ) -> dict[str, Any]:
     """
     Load one record detail payload by object type and record ID.
 
     Args:
-        object_type: Record type to load.
+        object_type: Record type to load. Use plural form: "accounts",
+            "contacts", or "opportunities".
         record_id: Warehouse record ID from search_records or list_records.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="get_record")
@@ -2815,13 +2706,15 @@ async def get_record(
     source_type="records",
 )
 async def list_views(
-    object_type: RecordObjectTypeInput | None = None,
+    object_type: RecordObjectType | None = None,
 ) -> dict[str, Any]:
     """
     List saved records views and return compact view summaries.
 
     Args:
-        object_type: Optional record type filter. Omit to list views across all record types.
+        object_type: Optional record type filter. Use plural form:
+            "accounts", "contacts", or "opportunities". Omit to list
+            views across all record types.
     """
     normalized_object_type: RecordObjectType | None = None
     if object_type is not None:
@@ -2841,7 +2734,7 @@ async def list_views(
     for raw_view in payload:
         if not isinstance(raw_view, dict):
             continue
-        view_object_type = _coerce_record_object_type_or_none(raw_view.get("type"))
+        view_object_type = _record_object_type_or_none(raw_view.get("type"))
         if view_object_type is None:
             continue
         if normalized_object_type is not None and view_object_type != normalized_object_type:
@@ -2902,7 +2795,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ToolError("Expected view to return an object", tool_name="get_view")
 
-    object_type = _coerce_record_object_type_or_none(payload.get("type"))
+    object_type = _record_object_type_or_none(payload.get("type"))
     if object_type is None:
         raise ToolError(
             f"View `{normalized_view_uuid}` is not a records table view",
@@ -2960,10 +2853,9 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     source_type="records",
 )
 async def record_metric_drilldown(
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
     record_id: str,
-    field_name: str | None = None,
-    field_id: str | None = None,
+    field_id: str,
     limit: RecordPageLimit = 20,
     offset: RecordOffset = 0,
     thread_id: str | None = None,
@@ -2973,10 +2865,10 @@ async def record_metric_drilldown(
     Expand a metric field into underlying meeting or email evidence.
 
     Args:
-        object_type: Record type.
+        object_type: Record type. Use plural form: "accounts", "contacts",
+            or "opportunities".
         record_id: Record to drill down on.
-        field_name: Metric field name to expand. Use values from get_record_fields. Provide field_name or field_id.
-        field_id: Metric field ID to expand. Use IDs from get_record_fields. Provide field_name or field_id.
+        field_id: Metric field ID to expand. Use `field_id` from get_record_fields.
         limit: Max evidence items to return (1-100).
         offset: Pagination offset (0-10000).
         thread_id: Narrow results to a specific email thread.
@@ -2995,7 +2887,6 @@ async def record_metric_drilldown(
     )
     mapping = _find_field_mapping(
         [mapping for mapping in field_mappings if isinstance(mapping, dict)],
-        field_name=field_name,
         field_id=field_id,
         tool_name="record_metric_drilldown",
     )
@@ -3075,33 +2966,30 @@ async def record_metric_drilldown(
     require_approval=True,
 )
 async def update_record_field(
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
     record_id: str,
     value: str | int | float | bool | list[str] | None,
-    field_name: str | None = None,
-    field_id: str | None = None,
+    field_id: str,
 ) -> dict[str, Any]:
     """
-    Update a mapped field by field_name or field_id.
+    Update a mapped field by field_id.
 
     Args:
-        object_type: Record type.
+        object_type: Record type. Use plural form: "accounts", "contacts",
+            or "opportunities".
         record_id: Record to update.
         value: New field value. Pass None to explicitly clear the field.
-        field_name: Field to update by name. Use values from get_record_fields. Provide field_name or field_id.
-        field_id: Field to update by ID. Use IDs from get_record_fields. Provide field_name or field_id.
+        field_id: Field to update by ID. Use `field_id` from get_record_fields.
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="update_record_field")
     normalized_record_id = _require_non_empty_string(record_id, field_name="record_id", tool_name="update_record_field")
 
-    field_mappings, object_definition = await _load_record_metadata(
+    field_mappings, _ = await _load_record_metadata(
         normalized_object_type,
         tool_name="update_record_field",
     )
     field_reference = _resolve_upsert_field_reference(
         [mapping for mapping in field_mappings if isinstance(mapping, dict)],
-        [field for field in object_definition if isinstance(field, dict)],
-        field_name=field_name,
         field_id=field_id,
         tool_name="update_record_field",
     )
@@ -3364,14 +3252,15 @@ async def create_contact(
 )
 async def describe_picklist(
     field_name: str,
-    object_type: RecordObjectTypeInput,
+    object_type: RecordObjectType,
 ) -> dict[str, Any]:
     """
     Get active picklist values for a field.
 
     Args:
         field_name: The field name.
-        object_type: The object type (e.g. 'accounts', 'contacts', 'opportunities').
+        object_type: The object type. Use plural form: "accounts",
+            "contacts", or "opportunities".
     """
     normalized_field_name = _require_non_empty_string(
         field_name, field_name="field_name", tool_name="describe_picklist"

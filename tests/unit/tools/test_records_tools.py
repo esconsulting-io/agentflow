@@ -91,18 +91,11 @@ def test_describe_picklist_object_type_schema_uses_record_object_enum():
     object_type_schema = describe_picklist._tool.input_schema_openai["properties"]["object_type"]
     enum_values = {value for enum in _collect_schema_enums(object_type_schema) for value in enum}
 
-    assert {
-        "account",
-        "accounts",
-        "contact",
-        "contacts",
-        "opportunity",
-        "opportunities",
-    }.issubset(enum_values)
+    assert enum_values == {"accounts", "contacts", "opportunities"}
 
 
 @pytest.mark.asyncio
-async def test_get_record_fields_accepts_singular_object_type_alias():
+async def test_get_record_fields_loads_plural_object_type():
     mock_execute = AsyncMock(
         return_value={
             "getFieldMappings": [
@@ -135,7 +128,7 @@ async def test_get_record_fields_accepts_singular_object_type_alias():
     )
 
     with patch("tools.records.records_tools.execute_graphql", mock_execute):
-        result = await get_record_fields(object_type="account")
+        result = await get_record_fields(object_type="accounts")
 
     variables = mock_execute.await_args.args[2]
     assert variables == {"targetTableName": "accounts", "objectType": "accounts"}
@@ -806,7 +799,7 @@ async def test_list_records_uses_builtin_keyword_paths_for_exact_text_filters():
 
 
 @pytest.mark.asyncio
-async def test_record_metric_drilldown_resolves_field_name_before_querying():
+async def test_record_metric_drilldown_resolves_field_id_before_querying():
     mock_execute = AsyncMock(
         side_effect=[
             {
@@ -855,7 +848,7 @@ async def test_record_metric_drilldown_resolves_field_name_before_querying():
         result = await record_metric_drilldown(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="meetings_last_30d",
+            field_id="42",
         )
 
     assert result["field"] == {
@@ -942,7 +935,7 @@ async def test_record_metric_drilldown_accepts_category_metric_and_passes_aggreg
 
 
 @pytest.mark.asyncio
-async def test_update_record_field_resolves_field_name_and_calls_upsert():
+async def test_update_record_field_resolves_field_id_and_calls_upsert():
     mock_execute = AsyncMock(
         side_effect=[
             {
@@ -973,7 +966,7 @@ async def test_update_record_field_resolves_field_name_and_calls_upsert():
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="renewal_status",
+            field_id="17",
             value="At Risk",
         )
 
@@ -988,37 +981,6 @@ async def test_update_record_field_resolves_field_name_and_calls_upsert():
         "objectUuid": "001xx000003DHP0",
         "value": "At Risk",
     }
-
-
-@pytest.mark.asyncio
-async def test_update_record_field_rejects_builtin_field_name_without_mapping():
-    mock_execute = AsyncMock(
-        return_value={
-            "getFieldMappings": [],
-            "getSynclyObjectDefinition": [
-                {
-                    "name": "healthFlag",
-                    "label": "Health Flag",
-                    "type": "text",
-                    "mysqlColumnName": "healthFlag",
-                    "snowflakeColumnName": "health_flag",
-                }
-            ],
-        }
-    )
-
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="Builtin field `healthFlag` is not writable"),
-    ):
-        await update_record_field(
-            object_type="accounts",
-            record_id="001xx000003DHP0",
-            field_name="healthFlag",
-            value="green",
-        )
-
-    assert mock_execute.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -1068,7 +1030,7 @@ async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_pickl
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="healthFlag",
+            field_id="48",
             value="Green",
         )
 
@@ -1099,7 +1061,7 @@ async def test_update_record_field_rejects_field_id_that_is_a_field_name():
 
     with (
         patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="use field_name for field names"),
+        pytest.raises(ToolError, match="No field mapping found for field_id `healthFlag`"),
     ):
         await update_record_field(
             object_type="accounts",
@@ -1137,7 +1099,7 @@ async def test_update_record_field_enforces_readonly_metadata():
         await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="renewal_status",
+            field_id="17",
             value="At Risk",
         )
 
@@ -1176,7 +1138,7 @@ async def test_update_record_field_supports_explicit_clear_with_none():
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
-            field_name="renewal_status",
+            field_id="17",
             value=None,
         )
 
@@ -1299,7 +1261,7 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
 
 @pytest.mark.asyncio
-async def test_describe_picklist_normalizes_singular_object_type_alias():
+async def test_describe_picklist_returns_active_picklist_values():
     mock_execute = AsyncMock(
         return_value={
             "fieldByName": {
@@ -1311,7 +1273,7 @@ async def test_describe_picklist_normalizes_singular_object_type_alias():
     )
 
     with patch("tools.records.records_tools.execute_graphql", mock_execute):
-        result = await describe_picklist(field_name="healthFlag", object_type="account")
+        result = await describe_picklist(field_name="healthFlag", object_type="accounts")
 
     assert result["object_type"] == "accounts"
     assert result["values"] == [{"value": "green", "label": "Green"}]
@@ -1372,7 +1334,7 @@ async def test_list_views_filters_to_records_object_types():
     )
 
     with patch("tools.records.records_tools.execute_graphql", mock_execute):
-        result = await list_views(object_type="account")
+        result = await list_views(object_type="accounts")
 
     assert result == {
         "views": [

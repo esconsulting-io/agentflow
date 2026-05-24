@@ -16,15 +16,13 @@ logger = get_logger()
 _USER_PROFILE_CACHE_TTL_SEC = 120
 _USER_PROFILE_CACHE_MAX_ENTRIES = 500
 _BROWSER_LOCATION_NAMESPACES = ("browser_location", "location", "geolocation")
-_BROWSER_LOCATION_FIELDS = frozenset(
+_BROWSER_LOCATION_COORD_ALIASES: dict[str, tuple[str, ...]] = {
+    "latitude": ("latitude", "lat"),
+    "longitude": ("longitude", "lon", "lng"),
+    "accuracy_meters": ("accuracy_meters", "accuracy"),
+}
+_BROWSER_LOCATION_PASSTHROUGH_FIELDS = frozenset(
     {
-        "latitude",
-        "longitude",
-        "lat",
-        "lon",
-        "lng",
-        "accuracy",
-        "accuracy_meters",
         "timezone",
         "city",
         "region",
@@ -34,6 +32,7 @@ _BROWSER_LOCATION_FIELDS = frozenset(
         "address",
     }
 )
+_BROWSER_LOCATION_SCALAR_TYPES = (str, int, float, bool)
 
 
 # Shared cache for per-(tenant, user) GraphQL profile lookups. Backed by
@@ -196,16 +195,33 @@ def _prompt_escape(value: Any) -> str:
 
 
 def _extract_browser_location_context(session_context: dict[str, Any]) -> dict[str, Any] | None:
-    """Preserve browser geolocation context for tools without prompt-injecting it."""
+    """Preserve browser geolocation context for tools without prompt-injecting it.
+
+    Canonicalizes the coordinate aliases the SPA may send (``lat``/``latitude``,
+    ``lon``/``lng``/``longitude``, ``accuracy``/``accuracy_meters``) into a
+    single canonical key per concept so downstream tools never see the alias
+    set.
+    """
     for namespace in _BROWSER_LOCATION_NAMESPACES:
         raw = session_context.get(namespace)
         if not isinstance(raw, dict):
             continue
-        browser_location = {
-            key: value
-            for key, value in raw.items()
-            if key in _BROWSER_LOCATION_FIELDS and (value is None or isinstance(value, str | int | float | bool))
-        }
+        browser_location: dict[str, Any] = {}
+        for canonical, aliases in _BROWSER_LOCATION_COORD_ALIASES.items():
+            for alias in aliases:
+                if alias not in raw:
+                    continue
+                value = raw[alias]
+                if value is not None and not isinstance(value, _BROWSER_LOCATION_SCALAR_TYPES):
+                    continue
+                browser_location[canonical] = value
+                break
+        for key in _BROWSER_LOCATION_PASSTHROUGH_FIELDS:
+            if key not in raw:
+                continue
+            value = raw[key]
+            if value is None or isinstance(value, _BROWSER_LOCATION_SCALAR_TYPES):
+                browser_location[key] = value
         if browser_location:
             return browser_location
     return None

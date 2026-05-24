@@ -102,7 +102,7 @@ def test_browser_location_surfaced_and_whitelisted():
     assert context["browser_location"] == {
         "latitude": 37.77,
         "longitude": -122.41,
-        "accuracy": 12.5,
+        "accuracy_meters": 12.5,
         "city": "San Francisco",
     }
     # Geolocation must not be prompt-injected as an unknown-renderer block.

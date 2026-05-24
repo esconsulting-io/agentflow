@@ -19,10 +19,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import LocationResult
 
 logger = get_logger()
-_MISSING = object()
-_LATITUDE_KEYS = ("latitude", "lat")
-_LONGITUDE_KEYS = ("longitude", "lon", "lng")
-_ACCURACY_KEYS = ("accuracy_meters", "accuracy")
 
 LocationMethod = Literal["auto", "manual"]
 Latitude = Annotated[float | None, Field(ge=-90, le=90)]
@@ -188,19 +184,14 @@ def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float]:
     return latitude, longitude
 
 
-def _first_present(source: dict[str, Any], keys: tuple[str, ...]) -> Any:
-    for key in keys:
-        if key in source:
-            return source[key]
-    return _MISSING
-
-
 def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dict[str, Any]] | None:
     """Read the browser_location normalized by request_preparation.
 
     ``request_preparation._extract_browser_location_context`` is the single
-    place that pulls and whitelists client geolocation off session context; it
-    publishes the result under ``request_context["browser_location"]``.
+    place that pulls, whitelists, and canonicalizes client geolocation off
+    session context; it publishes the result under
+    ``request_context["browser_location"]`` with canonical keys
+    ``latitude`` / ``longitude`` / ``accuracy_meters``.
     """
     request_context = kwargs.get("request_context")
     if not isinstance(request_context, dict):
@@ -209,24 +200,26 @@ def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dic
     if not isinstance(candidate, dict):
         return None
 
-    latitude = _first_present(candidate, _LATITUDE_KEYS)
-    longitude = _first_present(candidate, _LONGITUDE_KEYS)
-    if latitude is _MISSING and longitude is _MISSING:
+    has_latitude = "latitude" in candidate
+    has_longitude = "longitude" in candidate
+    if not has_latitude and not has_longitude:
         return None
-    if latitude is _MISSING or longitude is _MISSING:
+    if not has_latitude or not has_longitude:
         raise ToolError(
             "Browser location must include both latitude and longitude.",
             tool_name="get_user_location",
             error_type="LOCATION_COORDINATES_REQUIRED",
             is_retryable=False,
         )
-    latitude, longitude = _validate_coordinates(latitude, longitude)
+    latitude, longitude = _validate_coordinates(candidate["latitude"], candidate["longitude"])
     return latitude, longitude, candidate
 
 
 def _coerce_optional_accuracy(metadata: dict[str, Any]) -> float | None:
-    accuracy = _first_present(metadata, _ACCURACY_KEYS)
-    if accuracy is _MISSING or accuracy is None or isinstance(accuracy, bool):
+    if "accuracy_meters" not in metadata:
+        return None
+    accuracy = metadata["accuracy_meters"]
+    if accuracy is None or isinstance(accuracy, bool):
         return None
     try:
         accuracy_meters = float(accuracy)
