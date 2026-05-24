@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from framework.prompts.system_context import (
     named_context_block,
-    system_context_block,
     system_event_block,
-    system_reminder_block,
     wrap_system_context,
-    wrap_system_events,
     wrap_system_reminders,
 )
 
@@ -59,15 +56,7 @@ def test_named_context_block_preserves_self_closing_inside_body():
 
 def test_wrap_helpers_round_trip():
     assert wrap_system_context("inner") == "<system_context>\ninner\n</system_context>"
-    assert wrap_system_events("inner") == "<system_events>\ninner\n</system_events>"
     assert wrap_system_reminders("inner") == "<system_reminders>\ninner\n</system_reminders>"
-
-
-def test_system_context_block_composes_wrapper_and_child():
-    rendered = system_context_block("datetime", "2026-05-11T00:00:00Z")
-    assert rendered.startswith("<system_context>")
-    assert "<datetime>" in rendered
-    assert rendered.endswith("</system_context>")
 
 
 def test_system_event_block_composes_wrapper_and_child():
@@ -75,10 +64,3 @@ def test_system_event_block_composes_wrapper_and_child():
     assert rendered.startswith("<system_events>")
     assert "<turn_started>" in rendered
     assert rendered.endswith("</system_events>")
-
-
-def test_system_reminder_block_composes_wrapper_and_child():
-    rendered = system_reminder_block("archival_memory", "note=foo")
-    assert rendered.startswith("<system_reminders>")
-    assert "<archival_memory>" in rendered
-    assert rendered.endswith("</system_reminders>")

@@ -39,26 +39,14 @@ def wrap_system_context(body: str) -> str:
     return f"<system_context>\n{body.strip()}\n</system_context>"
 
 
-def wrap_system_events(body: str) -> str:
-    """Wrap generated durable conversation events."""
-    return f"<system_events>\n{body.strip()}\n</system_events>"
-
-
 def wrap_system_reminders(body: str) -> str:
     """Wrap generated current-turn reminders."""
     return f"<system_reminders>\n{body.strip()}\n</system_reminders>"
 
 
-def system_context_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:
-    return wrap_system_context(named_context_block(name, body, attrs))
-
-
 def system_event_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:
-    return wrap_system_events(named_context_block(name, body, attrs))
-
-
-def system_reminder_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:
-    return wrap_system_reminders(named_context_block(name, body, attrs))
+    inner = named_context_block(name, body, attrs)
+    return f"<system_events>\n{inner.strip()}\n</system_events>"
 
 
 def conversation_summary_event(summary_text: str) -> str:
@@ -68,10 +56,7 @@ def conversation_summary_event(summary_text: str) -> str:
 __all__ = [
     "conversation_summary_event",
     "named_context_block",
-    "system_context_block",
     "system_event_block",
-    "system_reminder_block",
     "wrap_system_context",
-    "wrap_system_events",
     "wrap_system_reminders",
 ]

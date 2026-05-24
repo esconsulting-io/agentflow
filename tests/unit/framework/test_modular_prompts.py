@@ -7,7 +7,6 @@ import pytest
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.block_registry import PromptBlockRegistration
 from framework.prompts.builder import (
-    Prompt,
     PromptBuilder,
     build_prompt_preview,
     get_block_details,
@@ -331,20 +330,6 @@ class TestPromptValidation:
                 blocks=["communication"],
                 block_overrides=None,
             )
-
-
-class TestTinyPrompt:
-    def test_add_blocks_with_renderer_preserves_order(self):
-        p = Prompt()
-
-        def render(block_id: str) -> str:
-            return f"content:{block_id}"
-
-        p.add_blocks(["a", "b", "c"], render=render)
-        out = p.render()
-
-        assert out.index("<a>") < out.index("<b>") < out.index("<c>")
-        assert "<a>\ncontent:a\n</a>" in out
 
 
 if __name__ == "__main__":

@@ -58,55 +58,6 @@ def format_conversation_history(messages: list[dict[str, Any]], max_messages: in
     return "\n".join(lines)
 
 
-def truncate_text(text: str, max_length: int = 1000, suffix: str = "...") -> str:
-    """
-    Truncate text to a maximum length.
-
-    Args:
-        text: Text to truncate.
-        max_length: Maximum length (including suffix).
-        suffix: Suffix to append when truncated.
-
-    Returns:
-        Truncated text.
-    """
-    if len(text) <= max_length:
-        return text
-    return text[: max_length - len(suffix)] + suffix
-
-
-def extract_text_from_content(content: Any) -> str:
-    """
-    Extract plain text from various content formats.
-
-    Args:
-        content: Content that may be a string, list, or dict.
-
-    Returns:
-        Plain text string.
-    """
-    if isinstance(content, str):
-        return content
-
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and item.get("type") == "text":
-                parts.append(item.get("text", ""))
-        return " ".join(parts)
-
-    if isinstance(content, dict):
-        if content.get("type") == "text":
-            return content.get("text", "")
-        return str(content)
-
-    return str(content) if content else ""
-
-
 __all__ = [
     "format_conversation_history",
-    "truncate_text",
-    "extract_text_from_content",
 ]
