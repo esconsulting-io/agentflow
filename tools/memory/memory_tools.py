@@ -1,7 +1,10 @@
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
+from framework.exceptions import ToolError
 from framework.memory.memory_service import (
     BLOCK_SIZE_LIMITS,
     MemoryBlockConflict,
@@ -9,6 +12,35 @@ from framework.memory.memory_service import (
     update_memory_block_with_cas,
 )
 from framework.memory.sleep_time import suppress_memory_creation
+
+MAX_MEMORY_CONTENT_CHARS = max(BLOCK_SIZE_LIMITS.values())
+MAX_MEMORY_QUERY_CHARS = 500
+
+MemoryContent = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_MEMORY_CONTENT_CHARS,
+        description=(
+            "Complete replacement content for the selected memory block. "
+            "Core memory is limited to 4000 chars; archival memory is limited to 8000 chars."
+        ),
+    ),
+]
+MemoryBlockType = Annotated[
+    Literal["core", "archival"],
+    Field(description="Memory block to replace: core for durable preferences, archival for searchable facts."),
+]
+MemoryScope = Annotated[
+    Literal["user", "agent"],
+    Field(description="Store memory for the user across agents, or only for the active agent."),
+]
+MemoryQuery = Annotated[
+    str,
+    Field(
+        max_length=MAX_MEMORY_QUERY_CHARS, description="Keyword query for archival memory; empty returns all entries."
+    ),
+]
 
 
 @tool(
@@ -36,9 +68,9 @@ from framework.memory.sleep_time import suppress_memory_creation
     icon="sparkles",
 )
 async def update_memory(
-    content: str,
-    block_type: Literal["core", "archival"] = "core",
-    scope: Literal["user", "agent"] = "user",
+    content: MemoryContent,
+    block_type: MemoryBlockType = "core",
+    scope: MemoryScope = "user",
     **kwargs,
 ) -> str:
     """
@@ -51,7 +83,13 @@ async def update_memory(
         return f"Invalid block_type '{block_type}'. Use 'core' or 'archival'."
     if scope not in {"user", "agent"}:
         return f"Invalid scope '{scope}'. Use 'user' or 'agent'."
+    if not isinstance(content, str) or not content.strip():
+        return "Memory rejected: content is required."
+    if len(content) > BLOCK_SIZE_LIMITS[block_type]:
+        return f"Memory rejected: {block_type} memory cannot exceed {BLOCK_SIZE_LIMITS[block_type]} characters."
     user_id = get_user_id()
+    if not user_id:
+        return "Cannot save memory: no active user in context."
     agent_id = get_agent_id() if scope == "agent" else None
     if scope == "agent" and not agent_id:
         return "Cannot save agent-scope memory: no active agent in context."
@@ -87,13 +125,20 @@ async def update_memory(
     group="Memory",
     icon="sparkles",
 )
-async def recall_memory(query: str = "") -> str:
+async def recall_memory(query: MemoryQuery = "") -> str:
     """
     Args:
         query: Keyword search text. Empty string returns all archival memory
             entries in scope-then-recency order.
     """
-    results = await recall_archival(get_user_id(), query, agent_id=get_agent_id())
+    if not isinstance(query, str):
+        raise ToolError("query must be a string", tool_name="recall_memory")
+    if len(query) > MAX_MEMORY_QUERY_CHARS:
+        raise ToolError(f"query cannot exceed {MAX_MEMORY_QUERY_CHARS} characters", tool_name="recall_memory")
+    user_id = get_user_id()
+    if not user_id:
+        raise ToolError("recall_memory requires user_id context", tool_name="recall_memory")
+    results = await recall_archival(user_id, query, agent_id=get_agent_id())
     if results is None:
         return "No memories stored."
     if not results:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.exceptions import ToolError
 from tools.users import user_tools
 
 pytestmark = [pytest.mark.unit]
@@ -24,6 +25,16 @@ def test_match_users_case_insensitive_email_and_full_name() -> None:
     )
     assert unresolved == []
     assert [r["userId"] for r in resolved] == ["u-1", "u-1"]
+
+
+def test_match_users_duplicate_full_name_is_unresolved() -> None:
+    users = [
+        {"userId": "u-1", "email": "alex1@example.com", "firstName": "Alex", "lastName": "Smith"},
+        {"userId": "u-2", "email": "alex2@example.com", "firstName": "Alex", "lastName": "Smith"},
+    ]
+    resolved, unresolved = user_tools.match_users_by_name(["Alex Smith"], users)
+    assert resolved == []
+    assert unresolved == ["Alex Smith"]
 
 
 def test_match_users_ignores_blank_inputs() -> None:
@@ -49,3 +60,53 @@ def test_match_users_unique_last_name_resolves() -> None:
     assert unresolved == []
     assert len(resolved) == 1
     assert resolved[0]["userId"] == "u-2"
+
+
+def test_resolve_users_schema_exposes_input_bounds() -> None:
+    schema = user_tools.resolve_users.get().input_schema_openai
+    names_schema = schema["properties"]["names"]
+    assert names_schema["maxItems"] == user_tools.MAX_USER_RESOLVE_INPUTS
+    assert names_schema["items"]["maxLength"] == user_tools.MAX_USER_RESOLVE_NAME_CHARS
+
+
+@pytest.mark.asyncio
+async def test_resolve_users_trims_lookup_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch_users():
+        return [{"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"}]
+
+    monkeypatch.setattr(user_tools, "fetch_users", fake_fetch_users)
+
+    result = await user_tools.resolve_users([" alex@example.com "])
+
+    assert result == {
+        "resolved": [
+            {
+                "input": "alex@example.com",
+                "userId": "u-1",
+                "email": "alex@example.com",
+                "firstName": "Alex",
+                "lastName": "Smith",
+            }
+        ],
+        "unresolved": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_resolve_users_rejects_blank_and_duplicate_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch_users():
+        raise AssertionError("User lookup should not run for invalid inputs")
+
+    monkeypatch.setattr(user_tools, "fetch_users", fake_fetch_users)
+
+    with pytest.raises(ToolError, match="empty values"):
+        await user_tools.resolve_users(["   "])
+
+    with pytest.raises(ToolError, match="duplicate value"):
+        await user_tools.resolve_users(["Alex Smith", " alex smith "])
+
+
+@pytest.mark.asyncio
+async def test_resolve_users_rejects_too_many_names() -> None:
+    with pytest.raises(ToolError, match="more than"):
+        await user_tools.resolve_users([f"user-{i}" for i in range(user_tools.MAX_USER_RESOLVE_INPUTS + 1)])

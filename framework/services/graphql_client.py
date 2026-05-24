@@ -21,6 +21,7 @@ from tenacity import (
 
 from framework.base_client import BaseClientSingleton, client
 from framework.exceptions import ToolError
+from framework.security.redaction import redact_text, redact_value
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,14 @@ _RETRY_MAX_ATTEMPTS = 3
 _RETRY_INITIAL_BACKOFF = 0.5
 _RETRY_MAX_BACKOFF = 8.0
 _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+
+
+def _redact_graphql_body(value: Any) -> Any:
+    return redact_value(value, max_depth=4, max_items=25, max_string=1000)
+
+
+def _redact_graphql_message(value: Any) -> str:
+    return redact_text(str(value), max_chars=500)
 
 
 class GraphQLClientError(ToolError):
@@ -192,7 +201,7 @@ class GraphQLClient:
     ) -> dict[str, Any]:
         prof = self._get_profile(profile)
 
-        payload = {
+        payload: dict[str, Any] = {
             "query": query,
         }
         # Only add operationName and variables if they have values
@@ -412,6 +421,7 @@ class GraphQLClient:
                 error_body: Any = response.json()
             except (ValueError, KeyError):
                 error_body = response.text
+            redacted_error_body = _redact_graphql_body(error_body)
             raise GraphQLClientError(
                 message=(
                     f"GraphQL request returned retryable status {response.status_code} "
@@ -421,7 +431,7 @@ class GraphQLClient:
                     "operation": operation_name,
                     "profile": profile or "default",
                     "url": prof.base_url,
-                    "response": error_body,
+                    "response": redacted_error_body,
                 },
                 attempts=_RETRY_MAX_ATTEMPTS,
                 last_status=response.status_code,
@@ -442,7 +452,9 @@ class GraphQLClient:
                 if isinstance(gql_errors, list) and gql_errors:
                     first_msg = gql_errors[0].get("message", "") if isinstance(gql_errors[0], dict) else ""
                     if first_msg:
-                        error_message = f"GraphQL error ({response.status_code}): {first_msg}"
+                        error_message = f"GraphQL error ({response.status_code}): {_redact_graphql_message(first_msg)}"
+
+            redacted_error_body = _redact_graphql_body(error_body)
 
             if response.status_code == 401:
                 error_message += " - UNAUTHORIZED: Check your GraphQL credentials (token may be expired)"
@@ -458,7 +470,7 @@ class GraphQLClient:
                     for e in errors
                 )
                 if unauthenticated:
-                    logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Details: {error_body}")
+                    logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Details: {redacted_error_body}")
                     error_message += " - UNAUTHENTICATED: Please sign in again."
                 else:
                     # Check for common authentication error patterns
@@ -472,13 +484,13 @@ class GraphQLClient:
                             "expired",
                         ]
                     ):
-                        logger.error(f"GRAPHQL TOKEN EXPIRED - Authentication failed. Details: {error_body}")
+                        logger.error(f"GRAPHQL TOKEN EXPIRED - Authentication failed. Details: {redacted_error_body}")
                         logger.error(
                             "   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env"
                         )
                         error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
 
-            logger.error(f"{error_message} - {error_body}")
+            logger.error(f"{error_message} - {redacted_error_body}")
             raise ToolError(
                 message=error_message,
                 tool_name="graphql_client",
@@ -486,7 +498,7 @@ class GraphQLClient:
                     "operation": operation_name,
                     "profile": profile or "default",
                     "url": prof.base_url,
-                    "response": error_body,
+                    "response": redacted_error_body,
                     "http_status": response.status_code,
                 },
                 is_retryable=False,
@@ -497,6 +509,7 @@ class GraphQLClient:
 
         if isinstance(data, dict) and data.get("errors"):
             errors = data.get("errors", [])
+            redacted_errors = _redact_graphql_body(errors)
 
             # Check for authentication errors in GraphQL error response
             if isinstance(errors, list) and any(
@@ -505,21 +518,25 @@ class GraphQLClient:
                 and str(e.get("extensions", {}).get("code", "")).upper() == "UNAUTHENTICATED"
                 for e in errors
             ):
-                logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Errors: {errors}")
+                logger.error(f"GRAPHQL UNAUTHENTICATED - Please sign in again. Errors: {redacted_errors}")
                 raise ToolError(
                     message="Please sign in again.",
                     tool_name="graphql_client",
                     details={
                         "operation": operation_name,
                         "profile": profile or "default",
-                        "errors": errors,
+                        "errors": redacted_errors,
                         "auth_code": "UNAUTHENTICATED",
                     },
                     is_retryable=False,
                     error_type="GRAPHQL_AUTH_ERROR",
                 )
 
-            error_messages = [str(error.get("message", "")).lower() for error in errors]
+            error_messages = (
+                [str(error.get("message", "")).lower() for error in errors if isinstance(error, dict)]
+                if isinstance(errors, list)
+                else []
+            )
             combined_error_text = " ".join(error_messages)
 
             if any(
@@ -532,7 +549,7 @@ class GraphQLClient:
                     "unauthorized",
                 ]
             ):
-                logger.error(f"GRAPHQL AUTHENTICATION ERROR - Token expired or invalid. Errors: {errors}")
+                logger.error(f"GRAPHQL AUTHENTICATION ERROR - Token expired or invalid. Errors: {redacted_errors}")
                 logger.error("To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token")
                 raise ToolError(
                     message="GraphQL authentication failed - token may be expired",
@@ -540,29 +557,32 @@ class GraphQLClient:
                     details={
                         "operation": operation_name,
                         "profile": profile or "default",
-                        "errors": errors,
+                        "errors": redacted_errors,
                         "solution": "Update GRAPHQL_DEFAULT_BEARER_TOKEN in .env file",
                     },
                     is_retryable=False,
                     error_type="GRAPHQL_AUTH_ERROR",
                 )
             else:
-                logger.error(f"GraphQL responded with errors: {errors}")
+                logger.error(f"GraphQL responded with errors: {redacted_errors}")
                 # Log full error details for debugging
-                for i, error in enumerate(errors):
+                for i, error in enumerate(redacted_errors if isinstance(redacted_errors, list) else []):
                     logger.error(f"  Error {i + 1}: {json.dumps(error, indent=2)}")
 
+            first_error_message = "Unknown"
+            if isinstance(errors, list) and errors:
+                first_error = errors[0]
+                if isinstance(first_error, dict):
+                    first_error_message = first_error.get("message", "Unknown error")
+            redacted_first_error_message = _redact_graphql_message(first_error_message)
             raise ToolError(
-                message=(
-                    "GraphQL responded with errors: "
-                    f"{errors[0].get('message', 'Unknown error') if errors else 'Unknown'}"
-                ),
+                message=(f"GraphQL responded with errors: {redacted_first_error_message}"),
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
                     "url": prof.base_url,
-                    "errors": errors,
+                    "errors": redacted_errors,
                 },
                 is_retryable=False,
                 error_type="GRAPHQL_ERRORS",

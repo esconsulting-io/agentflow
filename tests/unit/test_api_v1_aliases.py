@@ -132,6 +132,9 @@ class TestVapiWebhookPathsPreserved:
             f"Vapi webhook prefix {vapi_prefix!r} is missing — upstream registration would 404"
         )
 
+    def test_call_status_has_versioned_client_alias(self, asgi_routes: set[str]):
+        assert "/api/v1/calls/{vapi_call_id}" in asgi_routes
+
 
 class TestSystemProbesUnversioned:
     """Health/readiness probes stay unversioned — ALB/k8s hit fixed paths."""

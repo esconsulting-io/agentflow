@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.base_client import depends_on_client
@@ -19,43 +19,244 @@ SortOrder = Literal["asc", "desc"]
 
 logger = get_logger()
 
+_Choice = TypeVar("_Choice", bound=str)
 
-# ---------- Pydantic models for tool inputs ----------
+MAX_TASK_NAME_CHARS = 300
+MAX_TASK_DESCRIPTION_CHARS = 10000
+MAX_TASK_ID_CHARS = 128
+MAX_TASK_DATE_CHARS = 64
+MAX_TASK_ASSIGNEES = 50
+MAX_TASK_UUID_FILTERS = 100
+MAX_TASK_LIMIT = 200
+MAX_TASK_ORDER = 1_000_000
+ALLOWED_TASK_SOURCES: tuple[Literal["syncly"], ...] = ("syncly",)
+ALLOWED_TASK_PRIORITIES: tuple[TaskPriority, ...] = ("high", "medium", "low")
+ALLOWED_RECORD_TYPES: tuple[Literal["Account", "Opportunity", "Contact", "Lead"], ...] = (
+    "Account",
+    "Opportunity",
+    "Contact",
+    "Lead",
+)
+ALLOWED_DUE_AT_OPERATORS: tuple[DueAtOperator, ...] = ("before", "after", "on", "between")
+ALLOWED_TASK_SORT_FIELDS: tuple[TaskSortField, ...] = ("name", "createdAt", "record", "dueDate", "priority")
+ALLOWED_SORT_ORDERS: tuple[SortOrder, ...] = ("asc", "desc")
+
+TaskName = Annotated[str, Field(min_length=1, max_length=MAX_TASK_NAME_CHARS)]
+TaskDescription = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DESCRIPTION_CHARS)]
+TaskId = Annotated[str, Field(min_length=1, max_length=MAX_TASK_ID_CHARS)]
+TaskDate = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DATE_CHARS)]
+TaskOrder = Annotated[int, Field(ge=0, le=MAX_TASK_ORDER)]
+TaskOffset = Annotated[int, Field(ge=0)]
+TaskLimit = Annotated[int, Field(ge=1, le=MAX_TASK_LIMIT)]
+TaskAssigneeIds = Annotated[list[TaskId], Field(min_length=1, max_length=MAX_TASK_ASSIGNEES)]
+TaskUuidFilters = Annotated[list[TaskId], Field(min_length=1, max_length=MAX_TASK_UUID_FILTERS)]
 
 
-class AssigneeInput(BaseModel):
-    userId: str = Field(..., description="User ID of the assignee")
-    firstName: str | None = None
-    lastName: str | None = None
-    email: str | None = None
+def _require_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{field_name} is required", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if len(value) > max_chars:
+        raise ToolError(
+            f"{field_name} cannot exceed {max_chars} characters",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return value
 
 
-class RecordInput(BaseModel):
-    id: str
-    name: str | None = None
-    type: str | None = None
+def _optional_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str | None:
+    if value is None:
+        return None
+    return _require_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
 
 
-class CreateTaskInput(BaseModel):
-    name: str = Field(..., description="Task name")
-    order: int = Field(0, description="Position/order for the task")
-    source: Literal["syncly"] = Field("syncly", description="Source identifier")
-    description: str | None = None
-    dueAt: str | None = Field(None, description="ISO datetime for due date")
-    priority: TaskPriority = Field("medium", description="Priority level: high, medium, or low")
-    assignees: list[AssigneeInput] | None = None
-    record: RecordInput | None = None
+def _require_unpadded_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if value != value.strip():
+        raise ToolError(
+            f"{field_name} cannot contain surrounding whitespace",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    if len(value) > max_chars:
+        raise ToolError(
+            f"{field_name} cannot exceed {max_chars} characters",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return value
 
 
-class UpdateTaskInput(BaseModel):
-    uuid: str = Field(..., description="Task UUID")
-    name: str | None = None
-    description: str | None = None
-    dueAt: str | None = None
-    priority: TaskPriority | None = None
-    order: int | None = None
-    assignees: list[AssigneeInput] | None = None
-    record: RecordInput | None = None
+def _optional_unpadded_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str | None:
+    if value is None:
+        return None
+    return _require_unpadded_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
+
+
+def _require_id(value: Any, *, field_name: str, tool_name: str) -> str:
+    return _require_unpadded_text(value, field_name=field_name, tool_name=tool_name, max_chars=MAX_TASK_ID_CHARS)
+
+
+def _optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    return _require_id(value, field_name=field_name, tool_name=tool_name)
+
+
+def _validate_int_range(
+    value: Any, *, field_name: str, tool_name: str, min_value: int, max_value: int | None = None
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"{field_name} must be an integer", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if value < min_value or (max_value is not None and value > max_value):
+        if max_value is None:
+            message = f"{field_name} must be at least {min_value}"
+        else:
+            message = f"{field_name} must be between {min_value} and {max_value}"
+        raise ToolError(message, tool_name=tool_name, error_type="VALIDATION_ERROR")
+    return value
+
+
+def _validate_optional_bool(value: Any, *, field_name: str, tool_name: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ToolError(f"{field_name} must be true or false", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    return value
+
+
+def _validate_choice(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    allowed: tuple[_Choice, ...],
+    required: bool = False,
+) -> _Choice | None:
+    if value is None:
+        if required:
+            raise ToolError(f"{field_name} is required", tool_name=tool_name, error_type="VALIDATION_ERROR")
+        return None
+    if value not in allowed:
+        choices = ", ".join(allowed)
+        raise ToolError(
+            f"{field_name} must be one of: {choices}",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return value
+
+
+def _validate_id_list(
+    values: list[str] | None,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_items: int,
+) -> list[str] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise ToolError(f"{field_name} must be a list of IDs", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if len(values) > max_items:
+        raise ToolError(
+            f"{field_name} cannot include more than {max_items} IDs",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    if not values:
+        raise ToolError(
+            f"{field_name} must include at least one ID",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    validated: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        item = _require_id(
+            value,
+            field_name=f"{field_name}[]",
+            tool_name=tool_name,
+        )
+        if item in seen:
+            raise ToolError(
+                f"{field_name} contains duplicate ID `{item}`",
+                tool_name=tool_name,
+                error_type="VALIDATION_ERROR",
+            )
+        seen.add(item)
+        validated.append(item)
+    return validated
+
+
+def _validate_record_pair(
+    record_type: str | None,
+    record_uuid: str | None,
+    *,
+    tool_name: str,
+) -> tuple[str | None, str | None]:
+    record_type = _validate_choice(
+        record_type,
+        field_name="record_type",
+        tool_name=tool_name,
+        allowed=ALLOWED_RECORD_TYPES,
+    )
+    record_uuid = _optional_id(
+        record_uuid,
+        field_name="record_uuid",
+        tool_name=tool_name,
+    )
+    if bool(record_type) != bool(record_uuid):
+        raise ToolError(
+            "record_type and record_uuid must be provided together",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return record_type, record_uuid
+
+
+def _validate_due_filter(
+    due_at: str | None,
+    due_at_end: str | None,
+    due_at_operator: DueAtOperator | None,
+    *,
+    tool_name: str,
+) -> tuple[str | None, str | None, DueAtOperator | None]:
+    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    due_at_end = _optional_unpadded_text(
+        due_at_end,
+        field_name="due_at_end",
+        tool_name=tool_name,
+        max_chars=MAX_TASK_DATE_CHARS,
+    )
+    due_at_operator = _validate_choice(
+        due_at_operator,
+        field_name="due_at_operator",
+        tool_name=tool_name,
+        allowed=ALLOWED_DUE_AT_OPERATORS,
+    )
+    if due_at_operator and due_at is None:
+        raise ToolError(
+            "due_at is required when due_at_operator is provided",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    if due_at_end and due_at_operator != "between":
+        raise ToolError(
+            "due_at_end can only be used with due_at_operator='between'",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    if due_at_operator == "between" and due_at_end is None:
+        raise ToolError(
+            "due_at_end is required when due_at_operator='between'",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    if due_at and due_at_operator is None:
+        due_at_operator = "on"
+    return due_at, due_at_end, due_at_operator
 
 
 # ---------- GraphQL documents ----------
@@ -75,14 +276,12 @@ mutation NewTask($input: NewTaskInput!) {
       priority
       isAgenda
       isFollowUp
-      dueMeeting { uuid name startDateTime __typename }
-      record { id name type __typename }
-      assignees { userId firstName lastName email __typename }
+      dueMeeting { uuid name startDateTime }
+      record { id name type }
+      assignees { userId firstName lastName email }
       createdAt
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -101,12 +300,11 @@ query Task($uuid: ID!) {
     priority
     isAgenda
     isFollowUp
-    dueMeeting { uuid name startDateTime __typename }
-    record { id name type __typename }
-    assignees { userId firstName lastName email __typename }
+    dueMeeting { uuid name startDateTime }
+    record { id name type }
+    assignees { userId firstName lastName email }
     createdAt
     updatedAt
-    __typename
   }
 }
 """
@@ -119,9 +317,7 @@ mutation ChangeTaskName($input: ChangeTaskNameInput!) {
       uuid
       name
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -134,9 +330,7 @@ mutation ChangeTaskDescription($input: ChangeTaskDescriptionInput!) {
       description
       hasDescription
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -148,9 +342,7 @@ mutation SetDueDateTask($input: SetDueDateTaskInput!) {
       uuid
       dueAt
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -162,9 +354,7 @@ mutation ChangeTaskPriority($input: ChangeTaskPriorityInput!) {
       uuid
       priority
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -174,11 +364,9 @@ mutation ChangeAssignees($input: ChangeAssigneesInput!) {
   changeAssignees(input: $input) {
     task {
       uuid
-      assignees { userId firstName lastName email __typename }
+      assignees { userId firstName lastName email }
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -189,9 +377,7 @@ mutation DeleteTask($input: DeleteTaskInput!) {
   deleteTask(input: $input) {
     task {
       uuid
-      __typename
     }
-    __typename
   }
 }
 """
@@ -211,14 +397,12 @@ mutation ToggleTask($input: ToggleTaskInput!) {
       priority
       isAgenda
       isFollowUp
-      dueMeeting { uuid name startDateTime __typename }
-      record { id name type __typename }
-      assignees { userId firstName lastName email __typename }
+      dueMeeting { uuid name startDateTime }
+      record { id name type }
+      assignees { userId firstName lastName email }
       createdAt
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -231,7 +415,6 @@ query TasksQuery($query: QueryPayload) {
       offset
       limit
       total
-      __typename
     }
     data {
       uuid
@@ -241,14 +424,12 @@ query TasksQuery($query: QueryPayload) {
       dueAt
       priority
       hasDescription
-      dueMeeting { uuid name startDateTime __typename }
-      record { id name type __typename }
-      assignees { userId firstName lastName email __typename }
+      dueMeeting { uuid name startDateTime }
+      record { id name type }
+      assignees { userId firstName lastName email }
       createdAt
       updatedAt
-      __typename
     }
-    __typename
   }
 }
 """
@@ -272,16 +453,16 @@ query TasksQuery($query: QueryPayload) {
     require_approval=True,
 )
 async def create_task(
-    name: str,
-    order: int = 0,
+    name: TaskName,
+    order: TaskOrder = 0,
     source: Literal["syncly"] = "syncly",
-    description: str | None = None,
-    dueAt: str | None = None,
+    description: TaskDescription | None = None,
+    dueAt: TaskDate | None = None,
     priority: TaskPriority = "medium",
-    assignee_user_ids: list[str] | None = None,
+    assignee_user_ids: TaskAssigneeIds | None = None,
     record_type: Literal["Account", "Opportunity", "Contact", "Lead"] | None = None,
-    record_uuid: str | None = None,
-    meeting_uuid: str | None = None,
+    record_uuid: TaskId | None = None,
+    meeting_uuid: TaskId | None = None,
     is_agenda: bool | None = None,
     is_follow_up: bool | None = None,
 ) -> dict[str, Any]:
@@ -302,6 +483,45 @@ async def create_task(
         is_agenda: Mark as an agenda item for a linked meeting.
         is_follow_up: Mark as a follow-up task for a linked meeting.
     """
+    tool_name = "create_task"
+    name = _require_text(name, field_name="name", tool_name=tool_name, max_chars=MAX_TASK_NAME_CHARS)
+    order = _validate_int_range(order, field_name="order", tool_name=tool_name, min_value=0, max_value=MAX_TASK_ORDER)
+    source = _validate_choice(
+        source,
+        field_name="source",
+        tool_name=tool_name,
+        allowed=ALLOWED_TASK_SOURCES,
+        required=True,
+    )
+    description = _optional_text(
+        description,
+        field_name="description",
+        tool_name=tool_name,
+        max_chars=MAX_TASK_DESCRIPTION_CHARS,
+    )
+    dueAt = _optional_unpadded_text(dueAt, field_name="dueAt", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    priority = _validate_choice(
+        priority,
+        field_name="priority",
+        tool_name=tool_name,
+        allowed=ALLOWED_TASK_PRIORITIES,
+        required=True,
+    )
+    assignee_user_ids = _validate_id_list(
+        assignee_user_ids,
+        field_name="assignee_user_ids",
+        tool_name=tool_name,
+        max_items=MAX_TASK_ASSIGNEES,
+    )
+    record_type, record_uuid = _validate_record_pair(record_type, record_uuid, tool_name=tool_name)
+    meeting_uuid = _optional_id(
+        meeting_uuid,
+        field_name="meeting_uuid",
+        tool_name=tool_name,
+    )
+    is_agenda = _validate_optional_bool(is_agenda, field_name="is_agenda", tool_name=tool_name)
+    is_follow_up = _validate_optional_bool(is_follow_up, field_name="is_follow_up", tool_name=tool_name)
+
     input_payload: dict[str, Any] = {
         "order": order,
         "name": name,
@@ -346,7 +566,7 @@ async def create_task(
     group="Tasks",
     icon="document_text",
 )
-async def get_task(uuid: str) -> dict[str, Any]:
+async def get_task(uuid: TaskId) -> dict[str, Any]:
     """
     Fetch a single task by UUID.
 
@@ -356,6 +576,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
     Display the result with ``<tasks>[task]</tasks>`` so the UI renders an
     interactive card that opens the task sidebar.
     """
+    uuid = _require_id(uuid, field_name="uuid", tool_name="get_task")
     return await execute_graphql(
         "Task",
         GET_TASK_QUERY,
@@ -379,12 +600,12 @@ async def get_task(uuid: str) -> dict[str, Any]:
     require_approval=True,
 )
 async def update_task(
-    uuid: str,
-    name: str | None = None,
-    description: str | None = None,
-    dueAt: str | None = None,
+    uuid: TaskId,
+    name: TaskName | None = None,
+    description: TaskDescription | None = None,
+    dueAt: TaskDate | None = None,
     priority: TaskPriority | None = None,
-    assignee_user_ids: list[str] | None = None,
+    assignee_user_ids: TaskAssigneeIds | None = None,
 ) -> dict[str, Any]:
     """
     Update task fields. Calls the appropriate specific mutation(s) based on which fields are provided.
@@ -397,64 +618,93 @@ async def update_task(
         priority: New priority level for the task (high, medium, low).
         assignee_user_ids: New assignee list. Replaces all existing assignees — include everyone who should remain.
     """
-    results = []
+    tool_name = "update_task"
+    uuid = _require_id(uuid, field_name="uuid", tool_name=tool_name)
+    name = _optional_text(name, field_name="name", tool_name=tool_name, max_chars=MAX_TASK_NAME_CHARS)
+    description = _optional_text(
+        description,
+        field_name="description",
+        tool_name=tool_name,
+        max_chars=MAX_TASK_DESCRIPTION_CHARS,
+    )
+    dueAt = _optional_unpadded_text(dueAt, field_name="dueAt", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    priority = _validate_choice(
+        priority,
+        field_name="priority",
+        tool_name=tool_name,
+        allowed=ALLOWED_TASK_PRIORITIES,
+    )
+    assignee_user_ids = _validate_id_list(
+        assignee_user_ids,
+        field_name="assignee_user_ids",
+        tool_name=tool_name,
+        max_items=MAX_TASK_ASSIGNEES,
+    )
 
-    # Call specific mutations based on which fields are provided
+    updates: list[tuple[str, str, str, dict[str, Any]]] = []
     if name is not None:
-        data = await execute_graphql(
-            "ChangeTaskName",
-            CHANGE_TASK_NAME_MUTATION,
-            {"input": {"uuid": uuid, "name": name}},
-            tool_name="update_task",
-        )
-        results.append(data)
-
+        updates.append(("name", "ChangeTaskName", CHANGE_TASK_NAME_MUTATION, {"input": {"uuid": uuid, "name": name}}))
     if description is not None:
-        data = await execute_graphql(
-            "ChangeTaskDescription",
-            CHANGE_TASK_DESCRIPTION_MUTATION,
-            {"input": {"uuid": uuid, "description": description}},
-            tool_name="update_task",
+        updates.append(
+            (
+                "description",
+                "ChangeTaskDescription",
+                CHANGE_TASK_DESCRIPTION_MUTATION,
+                {"input": {"uuid": uuid, "description": description}},
+            )
         )
-        results.append(data)
-
     if dueAt is not None:
-        data = await execute_graphql(
-            "SetDueDateTask",
-            SET_DUE_DATE_TASK_MUTATION,
-            {"input": {"uuid": uuid, "dueAt": dueAt}},
-            tool_name="update_task",
+        updates.append(
+            ("dueAt", "SetDueDateTask", SET_DUE_DATE_TASK_MUTATION, {"input": {"uuid": uuid, "dueAt": dueAt}})
         )
-        results.append(data)
-
     if priority is not None:
-        data = await execute_graphql(
-            "ChangeTaskPriority",
-            CHANGE_TASK_PRIORITY_MUTATION,
-            {"input": {"uuid": uuid, "priority": priority}},
-            tool_name="update_task",
+        updates.append(
+            (
+                "priority",
+                "ChangeTaskPriority",
+                CHANGE_TASK_PRIORITY_MUTATION,
+                {"input": {"uuid": uuid, "priority": priority}},
+            )
         )
-        results.append(data)
-
     if assignee_user_ids is not None:
-        data = await execute_graphql(
-            "ChangeAssignees",
-            CHANGE_ASSIGNEES_MUTATION,
-            {"input": {"uuid": uuid, "assignees": assignee_user_ids}},
-            tool_name="update_task",
+        updates.append(
+            (
+                "assignee_user_ids",
+                "ChangeAssignees",
+                CHANGE_ASSIGNEES_MUTATION,
+                {"input": {"uuid": uuid, "assignees": assignee_user_ids}},
+            )
         )
-        results.append(data)
 
-    if not results:
+    if not updates:
         raise ToolError(
             message="No fields provided to update",
-            tool_name="update_task",
+            tool_name=tool_name,
             details={"uuid": uuid},
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
 
-    # Return the last result (or combine them if needed)
+    results = []
+    applied_fields: list[str] = []
+    for field_name, operation_name, mutation, variables in updates:
+        try:
+            data = await execute_graphql(operation_name, mutation, variables, tool_name=tool_name)
+        except Exception as exc:
+            if applied_fields:
+                raise ToolError(
+                    message=(
+                        f"Task update failed while applying {field_name}; already applied: {', '.join(applied_fields)}."
+                    ),
+                    tool_name=tool_name,
+                    details={"uuid": uuid, "applied_fields": applied_fields, "failed_field": field_name},
+                    is_retryable=False,
+                    error_type="PARTIAL_UPDATE_ERROR",
+                ) from exc
+            raise
+        results.append(data)
+        applied_fields.append(field_name)
+
     return results[-1] if len(results) == 1 else {"updates": results}
 
 
@@ -469,13 +719,14 @@ async def update_task(
     icon="trash",
     require_approval=True,
 )
-async def delete_task(uuid: str) -> dict[str, Any]:
+async def delete_task(uuid: TaskId) -> dict[str, Any]:
     """
     Permanently delete a task by UUID.
 
     Use this only when the user explicitly asks to remove a task. This operation
     is destructive and cannot be undone.
     """
+    uuid = _require_id(uuid, field_name="uuid", tool_name="delete_task")
     return await execute_graphql(
         "DeleteTask",
         DELETE_TASK_MUTATION,
@@ -495,13 +746,14 @@ async def delete_task(uuid: str) -> dict[str, Any]:
     icon="check_circle",
     require_approval=True,
 )
-async def toggle_task(uuid: str) -> dict[str, Any]:
+async def toggle_task(uuid: TaskId) -> dict[str, Any]:
     """
     Toggle task completion state.
 
     If the task is incomplete it becomes completed; if completed it becomes
     incomplete. Use when the user asks to mark done/undone.
     """
+    uuid = _require_id(uuid, field_name="uuid", tool_name="toggle_task")
     return await execute_graphql(
         "ToggleTask",
         TOGGLE_TASK_MUTATION,
@@ -526,20 +778,20 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
 )
 async def list_tasks(
     completed: bool | None = None,
-    assignee_user_ids: list[str] | None = None,
-    created_by_user_ids: list[str] | None = None,
-    task_uuids: list[str] | None = None,
-    meeting_uuid: str | None = None,
-    account_id: str | None = None,
-    opportunity_uuid: str | None = None,
-    lead_uuid: str | None = None,
-    due_at: str | None = None,
-    due_at_end: str | None = None,
+    assignee_user_ids: TaskAssigneeIds | None = None,
+    created_by_user_ids: TaskAssigneeIds | None = None,
+    task_uuids: TaskUuidFilters | None = None,
+    meeting_uuid: TaskId | None = None,
+    account_id: TaskId | None = None,
+    opportunity_uuid: TaskId | None = None,
+    lead_uuid: TaskId | None = None,
+    due_at: TaskDate | None = None,
+    due_at_end: TaskDate | None = None,
     due_at_operator: DueAtOperator | None = None,
     sort_field: TaskSortField | None = None,
     sort_order: SortOrder = "asc",
-    offset: int = 0,
-    limit: int = 50,
+    offset: TaskOffset = 0,
+    limit: TaskLimit = 50,
 ) -> dict[str, Any]:
     """
     Query tasks with flexible filtering options.
@@ -565,10 +817,59 @@ async def list_tasks(
         sort_field: Field to sort by: name, createdAt, record, dueDate, or priority.
         sort_order: Sort direction. For priority, asc means high -> medium -> low.
         offset: Pagination offset.
-        limit: Page size. The API caps this at 200.
+        limit: Page size. Must be between 1 and 200.
     """
-    bounded_limit = min(max(limit, 1), 200)
-    query_payload: dict[str, Any] = {"offset": offset, "limit": bounded_limit}
+    tool_name = "list_tasks"
+    completed = _validate_optional_bool(completed, field_name="completed", tool_name=tool_name)
+    offset = _validate_int_range(offset, field_name="offset", tool_name=tool_name, min_value=0)
+    limit = _validate_int_range(limit, field_name="limit", tool_name=tool_name, min_value=1, max_value=MAX_TASK_LIMIT)
+    assignee_user_ids = _validate_id_list(
+        assignee_user_ids,
+        field_name="assignee_user_ids",
+        tool_name=tool_name,
+        max_items=MAX_TASK_ASSIGNEES,
+    )
+    created_by_user_ids = _validate_id_list(
+        created_by_user_ids,
+        field_name="created_by_user_ids",
+        tool_name=tool_name,
+        max_items=MAX_TASK_ASSIGNEES,
+    )
+    task_uuids = _validate_id_list(
+        task_uuids,
+        field_name="task_uuids",
+        tool_name=tool_name,
+        max_items=MAX_TASK_UUID_FILTERS,
+    )
+    meeting_uuid = _optional_id(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    account_id = _optional_id(account_id, field_name="account_id", tool_name=tool_name)
+    opportunity_uuid = _optional_id(
+        opportunity_uuid,
+        field_name="opportunity_uuid",
+        tool_name=tool_name,
+    )
+    lead_uuid = _optional_id(lead_uuid, field_name="lead_uuid", tool_name=tool_name)
+    due_at, due_at_end, due_at_operator = _validate_due_filter(
+        due_at,
+        due_at_end,
+        due_at_operator,
+        tool_name=tool_name,
+    )
+    sort_field = _validate_choice(
+        sort_field,
+        field_name="sort_field",
+        tool_name=tool_name,
+        allowed=ALLOWED_TASK_SORT_FIELDS,
+    )
+    sort_order = _validate_choice(
+        sort_order,
+        field_name="sort_order",
+        tool_name=tool_name,
+        allowed=ALLOWED_SORT_ORDERS,
+        required=True,
+    )
+
+    query_payload: dict[str, Any] = {"offset": offset, "limit": limit}
 
     if completed is not None:
         query_payload["completed"] = completed

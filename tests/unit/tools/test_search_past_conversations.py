@@ -61,6 +61,16 @@ async def test_blank_query_raises_tool_error():
         await spc.search_past_conversations("   ")
 
 
+async def test_search_past_conversations_schema_exposes_query_bound():
+    schema = spc.search_past_conversations.get().input_schema_openai
+    assert schema["properties"]["query"]["maxLength"] == spc._MAX_QUERY_CHARS
+
+
+async def test_overlong_query_raises_tool_error():
+    with pytest.raises(ToolError, match="cannot exceed"):
+        await spc.search_past_conversations("x" * (spc._MAX_QUERY_CHARS + 1))
+
+
 async def test_missing_user_id_raises_tool_error():
     # set_full_context rejects None user_id, so unset it directly via tenant
     # context (which accepts an optional user_id).
@@ -91,6 +101,18 @@ async def test_no_candidates_returns_plain_string_sentinel():
     _, kwargs = mock_search.call_args
     assert kwargs["agent_id"] == "MainAgent"
     assert kwargs["user_id"] == "u1"
+
+
+async def test_query_is_forwarded_without_whitespace_repair():
+    with patch.object(
+        spc.ConversationService,
+        "search_conversations_for_recall",
+        new=AsyncMock(return_value=[]),
+    ) as mock_search:
+        await spc.search_past_conversations("renewal   timing")
+
+    args, _ = mock_search.call_args
+    assert args[0] == "renewal   timing"
 
 
 async def test_returns_plain_string_not_dict_and_includes_seq_prefix():

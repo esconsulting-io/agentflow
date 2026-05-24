@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
+
+MAX_USER_RESOLVE_INPUTS = 25
+MAX_USER_RESOLVE_NAME_CHARS = 200
+
+UserResolveName = Annotated[str, Field(min_length=1, max_length=MAX_USER_RESOLVE_NAME_CHARS)]
+UserResolveNames = Annotated[list[UserResolveName], Field(min_length=1, max_length=MAX_USER_RESOLVE_INPUTS)]
 
 USERS_QUERY = """
 query Users {
@@ -39,7 +47,7 @@ def match_users_by_name(
     lastName.
     """
     email_map: dict[str, dict[str, Any]] = {}
-    full_name_map: dict[str, dict[str, Any]] = {}
+    full_name_index: dict[str, list[dict[str, Any]]] = {}
     first_name_index: dict[str, list[dict[str, Any]]] = {}
     last_name_index: dict[str, list[dict[str, Any]]] = {}
 
@@ -52,7 +60,7 @@ def match_users_by_name(
             email_map[email] = u
         full = f"{first} {last}".strip().lower()
         if full:
-            full_name_map[full] = u
+            full_name_index.setdefault(full, []).append(u)
         if first:
             first_name_index.setdefault(first.lower(), []).append(u)
         if last:
@@ -62,15 +70,20 @@ def match_users_by_name(
     unresolved: list[str] = []
 
     for name in names:
-        normalized = name.strip().lower()
-        if not normalized:
+        lookup_key = name.strip().lower()
+        if not lookup_key:
             continue
 
-        match = email_map.get(normalized) or full_name_map.get(normalized)
+        match = email_map.get(lookup_key)
 
         if not match:
-            first_matches = first_name_index.get(normalized, [])
-            last_matches = last_name_index.get(normalized, [])
+            full_name_matches = full_name_index.get(lookup_key, [])
+            if len(full_name_matches) == 1:
+                match = full_name_matches[0]
+
+        if not match:
+            first_matches = first_name_index.get(lookup_key, [])
+            last_matches = last_name_index.get(lookup_key, [])
             candidates = first_matches or last_matches
             if len(candidates) == 1:
                 match = candidates[0]
@@ -104,21 +117,65 @@ def match_users_by_name(
     group="Users",
     icon="user",
 )
-async def resolve_users(names: list[str]) -> dict[str, Any]:
+async def resolve_users(names: UserResolveNames) -> dict[str, Any]:
     """
     Resolve names or emails to Syncly users.
 
     Args:
         names: List of names or emails to resolve (e.g. ["Shane Zarechian", "justin@syncly.com"]).
     """
-    if not names:
+    if not isinstance(names, list) or not names:
         raise ToolError(
             "names is required.",
             tool_name="resolve_users",
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
+    if len(names) > MAX_USER_RESOLVE_INPUTS:
+        raise ToolError(
+            f"names cannot include more than {MAX_USER_RESOLVE_INPUTS} entries.",
+            tool_name="resolve_users",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    validated_names: list[str] = []
+    seen_names: set[str] = set()
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ToolError(
+                "names cannot contain empty values.",
+                tool_name="resolve_users",
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        candidate = name.strip()
+        if len(candidate) > MAX_USER_RESOLVE_NAME_CHARS:
+            raise ToolError(
+                f"names entries cannot exceed {MAX_USER_RESOLVE_NAME_CHARS} characters.",
+                tool_name="resolve_users",
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        duplicate_key = candidate.lower()
+        if duplicate_key in seen_names:
+            raise ToolError(
+                f"names contains duplicate value `{candidate}`.",
+                tool_name="resolve_users",
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        seen_names.add(duplicate_key)
+        validated_names.append(candidate)
+
+    if not validated_names:
+        raise ToolError(
+            "names must include at least one non-empty name or email.",
+            tool_name="resolve_users",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
 
     users = await fetch_users()
-    resolved, unresolved = match_users_by_name(names, users)
+    resolved, unresolved = match_users_by_name(validated_names, users)
     return {"resolved": resolved, "unresolved": unresolved}

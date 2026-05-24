@@ -10,6 +10,7 @@ from framework import tool
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
+from framework.utils.async_tasks import fire_and_forget
 from tools.calls.call_state import duration_seconds_from_vapi_data
 
 logger = get_logger()
@@ -149,7 +150,7 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
     """Poll Vapi REST API until the call reaches a terminal state.
 
     Each poll cycle updates the in-memory call state (status + transcript)
-    so the frontend sees live progress via GET /api/calls/{id}. Webhooks
+    so the frontend sees live progress via GET /api/v1/calls/{id}. Webhooks
     enrich the same state when reachable; this loop ensures it stays current
     regardless.
     """
@@ -198,6 +199,20 @@ async def _poll_call_status(call_id: str) -> dict[str, Any]:
                 return data
 
     raise TimeoutError(f"Call {call_id} did not complete within {POLL_TIMEOUT_SECONDS}s")
+
+
+async def _poll_call_status_background(call_id: str) -> None:
+    from tools.calls.call_state import update_from_rest_poll, update_status
+
+    try:
+        completed = await _poll_call_status(call_id)
+        await update_from_rest_poll(call_id, completed)
+    except Exception as exc:  # noqa: BLE001 - background polling must not escape the task
+        logger.warning(
+            f"Background Vapi poll failed for call {call_id}",
+            data={"call_id": call_id, "error": redact_text(str(exc), max_chars=512)},
+        )
+        await update_status(call_id, "error")
 
 
 def _call_state_to_vapi_data(state: Any) -> dict[str, Any]:
@@ -298,6 +313,7 @@ async def make_call(
     context: str | None = None,
     first_message: str | None = None,
     contact_name: str | None = None,
+    blocking: bool = True,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """
@@ -309,6 +325,7 @@ async def make_call(
         context: Background information the voice agent should know (account details, prior interactions, etc.)
         first_message: Specific opening line for the voice agent to say when the call connects
         contact_name: Name of the person being called, for personalization
+        blocking: When true, wait for the call to finish. When false, return immediately with call status metadata.
 
     Returns:
         dict: Call outcome including status, transcript, summary, duration, and recording URL
@@ -337,6 +354,22 @@ async def make_call(
         conversation_id=kwargs.get("conversation_id"),
         root_call_id=kwargs.get("root_call_id"),
     )
+
+    if not blocking:
+        fire_and_forget(
+            _poll_call_status_background(call_id),
+            description=f"poll Vapi call {call_id}",
+        )
+        return {
+            "call_id": call_id,
+            "vapi_call_id": call_id,
+            "status": "queued",
+            "live": True,
+            "status_path": f"/api/v1/calls/{call_id}",
+            "phone_number": _mask_phone_number(normalized_phone),
+            "contact_name": contact_name,
+            "message": "Call started. Use status_path to follow the live transcript and final outcome.",
+        }
 
     completed = await _poll_call_status(call_id)
     state = await get_call(call_id)

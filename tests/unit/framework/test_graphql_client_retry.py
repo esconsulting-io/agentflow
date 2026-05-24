@@ -184,6 +184,30 @@ async def test_retry_exhaustion_raises_typed_error(_patch_sleep: list[float]):
 
 
 @pytest.mark.asyncio
+async def test_retry_exhaustion_redacts_response_body(_patch_sleep: list[float]):
+    secret = "Bearer secret-token-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503,
+            request=request,
+            json={"error": f"temporarily unavailable: {secret}", "api_key": "plaintext-secret"},
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    details_text = str(excinfo.value.details)
+    assert "secret-token-value" not in details_text
+    assert "plaintext-secret" not in details_text
+    assert "[REDACTED]" in details_text
+
+
+@pytest.mark.asyncio
 async def test_transport_errors_are_retried_then_wrapped(_patch_sleep: list[float]):
     """Repeated ``TransportError`` should retry up to the budget, then surface ``GraphQLClientError``."""
     calls = 0
@@ -279,6 +303,92 @@ async def test_400_validation_error_is_not_retried(_patch_sleep: list[float]):
 
     assert calls == 1
     assert not isinstance(excinfo.value, GraphQLClientError)
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_http_graphql_error_details_are_redacted(_patch_sleep: list[float]):
+    secret = "Bearer secret-token-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            request=request,
+            json={
+                "errors": [
+                    {
+                        "message": f"authorization: {secret}",
+                        "extensions": {"api_key": "plaintext-secret"},
+                    }
+                ]
+            },
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    details_text = str(excinfo.value.details)
+    assert "secret-token-value" not in excinfo.value.message
+    assert "secret-token-value" not in details_text
+    assert "plaintext-secret" not in details_text
+    assert "[REDACTED]" in details_text
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_200_graphql_error_details_are_redacted(_patch_sleep: list[float]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "errors": [
+                    {
+                        "message": "failed with authorization: Bearer secret-token-value",
+                        "extensions": {"api_key": "plaintext-secret"},
+                    }
+                ]
+            },
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    details_text = str(excinfo.value.details)
+    assert "secret-token-value" not in excinfo.value.message
+    assert "secret-token-value" not in details_text
+    assert "plaintext-secret" not in details_text
+    assert "[REDACTED]" in details_text
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_200_graphql_error_handles_unexpected_error_shape(_patch_sleep: list[float]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=request,
+            json={"errors": {"message": "unexpected object shape", "token": "secret-token-value"}},
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }")
+    finally:
+        await client._http_client.aclose()
+
+    assert excinfo.value.error_type == "GRAPHQL_ERRORS"
+    assert "Unknown" in excinfo.value.message
+    assert "secret-token-value" not in str(excinfo.value.details)
     assert _patch_sleep == []
 
 

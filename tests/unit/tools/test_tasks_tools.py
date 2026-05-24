@@ -1,6 +1,29 @@
 import pytest
 
+from framework.exceptions import ToolError
 from tools.tasks import tasks_tools
+
+
+def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
+    field = schema["properties"][field_name]
+    if field.get("type") == schema_type:
+        return field
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("type") == schema_type:
+            return branch
+    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+def test_task_tool_schemas_expose_bounds() -> None:
+    list_schema = tasks_tools.list_tasks.get().input_schema_openai
+    assert list_schema["properties"]["offset"]["minimum"] == 0
+    assert list_schema["properties"]["limit"]["maximum"] == tasks_tools.MAX_TASK_LIMIT
+    task_uuid_schema = _schema_branch(list_schema, "task_uuids", "array")
+    assert task_uuid_schema["minItems"] == 1
+    assert task_uuid_schema["maxItems"] == tasks_tools.MAX_TASK_UUID_FILTERS
+
+    create_schema = tasks_tools.create_task.get().input_schema_openai
+    assert create_schema["properties"]["name"]["maxLength"] == tasks_tools.MAX_TASK_NAME_CHARS
 
 
 @pytest.mark.asyncio
@@ -22,7 +45,7 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
         sort_field="priority",
         sort_order="asc",
         offset=5,
-        limit=500,
+        limit=200,
     )
 
     assert result["tasks"]["pagination"]["limit"] == 200
@@ -36,4 +59,146 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
             "uuids": ["task-1", "task-2"],
             "sorting": {"field": "priority", "order": "asc"},
         }
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_rejects_invalid_pagination_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid pagination")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="limit must be"):
+        await tasks_tools.list_tasks(limit=500)
+    with pytest.raises(ToolError, match="offset must be"):
+        await tasks_tools.list_tasks(offset=-1)
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_validates_due_date_filter_combinations(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid due date filters")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="due_at is required"):
+        await tasks_tools.list_tasks(due_at_operator="before")
+    with pytest.raises(ToolError, match="due_at_end is required"):
+        await tasks_tools.list_tasks(due_at="2026-05-22", due_at_operator="between")
+    with pytest.raises(ToolError, match="due_at_end can only"):
+        await tasks_tools.list_tasks(due_at="2026-05-22", due_at_end="2026-05-23", due_at_operator="on")
+    with pytest.raises(ToolError, match="due_at_operator must be one of"):
+        await tasks_tools.list_tasks(due_at="2026-05-22", due_at_operator="during")
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_rejects_invalid_runtime_enums_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid enum-like values")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="completed must be"):
+        await tasks_tools.list_tasks(completed="false")
+    with pytest.raises(ToolError, match="sort_field must be one of"):
+        await tasks_tools.list_tasks(sort_field="owner")
+    with pytest.raises(ToolError, match="sort_order must be one of"):
+        await tasks_tools.list_tasks(sort_order="up")
+
+
+@pytest.mark.asyncio
+async def test_create_task_requires_record_type_and_uuid_together(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid record pair")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="record_type and record_uuid"):
+        await tasks_tools.create_task(name="Follow up", record_type="Account")
+    with pytest.raises(ToolError, match="record_type must be one of"):
+        await tasks_tools.create_task(name="Follow up", record_type="Deal", record_uuid="record-1")
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_invalid_runtime_enums_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid enum-like values")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="source must be one of"):
+        await tasks_tools.create_task(name="Follow up", source="external")
+    with pytest.raises(ToolError, match="priority must be one of"):
+        await tasks_tools.create_task(name="Follow up", priority="urgent")
+    with pytest.raises(ToolError, match="is_agenda must be"):
+        await tasks_tools.create_task(name="Follow up", is_agenda="yes")
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_duplicate_assignee_ids_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for duplicate assignees")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="duplicate ID"):
+        await tasks_tools.create_task(name="Follow up", assignee_user_ids=["user-1", "user-1"])
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await tasks_tools.create_task(name="Follow up", assignee_user_ids=[" user-1 "])
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_blank_or_padded_optional_values_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid optional values")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="description is required"):
+        await tasks_tools.create_task(name="Follow up", description="   ")
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await tasks_tools.create_task(name="Follow up", dueAt=" 2026-05-22 ")
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_rejects_empty_and_unclean_id_filters_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid ID filters")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="at least one ID"):
+        await tasks_tools.list_tasks(task_uuids=[])
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await tasks_tools.list_tasks(task_uuids=[" task-1 "])
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await tasks_tools.list_tasks(meeting_uuid=" meeting-1 ")
+
+
+@pytest.mark.asyncio
+async def test_update_task_reports_partial_side_effects(monkeypatch):
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "ChangeAssignees":
+            raise RuntimeError("upstream failed")
+        return {"ok": operation_name}
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.update_task(
+            uuid="task-1",
+            name="Updated",
+            assignee_user_ids=["user-1"],
+        )
+
+    assert calls == ["ChangeTaskName", "ChangeAssignees"]
+    assert exc_info.value.error_type == "PARTIAL_UPDATE_ERROR"
+    assert exc_info.value.details == {
+        "uuid": "task-1",
+        "applied_fields": ["name"],
+        "failed_field": "assignee_user_ids",
     }

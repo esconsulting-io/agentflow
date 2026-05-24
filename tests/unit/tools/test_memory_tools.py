@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from framework.memory.memory_service import MemoryBlockConflict
 from tools.memory import memory_tools
 
@@ -24,6 +25,32 @@ async def test_update_memory_delegates_to_service():
     assert result == "Memory updated."
 
 
+async def test_memory_tool_schemas_expose_bounds():
+    update_schema = memory_tools.update_memory.get().input_schema_openai
+    assert update_schema["properties"]["content"]["maxLength"] == memory_tools.MAX_MEMORY_CONTENT_CHARS
+
+    recall_schema = memory_tools.recall_memory.get().input_schema_openai
+    assert recall_schema["properties"]["query"]["maxLength"] == memory_tools.MAX_MEMORY_QUERY_CHARS
+
+
+async def test_update_memory_without_user_context_returns_error():
+    clear_context()
+    with patch.object(memory_tools, "update_memory_block_with_cas", new_callable=AsyncMock) as mock:
+        result = await memory_tools.update_memory("User likes Python.")
+
+    mock.assert_not_awaited()
+    assert result == "Cannot save memory: no active user in context."
+
+
+async def test_update_memory_rejects_core_content_above_core_limit_before_service():
+    content = "x" * (memory_tools.BLOCK_SIZE_LIMITS["core"] + 1)
+    with patch.object(memory_tools, "update_memory_block_with_cas", new_callable=AsyncMock) as mock:
+        result = await memory_tools.update_memory(content, block_type="core")
+
+    mock.assert_not_awaited()
+    assert "core memory cannot exceed" in result
+
+
 async def test_update_memory_archival():
     with patch.object(memory_tools, "update_memory_block_with_cas", new_callable=AsyncMock) as mock:
         result = await memory_tools.update_memory("Globex renewal $400k", block_type="archival")
@@ -37,7 +64,7 @@ async def test_update_memory_returns_error_on_oversized_content():
         result = await memory_tools.update_memory("x" * 10000)
 
     assert "rejected" in result.lower()
-    assert "too big" in result.lower()
+    assert "core memory cannot exceed" in result.lower()
 
 
 async def test_update_memory_rejects_invalid_block_type():
@@ -104,6 +131,12 @@ async def test_recall_memory_passes_user_and_agent_id_through():
 
     assert result == "match line"
     assert captured == {"user_id": "u1", "query": "Globex", "agent_id": "agent-x"}
+
+
+async def test_recall_memory_without_user_context_raises_tool_error():
+    clear_context()
+    with pytest.raises(ToolError, match="user_id"):
+        await memory_tools.recall_memory("Globex")
 
 
 async def test_recall_memory_no_agent_id_when_no_agent_in_context():

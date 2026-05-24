@@ -2,7 +2,8 @@
 Vapi voice call webhook receiver and call status polling endpoint.
 
 - POST /api/vapi/webhook — receives real-time events from Vapi during calls
-- GET  /api/calls/{vapi_call_id} — returns current call state for frontend polling
+- GET  /api/v1/calls/{vapi_call_id} — returns current call state for frontend polling
+- GET  /api/calls/{vapi_call_id} — compatibility path for the current SPA call display
 """
 
 import hmac
@@ -142,6 +143,7 @@ async def vapi_webhook(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content={})
 
 
+@router.get("/api/v1/calls/lookup/by-phone")
 @router.get("/api/calls/lookup/by-phone")
 async def lookup_call_by_phone(
     phone_number: str,
@@ -159,6 +161,7 @@ async def lookup_call_by_phone(
     return JSONResponse(status_code=200, content=state.to_dict())
 
 
+@router.get("/api/v1/calls/{vapi_call_id}")
 @router.get("/api/calls/{vapi_call_id}")
 async def get_call_status(
     vapi_call_id: str,

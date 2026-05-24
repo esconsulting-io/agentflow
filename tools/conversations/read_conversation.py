@@ -14,6 +14,10 @@ or users.
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
+
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
@@ -22,14 +26,18 @@ from framework.services.conversation_service import ConversationService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     render_part_line,
-    stringify,
     truncate,
 )
 
 _MIN_LIMIT = 1
 _MAX_LIMIT = 200
 _DEFAULT_LIMIT = 50
+_MAX_CONVERSATION_ID_CHARS = 256
 _NOT_FOUND = "Conversation not found"
+
+ConversationId = Annotated[str, Field(min_length=1, max_length=_MAX_CONVERSATION_ID_CHARS)]
+ConversationFromSeq = Annotated[int, Field(ge=0)]
+ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
 
 
 @tool(
@@ -49,9 +57,9 @@ _NOT_FOUND = "Conversation not found"
     icon="chat_bubble_left_right",
 )
 async def read_conversation(
-    conversation_id: str,
-    from_seq: int | None = None,
-    limit: int = _DEFAULT_LIMIT,
+    conversation_id: ConversationId,
+    from_seq: ConversationFromSeq | None = None,
+    limit: ConversationLimit = _DEFAULT_LIMIT,
 ) -> str:
     """
     Read a paginated slice of messages from a past conversation.
@@ -61,25 +69,47 @@ async def read_conversation(
         from_seq: Lowest `seq` to include (inclusive). ``None`` or ``0`` starts
             from the very first part. Must be non-negative. When paginating,
             pass the exact integer from a prior call's `[next_seq: N]` marker.
-        limit: Max parts to render (clamped to [1, 200]). Default 50.
+        limit: Max parts to render. Must be between 1 and 200. Default 50.
 
     Returns:
         Rendered messages in `[seq:N | Role] ...` format, terminated by either
         `[next_seq: N]` (more available — pass N as the next call's `from_seq`)
         or `[end_of_conversation]`.
     """
-    conv_id = stringify(conversation_id).strip()
-    if not conv_id:
+    if not isinstance(conversation_id, str) or not conversation_id:
         raise ToolError(
             "conversation_id is required",
             tool_name="read_conversation",
         )
+    if not conversation_id.strip():
+        raise ToolError(
+            "conversation_id is required",
+            tool_name="read_conversation",
+        )
+    if conversation_id != conversation_id.strip():
+        raise ToolError(
+            "conversation_id cannot contain surrounding whitespace",
+            tool_name="read_conversation",
+            details={"conversation_id": conversation_id},
+        )
+    if len(conversation_id) > _MAX_CONVERSATION_ID_CHARS:
+        raise ToolError(
+            f"conversation_id cannot exceed {_MAX_CONVERSATION_ID_CHARS} characters",
+            tool_name="read_conversation",
+            details={"conversation_id_length": len(conversation_id)},
+        )
 
-    if from_seq is not None and from_seq < 0:
+    if from_seq is not None and (isinstance(from_seq, bool) or not isinstance(from_seq, int) or from_seq < 0):
         raise ToolError(
             "from_seq must be a non-negative integer",
             tool_name="read_conversation",
             details={"from_seq": from_seq},
+        )
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < _MIN_LIMIT or limit > _MAX_LIMIT:
+        raise ToolError(
+            f"limit must be an integer between {_MIN_LIMIT} and {_MAX_LIMIT}",
+            tool_name="read_conversation",
+            details={"limit": limit},
         )
 
     user_id = get_user_id()
@@ -96,21 +126,21 @@ async def read_conversation(
             tool_name="read_conversation",
         )
 
-    bounded_limit = max(_MIN_LIMIT, min(int(limit), _MAX_LIMIT))
+    bounded_limit = limit
     # ``min_seq`` on the DB layer is strict-greater (seq > min_seq). To make
     # ``from_seq`` inclusive (seq >= from_seq), we subtract one. ``from_seq=0``
     # is a no-op (seq column is non-negative) so we leave min_seq=None.
     min_seq = (from_seq - 1) if isinstance(from_seq, int) and from_seq > 0 else None
 
-    conversation = await ConversationService.get_conversation(conv_id)
+    conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None or conversation.agent_id != agent_id:
         raise ToolError(_NOT_FOUND, tool_name="read_conversation")
-    if not await verify_conversation_access(conv_id, user_id, required_access_level="viewer"):
+    if not await verify_conversation_access(conversation_id, user_id, required_access_level="viewer"):
         raise ToolError(_NOT_FOUND, tool_name="read_conversation")
 
     # Fetch one extra row to detect "more available" without a second query.
     parts = await ConversationService.get_conversation_parts(
-        conv_id,
+        conversation_id,
         parent_call_id="__unset__",
         limit=bounded_limit + 1,
         min_seq=min_seq,

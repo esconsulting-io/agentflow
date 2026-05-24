@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from framework.context.tool_context import clear_context, set_full_context
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
 
@@ -88,7 +89,46 @@ async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pyt
     assert output_data["type"] == "tool_result_delta"
     assert output_data["result_type"] == "vapi_call_transcript"
     assert output_data["call_id"] == "vapi_live_123"
+    assert output_data["status_path"] == "/api/v1/calls/vapi_live_123"
     assert output_data["transcript_messages"] == [{"role": "assistant", "content": "Hi Alex, this is Syncly."}]
+
+
+async def test_call_state_ignores_non_terminal_status_after_terminal() -> None:
+    await call_state.register_call(
+        "vapi_terminal_123",
+        phone_number="+14155551234",
+        tenant_id="tenant-123",
+        user_id="user-123",
+        contact_name="Alex",
+        objective="Confirm renewal timing",
+    )
+    await call_state.finalize_call("vapi_terminal_123", ended_reason="customer-ended-call")
+
+    await call_state.update_status("vapi_terminal_123", "in-progress")
+    state = await call_state.get_call("vapi_terminal_123")
+
+    assert state is not None
+    assert state.status == "ended"
+    assert state.to_dict()["live"] is False
+
+
+async def test_rest_poll_ignores_non_terminal_status_after_terminal() -> None:
+    await call_state.register_call(
+        "vapi_terminal_rest_123",
+        phone_number="+14155551234",
+        tenant_id="tenant-123",
+        user_id="user-123",
+        contact_name="Alex",
+        objective="Confirm renewal timing",
+    )
+    await call_state.finalize_call("vapi_terminal_rest_123", ended_reason="customer-ended-call")
+
+    await call_state.update_from_rest_poll("vapi_terminal_rest_123", {"status": "ringing"})
+    state = await call_state.get_call("vapi_terminal_rest_123")
+
+    assert state is not None
+    assert state.status == "ended"
+    assert state.to_dict()["live"] is False
 
 
 class TestPhoneNumberHardening:
@@ -120,6 +160,71 @@ class TestPhoneNumberHardening:
 
     def test_mask_short_value_fully_redacted(self) -> None:
         assert call_tools._mask_phone_number("12") == "[redacted]"
+
+
+async def test_make_call_nonblocking_returns_status_without_polling(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_full_context(bearer_token=None, tenant_id="tenant-123", user_id="user-123")
+    captured: dict[str, object] = {}
+
+    async def fake_initiate_call(phone_number, system_message, first_message, contact_name):
+        captured["phone_number"] = phone_number
+        captured["system_message"] = system_message
+        captured["first_message"] = first_message
+        captured["contact_name"] = contact_name
+        return {"id": "vapi_async_123"}
+
+    async def fake_register_call(vapi_call_id, **kwargs):
+        captured["registered"] = {"vapi_call_id": vapi_call_id, **kwargs}
+
+    def fake_fire_and_forget(coro, *, description):
+        captured["background_description"] = description
+        coro.close()
+        return object()
+
+    async def fail_poll(_call_id):
+        raise AssertionError("blocking poll should not run inline")
+
+    monkeypatch.setattr(call_tools, "_initiate_call", fake_initiate_call)
+    monkeypatch.setattr(call_tools, "_poll_call_status", fail_poll)
+    monkeypatch.setattr(call_tools, "fire_and_forget", fake_fire_and_forget)
+    monkeypatch.setattr(call_state, "register_call", fake_register_call)
+
+    try:
+        result = await call_tools.make_call(
+            phone_number="+1 (415) 555-1234",
+            objective="Confirm renewal timing",
+            contact_name="Alex",
+            blocking=False,
+            call_id="tool-call-123",
+            conversation_id="conv-123",
+            root_call_id="root-123",
+        )
+    finally:
+        clear_context()
+
+    assert captured["phone_number"] == "+14155551234"
+    assert captured["registered"] == {
+        "vapi_call_id": "vapi_async_123",
+        "phone_number": "+14155551234",
+        "tenant_id": "tenant-123",
+        "user_id": "user-123",
+        "contact_name": "Alex",
+        "objective": "Confirm renewal timing",
+        "tool_call_id": "tool-call-123",
+        "conversation_id": "conv-123",
+        "root_call_id": "root-123",
+    }
+    assert captured["background_description"] == "poll Vapi call vapi_async_123"
+    assert result == {
+        "call_id": "vapi_async_123",
+        "vapi_call_id": "vapi_async_123",
+        "status": "queued",
+        "live": True,
+        "status_path": "/api/v1/calls/vapi_async_123",
+        "phone_number": "+***1234",
+        "contact_name": "Alex",
+        "message": "Call started. Use status_path to follow the live transcript and final outcome.",
+    }
 
 
 class TestVapiErrorRedaction:

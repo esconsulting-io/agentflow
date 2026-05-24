@@ -2,7 +2,7 @@
 Shared call state store for tracking live Vapi call status.
 
 Webhook events from Vapi upsert state here; the frontend polls it via
-GET /api/calls/{vapi_call_id}. Redis is the durable cross-worker store when
+GET /api/v1/calls/{vapi_call_id}. Redis is the durable cross-worker store when
 configured, with an in-process fallback for local/test environments.
 """
 
@@ -71,6 +71,10 @@ def _is_terminal_status(status: str | None) -> bool:
     return str(status or "").strip().lower() in _TERMINAL_STATUSES
 
 
+def _should_ignore_status_update(current_status: str | None, incoming_status: str | None) -> bool:
+    return _is_terminal_status(current_status) and not _is_terminal_status(incoming_status)
+
+
 def is_terminal_status(status: str | None) -> bool:
     return _is_terminal_status(status)
 
@@ -120,7 +124,7 @@ class VapiCallState:
             "vapi_call_id": self.vapi_call_id,
             "status": self.status,
             "live": not _is_terminal_status(self.status),
-            "status_path": f"/api/calls/{self.vapi_call_id}",
+            "status_path": f"/api/v1/calls/{self.vapi_call_id}",
             "phone_number": self.phone_number,
             "contact_name": self.contact_name,
             "objective": self.objective,
@@ -216,7 +220,7 @@ class VapiCallState:
             "call_id": self.vapi_call_id,
             "vapi_call_id": self.vapi_call_id,
             "status": self.status,
-            "status_path": f"/api/calls/{self.vapi_call_id}",
+            "status_path": f"/api/v1/calls/{self.vapi_call_id}",
             "phone_number": self.phone_number,
             "contact_name": self.contact_name,
             "objective": self.objective,
@@ -420,6 +424,9 @@ async def update_status(vapi_call_id: str, status: str) -> None:
     if not state:
         logger.warning(f"update_status: unknown call {vapi_call_id}")
         return
+    if _should_ignore_status_update(state.status, status):
+        logger.info(f"Ignoring non-terminal status update for terminal call {vapi_call_id}: {status}")
+        return
     state.status = str(status)
     state.updated_at = time.time()
     await _commit_state(state)
@@ -438,7 +445,10 @@ async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) ->
 
     status = vapi_data.get("status")
     if status:
-        state.status = status
+        if _should_ignore_status_update(state.status, status):
+            logger.info(f"Ignoring non-terminal REST status update for terminal call {vapi_call_id}: {status}")
+        else:
+            state.status = status
 
     messages = vapi_data.get("messages")
     if messages and isinstance(messages, list):

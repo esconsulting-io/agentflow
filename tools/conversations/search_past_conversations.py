@@ -4,6 +4,10 @@ Search past conversations and return one reconstructed context block.
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
+
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
@@ -12,14 +16,16 @@ from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, Con
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     render_conversation_recall,
-    stringify,
 )
 
 logger = get_logger()
 
 _SEARCH_LIMIT = 6
 _MAX_MATCHES = 3
+_MAX_QUERY_CHARS = 500
 _EMPTY_CONTEXT = "No relevant prior conversation context found."
+
+ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_CHARS)]
 
 
 @tool(
@@ -39,7 +45,7 @@ _EMPTY_CONTEXT = "No relevant prior conversation context found."
     group="Agent Capabilities",
     icon="magnifying_glass",
 )
-async def search_past_conversations(query: str) -> str:
+async def search_past_conversations(query: ConversationSearchQuery) -> str:
     """
     Search conversation history and return one context string for prompt injection.
 
@@ -52,12 +58,17 @@ async def search_past_conversations(query: str) -> str:
         Reconstructed conversation context string, or the empty-context
         sentinel when nothing matches.
     """
-    normalized_query = " ".join(stringify(query).split())
-    if not normalized_query:
+    if not isinstance(query, str) or not query.strip():
         raise ToolError(
             "query is required",
             tool_name="search_past_conversations",
             details={"query": query},
+        )
+    if len(query) > _MAX_QUERY_CHARS:
+        raise ToolError(
+            f"query cannot exceed {_MAX_QUERY_CHARS} characters",
+            tool_name="search_past_conversations",
+            details={"query_length": len(query)},
         )
 
     user_id = get_user_id()
@@ -75,7 +86,7 @@ async def search_past_conversations(query: str) -> str:
         )
 
     matches = await ConversationService.search_conversations_for_recall(
-        normalized_query,
+        query,
         user_id=user_id,
         agent_id=agent_id,
         limit=_SEARCH_LIMIT,

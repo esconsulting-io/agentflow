@@ -54,6 +54,35 @@ async def test_blank_conversation_id_raises():
         await rc.read_conversation("   ")
 
 
+async def test_padded_conversation_id_raises_before_service(monkeypatch):
+    async def fail_get_conversation(*_args, **_kwargs):
+        raise AssertionError("service lookup should not run for padded conversation_id")
+
+    monkeypatch.setattr(rc.ConversationService, "get_conversation", fail_get_conversation)
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await rc.read_conversation(" conv_abc ")
+
+
+async def test_oversized_conversation_id_raises_before_service(monkeypatch):
+    async def fail_get_conversation(*_args, **_kwargs):
+        raise AssertionError("service lookup should not run for invalid conversation_id")
+
+    monkeypatch.setattr(rc.ConversationService, "get_conversation", fail_get_conversation)
+
+    with pytest.raises(ToolError, match="conversation_id cannot exceed"):
+        await rc.read_conversation("c" * (rc._MAX_CONVERSATION_ID_CHARS + 1))
+
+
+async def test_read_conversation_schema_exposes_bounds():
+    schema = rc.read_conversation.get().input_schema_openai
+    assert schema["properties"]["conversation_id"]["maxLength"] == rc._MAX_CONVERSATION_ID_CHARS
+    assert schema["properties"]["limit"]["maximum"] == rc._MAX_LIMIT
+    from_seq_schema = schema["properties"]["from_seq"]
+    integer_branch = next(branch for branch in from_seq_schema["anyOf"] if branch.get("type") == "integer")
+    assert integer_branch["minimum"] == 0
+
+
 async def test_missing_user_id_raises():
     # set_full_context rejects None user_id, so unset it directly.
     set_tenant_context("t1", None)
@@ -207,29 +236,14 @@ async def test_from_seq_none_means_no_min_seq():
     assert kwargs["min_seq"] is None
 
 
-async def test_limit_clamped_to_max():
-    conv = _make_conv()
-    with (
-        patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
-        patch.object(rc.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])) as mock_parts,
-    ):
+async def test_limit_above_max_raises_tool_error():
+    with pytest.raises(ToolError, match="limit must be an integer"):
         await rc.read_conversation("conv_abc", limit=5000)
 
-    _, kwargs = mock_parts.call_args
-    # Clamped to _MAX_LIMIT + 1 sentinel = 201.
-    assert kwargs["limit"] == rc._MAX_LIMIT + 1
 
-
-async def test_limit_clamped_to_min():
-    conv = _make_conv()
-    with (
-        patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
-        patch.object(rc.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])) as mock_parts,
-    ):
+async def test_limit_below_min_raises_tool_error():
+    with pytest.raises(ToolError, match="limit must be an integer"):
         await rc.read_conversation("conv_abc", limit=0)
-
-    _, kwargs = mock_parts.call_args
-    assert kwargs["limit"] == rc._MIN_LIMIT + 1
 
 
 async def test_zero_parts_returns_end_marker_only():
