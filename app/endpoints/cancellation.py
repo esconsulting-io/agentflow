@@ -249,14 +249,11 @@ async def _cancel_conversation_run(
             detail=f"Conversation run '{run_id}' is not active yet; retry shortly",
         )
 
-    try:
-        await _mark_active_execution_children_cancelled(
-            run.root_call_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
-        )
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Failed to mark cancelled child execution parts for {run.root_call_id}: {e}")
+    await _safe_mark_children_cancelled(
+        run.root_call_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
     system_event_written = await _record_user_cancellation_event(
         conversation_id=run.conversation_id,
@@ -297,7 +294,13 @@ async def _mark_active_execution_children_cancelled(
     tenant: str | None = None,
     user_id: str | None = None,
 ) -> int:
-    """Mark active execution request parts under a cancelled root call as cancelled."""
+    """Mark active execution request parts under a cancelled root call as cancelled.
+
+    ``cancel_call`` and ``mark_cancelled`` return ``False`` on the legitimate
+    no-op case (unknown call_id / non-cancellable job status); real DB or
+    Redis failures raise. We tolerate per-child raises so one child's hiccup
+    doesn't strand sibling cancels in the same loop.
+    """
     db = await get_database()
     root_parts = await db.get_parts_by_call_id(root_call_id)
     if not root_parts:
@@ -317,24 +320,43 @@ async def _mark_active_execution_children_cancelled(
             continue
         if part.status not in {"queued", "running", "processing"}:
             continue
-        child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
-        if child_call_id:
-            # ``cancel_call`` and ``mark_cancelled`` both return ``False`` on the
-            # legitimate no-op case (unknown call_id / non-cancellable job
-            # status) — no swallowed exception is needed for that path. Real
-            # failures (DB / Redis) must propagate so the caller sees them
-            # instead of a misleading "Cancellation requested" response.
-            await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
-            job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
-            await mark_cancelled(
-                f"{job_prefix}_{child_call_id}",
-                reason="Root execution was cancelled by user request",
+        try:
+            child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
+            if child_call_id:
+                await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
+                job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
+                await mark_cancelled(
+                    f"{job_prefix}_{child_call_id}",
+                    reason="Root execution was cancelled by user request",
+                )
+            updated = await db.update_conversation_part(part.id, {"status": "cancelled"}, touch_conversation=True)
+        except Exception as exc:  # noqa: BLE001 — per-child best-effort; raising would strand sibling cancels
+            logger.warning(
+                f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}"
             )
-        updated = await db.update_conversation_part(part.id, {"status": "cancelled"}, touch_conversation=True)
+            continue
         if updated is not None:
             cancelled_count += 1
 
     return cancelled_count
+
+
+async def _safe_mark_children_cancelled(
+    root_call_id: str,
+    *,
+    tenant: str | None = None,
+    user_id: str | None = None,
+) -> None:
+    """Best-effort wrapper around ``_mark_active_execution_children_cancelled``.
+
+    The root ``cancel_call`` has already succeeded by the time we reach here;
+    flipping child part-row statuses is cleanup, so a DB hiccup must not turn
+    a successful cancel into a 500.
+    """
+    try:
+        await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+    except Exception as exc:  # noqa: BLE001 — child cleanup is best-effort; root cancel already succeeded
+        logger.warning(f"Failed to mark cancelled child execution parts for {root_call_id}: {redact_value(str(exc))}")
 
 
 async def cancel_active_runs_for_conversation(
@@ -364,20 +386,10 @@ async def cancel_active_runs_for_conversation(
         root_call_id = (run.root_call_id or "").strip()
         if not root_call_id:
             continue
-        # ``cancel_call`` returns ``False`` on the legitimate no-op case
-        # (unknown call_id) — exceptions here indicate a real failure and
-        # must propagate. ``_mark_active_execution_children_cancelled`` is
-        # best-effort cleanup of part-row statuses; matching the existing
-        # pattern elsewhere in this module, we tolerate (RuntimeError,
-        # OSError) so one run's row-update hiccup doesn't abort the
-        # cancellation of sibling runs.
         requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
         if requested:
             cancelled_root_call_ids.append(root_call_id)
-            try:
-                await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
-            except (RuntimeError, OSError) as e:
-                logger.warning(f"Failed to mark cancelled child execution parts for {root_call_id}: {e}")
+            await _safe_mark_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
 
     if not cancelled_root_call_ids:
         return []
@@ -424,14 +436,11 @@ async def cancel_all_executions(
     roots_by_conversation: dict[str, list[str]] = {}
     seen_root_by_conversation: dict[str, set[str]] = {}
     for call_id in cancelled_calls:
-        try:
-            await _mark_active_execution_children_cancelled(
-                call_id,
-                tenant=current_user.tenant_name,
-                user_id=current_user.auth0_user_id,
-            )
-        except (RuntimeError, OSError) as e:
-            logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
+        await _safe_mark_children_cancelled(
+            call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
 
         try:
             parts = await db.get_parts_by_call_id(call_id)
@@ -593,8 +602,8 @@ async def cancel_background_task(
         if isinstance(tool_call_id, str) and tool_call_id.strip():
             try:
                 await ExecutionService.update_execution_part_status(tool_call_id.strip(), "cancelled")
-            except (RuntimeError, OSError) as e:
-                logger.warning(f"Failed to update execution part status for {tool_call_id}: {e}")
+            except Exception as exc:  # noqa: BLE001 — best-effort row flip; mark_cancelled already succeeded
+                logger.warning(f"Failed to update execution part status for {tool_call_id}: {redact_value(str(exc))}")
 
         logger.info(
             "Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.auth0_user_id}
@@ -673,14 +682,11 @@ async def cancel_execution(
         logger.warning(f"Call not found for cancellation: {call_id}")
         raise HTTPException(status_code=404, detail=f"Active call with ID '{call_id}' not found")
 
-    try:
-        await _mark_active_execution_children_cancelled(
-            call_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
-        )
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Failed to mark cancelled child execution parts for {call_id}: {e}")
+    await _safe_mark_children_cancelled(
+        call_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    )
 
     # Resolve owning conversation for the durable system_event write.
     # Persisted parts are the common case once any ``agent_text`` row has
