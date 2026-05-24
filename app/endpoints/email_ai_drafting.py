@@ -950,18 +950,12 @@ async def draft_reply_with_ai(
         sender_email=request.sender_email,
     )
 
-    try:
-        draft_text = await _run_draft_agent(agent_input, request_context)
-        return DraftReplyResponse(
-            success=True,
-            body=_text_to_html_paragraphs(draft_text),
-            message="Draft generated successfully.",
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error("Failed to generate draft reply", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to generate draft reply") from None
+    draft_text = await _run_draft_agent(agent_input, request_context)
+    return DraftReplyResponse(
+        success=True,
+        body=_text_to_html_paragraphs(draft_text),
+        message="Draft generated successfully.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1142,21 +1136,15 @@ async def draft_email_with_ai(
         sender_email=request.sender_email,
     )
 
-    try:
-        draft_text = await _run_draft_agent(agent_input, request_context)
+    draft_text = await _run_draft_agent(agent_input, request_context)
 
-        parsed = _parse_structured_draft(draft_text)
-        return DraftEmailResponse(
-            success=True,
-            subject=parsed["subject"],
-            body=_text_to_html_paragraphs(parsed["body"]),
-            to=parsed["to"],
-            cc=parsed["cc"],
-            bcc=parsed["bcc"],
-            message="Draft generated successfully.",
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error("Failed to generate draft email", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to generate draft email") from None
+    parsed = _parse_structured_draft(draft_text)
+    return DraftEmailResponse(
+        success=True,
+        subject=parsed["subject"],
+        body=_text_to_html_paragraphs(parsed["body"]),
+        to=parsed["to"],
+        cc=parsed["cc"],
+        bcc=parsed["bcc"],
+        message="Draft generated successfully.",
+    )

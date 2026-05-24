@@ -10,11 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionPermissionError
 from framework.services.question_manager import get_question_manager
-
-logger = get_logger()
 
 router = APIRouter(
     prefix="/questions",
@@ -51,11 +48,6 @@ async def respond_to_question(
         raise HTTPException(status_code=403, detail="Not authorized to respond to this question") from None
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to respond to question {question_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
 
     if not success:
         raise HTTPException(status_code=404, detail="Question request not found, expired, or already processed")

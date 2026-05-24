@@ -30,13 +30,9 @@ from app.endpoints.request_context import set_request_tool_context as _set_reque
 from app.endpoints.shared import NonBlankStr
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
-from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.utils.graphql_helper import execute_graphql
-
-logger = get_logger()
-
 
 # ---------------------------------------------------------------------------
 # GraphQL mutation constants.
@@ -278,41 +274,31 @@ async def upsert_scheduled_task(
     )
     _require_draft_scheduled_task_artifact(artifact, artifact_id)
 
-    try:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        input_payload = _build_scheduled_task_input(artifact=artifact, body=body)
-        result = await execute_graphql(
-            "UpsertAgentScheduledTask",
-            UPSERT_AGENT_SCHEDULED_TASK_MUTATION,
-            {"input": input_payload},
-            tool_name="upsert_scheduled_task_from_artifact",
-        )
-        task = result.get("upsertAgentScheduledTask") if isinstance(result, dict) else None
-        if not isinstance(task, dict):
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task save failed: invalid backend response",
-            )
-
-        await _apply_state_delta(
-            artifact_id=artifact_id,
-            delta=_scheduled_task_state_update(task),
-            write_action_context=write_action_context,
-        )
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    input_payload = _build_scheduled_task_input(artifact=artifact, body=body)
+    result = await execute_graphql(
+        "UpsertAgentScheduledTask",
+        UPSERT_AGENT_SCHEDULED_TASK_MUTATION,
+        {"input": input_payload},
+        tool_name="upsert_scheduled_task_from_artifact",
+    )
+    task = result.get("upsertAgentScheduledTask") if isinstance(result, dict) else None
+    if not isinstance(task, dict):
         return _scheduled_task_response(
-            success=True,
-            message="Scheduled task saved successfully",
-            task=task,
+            success=False,
+            error="Scheduled task save failed: invalid backend response",
         )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            f"Failed to upsert scheduled task from artifact artifact_id={artifact_id} "
-            f"user_id={current_user.auth0_user_id}",
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to save scheduled task") from None
+
+    await _apply_state_delta(
+        artifact_id=artifact_id,
+        delta=_scheduled_task_state_update(task),
+        write_action_context=write_action_context,
+    )
+    return _scheduled_task_response(
+        success=True,
+        message="Scheduled task saved successfully",
+        task=task,
+    )
 
 
 async def toggle_scheduled_task(
@@ -340,40 +326,30 @@ async def toggle_scheduled_task(
             detail="Artifact does not have a scheduled task to toggle",
         )
 
-    try:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        result = await execute_graphql(
-            "ToggleAgentScheduledTaskActive",
-            TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
-            {"uuid": scheduled_task_uuid, "active": body.active},
-            tool_name="toggle_scheduled_task_from_artifact",
-        )
-        task = result.get("toggleAgentScheduledTaskActive") if isinstance(result, dict) else None
-        if not isinstance(task, dict):
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task toggle failed: invalid backend response",
-            )
-
-        await _apply_state_delta(
-            artifact_id=artifact_id,
-            delta=_scheduled_task_state_update(task),
-            write_action_context=write_action_context,
-        )
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    result = await execute_graphql(
+        "ToggleAgentScheduledTaskActive",
+        TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
+        {"uuid": scheduled_task_uuid, "active": body.active},
+        tool_name="toggle_scheduled_task_from_artifact",
+    )
+    task = result.get("toggleAgentScheduledTaskActive") if isinstance(result, dict) else None
+    if not isinstance(task, dict):
         return _scheduled_task_response(
-            success=True,
-            message="Scheduled task updated successfully",
-            task=task,
+            success=False,
+            error="Scheduled task toggle failed: invalid backend response",
         )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            f"Failed to toggle scheduled task from artifact artifact_id={artifact_id} "
-            f"user_id={current_user.auth0_user_id}",
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to toggle scheduled task") from None
+
+    await _apply_state_delta(
+        artifact_id=artifact_id,
+        delta=_scheduled_task_state_update(task),
+        write_action_context=write_action_context,
+    )
+    return _scheduled_task_response(
+        success=True,
+        message="Scheduled task updated successfully",
+        task=task,
+    )
 
 
 async def delete_scheduled_task(
@@ -405,38 +381,28 @@ async def delete_scheduled_task(
             message="Scheduled task already deleted",
         )
 
-    try:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        result = await execute_graphql(
-            "DeleteAgentScheduledTask",
-            DELETE_AGENT_SCHEDULED_TASK_MUTATION,
-            {"uuid": scheduled_task_uuid},
-            tool_name="delete_scheduled_task_from_artifact",
-        )
-        if not isinstance(result, dict) or result.get("deleteAgentScheduledTask") is not True:
-            return _scheduled_task_response(
-                success=False,
-                error="Scheduled task delete failed: invalid backend response",
-            )
-
-        await _apply_state_delta(
-            artifact_id=artifact_id,
-            delta=dict(_DELETE_STATE_DELTA),
-            write_action_context=write_action_context,
-        )
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    result = await execute_graphql(
+        "DeleteAgentScheduledTask",
+        DELETE_AGENT_SCHEDULED_TASK_MUTATION,
+        {"uuid": scheduled_task_uuid},
+        tool_name="delete_scheduled_task_from_artifact",
+    )
+    if not isinstance(result, dict) or result.get("deleteAgentScheduledTask") is not True:
         return _scheduled_task_response(
-            success=True,
-            message="Scheduled task deleted successfully",
+            success=False,
+            error="Scheduled task delete failed: invalid backend response",
         )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            f"Failed to delete scheduled task from artifact artifact_id={artifact_id} "
-            f"user_id={current_user.auth0_user_id}",
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to delete scheduled task") from None
+
+    await _apply_state_delta(
+        artifact_id=artifact_id,
+        delta=dict(_DELETE_STATE_DELTA),
+        write_action_context=write_action_context,
+    )
+    return _scheduled_task_response(
+        success=True,
+        message="Scheduled task deleted successfully",
+    )
 
 
 __all__ = [

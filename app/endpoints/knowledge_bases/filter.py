@@ -8,10 +8,10 @@ Useful for browsing, administrative views, and filtering by enriched metadata.
 from datetime import datetime
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path, Query
+from fastapi import Depends, Path, Query
 from pydantic import BaseModel, Field
 
-from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 
@@ -141,52 +141,45 @@ async def filter_kb_documents(
     }
     ```
     """
-    try:
-        kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user)
 
-        # List documents with filters
-        documents = await kb.list_documents(
-            metadata_filters=request.metadata_filters,
-            limit=request.limit,
-            offset=request.offset,
-            sort_by=request.sort_by,
-            sort_order=request.sort_order,
+    # List documents with filters
+    documents = await kb.list_documents(
+        metadata_filters=request.metadata_filters,
+        limit=request.limit,
+        offset=request.offset,
+        sort_by=request.sort_by,
+        sort_order=request.sort_order,
+    )
+
+    # Convert to response format
+    docs_data = []
+    for doc in documents:
+        docs_data.append(
+            {
+                "id": doc.id,
+                "content": doc.content[:500] + "..."
+                if len(doc.content) > 500
+                else doc.content,  # Truncate long content
+                "content_length": len(doc.content),
+                "metadata": doc.metadata,
+            }
         )
 
-        # Convert to response format
-        docs_data = []
-        for doc in documents:
-            docs_data.append(
-                {
-                    "id": doc.id,
-                    "content": doc.content[:500] + "..."
-                    if len(doc.content) > 500
-                    else doc.content,  # Truncate long content
-                    "content_length": len(doc.content),
-                    "metadata": doc.metadata,
-                }
-            )
+    # Determine if there are more results
+    has_more = request.limit is not None and len(documents) == request.limit  # Simplified check
 
-        # Determine if there are more results
-        has_more = request.limit is not None and len(documents) == request.limit  # Simplified check
-
-        return DocumentFilterResponse(
-            documents=docs_data,
-            total_returned=len(docs_data),
-            filters_applied=request.metadata_filters,
-            pagination={
-                "limit": request.limit,
-                "offset": request.offset,
-                "has_more": has_more,
-                "returned": len(docs_data),
-            },
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error filtering documents for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error filtering documents") from e
+    return DocumentFilterResponse(
+        documents=docs_data,
+        total_returned=len(docs_data),
+        filters_applied=request.metadata_filters,
+        pagination={
+            "limit": request.limit,
+            "offset": request.offset,
+            "has_more": has_more,
+            "returned": len(docs_data),
+        },
+    )
 
 
 @router.get(
@@ -209,130 +202,122 @@ async def get_kb_metadata_schema(
     a dynamic schema showing what fields are available and what values they contain.
     Perfect for building dynamic filter UIs that only show relevant options.
     """
-    try:
-        kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user)
 
-        # Sample documents to analyze metadata
-        sample_docs = await kb.list_documents(limit=sample_size)
+    # Sample documents to analyze metadata
+    sample_docs = await kb.list_documents(limit=sample_size)
 
-        if not sample_docs:
-            return {"fields": [], "total_documents_analyzed": 0, "enrichment_enabled": bool(kb.enrichment_schema)}
+    if not sample_docs:
+        return {"fields": [], "total_documents_analyzed": 0, "enrichment_enabled": bool(kb.enrichment_schema)}
 
-        # Analyze metadata to discover fields and values
-        field_analysis = {}
+    # Analyze metadata to discover fields and values
+    field_analysis = {}
 
-        for doc in sample_docs:
-            # Get flattened metadata (includes both direct fields and custom)
-            if hasattr(doc.metadata, "_to_mapping"):
-                metadata = doc.metadata._to_mapping()
-            else:
-                metadata = dict(doc.metadata) if doc.metadata else {}
+    for doc in sample_docs:
+        # Get flattened metadata (includes both direct fields and custom)
+        if hasattr(doc.metadata, "_to_mapping"):
+            metadata = doc.metadata._to_mapping()
+        else:
+            metadata = dict(doc.metadata) if doc.metadata else {}
 
-            # Also include custom metadata
-            if hasattr(doc.metadata, "custom") and doc.metadata.custom:
-                metadata.update(doc.metadata.custom)
+        # Also include custom metadata
+        if hasattr(doc.metadata, "custom") and doc.metadata.custom:
+            metadata.update(doc.metadata.custom)
 
-            for field, value in metadata.items():
-                if value is None or value == "":
-                    continue
-
-                if field not in field_analysis:
-                    field_analysis[field] = {"type": None, "values": set(), "count": 0}
-
-                field_analysis[field]["count"] += 1
-
-                # Determine field type and collect values
-                if isinstance(value, bool):
-                    field_analysis[field]["type"] = "boolean"
-                    field_analysis[field]["values"].add(str(value).lower())
-                elif isinstance(value, (int, float)):
-                    field_analysis[field]["type"] = "number"
-                    # For numbers, don't collect all values, just note the range
-                    if "min" not in field_analysis[field]:
-                        field_analysis[field]["min"] = value
-                        field_analysis[field]["max"] = value
-                    else:
-                        field_analysis[field]["min"] = min(field_analysis[field]["min"], value)
-                        field_analysis[field]["max"] = max(field_analysis[field]["max"], value)
-                elif isinstance(value, list):
-                    # Handle array values (like http_method_type: ["GET", "POST"])
-                    field_analysis[field]["type"] = "select"  # Arrays are always select (multi-select)
-                    for item in value:
-                        if item and len(field_analysis[field]["values"]) < 50:
-                            field_analysis[field]["values"].add(str(item))
-                elif isinstance(value, str):
-                    # First check for known enriched metadata field types
-                    if field in ["sentiment"] or field.endswith("_sentiment"):
-                        field_analysis[field]["type"] = "select"  # sentiment is always select type
-                    elif field in [
-                        "category",
-                        "content_category",
-                        "urgency",
-                        "priority",
-                        "department",
-                    ] or field.endswith("_category"):
-                        field_analysis[field]["type"] = "select"  # categories are select types
-                    elif "method" in field.lower() and (
-                        "http" in field.lower() or "api" in field.lower() or field.endswith("_type")
-                    ):
-                        field_analysis[field]["type"] = "select"  # HTTP methods are select
-                    # Try to detect date fields (only for actual date-related field names)
-                    elif any(
-                        date_indicator in field.lower()
-                        for date_indicator in ["date", "time", "created", "modified", "_at"]
-                    ):
-                        field_analysis[field]["type"] = "date"
-                    # For text fields with limited unique values, treat as select
-                    elif len(field_analysis[field]["values"]) < 20:
-                        field_analysis[field]["type"] = "select"
-                    else:
-                        field_analysis[field]["type"] = "text"
-
-                    # Collect sample values for select fields
-                    if len(field_analysis[field]["values"]) < 50:  # Reasonable limit
-                        field_analysis[field]["values"].add(str(value))
-
-        # Convert analysis to frontend format
-        fields = []
-        for field_name, analysis in field_analysis.items():
-            # Skip internal/technical fields that aren't useful for filtering
-            if field_name in ["id", "content", "embeddings", "vector", "chunk_quality"]:
+        for field, value in metadata.items():
+            if value is None or value == "":
                 continue
 
-            field_info = {
-                "value": field_name,
-                "label": field_name.replace("_", " ").title(),
-                "type": analysis["type"] or "text",
-                "description": f"Found in {analysis['count']}/{len(sample_docs)} documents",
-                "coverage": round(analysis["count"] / len(sample_docs) * 100, 1),
-            }
+            if field not in field_analysis:
+                field_analysis[field] = {"type": None, "values": set(), "count": 0}
 
-            # Add possible values for select fields
-            if analysis["type"] in ["select", "boolean"] and analysis["values"]:
-                values_list = sorted(analysis["values"])
-                field_info["possibleValues"] = values_list[:20]  # Limit to reasonable number
-                field_info["sampleValues"] = values_list[:5]
+            field_analysis[field]["count"] += 1
 
-            # Add range info for numbers
-            elif analysis["type"] == "number" and "min" in analysis:
-                field_info["min"] = analysis["min"]
-                field_info["max"] = analysis["max"]
-                field_info["sampleValues"] = [str(analysis["min"]), str(analysis["max"])]
+            # Determine field type and collect values
+            if isinstance(value, bool):
+                field_analysis[field]["type"] = "boolean"
+                field_analysis[field]["values"].add(str(value).lower())
+            elif isinstance(value, (int, float)):
+                field_analysis[field]["type"] = "number"
+                # For numbers, don't collect all values, just note the range
+                if "min" not in field_analysis[field]:
+                    field_analysis[field]["min"] = value
+                    field_analysis[field]["max"] = value
+                else:
+                    field_analysis[field]["min"] = min(field_analysis[field]["min"], value)
+                    field_analysis[field]["max"] = max(field_analysis[field]["max"], value)
+            elif isinstance(value, list):
+                # Handle array values (like http_method_type: ["GET", "POST"])
+                field_analysis[field]["type"] = "select"  # Arrays are always select (multi-select)
+                for item in value:
+                    if item and len(field_analysis[field]["values"]) < 50:
+                        field_analysis[field]["values"].add(str(item))
+            elif isinstance(value, str):
+                # First check for known enriched metadata field types
+                if field in ["sentiment"] or field.endswith("_sentiment"):
+                    field_analysis[field]["type"] = "select"  # sentiment is always select type
+                elif field in [
+                    "category",
+                    "content_category",
+                    "urgency",
+                    "priority",
+                    "department",
+                ] or field.endswith("_category"):
+                    field_analysis[field]["type"] = "select"  # categories are select types
+                elif "method" in field.lower() and (
+                    "http" in field.lower() or "api" in field.lower() or field.endswith("_type")
+                ):
+                    field_analysis[field]["type"] = "select"  # HTTP methods are select
+                # Try to detect date fields (only for actual date-related field names)
+                elif any(
+                    date_indicator in field.lower() for date_indicator in ["date", "time", "created", "modified", "_at"]
+                ):
+                    field_analysis[field]["type"] = "date"
+                # For text fields with limited unique values, treat as select
+                elif len(field_analysis[field]["values"]) < 20:
+                    field_analysis[field]["type"] = "select"
+                else:
+                    field_analysis[field]["type"] = "text"
 
-            fields.append(field_info)
+                # Collect sample values for select fields
+                if len(field_analysis[field]["values"]) < 50:  # Reasonable limit
+                    field_analysis[field]["values"].add(str(value))
 
-        # Sort by coverage (most common fields first) then by name
-        fields.sort(key=lambda x: (-x["coverage"], x["label"]))
+    # Convert analysis to frontend format
+    fields = []
+    for field_name, analysis in field_analysis.items():
+        # Skip internal/technical fields that aren't useful for filtering
+        if field_name in ["id", "content", "embeddings", "vector", "chunk_quality"]:
+            continue
 
-        return {
-            "fields": fields,
-            "total_documents_analyzed": len(sample_docs),
-            "enrichment_enabled": bool(kb.enrichment_schema),
-            "analysis_metadata": {"timestamp": datetime.now().isoformat(), "kb_id": id, "kb_name": kb.name},
+        field_info = {
+            "value": field_name,
+            "label": field_name.replace("_", " ").title(),
+            "type": analysis["type"] or "text",
+            "description": f"Found in {analysis['count']}/{len(sample_docs)} documents",
+            "coverage": round(analysis["count"] / len(sample_docs) * 100, 1),
         }
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error analyzing KB metadata schema for '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error analyzing metadata schema") from e
+        # Add possible values for select fields
+        if analysis["type"] in ["select", "boolean"] and analysis["values"]:
+            values_list = sorted(analysis["values"])
+            field_info["possibleValues"] = values_list[:20]  # Limit to reasonable number
+            field_info["sampleValues"] = values_list[:5]
+
+        # Add range info for numbers
+        elif analysis["type"] == "number" and "min" in analysis:
+            field_info["min"] = analysis["min"]
+            field_info["max"] = analysis["max"]
+            field_info["sampleValues"] = [str(analysis["min"]), str(analysis["max"])]
+
+        fields.append(field_info)
+
+    # Sort by coverage (most common fields first) then by name
+    fields.sort(key=lambda x: (-x["coverage"], x["label"]))
+
+    return {
+        "fields": fields,
+        "total_documents_analyzed": len(sample_docs),
+        "enrichment_enabled": bool(kb.enrichment_schema),
+        "analysis_metadata": {"timestamp": datetime.now().isoformat(), "kb_id": id, "kb_name": kb.name},
+    }

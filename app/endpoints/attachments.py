@@ -171,67 +171,60 @@ async def upload_attachment(
         )
 
     # Write to temp file for parsing, then upload to S3
+    import tempfile
+    import uuid
+
+    content = await file.read()
+
+    # Double-check file size
+    if len(content) > MAX_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
+        )
+
+    # Write to temp file for parsing
+    unique_filename = f"{uuid.uuid4()}_{original_filename}"
+    temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
+    file_path = os.path.join(temp_dir, unique_filename)
+
+    with open(file_path, "wb") as buffer:
+        buffer.write(content)
+
+    logger.info(f"Saved uploaded file to temp: {file_path}")
+
+    # Process file through ingestion system
     try:
-        import tempfile
-        import uuid
+        result = await ingest_file(
+            file_path=file_path,
+            original_filename=original_filename,
+            agent_id=agent_metadata_id,
+            conversation_id=conversation_id,
+            tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
+            uploaded_by_user_id=current_user.auth0_user_id,
+        )
 
-        content = await file.read()
+        metadata = result["metadata"]
 
-        # Double-check file size
-        if len(content) > MAX_SIZE:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-            )
+        # Return response
+        return AttachmentResponse(
+            file_id=metadata["file_id"],
+            original_name=metadata["original_name"],
+            file_type=metadata["file_type"],
+            file_size=metadata["file_size"],
+            estimated_tokens=metadata["estimated_tokens"],
+            summary=metadata["summary"],
+            uploaded_at=metadata["uploaded_at"],
+        )
 
-        # Write to temp file for parsing
-        unique_filename = f"{uuid.uuid4()}_{original_filename}"
-        temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
-        file_path = os.path.join(temp_dir, unique_filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
-        with open(file_path, "wb") as buffer:
-            buffer.write(content)
+    finally:
+        # Always clean up temp file/dir
+        import shutil
 
-        logger.info(f"Saved uploaded file to temp: {file_path}")
-
-        # Process file through ingestion system
-        try:
-            result = await ingest_file(
-                file_path=file_path,
-                original_filename=original_filename,
-                agent_id=agent_metadata_id,
-                conversation_id=conversation_id,
-                tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-                uploaded_by_user_id=current_user.auth0_user_id,
-            )
-
-            metadata = result["metadata"]
-
-            # Return response
-            return AttachmentResponse(
-                file_id=metadata["file_id"],
-                original_name=metadata["original_name"],
-                file_type=metadata["file_type"],
-                file_size=metadata["file_size"],
-                estimated_tokens=metadata["estimated_tokens"],
-                summary=metadata["summary"],
-                uploaded_at=metadata["uploaded_at"],
-            )
-
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-
-        finally:
-            # Always clean up temp file/dir
-            import shutil
-
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error processing upload: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to upload file. Please try again.") from e
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @router.get("/{id}/attachments", response_model=AttachmentListResponse)
@@ -266,25 +259,21 @@ async def list_attachments(
 
         # Convert to response format
         attachments = [AttachmentResponse.model_validate(att) for att in results]
-
-        return AttachmentListResponse(
-            attachments=attachments,
-            total_count=len(attachments),
-            query_params={
-                "agent_id": id,
-                "conversation_id": conversation_id,
-                "file_type": file_type,
-                "query": query,
-                "limit": limit,
-            },
-        )
-
     except ValueError:
         logger.error("Attachment metadata contract violation in list_attachments", exc_info=True)
         raise HTTPException(status_code=500, detail="Invalid attachment metadata in storage") from None
-    except Exception as e:
-        logger.error(f"Error listing attachments: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list attachments") from e
+
+    return AttachmentListResponse(
+        attachments=attachments,
+        total_count=len(attachments),
+        query_params={
+            "agent_id": id,
+            "conversation_id": conversation_id,
+            "file_type": file_type,
+            "query": query,
+            "limit": limit,
+        },
+    )
 
 
 @router.get("/{id}/attachments/{file_id}")
@@ -297,41 +286,34 @@ async def get_attachment_details(
 
     agent_metadata_id = await _get_agent_metadata_id(id)
 
-    try:
-        metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
 
-        # Verify attachment belongs to this agent
-        if metadata.get("agent_id") != agent_metadata_id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+    # Verify attachment belongs to this agent
+    if metadata.get("agent_id") != agent_metadata_id:
+        raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
-        if not file_content:
-            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-        content = file_content["content"]
+    file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
+    if not file_content:
+        raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    content = file_content["content"]
 
-        return {
-            "metadata": {
-                "file_id": metadata["file_id"],
-                "original_name": metadata["original_name"],
-                "file_type": metadata["file_type"],
-                "file_size": metadata["file_size"],
-                "conversation_id": metadata["conversation_id"],
-                "uploaded_at": metadata["uploaded_at"],
-                "estimated_tokens": metadata["estimated_tokens"],
-            },
-            "content": {
-                "summary": content["summary"],
-                "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
-                "structured": content.get("structured"),
-                "full_text_length": len(content["text"]),
-            },
-        }
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error getting attachment details: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
+    return {
+        "metadata": {
+            "file_id": metadata["file_id"],
+            "original_name": metadata["original_name"],
+            "file_type": metadata["file_type"],
+            "file_size": metadata["file_size"],
+            "conversation_id": metadata["conversation_id"],
+            "uploaded_at": metadata["uploaded_at"],
+            "estimated_tokens": metadata["estimated_tokens"],
+        },
+        "content": {
+            "summary": content["summary"],
+            "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
+            "structured": content.get("structured"),
+            "full_text_length": len(content["text"]),
+        },
+    }
 
 
 @router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
@@ -344,28 +326,21 @@ async def delete_attachment_endpoint(
 
     agent_metadata_id = await _get_agent_metadata_id(id)
 
-    try:
-        metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
 
-        # Verify attachment belongs to this agent
-        if metadata.get("agent_id") != agent_metadata_id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+    # Verify attachment belongs to this agent
+    if metadata.get("agent_id") != agent_metadata_id:
+        raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-        # Delete the attachment
-        success = await delete_attachment(file_id, tenant=current_user.tenant_name)
+    # Delete the attachment
+    success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to delete attachment")
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to delete attachment")
 
-        logger.info(f"Deleted attachment {file_id} for agent {agent_metadata_id}")
+    logger.info(f"Deleted attachment {file_id} for agent {agent_metadata_id}")
 
-        return MessageResponse(message=f"Attachment {file_id} deleted successfully")
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error deleting attachment: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete attachment") from e
+    return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
 
 @router.get("/{id}/attachments/{file_id}/content")
@@ -388,47 +363,40 @@ async def download_attachment(
 
     agent_metadata_id = await _get_agent_metadata_id(id)
 
-    try:
-        metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
 
-        # Verify attachment belongs to this agent
-        if metadata.get("agent_id") != agent_metadata_id:
-            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+    # Verify attachment belongs to this agent
+    if metadata.get("agent_id") != agent_metadata_id:
+        raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-        # Get file from S3 (no local fallback)
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
+    # Get file from S3 (no local fallback)
+    s3_key = metadata.get("s3_key")
+    if not s3_key:
+        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
 
-        from framework.services.s3_service import get_s3_service
+    from framework.services.s3_service import get_s3_service
 
-        s3_service = get_s3_service(current_user.tenant_name)
+    s3_service = get_s3_service(current_user.tenant_name)
 
-        # Get file content directly from S3
-        file_content = await s3_service.download_file(s3_key, return_content=True)
+    # Get file content directly from S3
+    file_content = await s3_service.download_file(s3_key, return_content=True)
 
-        # Determine appropriate media type for inline rendering
-        import mimetypes
+    # Determine appropriate media type for inline rendering
+    import mimetypes
 
-        mime, _ = mimetypes.guess_type(metadata["original_name"])
-        media_type = mime or "application/octet-stream"
+    mime, _ = mimetypes.guess_type(metadata["original_name"])
+    media_type = mime or "application/octet-stream"
 
-        from fastapi.responses import Response
+    from fastapi.responses import Response
 
-        logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
+    logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
 
-        response = Response(
-            content=file_content,
-            media_type=media_type,
-            headers=_download_headers(metadata["original_name"], media_type),
-        )
-        return response
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error downloading attachment: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to download attachment") from e
+    response = Response(
+        content=file_content,
+        media_type=media_type,
+        headers=_download_headers(metadata["original_name"], media_type),
+    )
+    return response
 
 
 # Universal router with authentication required for all routes
@@ -521,68 +489,61 @@ async def upload_universal_attachment(
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
+    import tempfile
+    import uuid
+
+    content = await file.read()
+
+    # Double-check file size
+    if len(content) > MAX_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
+        )
+
+    # Write to temp file for parsing
+    unique_filename = f"{uuid.uuid4()}_{original_filename}"
+    temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
+    file_path = os.path.join(temp_dir, unique_filename)
+
+    with open(file_path, "wb") as buffer:
+        buffer.write(content)
+
+    logger.info(f"Saved universal uploaded file to temp: {file_path}")
+
+    # Process file through ingestion system with universal agent_id
     try:
-        import tempfile
-        import uuid
+        result = await ingest_file(
+            file_path=file_path,
+            original_filename=original_filename,
+            agent_id="universal",  # Use universal agent_id
+            conversation_id=conversation_id,
+            tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
+            uploaded_by_user_id=current_user.auth0_user_id,
+            source=normalized_source,
+        )
 
-        content = await file.read()
+        metadata = result["metadata"]
 
-        # Double-check file size
-        if len(content) > MAX_SIZE:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-            )
+        # Return response
+        return AttachmentResponse(
+            file_id=metadata["file_id"],
+            original_name=metadata["original_name"],
+            file_type=metadata["file_type"],
+            file_size=metadata["file_size"],
+            estimated_tokens=metadata["estimated_tokens"],
+            summary=metadata["summary"],
+            uploaded_at=metadata["uploaded_at"],
+        )
 
-        # Write to temp file for parsing
-        unique_filename = f"{uuid.uuid4()}_{original_filename}"
-        temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
-        file_path = os.path.join(temp_dir, unique_filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
-        with open(file_path, "wb") as buffer:
-            buffer.write(content)
+    finally:
+        # Always clean up temp file/dir
+        import shutil
 
-        logger.info(f"Saved universal uploaded file to temp: {file_path}")
-
-        # Process file through ingestion system with universal agent_id
-        try:
-            result = await ingest_file(
-                file_path=file_path,
-                original_filename=original_filename,
-                agent_id="universal",  # Use universal agent_id
-                conversation_id=conversation_id,
-                tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-                uploaded_by_user_id=current_user.auth0_user_id,
-                source=normalized_source,
-            )
-
-            metadata = result["metadata"]
-
-            # Return response
-            return AttachmentResponse(
-                file_id=metadata["file_id"],
-                original_name=metadata["original_name"],
-                file_type=metadata["file_type"],
-                file_size=metadata["file_size"],
-                estimated_tokens=metadata["estimated_tokens"],
-                summary=metadata["summary"],
-                uploaded_at=metadata["uploaded_at"],
-            )
-
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-
-        finally:
-            # Always clean up temp file/dir
-            import shutil
-
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error processing universal upload: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to upload file. Please try again.") from e
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 # Universal attachment listing (no agent requirement)
@@ -601,38 +562,31 @@ async def list_universal_attachments(
     if conversation_id:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
-    try:
-        # Search attachments without agent_id filter
-        results = await search_attachment_files(
-            query=query if query is not None else "",
-            file_type=file_type if file_type is not None else "",
-            conversation_id=conversation_id or "",
-            agent_id="",  # Empty agent_id means search all
-            limit=limit,
-            tenant=current_user.tenant_name,
-        )
-        results = await filter_authorized_attachments(results, current_user)
+    # Search attachments without agent_id filter
+    results = await search_attachment_files(
+        query=query if query is not None else "",
+        file_type=file_type if file_type is not None else "",
+        conversation_id=conversation_id or "",
+        agent_id="",  # Empty agent_id means search all
+        limit=limit,
+        tenant=current_user.tenant_name,
+    )
+    results = await filter_authorized_attachments(results, current_user)
 
-        # Convert to response format
-        attachments = [AttachmentResponse.model_validate(att) for att in results]
+    # Convert to response format
+    attachments = [AttachmentResponse.model_validate(att) for att in results]
 
-        return AttachmentListResponse(
-            attachments=attachments,
-            total_count=len(attachments),
-            query_params={
-                "agent_id": "universal",
-                "conversation_id": conversation_id,
-                "file_type": file_type,
-                "query": query,
-                "limit": limit,
-            },
-        )
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error listing universal attachments: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list attachments") from e
+    return AttachmentListResponse(
+        attachments=attachments,
+        total_count=len(attachments),
+        query_params={
+            "agent_id": "universal",
+            "conversation_id": conversation_id,
+            "file_type": file_type,
+            "query": query,
+            "limit": limit,
+        },
+    )
 
 
 # Universal attachment details (no agent requirement)
@@ -643,36 +597,29 @@ async def get_universal_attachment_details(
 ):
     """Get detailed information about a specific attachment."""
 
-    try:
-        metadata = await get_authorized_attachment_metadata(file_id, current_user)
-        file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
-        if not file_content:
-            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
-        content = file_content["content"]
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
+    if not file_content:
+        raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    content = file_content["content"]
 
-        return {
-            "metadata": {
-                "file_id": metadata["file_id"],
-                "original_name": metadata["original_name"],
-                "file_type": metadata["file_type"],
-                "file_size": metadata["file_size"],
-                "conversation_id": metadata["conversation_id"],
-                "uploaded_at": metadata["uploaded_at"],
-                "estimated_tokens": metadata["estimated_tokens"],
-            },
-            "content": {
-                "summary": content["summary"],
-                "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
-                "structured": content.get("structured"),
-                "full_text_length": len(content["text"]),
-            },
-        }
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error getting universal attachment details: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to get attachment details") from e
+    return {
+        "metadata": {
+            "file_id": metadata["file_id"],
+            "original_name": metadata["original_name"],
+            "file_type": metadata["file_type"],
+            "file_size": metadata["file_size"],
+            "conversation_id": metadata["conversation_id"],
+            "uploaded_at": metadata["uploaded_at"],
+            "estimated_tokens": metadata["estimated_tokens"],
+        },
+        "content": {
+            "summary": content["summary"],
+            "text_preview": (content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"]),
+            "structured": content.get("structured"),
+            "full_text_length": len(content["text"]),
+        },
+    }
 
 
 # Universal attachment content (no agent requirement)
@@ -693,24 +640,17 @@ async def delete_universal_attachment(
 ):
     """Delete an attachment."""
 
-    try:
-        await get_authorized_attachment_metadata(file_id, current_user)
+    await get_authorized_attachment_metadata(file_id, current_user)
 
-        # Delete the attachment (universal - no agent validation)
-        success = await delete_attachment(file_id, tenant=current_user.tenant_name)
+    # Delete the attachment (universal - no agent validation)
+    success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to delete attachment")
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to delete attachment")
 
-        logger.info(f"Deleted universal attachment {file_id}")
+    logger.info(f"Deleted universal attachment {file_id}")
 
-        return MessageResponse(message=f"Attachment {file_id} deleted successfully")
-
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error deleting universal attachment: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete attachment") from e
+    return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
 
 # Universal attachment download (no agent requirement)
@@ -729,48 +669,41 @@ async def download_universal_attachment(
 ):
     """Download the original attachment file."""
 
-    try:
-        artifact_id_value = artifact_id.strip() if isinstance(artifact_id, str) else None
-        if artifact_id_value:
-            metadata = await require_attachment_access_via_artifact(
-                file_id=file_id,
-                artifact_id=artifact_id_value,
-                current_user=current_user,
-            )
-        else:
-            metadata = await get_authorized_attachment_metadata(file_id, current_user)
-
-        # Get file from S3 (no local fallback)
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
-
-        from framework.services.s3_service import get_s3_service
-
-        s3_service = get_s3_service(current_user.tenant_name)
-
-        # Get file content directly from S3
-        file_content = await s3_service.download_file(s3_key, return_content=True)
-
-        # Determine appropriate media type for inline rendering
-        import mimetypes
-
-        mime, _ = mimetypes.guess_type(metadata["original_name"])
-        media_type = mime or "application/octet-stream"
-
-        from fastapi.responses import Response
-
-        logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
-
-        response = Response(
-            content=file_content,
-            media_type=media_type,
-            headers=_download_headers(metadata["original_name"], media_type),
+    artifact_id_value = artifact_id.strip() if isinstance(artifact_id, str) else None
+    if artifact_id_value:
+        metadata = await require_attachment_access_via_artifact(
+            file_id=file_id,
+            artifact_id=artifact_id_value,
+            current_user=current_user,
         )
-        return response
+    else:
+        metadata = await get_authorized_attachment_metadata(file_id, current_user)
 
-    except HTTPException:
-        raise  # Re-raise HTTP exceptions as-is
-    except Exception as e:
-        logger.error(f"Error downloading universal attachment: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to download attachment") from e
+    # Get file from S3 (no local fallback)
+    s3_key = metadata.get("s3_key")
+    if not s3_key:
+        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
+
+    from framework.services.s3_service import get_s3_service
+
+    s3_service = get_s3_service(current_user.tenant_name)
+
+    # Get file content directly from S3
+    file_content = await s3_service.download_file(s3_key, return_content=True)
+
+    # Determine appropriate media type for inline rendering
+    import mimetypes
+
+    mime, _ = mimetypes.guess_type(metadata["original_name"])
+    media_type = mime or "application/octet-stream"
+
+    from fastapi.responses import Response
+
+    logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
+
+    response = Response(
+        content=file_content,
+        media_type=media_type,
+        headers=_download_headers(metadata["original_name"], media_type),
+    )
+    return response

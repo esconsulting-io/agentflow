@@ -212,146 +212,139 @@ async def create_kb_from_url(
 
     Returns KB immediately with crawling happening synchronously (websites are typically fast).
     """
+    # Validate URL format
+    if not website_url or not website_url.strip():
+        raise HTTPException(status_code=400, detail="website_url is required")
+
     try:
-        # Validate URL format
-        if not website_url or not website_url.strip():
-            raise HTTPException(status_code=400, detail="website_url is required")
+        website_url = await assert_url_fetch_allowed(website_url)
+    except UnsafeUrlError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
-        try:
-            website_url = await assert_url_fetch_allowed(website_url)
-        except UnsafeUrlError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+    overlap_percentage = resolve_overlap_percentage(
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        chunk_overlap=chunk_overlap,
+    )
+    validate_website_crawl_config(max_crawl_depth, max_crawl_pages, crawl_delay)
+    exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
+    include_list = parse_url_patterns(include_patterns, "include_patterns")
 
-        overlap_percentage = resolve_overlap_percentage(
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunk_overlap=chunk_overlap,
-        )
-        validate_website_crawl_config(max_crawl_depth, max_crawl_pages, crawl_delay)
-        exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
-        include_list = parse_url_patterns(include_patterns, "include_patterns")
+    # Parse cheap request-shape fields before any database-backed validation.
+    tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
+    kb_meta = parse_json_field(kb_metadata, "kb_metadata")
+    parsed_enrichment_schema = (
+        parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
+    )
+    fields_list = parse_multi_vector_fields(multi_vector_fields)
+    default_field_alphas_map = parse_field_alphas(default_field_alphas)
 
-        # Parse cheap request-shape fields before any database-backed validation.
-        tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-        kb_meta = parse_json_field(kb_metadata, "kb_metadata")
-        parsed_enrichment_schema = (
-            parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
-        )
-        fields_list = parse_multi_vector_fields(multi_vector_fields)
-        default_field_alphas_map = parse_field_alphas(default_field_alphas)
+    # Validate configuration
+    await validate_kb_config(
+        name=name,
+        description=description,
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        vector_db_type=vector_db_type,
+        chunking_strategy=chunking_strategy,
+    )
 
-        # Validate configuration
-        await validate_kb_config(
-            name=name,
-            description=description,
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            vector_db_type=vector_db_type,
-            chunking_strategy=chunking_strategy,
-        )
+    # Create KB instance
+    kb = create_kb_instance(
+        name=name,
+        description=description,
+        source_paths=[website_url],
+        source_type="website",
+        # Chunk context
+        chunk_context_model=chunk_context_model,
+        # Basic config
+        tags_list=tags_list,
+        group=group,
+        icon=icon,
+        icon_color=icon_color,
+        animation_type=animation_type,
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        chunking_strategy=chunking_strategy,
+        vector_db_type=vector_db_type,
+        kb_meta=kb_meta,
+        # Enrichment
+        enrichment_schema=parsed_enrichment_schema,
+        # Multi-vector
+        multi_vector_fields=fields_list,
+        default_title_alpha=default_title_alpha,
+        default_field_alphas_map=default_field_alphas_map,
+        # Reranking
+        reranker_model=reranker_model,
+        is_public=True,
+        created_by_user_id=current_user.auth0_user_id,
+        tenant=current_user.tenant_name,
+        # Source-specific knobs live under source_config[<source_type>].
+        source_config={
+            "website": {
+                "max_crawl_depth": max_crawl_depth,
+                "max_crawl_pages": max_crawl_pages,
+                "crawl_delay": crawl_delay,
+                "exclude_patterns": exclude_list,
+                "include_patterns": include_list,
+            }
+        },
+    )
 
-        # Create KB instance
-        kb = create_kb_instance(
-            name=name,
-            description=description,
-            source_paths=[website_url],
-            source_type="website",
-            # Chunk context
-            chunk_context_model=chunk_context_model,
-            # Basic config
-            tags_list=tags_list,
-            group=group,
-            icon=icon,
-            icon_color=icon_color,
-            animation_type=animation_type,
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunking_strategy=chunking_strategy,
-            vector_db_type=vector_db_type,
-            kb_meta=kb_meta,
-            # Enrichment
-            enrichment_schema=parsed_enrichment_schema,
-            # Multi-vector
-            multi_vector_fields=fields_list,
-            default_title_alpha=default_title_alpha,
-            default_field_alphas_map=default_field_alphas_map,
-            # Reranking
-            reranker_model=reranker_model,
-            is_public=True,
-            created_by_user_id=current_user.auth0_user_id,
-            tenant=current_user.tenant_name,
-            # Source-specific knobs live under source_config[<source_type>].
-            source_config={
-                "website": {
-                    "max_crawl_depth": max_crawl_depth,
-                    "max_crawl_pages": max_crawl_pages,
-                    "crawl_delay": crawl_delay,
-                    "exclude_patterns": exclude_list,
-                    "include_patterns": include_list,
-                }
+    if async_processing:
+        kb.source_config = {
+            **(kb.source_config or {}),
+            "website": {
+                **((kb.source_config or {}).get("website") or {}),
+                "processing_status": "queued",
             },
-        )
-
-        if async_processing:
-            kb.source_config = {
-                **(kb.source_config or {}),
-                "website": {
-                    **((kb.source_config or {}).get("website") or {}),
-                    "processing_status": "queued",
-                },
-            }
-            await kb.save_to_database()
-            background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
-            response.status_code = 202
-            logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
-            return {
-                "message": f"Knowledge base '{name}' queued for website crawling",
-                "id": kb.id,
-                "name": name,
-                "website_url": website_url,
-                "pages_crawled": 0,
-                "status": "processing",
-                "configuration": kb.to_dict(),
-                "source_type": "website",
-            }
-
-        # Process synchronously by default so the caller gets a fully indexed KB.
-        try:
-            await kb.save_to_database()
-            await kb.initialize()
-        except UnsafeUrlError as e:
-            await _delete_failed_kb_record(
-                kb.id,
-                kb_name=kb.name,
-                tenant_name=current_user.tenant_name,
-            )
-            raise HTTPException(status_code=400, detail=str(e)) from e
-
-        # Register in runtime registry and assign to MainAgent
-        await register_kb_in_registry(kb)
-        await assign_kb_to_main_agent(kb.id)
-        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-
-        logger.info(f"Created KB '{name}' from website: {website_url}")
-
-        # Get stats for response
-        stats = await kb.get_stats()
-
+        }
+        await kb.save_to_database()
+        background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
+        response.status_code = 202
+        logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
         return {
-            "message": f"Knowledge base '{name}' created from website",
+            "message": f"Knowledge base '{name}' queued for website crawling",
             "id": kb.id,
             "name": name,
             "website_url": website_url,
-            "pages_crawled": stats.get("total_documents", 0),
-            "status": "completed",
+            "pages_crawled": 0,
+            "status": "processing",
             "configuration": kb.to_dict(),
             "source_type": "website",
         }
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error creating KB '{name}' from URL: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error creating knowledge base from URL") from e
+    # Process synchronously by default so the caller gets a fully indexed KB.
+    try:
+        await kb.save_to_database()
+        await kb.initialize()
+    except UnsafeUrlError as e:
+        await _delete_failed_kb_record(
+            kb.id,
+            kb_name=kb.name,
+            tenant_name=current_user.tenant_name,
+        )
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # Register in runtime registry and assign to MainAgent
+    await register_kb_in_registry(kb)
+    await assign_kb_to_main_agent(kb.id)
+    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+
+    logger.info(f"Created KB '{name}' from website: {website_url}")
+
+    # Get stats for response
+    stats = await kb.get_stats()
+
+    return {
+        "message": f"Knowledge base '{name}' created from website",
+        "id": kb.id,
+        "name": name,
+        "website_url": website_url,
+        "pages_crawled": stats.get("total_documents", 0),
+        "status": "completed",
+        "configuration": kb.to_dict(),
+        "source_type": "website",
+    }

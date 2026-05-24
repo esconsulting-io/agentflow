@@ -143,6 +143,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["fetched_part_ids"].append(part_id)
         return captured.get("target_part")
 
+    async def _stub_get_conversation_parts(_conversation_id: str):
+        return []
+
     async def _stub_rebuild_history(
         _conversation_id: str,
         *,
@@ -246,6 +249,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)
     monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
     monkeypatch.setattr(ConversationService, "get_conversation_part", staticmethod(_stub_get_conversation_part))
+    monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
 

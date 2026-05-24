@@ -156,14 +156,6 @@ async def list_tasks(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch tasks from GraphQL API: {e.message}",
         ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error listing tasks: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list tasks",
-        ) from e
 
 
 @router.post("/")
@@ -240,14 +232,6 @@ async def create_task(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to create task: {e.message}",
         ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error creating task: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to create task",
-        ) from e
 
 
 @router.get("/{task_uuid}")
@@ -297,14 +281,6 @@ async def get_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to fetch task: {e.message}",
-        ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error fetching task: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to fetch task",
         ) from e
 
 
@@ -423,14 +399,6 @@ async def update_task(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update task: {e.message}",
         ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error updating task: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to update task",
-        ) from e
 
 
 @router.post("/{task_uuid}/toggle")
@@ -481,14 +449,6 @@ async def toggle_task(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to toggle task: {e.message}",
         ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error toggling task: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to toggle task",
-        ) from e
 
 
 @router.delete("/{task_uuid}")
@@ -535,12 +495,4 @@ async def delete_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to delete task: {e.message}",
-        ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error deleting task: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to delete task",
         ) from e

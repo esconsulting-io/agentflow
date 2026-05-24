@@ -78,9 +78,6 @@ async def query_activity_timeline(
         if exc.status_code >= 500:
             logger.warning("Activity timeline service failure", exc_info=True)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except Exception as exc:
-        logger.error("Activity timeline failed unexpectedly", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to load activity timeline data") from exc
 
     return result.items
 

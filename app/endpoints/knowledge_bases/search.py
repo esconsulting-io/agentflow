@@ -83,14 +83,9 @@ async def search_knowledge_base(
         search_results = await kb.search(query=params.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    except HTTPException:
-        raise
     except SearchError as e:
         status_code = 504 if "timeout" in e.message.lower() else 500
         raise HTTPException(status_code=status_code, detail=e.message) from e
-    except Exception as e:
-        logger.error(f"Search failed for KB '{kb.name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Search failed") from e
 
     documents = search_documents_payload(search_results)
     return {
@@ -158,11 +153,6 @@ async def search_multiple_knowledge_bases(
         )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Multi-KB search failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Search failed") from e
 
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"

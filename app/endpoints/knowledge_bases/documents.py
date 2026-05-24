@@ -58,21 +58,15 @@ async def list_kb_documents(
     if not kb._initialized:
         await kb.initialize()
 
-    try:
-        documents = await kb.vector_db.list_documents()
+    documents = await kb.vector_db.list_documents()
 
-        return {
-            "kb_id": id,
-            "kb_name": kb.name,
-            "vector_db_type": kb.vector_db_type,
-            "total_documents": len(documents),
-            "documents": documents,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing documents for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return {
+        "kb_id": id,
+        "kb_name": kb.name,
+        "vector_db_type": kb.vector_db_type,
+        "total_documents": len(documents),
+        "documents": documents,
+    }
 
 
 @router.delete("/{id}/documents/{document_id}")

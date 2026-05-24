@@ -31,7 +31,6 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.llm.http_client import install_shared_http_client
-from framework.llm.litellm_service import TenantBudgetExceeded, UserBudgetExceeded
 from framework.llm.model_registry import get_model_provider, get_model_spec, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -46,7 +45,6 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
-    TenantModelPolicyError,
     byo_model_category,
     get_supported_byo_model_ids,
     get_tenant_llm_service,
@@ -192,207 +190,195 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
 
     # Non-streaming path
     if not request.stream:
+        llm_start = time.perf_counter()
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=False,
+            tools=request.tools,
+            tool_choice=request.tool_choice or "auto",
+            response_format=request.response_format,
+            max_tokens=max_tokens,
+            top_p=request.top_p,
+            frequency_penalty=request.frequency_penalty,
+            presence_penalty=request.presence_penalty,
+            stop=request.stop,
+            seed=request.seed,
+            reasoning_effort=reasoning_effort,
+            tenant_id=tenant_id,
+            model_use_case="raw_llm",
+            allow_model_policy_fallback=False,
+        )
+        llm_ms = (time.perf_counter() - llm_start) * 1000.0
+
+        # Extract content robustly
+        content: str | None = None
+        usage: dict[str, Any] | None = None
         try:
-            llm_start = time.perf_counter()
-            result = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                temperature=temperature,
-                stream=False,
-                tools=request.tools,
-                tool_choice=request.tool_choice or "auto",
-                response_format=request.response_format,
-                max_tokens=max_tokens,
-                top_p=request.top_p,
-                frequency_penalty=request.frequency_penalty,
-                presence_penalty=request.presence_penalty,
-                stop=request.stop,
-                seed=request.seed,
-                reasoning_effort=reasoning_effort,
-                tenant_id=tenant_id,
-                model_use_case="raw_llm",
-                allow_model_policy_fallback=False,
-            )
-            llm_ms = (time.perf_counter() - llm_start) * 1000.0
+            if hasattr(result, "choices"):
+                choice0 = result.choices[0]
+                if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
+                    content = choice0.message.content
+                elif hasattr(choice0, "delta") and hasattr(choice0.delta, "content"):
+                    content = choice0.delta.content
+            elif isinstance(result, dict):
+                choices = result.get("choices") or []
+                if choices:
+                    msg = choices[0].get("message") or {}
+                    content = msg.get("content") or choices[0].get("text")
+        except (AttributeError, KeyError, IndexError, TypeError):
+            content = None
 
-            # Extract content robustly
-            content: str | None = None
-            usage: dict[str, Any] | None = None
-            try:
-                if hasattr(result, "choices"):
-                    choice0 = result.choices[0]
-                    if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-                        content = choice0.message.content
-                    elif hasattr(choice0, "delta") and hasattr(choice0.delta, "content"):
-                        content = choice0.delta.content
-                elif isinstance(result, dict):
-                    choices = result.get("choices") or []
-                    if choices:
-                        msg = choices[0].get("message") or {}
-                        content = msg.get("content") or choices[0].get("text")
-            except (AttributeError, KeyError, IndexError, TypeError):
-                content = None
+        try:
+            if hasattr(result, "usage") and result.usage:
+                usage = {
+                    "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
+                    "completion_tokens": getattr(result.usage, "completion_tokens", None),
+                    "total_tokens": getattr(result.usage, "total_tokens", None),
+                }
+            elif isinstance(result, dict) and result.get("usage"):
+                usage = result.get("usage")
+        except (AttributeError, KeyError, IndexError, TypeError):
+            usage = None
 
-            try:
-                if hasattr(result, "usage") and result.usage:
-                    usage = {
-                        "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
-                        "completion_tokens": getattr(result.usage, "completion_tokens", None),
-                        "total_tokens": getattr(result.usage, "total_tokens", None),
-                    }
-                elif isinstance(result, dict) and result.get("usage"):
-                    usage = result.get("usage")
-            except (AttributeError, KeyError, IndexError, TypeError):
-                usage = None
+        total_ms = (time.perf_counter() - handler_start) * 1000.0
 
-            total_ms = (time.perf_counter() - handler_start) * 1000.0
+        # Build standardized response
+        response_data = {
+            "content": content,
+            "model": model,
+            "usage": usage,
+        }
 
-            # Build standardized response
-            response_data = {
-                "content": content,
-                "model": model,
-                "usage": usage,
-            }
-
-            payload = response_data
-            return JSONResponse(
-                content=payload,
-                headers={
-                    "X-LLM-Duration-ms": f"{llm_ms:.1f}",
-                    "X-Handler-Total-ms": f"{total_ms:.1f}",
-                },
-            )
-        except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
-            raise
-        except Exception as e:
-            logger.error(f"LLM non-stream call failed: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail="Internal error") from e
+        payload = response_data
+        return JSONResponse(
+            content=payload,
+            headers={
+                "X-LLM-Duration-ms": f"{llm_ms:.1f}",
+                "X-Handler-Total-ms": f"{total_ms:.1f}",
+            },
+        )
 
     # Streaming path
+    prep_ms = (time.perf_counter() - handler_start) * 1000.0
+
+    if not await try_acquire_sse_slot(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    ):
+        raise HTTPException(status_code=503, detail="Server at streaming capacity")
+
+    # Slot ownership transfers to ``create_sse_response``'s generator on
+    # success. Until then any exit path (including ``BaseException``)
+    # must release the slot to avoid leaks.
+    slot_handed_off = False
     try:
-        prep_ms = (time.perf_counter() - handler_start) * 1000.0
+        stream_iter = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=True,
+            tools=request.tools,
+            tool_choice=request.tool_choice or "auto",
+            response_format=request.response_format,
+            max_tokens=max_tokens,
+            top_p=request.top_p,
+            frequency_penalty=request.frequency_penalty,
+            presence_penalty=request.presence_penalty,
+            stop=request.stop,
+            seed=request.seed,
+            reasoning_effort=reasoning_effort,
+            tenant_id=tenant_id,
+            model_use_case="raw_llm",
+            allow_model_policy_fallback=False,
+        )
 
-        if not await try_acquire_sse_slot(
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
-        ):
-            raise HTTPException(status_code=503, detail="Server at streaming capacity")
-
-        # Slot ownership transfers to ``create_sse_response``'s generator on
-        # success. Until then any exit path (including ``BaseException``)
-        # must release the slot to avoid leaks.
-        slot_handed_off = False
-        try:
-            stream_iter = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                temperature=temperature,
-                stream=True,
-                tools=request.tools,
-                tool_choice=request.tool_choice or "auto",
-                response_format=request.response_format,
-                max_tokens=max_tokens,
-                top_p=request.top_p,
-                frequency_penalty=request.frequency_penalty,
-                presence_penalty=request.presence_penalty,
-                stop=request.stop,
-                seed=request.seed,
-                reasoning_effort=reasoning_effort,
-                tenant_id=tenant_id,
-                model_use_case="raw_llm",
-                allow_model_policy_fallback=False,
+        async def normalized_stream():
+            call_id = build_call_id("llm_chat")
+            ctx = ExecutionContext(call_id=call_id)
+            metadata = EventMetadata(
+                icon="sparkles",
+                display_name="LLM Chat",
+                description=f"Streaming response from {model}",
+                content_type="text",
             )
 
-            async def normalized_stream():
-                call_id = build_call_id("llm_chat")
-                ctx = ExecutionContext(call_id=call_id)
-                metadata = EventMetadata(
-                    icon="sparkles",
-                    display_name="LLM Chat",
-                    description=f"Streaming response from {model}",
-                    content_type="text",
-                )
+            llm_start = time.perf_counter()
+            first_logged = False
+            accumulated_content = ""
+            finish_reason = None
 
-                llm_start = time.perf_counter()
-                first_logged = False
-                accumulated_content = ""
-                finish_reason = None
-
-                try:
-                    # Emit START event inside the cleanup guard so closing the
-                    # SSE stream before the first provider chunk still closes
-                    # the underlying LiteLLM stream and releases its slot.
-                    yield Event.start(
-                        call_id=call_id,
-                        name="llm_chat",
-                        role=ExecutionType.TOOL,
-                        input={"model": model, "message_count": len(messages)},
-                        metadata=metadata,
-                        seq=ctx.next_seq(),
-                    )
-
-                    async for chunk in stream_iter:
-                        if not first_logged:
-                            ttft_ms = (time.perf_counter() - llm_start) * 1000.0
-                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
-                            first_logged = True
-
-                        content_delta = _extract_chunk_content(chunk)
-                        finish_reason = _extract_finish_reason(chunk) or finish_reason
-
-                        if content_delta:
-                            accumulated_content += content_delta
-                            yield Event.delta(
-                                call_id=call_id,
-                                content=content_delta,
-                                metadata=metadata,
-                                seq=ctx.next_seq(),
-                            )
-
-                except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
-                    yield Event.error(
-                        call_id=call_id,
-                        error_message=str(e),
-                        error_type=type(e).__name__,
-                        metadata=metadata,
-                        seq=ctx.next_seq(),
-                    )
-                    return
-
-                finally:
-                    close_stream = getattr(stream_iter, "aclose", None)
-                    if callable(close_stream):
-                        close_stream_fn = cast(Callable[[], Awaitable[Any]], close_stream)
-                        with contextlib.suppress(Exception):
-                            await close_stream_fn()
-                    total_ms = (time.perf_counter() - llm_start) * 1000.0
-                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
-
-                # Emit END event with result
-                yield Event.end(
+            try:
+                # Emit START event inside the cleanup guard so closing the
+                # SSE stream before the first provider chunk still closes
+                # the underlying LiteLLM stream and releases its slot.
+                yield Event.start(
                     call_id=call_id,
-                    result={
-                        "content": accumulated_content,
-                        "model": model,
-                        "finish_reason": finish_reason,
-                    },
+                    name="llm_chat",
+                    role=ExecutionType.TOOL,
+                    input={"model": model, "message_count": len(messages)},
                     metadata=metadata,
                     seq=ctx.next_seq(),
                 )
 
-            resp = create_sse_response(normalized_stream())
-            slot_handed_off = True
-            with contextlib.suppress(Exception):
-                resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
-            return resp
-        finally:
-            if not slot_handed_off:
-                release_sse_slot()
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
-        raise
-    except Exception as e:
-        logger.error(f"LLM stream failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+                async for chunk in stream_iter:
+                    if not first_logged:
+                        ttft_ms = (time.perf_counter() - llm_start) * 1000.0
+                        logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
+                        first_logged = True
+
+                    content_delta = _extract_chunk_content(chunk)
+                    finish_reason = _extract_finish_reason(chunk) or finish_reason
+
+                    if content_delta:
+                        accumulated_content += content_delta
+                        yield Event.delta(
+                            call_id=call_id,
+                            content=content_delta,
+                            metadata=metadata,
+                            seq=ctx.next_seq(),
+                        )
+
+            except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
+                yield Event.error(
+                    call_id=call_id,
+                    error_message=str(e),
+                    error_type=type(e).__name__,
+                    metadata=metadata,
+                    seq=ctx.next_seq(),
+                )
+                return
+
+            finally:
+                close_stream = getattr(stream_iter, "aclose", None)
+                if callable(close_stream):
+                    close_stream_fn = cast(Callable[[], Awaitable[Any]], close_stream)
+                    with contextlib.suppress(Exception):
+                        await close_stream_fn()
+                total_ms = (time.perf_counter() - llm_start) * 1000.0
+                logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+
+            # Emit END event with result
+            yield Event.end(
+                call_id=call_id,
+                result={
+                    "content": accumulated_content,
+                    "model": model,
+                    "finish_reason": finish_reason,
+                },
+                metadata=metadata,
+                seq=ctx.next_seq(),
+            )
+
+        resp = create_sse_response(normalized_stream())
+        slot_handed_off = True
+        with contextlib.suppress(Exception):
+            resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
+        return resp
+    finally:
+        if not slot_handed_off:
+            release_sse_slot()
 
 
 # =========================
@@ -462,28 +448,23 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         required=["index", "reason"],
     )
 
-    try:
-        model = await _resolve_request_model(
-            tenant_id=current_user.tenant_name,
-            model=model,
-            requested_model=request.model,
-            use_case="recommendation",
-        )
-        result = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=False,
-            max_tokens=max_tokens,
-            response_format=recommend_schema,
-            tenant_id=current_user.tenant_name,
-            model_use_case="recommendation",
-            allow_model_policy_fallback=False,
-        )
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    model = await _resolve_request_model(
+        tenant_id=current_user.tenant_name,
+        model=model,
+        requested_model=request.model,
+        use_case="recommendation",
+    )
+    result = await llm_service.create_chat_completion(
+        messages=messages,
+        model=model,
+        temperature=temperature,
+        stream=False,
+        max_tokens=max_tokens,
+        response_format=recommend_schema,
+        tenant_id=current_user.tenant_name,
+        model_use_case="recommendation",
+        allow_model_policy_fallback=False,
+    )
 
     try:
         content = result.choices[0].message.content
@@ -559,60 +540,47 @@ Rules:
 
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": request.partial_prompt}]
 
-    try:
-        model = await _resolve_request_model(
-            tenant_id=current_user.tenant_name,
-            model=model,
-            requested_model=request.model,
-            use_case="autocomplete",
-        )
-        llm_start = time.perf_counter()
-        result = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=False,
-            max_tokens=max_tokens,
-            tenant_id=current_user.tenant_name,
-            model_use_case="autocomplete",
-            allow_model_policy_fallback=False,
-        )
-        llm_ms = (time.perf_counter() - llm_start) * 1000.0
+    model = await _resolve_request_model(
+        tenant_id=current_user.tenant_name,
+        model=model,
+        requested_model=request.model,
+        use_case="autocomplete",
+    )
+    llm_start = time.perf_counter()
+    result = await llm_service.create_chat_completion(
+        messages=messages,
+        model=model,
+        temperature=temperature,
+        stream=False,
+        max_tokens=max_tokens,
+        tenant_id=current_user.tenant_name,
+        model_use_case="autocomplete",
+        allow_model_policy_fallback=False,
+    )
+    llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
-        # Extract content
-        completion: str = ""
-        try:
-            if hasattr(result, "choices"):
-                choice0 = result.choices[0]
-                if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-                    completion = choice0.message.content or ""
-            elif isinstance(result, dict):
-                choices = result.get("choices", [])
-                if choices:
-                    message = choices[0].get("message", {})
-                    completion = message.get("content", "")
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to extract completion content: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail="Failed to parse completion response") from e
+    # Extract content
+    completion: str = ""
+    if hasattr(result, "choices"):
+        choice0 = result.choices[0]
+        if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
+            completion = choice0.message.content or ""
+    elif isinstance(result, dict):
+        choices = result.get("choices", [])
+        if choices:
+            message = choices[0].get("message", {})
+            completion = message.get("content", "")
 
-        # Clean up the completion (remove leading/trailing whitespace)
-        completion = completion.strip()
+    # Clean up the completion (remove leading/trailing whitespace)
+    completion = completion.strip()
 
-        handler_ms = (time.perf_counter() - handler_start) * 1000.0
-        logger.debug(
-            f"Autocomplete: model={model}, llm={llm_ms:.1f}ms, total={handler_ms:.1f}ms, "
-            f"input_len={len(request.partial_prompt)}, completion_len={len(completion)}"
-        )
+    handler_ms = (time.perf_counter() - handler_start) * 1000.0
+    logger.debug(
+        f"Autocomplete: model={model}, llm={llm_ms:.1f}ms, total={handler_ms:.1f}ms, "
+        f"input_len={len(request.partial_prompt)}, completion_len={len(completion)}"
+    )
 
-        return AutocompleteResponse(completion=completion, model=model)
-
-    except (HTTPException, TenantBudgetExceeded, UserBudgetExceeded, TenantModelPolicyError):
-        raise
-    except Exception as e:
-        logger.error(f"Autocomplete error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Autocomplete failed") from e
+    return AutocompleteResponse(completion=completion, model=model)
 
 
 # =========================
@@ -916,13 +884,8 @@ async def save_llm_configuration(
             )
 
         return _configuration_response(config)
-    except HTTPException:
-        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        logger.error(f"Failed to save LLM configuration: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to save configuration") from e
 
 
 @router.get("/config", response_model=LLMConfigListResponse)
@@ -936,21 +899,15 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
-    try:
-        configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
-        policy = await tenant_service.get_model_policy(current_user.tenant_name)
-        return LLMConfigListResponse(
-            mode=policy.mode,
-            configurations=[_configuration_response(config) for config in configs],
-            allowed_models=sorted(policy.allowed_models),
-            default_models=policy.default_models,
-            provider_options=_api_key_provider_options(),
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get LLM configurations: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to get configurations") from e
+    configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
+    policy = await tenant_service.get_model_policy(current_user.tenant_name)
+    return LLMConfigListResponse(
+        mode=policy.mode,
+        configurations=[_configuration_response(config) for config in configs],
+        allowed_models=sorted(policy.allowed_models),
+        default_models=policy.default_models,
+        provider_options=_api_key_provider_options(),
+    )
 
 
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
@@ -1054,19 +1011,14 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
         success = await tenant_service.delete_tenant_key(
             tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.auth0_user_id
         )
-
-        if not success:
-            raise HTTPException(status_code=404, detail="Configuration not found")
-
-        get_tenant_external_api_key_service().invalidate_tenant_cache(current_user.tenant_name)
-        return SuccessResponse(success=True)
-    except HTTPException:
-        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        logger.error(f"Failed to delete LLM configuration: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete configuration") from e
+
+    if not success:
+        raise HTTPException(status_code=404, detail="Configuration not found")
+
+    get_tenant_external_api_key_service().invalidate_tenant_cache(current_user.tenant_name)
+    return SuccessResponse(success=True)
 
 
 @internal_router.get("/config/resolve-key/{provider}")

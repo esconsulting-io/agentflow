@@ -585,8 +585,6 @@ async def toggle_agent_automation(
             else "Automation updated successfully",
             automation=automation,
         )
-    except HTTPException:
-        raise
     except ToolError as exc:
         return _backend_rejection_response(
             action="toggle",
@@ -594,12 +592,6 @@ async def toggle_agent_automation(
             current_user=current_user,
             exc=exc,
         )
-    except Exception:
-        logger.error(
-            f"Failed to toggle automation from artifact artifact_id={artifact_id} user_id={current_user.auth0_user_id}",
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to toggle automation") from None
 
 
 async def delete_agent_automation(
@@ -655,8 +647,6 @@ async def delete_agent_automation(
             else "Automation deleted successfully",
             automation=automation,
         )
-    except HTTPException:
-        raise
     except ToolError as exc:
         return _backend_rejection_response(
             action="delete",
@@ -664,12 +654,6 @@ async def delete_agent_automation(
             current_user=current_user,
             exc=exc,
         )
-    except Exception:
-        logger.error(
-            f"Failed to delete automation from artifact artifact_id={artifact_id} user_id={current_user.auth0_user_id}",
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to delete automation") from None
 
 
 __all__ = [

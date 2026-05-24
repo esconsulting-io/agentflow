@@ -9,14 +9,11 @@ Provides endpoints for:
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, field_validator
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.logging.enhanced_logger import get_logger
 from framework.services.settings_service import get_settings_service, normalize_model_settings
-
-logger = get_logger()
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -66,21 +63,12 @@ async def get_settings(
     """
     settings_service = await get_settings_service()
 
-    try:
-        settings = await settings_service.get_settings(user_id=current_user.auth0_user_id)
-        return SettingsResponse(
-            settings=settings,
-            auth0_user_id=current_user.auth0_user_id,
-            tenant_name=current_user.tenant_name,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting settings: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve settings"
-        ) from e
+    settings = await settings_service.get_settings(user_id=current_user.auth0_user_id)
+    return SettingsResponse(
+        settings=settings,
+        auth0_user_id=current_user.auth0_user_id,
+        tenant_name=current_user.tenant_name,
+    )
 
 
 @router.patch("", response_model=SettingsResponse)
@@ -103,22 +91,13 @@ async def update_settings(
     """
     settings_service = await get_settings_service()
 
-    try:
-        updated_settings = await settings_service.update_user_settings(
-            user_id=current_user.auth0_user_id, settings=request.settings
-        )
+    updated_settings = await settings_service.update_user_settings(
+        user_id=current_user.auth0_user_id, settings=request.settings
+    )
 
-        return SettingsResponse(
-            settings=updated_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating user settings: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update settings"
-        ) from e
+    return SettingsResponse(
+        settings=updated_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
+    )
 
 
 @router.post("/reset", response_model=SettingsResponse)
@@ -138,18 +117,11 @@ async def reset_settings(
     """
     settings_service = await get_settings_service()
 
-    try:
-        reset_settings = await settings_service.reset_user_settings(user_id=current_user.auth0_user_id)
+    reset_settings = await settings_service.reset_user_settings(user_id=current_user.auth0_user_id)
 
-        return SettingsResponse(
-            settings=reset_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error resetting user settings: {e}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reset settings") from e
+    return SettingsResponse(
+        settings=reset_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
+    )
 
 
 @router.get("/defaults", response_model=SettingsResponse)
@@ -165,14 +137,5 @@ async def get_default_settings() -> SettingsResponse:
     """
     settings_service = await get_settings_service()
 
-    try:
-        settings = settings_service.get_default_settings()
-        return SettingsResponse(settings=settings)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting default settings: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve default settings"
-        ) from e
+    settings = settings_service.get_default_settings()
+    return SettingsResponse(settings=settings)

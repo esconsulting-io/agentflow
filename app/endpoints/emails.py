@@ -309,46 +309,32 @@ async def create_email_draft(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Create an email draft via the connected provider."""
-    try:
-        variables = await _build_email_mutation_variables(request, current_user)
-        logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
-        draft_result = await _execute_email_mutation(
-            operation_name="CreateEmailDraft",
-            mutation=CREATE_EMAIL_DRAFT_MUTATION,
-            result_key="createEmailDraft",
-            variables=variables,
-            credentials=credentials,
+    variables = await _build_email_mutation_variables(request, current_user)
+    logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
+    draft_result = await _execute_email_mutation(
+        operation_name="CreateEmailDraft",
+        mutation=CREATE_EMAIL_DRAFT_MUTATION,
+        result_key="createEmailDraft",
+        variables=variables,
+        credentials=credentials,
+    )
+
+    draft_result_dict = draft_result if isinstance(draft_result, dict) else None
+
+    if draft_result_dict and draft_result_dict.get("success"):
+        draft_id = draft_result_dict.get("draft_id")
+        gmail_url = f"https://mail.google.com/mail/u/0/#drafts?compose={draft_id}" if draft_id else None
+
+        return CreateDraftResponse(
+            success=True,
+            draft_id=draft_id,
+            gmail_url=gmail_url,
+            message=draft_result_dict.get("message", "Draft created successfully"),
         )
-
-        draft_result_dict = draft_result if isinstance(draft_result, dict) else None
-
-        if draft_result_dict and draft_result_dict.get("success"):
-            draft_id = draft_result_dict.get("draft_id")
-            gmail_url = f"https://mail.google.com/mail/u/0/#drafts?compose={draft_id}" if draft_id else None
-
-            return CreateDraftResponse(
-                success=True,
-                draft_id=draft_id,
-                gmail_url=gmail_url,
-                message=draft_result_dict.get("message", "Draft created successfully"),
-            )
-        else:
-            error_msg = (
-                draft_result_dict.get("message", "Unknown error") if draft_result_dict else "No response from server"
-            )
-            return CreateDraftResponse(
-                success=False, draft_id=None, gmail_url=None, message=f"Failed to create draft: {error_msg}"
-            )
-
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Error creating email draft",
-            data={"recipient": request.to, "subject": request.subject},
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to create email draft") from None
+    error_msg = draft_result_dict.get("message", "Unknown error") if draft_result_dict else "No response from server"
+    return CreateDraftResponse(
+        success=False, draft_id=None, gmail_url=None, message=f"Failed to create draft: {error_msg}"
+    )
 
 
 @router.post("/send", response_model=SendEmailResponse)
@@ -358,36 +344,25 @@ async def send_email(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Send an email immediately via the connected provider."""
-    try:
-        variables = await _build_email_mutation_variables(request, current_user)
-        logger.info(f"Sending email to {request.to} with subject: {request.subject}")
-        send_result = await _execute_email_mutation(
-            operation_name="SendEmail",
-            mutation=SEND_EMAIL_MUTATION,
-            result_key="sendEmail",
-            variables=variables,
-            credentials=credentials,
-        )
+    variables = await _build_email_mutation_variables(request, current_user)
+    logger.info(f"Sending email to {request.to} with subject: {request.subject}")
+    send_result = await _execute_email_mutation(
+        operation_name="SendEmail",
+        mutation=SEND_EMAIL_MUTATION,
+        result_key="sendEmail",
+        variables=variables,
+        credentials=credentials,
+    )
 
-        if isinstance(send_result, dict) and send_result.get("success"):
-            return SendEmailResponse(
-                success=True,
-                message_id=send_result.get("message_id"),
-                message=send_result.get("message") or f"Email sent successfully to {request.to}",
-            )
-        message_id = send_result.get("message_id") if isinstance(send_result, dict) else None
-        message = send_result.get("message") if isinstance(send_result, dict) else None
-        return SendEmailResponse(success=False, message_id=message_id, message=message or "Failed to send email")
-
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Error sending email",
-            data={"recipient": request.to, "subject": request.subject},
-            exc_info=True,
+    if isinstance(send_result, dict) and send_result.get("success"):
+        return SendEmailResponse(
+            success=True,
+            message_id=send_result.get("message_id"),
+            message=send_result.get("message") or f"Email sent successfully to {request.to}",
         )
-        raise HTTPException(status_code=500, detail="Failed to send email") from None
+    message_id = send_result.get("message_id") if isinstance(send_result, dict) else None
+    message = send_result.get("message") if isinstance(send_result, dict) else None
+    return SendEmailResponse(success=False, message_id=message_id, message=message or "Failed to send email")
 
 
 @router.post("/query", response_model=list[RelatedEmail])
@@ -415,69 +390,55 @@ async def query_emails(
     if client is None:
         raise HTTPException(status_code=503, detail="Email service not available")
 
-    try:
-        base_input: dict[str, object] = {
-            "days": request.days,
-            "limit": request.limit,
-            "offset": request.offset,
-        }
-        if request.direction and request.direction.strip():
-            base_input["direction"] = request.direction.strip().upper()
-        if account_ids:
-            base_input["accountIds"] = account_ids
+    base_input: dict[str, object] = {
+        "days": request.days,
+        "limit": request.limit,
+        "offset": request.offset,
+    }
+    if request.direction and request.direction.strip():
+        base_input["direction"] = request.direction.strip().upper()
+    if account_ids:
+        base_input["accountIds"] = account_ids
 
-        filter_groups: list[dict[str, object]] = []
-        if sender_emails:
-            filter_groups.append({"senderEmails": sender_emails})
-        if recipient_emails:
-            filter_groups.append({"recipientEmails": recipient_emails})
-        if account_ids and filter_groups:
-            # Empty group = account-scoped query with no email filters (OR branch)
-            filter_groups.append({})
+    filter_groups: list[dict[str, object]] = []
+    if sender_emails:
+        filter_groups.append({"senderEmails": sender_emails})
+    if recipient_emails:
+        filter_groups.append({"recipientEmails": recipient_emails})
+    if account_ids and filter_groups:
+        # Empty group = account-scoped query with no email filters (OR branch)
+        filter_groups.append({})
 
-        bearer = credentials.credentials if credentials else None
+    bearer = credentials.credentials if credentials else None
 
-        async def _run_query(extra: dict[str, object]) -> list[dict[str, Any]]:
-            query_input = {**base_input, **extra}
-            result = await client.execute(
-                "SearchSynclyEmails",
-                FETCH_RELATED_EMAILS_QUERY,
-                variables={"input": query_input},
-                profile="default",
-                bearer_token_override=bearer,
-            )
-            search_result = extract_graphql_result(result, "searchSynclyEmails")
-            payload = search_result.get("data") if isinstance(search_result, dict) else search_result
-            return payload if isinstance(payload, list) else []
-
-        if len(filter_groups) <= 1:
-            all_items = await _run_query(filter_groups[0] if filter_groups else {})
-        else:
-            results_per_group = await asyncio.gather(*[_run_query(fg) for fg in filter_groups])
-            all_items = [item for group in results_per_group for item in group]
-
-        merged: dict[str, RelatedEmail] = {}
-        for item in all_items:
-            mapped = _map_fetch_email_row(item)
-            if mapped.message_id:
-                merged[mapped.message_id] = mapped
-
-        results = list(merged.values())
-        results.sort(
-            key=lambda email: email.message_timestamp or "",
-            reverse=True,
+    async def _run_query(extra: dict[str, object]) -> list[dict[str, Any]]:
+        query_input = {**base_input, **extra}
+        result = await client.execute(
+            "SearchSynclyEmails",
+            FETCH_RELATED_EMAILS_QUERY,
+            variables={"input": query_input},
+            profile="default",
+            bearer_token_override=bearer,
         )
-        return results[: request.limit]
-    except HTTPException:
-        raise
-    except Exception:
-        logger.error(
-            "Error fetching related emails",
-            data={
-                "account_ids": account_ids,
-                "recipient_emails": recipient_emails,
-                "sender_emails": sender_emails,
-            },
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Failed to fetch related emails") from None
+        search_result = extract_graphql_result(result, "searchSynclyEmails")
+        payload = search_result.get("data") if isinstance(search_result, dict) else search_result
+        return payload if isinstance(payload, list) else []
+
+    if len(filter_groups) <= 1:
+        all_items = await _run_query(filter_groups[0] if filter_groups else {})
+    else:
+        results_per_group = await asyncio.gather(*[_run_query(fg) for fg in filter_groups])
+        all_items = [item for group in results_per_group for item in group]
+
+    merged: dict[str, RelatedEmail] = {}
+    for item in all_items:
+        mapped = _map_fetch_email_row(item)
+        if mapped.message_id:
+            merged[mapped.message_id] = mapped
+
+    results = list(merged.values())
+    results.sort(
+        key=lambda email: email.message_timestamp or "",
+        reverse=True,
+    )
+    return results[: request.limit]

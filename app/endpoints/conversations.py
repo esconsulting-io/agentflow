@@ -1294,13 +1294,8 @@ async def create_conversation(
             conversation=_conversation_metadata_payload(conversation),
             created=created,
         )
-    except HTTPException:
-        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        logger.error(f"Error creating conversation: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to create conversation") from e
 
 
 @router.get("/{conversation_id}/grants", response_model=ConversationGrantListResponse)
@@ -1420,54 +1415,48 @@ async def list_all_conversations(
 
     Requires authentication.
     """
-    try:
-        if scope == "tenant":
-            await _require_tenant_scope_conversation_access(current_user)
-        else:
-            _require_conversation_api_access(current_user)
-        if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
-            raise HTTPException(status_code=400, detail=f"Unsupported origin_type: {origin_type}")
-        context_ref_filter = _conversation_context_ref_filter(
-            ref_system=context_ref_system,
-            ref_type=context_ref_type,
-            ref_id=context_ref_id,
-            relationship=context_ref_relationship,
-        )
-        user_filter = None if scope == "tenant" else current_user.auth0_user_id
-        conversations, total = await asyncio.gather(
-            ConversationService.list_conversations(
-                user_id=user_filter,
-                limit=limit,
-                offset=offset,
-                agent_id=agent_id,
-                origin_type=origin_type,
-                context_ref_filter=context_ref_filter,
-                exclude_origin_type=exclude_origin_type,
-                attention_status=attention_status,
-                attention_user_id=current_user.auth0_user_id,
-            ),
-            ConversationService.count_conversations(
-                user_id=user_filter,
-                agent_id=agent_id,
-                origin_type=origin_type,
-                context_ref_filter=context_ref_filter,
-                exclude_origin_type=exclude_origin_type,
-                attention_status=attention_status,
-                attention_user_id=current_user.auth0_user_id,
-            ),
-        )
-
-        return ConversationListResponse(
-            conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
-            total=total,
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        _require_conversation_api_access(current_user)
+    if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unsupported origin_type: {origin_type}")
+    context_ref_filter = _conversation_context_ref_filter(
+        ref_system=context_ref_system,
+        ref_type=context_ref_type,
+        ref_id=context_ref_id,
+        relationship=context_ref_relationship,
+    )
+    user_filter = None if scope == "tenant" else current_user.auth0_user_id
+    conversations, total = await asyncio.gather(
+        ConversationService.list_conversations(
+            user_id=user_filter,
             limit=limit,
             offset=offset,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing conversations: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list conversations") from e
+            agent_id=agent_id,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
+            attention_status=attention_status,
+            attention_user_id=current_user.auth0_user_id,
+        ),
+        ConversationService.count_conversations(
+            user_id=user_filter,
+            agent_id=agent_id,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
+            attention_status=attention_status,
+            attention_user_id=current_user.auth0_user_id,
+        ),
+    )
+
+    return ConversationListResponse(
+        conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/search", response_model=ConversationSearchResponse)
@@ -1481,28 +1470,22 @@ async def search_conversations(
     ),
 ) -> ConversationSearchResponse:
     """Search the current user's conversation titles and flat chat history."""
-    try:
-        normalized_query = q.strip()
-        if not normalized_query:
-            raise HTTPException(status_code=400, detail="Search query cannot be blank")
-        conversations = await ConversationService.search_conversations(
-            normalized_query,
-            limit=limit,
-            user_id=current_user.auth0_user_id,
-            exclude_origin_type=exclude_origin_type,
-            attention_user_id=current_user.auth0_user_id,
-        )
-        return ConversationSearchResponse(
-            conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
-            total=len(conversations),
-            limit=limit,
-            query=normalized_query,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error searching conversations: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to search conversations") from e
+    normalized_query = q.strip()
+    if not normalized_query:
+        raise HTTPException(status_code=400, detail="Search query cannot be blank")
+    conversations = await ConversationService.search_conversations(
+        normalized_query,
+        limit=limit,
+        user_id=current_user.auth0_user_id,
+        exclude_origin_type=exclude_origin_type,
+        attention_user_id=current_user.auth0_user_id,
+    )
+    return ConversationSearchResponse(
+        conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
+        total=len(conversations),
+        limit=limit,
+        query=normalized_query,
+    )
 
 
 @router.get("/{conversation_id}", response_model=ConversationMetadataResponse)
@@ -1515,30 +1498,24 @@ async def get_conversation(
     Cheap lookup for polling whether a conversation has been updated. For the
     full message history use ``/timeline``.
     """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
 
-        conversation = await ConversationService.get_conversation(
-            conversation_id,
-            user_id=current_user.auth0_user_id,
-        )
-        if not conversation:
-            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    conversation = await ConversationService.get_conversation(
+        conversation_id,
+        user_id=current_user.auth0_user_id,
+    )
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        payload = _conversation_metadata_payload(conversation)
-        payload["attention_status"] = await ConversationService.get_attention_status(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-        return payload
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve conversation") from e
+    payload = _conversation_metadata_payload(conversation)
+    payload["attention_status"] = await ConversationService.get_attention_status(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    return payload
 
 
 @router.get("/{conversation_id}/cached-results/{cache_id}", response_model=ConversationCachedResultResponse)
@@ -1548,20 +1525,14 @@ async def get_cached_result(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Retrieve the full cached payload behind a cached tool-result reference."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-        data = await get_result_cache().get(conversation_id, cache_id)
-        if data is None:
-            raise HTTPException(status_code=404, detail="Cached result not found")
-        return {"id": cache_id, "conversation_id": conversation_id, "data": data}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving cached result {cache_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve cached result") from e
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    data = await get_result_cache().get(conversation_id, cache_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Cached result not found")
+    return {"id": cache_id, "conversation_id": conversation_id, "data": data}
 
 
 @router.get("/{conversation_id}/cached-results/{cache_id}/items", response_model=ConversationCachedResultItemsResponse)
@@ -1571,20 +1542,14 @@ async def get_cached_result_items(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Retrieve just the item list from a cached tool-result reference."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-        items = await get_result_cache().get_items(conversation_id, cache_id)
-        if items is None:
-            raise HTTPException(status_code=404, detail="Cached result items not found")
-        return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving cached result items {cache_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve cached result items") from e
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    items = await get_result_cache().get_items(conversation_id, cache_id)
+    if items is None:
+        raise HTTPException(status_code=404, detail="Cached result items not found")
+    return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
 
 
 @router.get(
@@ -1598,28 +1563,22 @@ async def list_conversation_messages(
     offset: int = Query(0, ge=0, description="Number of messages to skip"),
 ) -> ConversationMessageListResponse:
     """List flat user/assistant messages for SDK conversation history."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
-        parts, total = await ConversationService.list_conversation_message_parts(
-            conversation_id,
-            limit=limit,
-            offset=offset,
-        )
-        messages = [message for part in parts if (message := _conversation_part_message_response(part)) is not None]
-        return ConversationMessageListResponse(
-            messages=messages,
-            total=total,
-            limit=limit,
-            offset=offset,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing messages for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list conversation messages") from e
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    parts, total = await ConversationService.list_conversation_message_parts(
+        conversation_id,
+        limit=limit,
+        offset=offset,
+    )
+    messages = [message for part in parts if (message := _conversation_part_message_response(part)) is not None]
+    return ConversationMessageListResponse(
+        messages=messages,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post(
@@ -1632,30 +1591,24 @@ async def add_conversation_message(
     current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="editor",
-        )
-        tag_span("conversation_id", conversation_id)
-        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-        part = await ConversationService.add_user_message_part(
-            conversation_id=conversation_id,
-            content=payload.content,
-            seq=seq,
-            part_id=payload.message_id,
-            extra_metadata=payload.metadata,
-        )
-        response = _conversation_part_message_response(part)
-        if response is None:
-            raise HTTPException(status_code=500, detail="Failed to create conversation message")
-        return response
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error adding message for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to add conversation message") from e
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+    tag_span("conversation_id", conversation_id)
+    seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    part = await ConversationService.add_user_message_part(
+        conversation_id=conversation_id,
+        content=payload.content,
+        seq=seq,
+        part_id=payload.message_id,
+        extra_metadata=payload.metadata,
+    )
+    response = _conversation_part_message_response(part)
+    if response is None:
+        raise HTTPException(status_code=500, detail="Failed to create conversation message")
+    return response
 
 
 @router.get("/{conversation_id}/timeline", response_model=ConversationTimelineResponse)
@@ -1670,47 +1623,41 @@ async def get_conversation_timeline(
     - user-visible messages ordered by seq
     - timeline events (tool/sub-agent containers) attached per assistant message, ordered by seq
     """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
 
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if not conversation:
-            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        db = await get_database()
-        metrics, attachments, conv_parts, attention_status = await asyncio.gather(
-            db.get_conversation_metrics(conversation_id),
-            db.get_conversation_attachments(conversation_id),
-            ConversationService.get_conversation_parts(conversation_id, limit=None),
-            ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
-        )
-        conversation_metadata = getattr(conversation, "metadata", None) or {}
-        ui_messages = _build_timeline_from_parts(
-            parts=conv_parts,
-            metrics=metrics,
-            attachments=attachments,
-            conversation_metadata=conversation_metadata,
-        )
+    db = await get_database()
+    metrics, attachments, conv_parts, attention_status = await asyncio.gather(
+        db.get_conversation_metrics(conversation_id),
+        db.get_conversation_attachments(conversation_id),
+        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
+    )
+    conversation_metadata = getattr(conversation, "metadata", None) or {}
+    ui_messages = _build_timeline_from_parts(
+        parts=conv_parts,
+        metrics=metrics,
+        attachments=attachments,
+        conversation_metadata=conversation_metadata,
+    )
 
-        conversation_payload = _conversation_metadata_payload(conversation)
-        conversation_payload["attention_status"] = attention_status
+    conversation_payload = _conversation_metadata_payload(conversation)
+    conversation_payload["attention_status"] = attention_status
 
-        return {
-            # ``_conversation_metadata_payload`` already normalizes
-            # ``metadata`` to ``{}`` when the row's value is None;
-            # don't override with the raw nullable field — that would
-            # regress the response shape clients see.
-            "conversation": conversation_payload,
-            "messages": ui_messages,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving UI view for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve conversation timeline") from e
+    return {
+        # ``_conversation_metadata_payload`` already normalizes
+        # ``metadata`` to ``{}`` when the row's value is None;
+        # don't override with the raw nullable field — that would
+        # regress the response shape clients see.
+        "conversation": conversation_payload,
+        "messages": ui_messages,
+    }
 
 
 @router.get("/{conversation_id}/stream")
@@ -1740,38 +1687,32 @@ async def stream_conversation_updates(
     not request a partial replay; the recovery behavior is intentionally a full
     durable snapshot followed by changed snapshots while active.
     """
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    if not await try_acquire_sse_slot(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+    ):
+        raise HTTPException(status_code=503, detail="SSE connection limit reached")
+
     try:
-        await require_conversation_access(
+        initial_snapshot = await _build_conversation_stream_snapshot(
             conversation_id,
             current_user.auth0_user_id,
         )
-        if not await try_acquire_sse_slot(
-            tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
-        ):
-            raise HTTPException(status_code=503, detail="SSE connection limit reached")
-
-        try:
-            initial_snapshot = await _build_conversation_stream_snapshot(
-                conversation_id,
-                current_user.auth0_user_id,
-            )
-            event_generator = _conversation_stream_events(
-                conversation_id,
-                current_user.auth0_user_id,
-                poll_interval=poll_interval,
-                initial_snapshot=initial_snapshot,
-                resume_cursor=cursor or last_event_id,
-            )
-            return create_sse_response(event_generator, cancel_on_disconnect=False)
-        except Exception:
-            release_sse_slot()
-            raise
-    except HTTPException:
+        event_generator = _conversation_stream_events(
+            conversation_id,
+            current_user.auth0_user_id,
+            poll_interval=poll_interval,
+            initial_snapshot=initial_snapshot,
+            resume_cursor=cursor or last_event_id,
+        )
+        return create_sse_response(event_generator, cancel_on_disconnect=False)
+    except Exception:
+        release_sse_slot()
         raise
-    except Exception as e:
-        logger.error(f"Error streaming conversation updates for {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to stream conversation updates") from e
 
 
 @router.patch(
@@ -1785,51 +1726,45 @@ async def update_conversation_part_feedback(
     current_user: Auth0User = Depends(get_conversation_principal),
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="editor",
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
 
-        conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
-        part = next((p for p in conv_parts if p.id == part_id), None)
-        if part is None:
-            raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
-        if part.part_type != AGENT_TEXT_PART_TYPE:
-            raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
-        if part.id not in TimelineBuilder(conv_parts, []).visible_assistant_part_ids():
-            raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
+    conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    part = next((p for p in conv_parts if p.id == part_id), None)
+    if part is None:
+        raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+    if part.part_type != AGENT_TEXT_PART_TYPE:
+        raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
+    if part.id not in TimelineBuilder(conv_parts, []).visible_assistant_part_ids():
+        raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
 
-        feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
-        db = await get_database()
-        # ``touch_conversation=False`` so a thumbs-up on an already-read
-        # assistant message does not bump ``last_message_at`` and re-flag the
-        # conversation as unread. ``replay_version`` still ticks under the
-        # ``else`` branch in ``update_conversation_part`` so SSE clients pick
-        # up the new feedback value.
-        updated = await db.update_conversation_part(
-            part_id,
-            {
-                "feedback": payload.feedback,
-                "feedback_updated_at": feedback_updated_at,
-            },
-        )
-        if updated is None:
-            raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+    feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
+    db = await get_database()
+    # ``touch_conversation=False`` so a thumbs-up on an already-read
+    # assistant message does not bump ``last_message_at`` and re-flag the
+    # conversation as unread. ``replay_version`` still ticks under the
+    # ``else`` branch in ``update_conversation_part`` so SSE clients pick
+    # up the new feedback value.
+    updated = await db.update_conversation_part(
+        part_id,
+        {
+            "feedback": payload.feedback,
+            "feedback_updated_at": feedback_updated_at,
+        },
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
 
-        return ConversationPartFeedbackResponse(
-            success=True,
-            conversation_id=conversation_id,
-            part_id=updated.id,
-            feedback=updated.feedback,
-            feedback_updated_at=_to_iso(updated.feedback_updated_at),
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating feedback for conversation part {part_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to update conversation part feedback") from e
+    return ConversationPartFeedbackResponse(
+        success=True,
+        conversation_id=conversation_id,
+        part_id=updated.id,
+        feedback=updated.feedback,
+        feedback_updated_at=_to_iso(updated.feedback_updated_at),
+    )
 
 
 @router.post(
@@ -1874,11 +1809,11 @@ async def list_conversation_runs(
     offset: int = Query(0, ge=0, description="Number of runs to skip"),
 ) -> ConversationRunListResponse:
     """List durable execution lifecycle rows for a conversation."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
     try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
         runs, total = await asyncio.gather(
             ConversationService.list_runs(
                 conversation_id,
@@ -1888,19 +1823,14 @@ async def list_conversation_runs(
             ),
             ConversationService.count_runs(conversation_id, status=status),
         )
-        return ConversationRunListResponse(
-            runs=[_conversation_run_to_response(run) for run in runs],
-            total=total,
-            limit=limit,
-            offset=offset,
-        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing runs for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list conversation runs") from e
+    return ConversationRunListResponse(
+        runs=[_conversation_run_to_response(run) for run in runs],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get(
@@ -1916,11 +1846,11 @@ async def list_conversation_markers(
     offset: int = Query(0, ge=0, description="Number of markers to skip"),
 ) -> ConversationMarkerListResponse:
     """List filterable inbox/read/action/status markers for a conversation."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
     try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
         markers, total = await asyncio.gather(
             ConversationService.list_markers(
                 conversation_id,
@@ -1937,19 +1867,14 @@ async def list_conversation_markers(
                 state=state,
             ),
         )
-        return ConversationMarkerListResponse(
-            markers=[_conversation_marker_to_response(marker) for marker in markers],
-            total=total,
-            limit=limit,
-            offset=offset,
-        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error listing markers for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to list conversation markers") from e
+    return ConversationMarkerListResponse(
+        markers=[_conversation_marker_to_response(marker) for marker in markers],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)
@@ -1980,64 +1905,58 @@ async def get_conversation_llm_format(
         - Final conversation state (all messages)
         - Per-turn context (what was passed to agent for each message)
     """
-    try:
-        await _require_conversation_debug_access(current_user)
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
+    await _require_conversation_debug_access(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
 
-        conv_parts, llm_history = await asyncio.gather(
-            ConversationService.get_conversation_parts(conversation_id, limit=None),
-            Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
-        )
-        llm_messages = []
-        for h in llm_history:
-            role = h.get("role")
-            role = getattr(role, "value", role)
-            llm_messages.append(
-                {
-                    "role": role,
-                    "content": h.get("content", ""),
-                    **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
-                    **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
-                    **({"name": h["name"]} if "name" in h else {}),
-                }
-            )
-
-        raw_parts = [
+    conv_parts, llm_history = await asyncio.gather(
+        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
+    )
+    llm_messages = []
+    for h in llm_history:
+        role = h.get("role")
+        role = getattr(role, "value", role)
+        llm_messages.append(
             {
-                "id": p.id,
-                "part_type": p.part_type,
-                "seq": p.seq,
-                "content": p.content,
-                "input_data": p.input_data,
-                "call_id": p.call_id,
-                "parent_call_id": p.parent_call_id,
-                "tool_name": p.tool_name,
-                "status": p.status,
-                "enrichment_data": p.enrichment_data,
-                "feedback": p.feedback,
-                "feedback_updated_at": _to_iso(p.feedback_updated_at),
+                "role": role,
+                "content": h.get("content", ""),
+                **({"tool_calls": h["tool_calls"]} if "tool_calls" in h else {}),
+                **({"tool_call_id": h["tool_call_id"]} if "tool_call_id" in h else {}),
+                **({"name": h["name"]} if "name" in h else {}),
             }
-            for p in conv_parts
-        ]
-
-        return ConversationLlmFormatResponse(
-            conversation_id=conversation_id,
-            source="conversation_parts",
-            message_count=len(llm_messages),
-            final_state=ConversationLlmFinalStateResponse(
-                messages=[ConversationLlmMessageResponse(**message) for message in llm_messages],
-                note="Reconstructed from conversation_parts",
-            ),
-            raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
         )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving LLM format for conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve conversation LLM format") from e
+
+    raw_parts = [
+        {
+            "id": p.id,
+            "part_type": p.part_type,
+            "seq": p.seq,
+            "content": p.content,
+            "input_data": p.input_data,
+            "call_id": p.call_id,
+            "parent_call_id": p.parent_call_id,
+            "tool_name": p.tool_name,
+            "status": p.status,
+            "enrichment_data": p.enrichment_data,
+            "feedback": p.feedback,
+            "feedback_updated_at": _to_iso(p.feedback_updated_at),
+        }
+        for p in conv_parts
+    ]
+
+    return ConversationLlmFormatResponse(
+        conversation_id=conversation_id,
+        source="conversation_parts",
+        message_count=len(llm_messages),
+        final_state=ConversationLlmFinalStateResponse(
+            messages=[ConversationLlmMessageResponse(**message) for message in llm_messages],
+            note="Reconstructed from conversation_parts",
+        ),
+        raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
+    )
 
 
 @router.get(
@@ -2170,24 +2089,18 @@ async def delete_conversation(
     Returns:
         Success confirmation
     """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="owner",
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="owner",
+    )
 
-        success = await ConversationService.delete_conversation(conversation_id)
+    success = await ConversationService.delete_conversation(conversation_id)
 
-        if not success:
-            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete conversation") from e
+    return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
 
 
 @router.put("/{conversation_id}", response_model=ConversationUpdateResponse)
@@ -2204,37 +2117,31 @@ async def update_conversation(
     with a non-null value; ``ConversationService.update_conversation`` skips
     every field left as ``None``.
     """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="owner",
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="owner",
+    )
 
-        updated_conv = await ConversationService.update_conversation(
-            conversation_id,
-            title=updates.title,
-            is_active=updates.is_active,
-            metadata=updates.metadata,
-        )
+    updated_conv = await ConversationService.update_conversation(
+        conversation_id,
+        title=updates.title,
+        is_active=updates.is_active,
+        metadata=updates.metadata,
+    )
 
-        if not updated_conv:
-            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    if not updated_conv:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-        return {
-            "success": True,
-            "conversation": {
-                "id": updated_conv.id,
-                "title": updated_conv.title,
-                "is_active": updated_conv.is_active,
-                "updated_at": updated_conv.updated_at.isoformat(),
-            },
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating conversation {conversation_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to update conversation") from e
+    return {
+        "success": True,
+        "conversation": {
+            "id": updated_conv.id,
+            "title": updated_conv.title,
+            "is_active": updated_conv.is_active,
+            "updated_at": updated_conv.updated_at.isoformat(),
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2305,48 +2212,36 @@ async def get_conversation_title(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Get the title for a specific conversation."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
 
-        title = await title_service.get_title(conversation_id)
-        if title is None:
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    f"Conversation title not found for {conversation_id}."
-                    " Title may still be generating or generation failed."
-                ),
-            )
-        return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Error getting conversation title for {conversation_id}")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    title = await title_service.get_title(conversation_id)
+    if title is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Conversation title not found for {conversation_id}."
+                " Title may still be generating or generation failed."
+            ),
+        )
+    return {"conversation_id": conversation_id, "title": title}
 
 
 @agent_conversations_router.get("/titles", response_model=ConversationTitlesResponse)
 async def get_all_conversation_titles(current_user: Auth0User = Depends(get_conversation_principal)):
     """Get all conversation titles (database-backed)."""
-    try:
-        # Fetch from database
-        conversations = await ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id,
-            limit=1000,
-            offset=0,
-        )
+    # Fetch from database
+    conversations = await ConversationService.list_conversations(
+        user_id=current_user.auth0_user_id,
+        limit=1000,
+        offset=0,
+    )
 
-        # Return as dict keyed by conversation_id
-        titles = {conv.id: conv.title or "New Conversation" for conv in conversations}
-        return {"titles": titles}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error getting conversation titles")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    # Return as dict keyed by conversation_id
+    titles = {conv.id: conv.title or "New Conversation" for conv in conversations}
+    return {"titles": titles}
 
 
 @agent_conversations_router.get("", response_model=ConversationListResponse)
@@ -2362,52 +2257,46 @@ async def list_conversations(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
-    try:
-        # When the caller asks for an exact total we issue a separate COUNT
-        # and only need `limit` rows; without one we over-fetch by 1 to
-        # detect more pages without a second query. The two paths derive
-        # `has_more` differently — under `include_total`, `len > limit` is
-        # impossible (we only fetched `limit`), so it would always evaluate
-        # to False and the field would be meaningless.
-        fetch_limit = limit if include_total else limit + 1
-        conversations = await ConversationService.list_conversations(
+    # When the caller asks for an exact total we issue a separate COUNT
+    # and only need `limit` rows; without one we over-fetch by 1 to
+    # detect more pages without a second query. The two paths derive
+    # `has_more` differently — under `include_total`, `len > limit` is
+    # impossible (we only fetched `limit`), so it would always evaluate
+    # to False and the field would be meaningless.
+    fetch_limit = limit if include_total else limit + 1
+    conversations = await ConversationService.list_conversations(
+        user_id=current_user.auth0_user_id,
+        limit=fetch_limit,
+        offset=offset,
+        agent_id=agent_id,
+        attention_status=attention_status,
+        attention_user_id=current_user.auth0_user_id,
+    )
+    sentinel_has_more = len(conversations) > limit
+    conversations = conversations[:limit]
+
+    total = None
+    if include_total:
+        total = await ConversationService.count_conversations(
             user_id=current_user.auth0_user_id,
-            limit=fetch_limit,
-            offset=offset,
             agent_id=agent_id,
             attention_status=attention_status,
             attention_user_id=current_user.auth0_user_id,
         )
-        sentinel_has_more = len(conversations) > limit
-        conversations = conversations[:limit]
+        has_more = (offset + limit) < total
+    else:
+        has_more = sentinel_has_more
 
-        total = None
-        if include_total:
-            total = await ConversationService.count_conversations(
-                user_id=current_user.auth0_user_id,
-                agent_id=agent_id,
-                attention_status=attention_status,
-                attention_user_id=current_user.auth0_user_id,
-            )
-            has_more = (offset + limit) < total
-        else:
-            has_more = sentinel_has_more
+    # Convert to response format
+    conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
 
-        # Convert to response format
-        conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
-
-        return ConversationListResponse(
-            conversations=conversation_summaries,
-            total=total if total is not None else len(conversation_summaries),
-            limit=limit,
-            offset=offset,
-            has_more=has_more,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error listing conversations")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return ConversationListResponse(
+        conversations=conversation_summaries,
+        total=total if total is not None else len(conversation_summaries),
+        limit=limit,
+        offset=offset,
+        has_more=has_more,
+    )
 
 
 @agent_conversations_router.get("/{conversation_id}", response_model=FullConversationResponse)
@@ -2416,52 +2305,46 @@ async def get_full_conversation(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Get a full conversation with all messages."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    # Get conversation metadata
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Conversation not found: {conversation_id}",
         )
 
-        # Get conversation metadata
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if not conversation:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Conversation not found: {conversation_id}",
+    parts = await ConversationService.get_conversation_parts(conversation_id)
+
+    conversation_summary = _to_conversation_summary(conversation).model_copy(
+        update={
+            "attention_status": await ConversationService.get_attention_status(
+                conversation_id,
+                current_user.auth0_user_id,
             )
+        }
+    )
 
-        parts = await ConversationService.get_conversation_parts(conversation_id)
-
-        conversation_summary = _to_conversation_summary(conversation).model_copy(
-            update={
-                "attention_status": await ConversationService.get_attention_status(
-                    conversation_id,
-                    current_user.auth0_user_id,
-                )
-            }
+    message_summaries = [
+        MessageSummary(
+            id=p.id,
+            conversation_id=p.conversation_id,
+            role="assistant" if p.part_type == AGENT_TEXT_PART_TYPE else p.part_type,
+            content=p.content or "",
+            timestamp=p.started_at.isoformat() if p.started_at else "",
         )
+        for p in parts
+        if _is_visible_flat_message_part(p)
+    ]
 
-        message_summaries = [
-            MessageSummary(
-                id=p.id,
-                conversation_id=p.conversation_id,
-                role="assistant" if p.part_type == AGENT_TEXT_PART_TYPE else p.part_type,
-                content=p.content or "",
-                timestamp=p.started_at.isoformat() if p.started_at else "",
-            )
-            for p in parts
-            if _is_visible_flat_message_part(p)
-        ]
-
-        return FullConversationResponse(
-            conversation=conversation_summary,
-            messages=message_summaries,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Error getting conversation {conversation_id}")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return FullConversationResponse(
+        conversation=conversation_summary,
+        messages=message_summaries,
+    )
 
 
 @agent_conversations_router.put("/{conversation_id}/title", response_model=ConversationTitleResponse)
@@ -2471,25 +2354,19 @@ async def update_conversation_title(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="owner",
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="owner",
+    )
 
-        # Persist to database
-        await ConversationService.update_conversation(conversation_id, title=payload.title)
+    # Persist to database
+    await ConversationService.update_conversation(conversation_id, title=payload.title)
 
-        # Update in-memory cache
-        await title_service.set_title(conversation_id, payload.title)
+    # Update in-memory cache
+    await title_service.set_title(conversation_id, payload.title)
 
-        return {"conversation_id": conversation_id, "title": payload.title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Error updating conversation title")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return {"conversation_id": conversation_id, "title": payload.title}
 
 
 @agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
@@ -2502,26 +2379,20 @@ async def generate_conversation_title(
 
     See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
-    try:
-        await require_conversation_access(
-            conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="owner",
-        )
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="owner",
+    )
 
-        if not payload.force:
-            existing = await title_service.get_title(conversation_id)
-            if existing is not None:
-                return {"conversation_id": conversation_id, "title": existing}
+    if not payload.force:
+        existing = await title_service.get_title(conversation_id)
+        if existing is not None:
+            return {"conversation_id": conversation_id, "title": existing}
 
-        title = await title_service.generate_title(payload.seed_message, conversation_id)
-        if not title:
-            raise HTTPException(status_code=500, detail="Title generation failed")
+    title = await title_service.generate_title(payload.seed_message, conversation_id)
+    if not title:
+        raise HTTPException(status_code=500, detail="Title generation failed")
 
-        logger.info(f"Generated title for {conversation_id}: '{title}'")
-        return {"conversation_id": conversation_id, "title": title}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Error generating conversation title for {conversation_id}")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    logger.info(f"Generated title for {conversation_id}: '{title}'")
+    return {"conversation_id": conversation_id, "title": title}

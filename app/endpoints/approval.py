@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalNotFoundError,
     ApprovalPermissionError,
@@ -20,8 +19,6 @@ from framework.models.approval_models import (
     ApprovalStatus,
 )
 from framework.services.approval_manager import get_approval_manager
-
-logger = get_logger()
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -113,43 +110,36 @@ async def get_pending_approvals(
     Returns:
         Paginated list of pending approval requests
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Get pending approvals
-        pending_approvals = await approval_manager.get_pending_approvals(
-            approver_id=current_user.auth0_user_id, include_expired=include_expired
-        )
+    # Get pending approvals
+    pending_approvals = await approval_manager.get_pending_approvals(
+        approver_id=current_user.auth0_user_id, include_expired=include_expired
+    )
 
-        # Apply filters
-        if tool_name:
-            pending_approvals = [
-                approval for approval in pending_approvals if approval.tool_name.lower() == tool_name.lower()
-            ]
+    # Apply filters
+    if tool_name:
+        pending_approvals = [
+            approval for approval in pending_approvals if approval.tool_name.lower() == tool_name.lower()
+        ]
 
-        # Count expired requests
-        expired_count = sum(1 for a in pending_approvals if a.is_expired())
+    # Count expired requests
+    expired_count = sum(1 for a in pending_approvals if a.is_expired())
 
-        # Pagination
-        total = len(pending_approvals)
-        start_idx = (page - 1) * page_size
-        end_idx = start_idx + page_size
-        paginated_approvals = pending_approvals[start_idx:end_idx]
+    # Pagination
+    total = len(pending_approvals)
+    start_idx = (page - 1) * page_size
+    end_idx = start_idx + page_size
+    paginated_approvals = pending_approvals[start_idx:end_idx]
 
-        return ApprovalListResponse(
-            approvals=paginated_approvals,
-            total=total,
-            pending=total - expired_count,
-            expired=expired_count,
-            page=page,
-            page_size=page_size,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get pending approvals: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return ApprovalListResponse(
+        approvals=paginated_approvals,
+        total=total,
+        pending=total - expired_count,
+        expired=expired_count,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/{approval_id}", response_model=ApprovalRequest)
@@ -170,26 +160,19 @@ async def get_approval_request(
     Raises:
         HTTPException: If request not found or user lacks permission
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Get the approval request
-        approval = await approval_manager.get_approval_request(approval_id)
+    # Get the approval request
+    approval = await approval_manager.get_approval_request(approval_id)
 
-        if not approval:
-            raise HTTPException(status_code=404, detail="Approval request not found")
+    if not approval:
+        raise HTTPException(status_code=404, detail="Approval request not found")
 
-        # Check if user can view this approval
-        if approval.user_id and approval.user_id != current_user.auth0_user_id:
-            raise HTTPException(status_code=403, detail="Not authorized to view this approval")
+    # Check if user can view this approval
+    if approval.user_id and approval.user_id != current_user.auth0_user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to view this approval")
 
-        return approval
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get approval request {approval_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return approval
 
 
 @router.post("/{approval_id}/respond")
@@ -212,10 +195,10 @@ async def respond_to_approval(
     Raises:
         HTTPException: If request not found, permission denied, or other error
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Submit the response
+    # Submit the response
+    try:
         success = await approval_manager.respond_to_approval(
             request_id=approval_id,
             status=response_data.status,
@@ -223,30 +206,24 @@ async def respond_to_approval(
             reason=response_data.reason,
             modified_arguments=response_data.modified_arguments,
         )
-
-        if not success:
-            raise HTTPException(
-                status_code=404,
-                detail="Approval request not found or already processed",
-            )
-
-        return {
-            "success": True,
-            "message": f"Approval request {response_data.status.value} successfully",
-            "approval_id": approval_id,
-            "status": response_data.status.value,
-            "approver": current_user.auth0_user_id,
-        }
-
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to respond to approval {approval_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+
+    if not success:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found or already processed",
+        )
+
+    return {
+        "success": True,
+        "message": f"Approval request {response_data.status.value} successfully",
+        "approval_id": approval_id,
+        "status": response_data.status.value,
+        "approver": current_user.auth0_user_id,
+    }
 
 
 @router.delete("/{approval_id}")
@@ -266,30 +243,23 @@ async def cancel_approval(
     Returns:
         Success confirmation
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Cancel the approval
-        success = await approval_manager.cancel_approval(
-            request_id=approval_id, reason=reason, canceller_id=current_user.auth0_user_id
-        )
+    # Cancel the approval
+    success = await approval_manager.cancel_approval(
+        request_id=approval_id, reason=reason, canceller_id=current_user.auth0_user_id
+    )
 
-        if not success:
-            raise HTTPException(status_code=404, detail="Approval request not found")
+    if not success:
+        raise HTTPException(status_code=404, detail="Approval request not found")
 
-        return {
-            "success": True,
-            "message": "Approval request cancelled successfully",
-            "approval_id": approval_id,
-            "reason": reason,
-            "cancelled_by": current_user.auth0_user_id,
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to cancel approval {approval_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return {
+        "success": True,
+        "message": "Approval request cancelled successfully",
+        "approval_id": approval_id,
+        "reason": reason,
+        "cancelled_by": current_user.auth0_user_id,
+    }
 
 
 @router.get("/tools/{tool_id}/stats", response_model=ApprovalStatsResponse)
@@ -307,34 +277,27 @@ async def get_tool_approval_stats(
     Returns:
         Tool approval statistics
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Get tool stats
-        stats = await approval_manager.get_approval_statistics(tool_id)
+    # Get tool stats
+    stats = await approval_manager.get_approval_statistics(tool_id)
 
-        if not stats:
-            raise HTTPException(status_code=404, detail="No approval statistics found for this tool")
+    if not stats:
+        raise HTTPException(status_code=404, detail="No approval statistics found for this tool")
 
-        return ApprovalStatsResponse(
-            tool_id=stats.tool_id,
-            tool_name=stats.tool_name,
-            total_requests=stats.total_requests,
-            approved_count=stats.approved_count,
-            denied_count=stats.denied_count,
-            timeout_count=stats.timeout_count,
-            bypassed_count=stats.bypassed_count,
-            cancelled_count=stats.cancelled_count,
-            auto_approved_count=stats.auto_approved_count,
-            success_rate=stats.success_rate,
-            avg_response_time=stats.avg_response_time,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get approval stats for tool {tool_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return ApprovalStatsResponse(
+        tool_id=stats.tool_id,
+        tool_name=stats.tool_name,
+        total_requests=stats.total_requests,
+        approved_count=stats.approved_count,
+        denied_count=stats.denied_count,
+        timeout_count=stats.timeout_count,
+        bypassed_count=stats.bypassed_count,
+        cancelled_count=stats.cancelled_count,
+        auto_approved_count=stats.auto_approved_count,
+        success_rate=stats.success_rate,
+        avg_response_time=stats.avg_response_time,
+    )
 
 
 @router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
@@ -348,57 +311,50 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
     Returns:
         Dashboard summary data
     """
-    try:
-        approval_manager = get_approval_manager()
+    approval_manager = get_approval_manager()
 
-        # Get pending approvals for user
-        pending_approvals = await approval_manager.get_pending_approvals(current_user.auth0_user_id)
+    # Get pending approvals for user
+    pending_approvals = await approval_manager.get_pending_approvals(current_user.auth0_user_id)
 
-        # Calculate summary stats
-        total_pending = len([a for a in pending_approvals if not a.is_expired()])
+    # Calculate summary stats
+    total_pending = len([a for a in pending_approvals if not a.is_expired()])
 
-        # Count expiring soon (within 10 minutes)
-        expiring_soon = len([a for a in pending_approvals if a.time_remaining() < 600 and not a.is_expired()])
+    # Count expiring soon (within 10 minutes)
+    expiring_soon = len([a for a in pending_approvals if a.time_remaining() < 600 and not a.is_expired()])
 
-        # Get all statistics for aggregation
-        all_stats = await approval_manager.get_all_statistics()
+    # Get all statistics for aggregation
+    all_stats = await approval_manager.get_all_statistics()
 
-        # Calculate aggregate metrics
-        total_today = sum(
-            stats.total_requests
-            for stats in all_stats.values()
-            if stats.last_request and (datetime.now(timezone.utc) - stats.last_request).days == 0
+    # Calculate aggregate metrics
+    total_today = sum(
+        stats.total_requests
+        for stats in all_stats.values()
+        if stats.last_request and (datetime.now(timezone.utc) - stats.last_request).days == 0
+    )
+
+    # Overall approval rate
+    if all_stats:
+        total_requests = sum(stats.total_requests for stats in all_stats.values())
+        total_approved = sum(stats.approved_count + stats.auto_approved_count for stats in all_stats.values())
+        approval_rate = (total_approved / total_requests) if total_requests > 0 else 0.0
+
+        # Average response time
+        avg_response_time = (
+            sum(stats.avg_response_time * stats.total_requests for stats in all_stats.values()) / total_requests
+            if total_requests > 0
+            else 0.0
         )
+    else:
+        approval_rate = 0.0
+        avg_response_time = 0.0
 
-        # Overall approval rate
-        if all_stats:
-            total_requests = sum(stats.total_requests for stats in all_stats.values())
-            total_approved = sum(stats.approved_count + stats.auto_approved_count for stats in all_stats.values())
-            approval_rate = (total_approved / total_requests) if total_requests > 0 else 0.0
-
-            # Average response time
-            avg_response_time = (
-                sum(stats.avg_response_time * stats.total_requests for stats in all_stats.values()) / total_requests
-                if total_requests > 0
-                else 0.0
-            )
-        else:
-            approval_rate = 0.0
-            avg_response_time = 0.0
-
-        return DashboardSummaryResponse(
-            total_pending=total_pending,
-            expiring_soon=expiring_soon,
-            total_today=total_today,
-            approval_rate=approval_rate,
-            avg_response_time=avg_response_time,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get approval dashboard summary: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return DashboardSummaryResponse(
+        total_pending=total_pending,
+        expiring_soon=expiring_soon,
+        total_today=total_today,
+        approval_rate=approval_rate,
+        avg_response_time=avg_response_time,
+    )
 
 
 @router.post("/bulk-respond")
@@ -416,47 +372,40 @@ async def bulk_respond_to_approvals(
     Returns:
         Bulk response results
     """
-    try:
-        approval_manager = get_approval_manager()
-        results = []
+    approval_manager = get_approval_manager()
+    results = []
 
-        for approval_id in bulk_request.approval_ids:
-            try:
-                success = await approval_manager.respond_to_approval(
-                    request_id=approval_id,
-                    status=bulk_request.status,
-                    approver_id=current_user.auth0_user_id,
-                    reason=bulk_request.reason,
-                )
+    for approval_id in bulk_request.approval_ids:
+        try:
+            success = await approval_manager.respond_to_approval(
+                request_id=approval_id,
+                status=bulk_request.status,
+                approver_id=current_user.auth0_user_id,
+                reason=bulk_request.reason,
+            )
 
-                results.append(
-                    {
-                        "approval_id": approval_id,
-                        "success": success,
-                        "status": bulk_request.status.value,
-                    }
-                )
+            results.append(
+                {
+                    "approval_id": approval_id,
+                    "success": success,
+                    "status": bulk_request.status.value,
+                }
+            )
 
-            except (RuntimeError, OSError) as e:
-                results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except (RuntimeError, OSError) as e:
+            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
 
-        successful = len([r for r in results if r.get("success", False)])
-        failed = len(results) - successful
+    successful = len([r for r in results if r.get("success", False)])
+    failed = len(results) - successful
 
-        return {
-            "results": results,
-            "total_processed": len(results),
-            "successful": successful,
-            "failed": failed,
-            "bulk_status": bulk_request.status.value,
-            "processed_by": current_user.auth0_user_id,
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to process bulk approval responses: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return {
+        "results": results,
+        "total_processed": len(results),
+        "successful": successful,
+        "failed": failed,
+        "bulk_status": bulk_request.status.value,
+        "processed_by": current_user.auth0_user_id,
+    }
 
 
 @router.post("/cleanup-expired")
@@ -470,19 +419,12 @@ async def cleanup_expired_approvals(current_user: Auth0User = Depends(get_curren
     Returns:
         Cleanup summary
     """
-    try:
-        approval_manager = get_approval_manager()
-        cleaned_up = await approval_manager.cleanup_expired_requests()
+    approval_manager = get_approval_manager()
+    cleaned_up = await approval_manager.cleanup_expired_requests()
 
-        return {
-            "success": True,
-            "message": f"Cleaned up {cleaned_up} expired approval requests",
-            "cleaned_up": cleaned_up,
-            "performed_by": current_user.auth0_user_id,
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to cleanup expired approvals: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal error") from e
+    return {
+        "success": True,
+        "message": f"Cleaned up {cleaned_up} expired approval requests",
+        "cleaned_up": cleaned_up,
+        "performed_by": current_user.auth0_user_id,
+    }

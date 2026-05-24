@@ -249,141 +249,133 @@ async def update_knowledge_base(
     id: str = Path(...),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    try:
-        kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
-        # ``model_fields_set`` lets us distinguish "field was sent" from
-        # "field defaulted to None", so callers can intentionally clear a
-        # list-typed field by sending [].
-        sent = body.model_fields_set
-        updated_fields: list[str] = []
+    # ``model_fields_set`` lets us distinguish "field was sent" from
+    # "field defaulted to None", so callers can intentionally clear a
+    # list-typed field by sending [].
+    sent = body.model_fields_set
+    updated_fields: list[str] = []
 
-        if body.description is not None:
-            kb.description = body.description
-            updated_fields.append("description")
-        if body.tags is not None:
-            kb.tags = body.tags
-            updated_fields.append("tags")
-        if body.group is not None:
-            kb.group = body.group
-            updated_fields.append("group")
-        if body.icon is not None:
-            kb.icon = body.icon
-            updated_fields.append("icon")
-        if body.icon_color is not None:
-            kb.icon_color = body.icon_color
-            updated_fields.append("icon_color")
-        if body.animation_type is not None:
+    if body.description is not None:
+        kb.description = body.description
+        updated_fields.append("description")
+    if body.tags is not None:
+        kb.tags = body.tags
+        updated_fields.append("tags")
+    if body.group is not None:
+        kb.group = body.group
+        updated_fields.append("group")
+    if body.icon is not None:
+        kb.icon = body.icon
+        updated_fields.append("icon")
+    if body.icon_color is not None:
+        kb.icon_color = body.icon_color
+        updated_fields.append("icon_color")
+    if body.animation_type is not None:
+        try:
+            kb.animation_type = body.animation_type
+            updated_fields.append("animation_type")
+        except (TypeError, ValueError) as e:
+            logger.warning(f"Invalid animation_type for KB '{id}': {e}")
+    # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
+    # They are passed to kb.search() method, not stored on the KB instance
+    if body.chunk_size is not None:
+        kb.chunk_size = body.chunk_size
+        updated_fields.append("chunk_size")
+    if body.overlap_percentage is not None:
+        kb.overlap_percentage = body.overlap_percentage
+        updated_fields.append("overlap_percentage")
+
+    website_fields = {
+        "website_url",
+        "max_crawl_depth",
+        "max_crawl_pages",
+        "crawl_delay",
+        "include_patterns",
+        "exclude_patterns",
+    }
+    if website_fields & sent:
+        website_config = dict((kb.source_config or {}).get("website") or {})
+        website_settings_changed = False
+
+        if body.website_url is not None:
             try:
-                kb.animation_type = body.animation_type
-                updated_fields.append("animation_type")
-            except (TypeError, ValueError) as e:
-                logger.warning(f"Invalid animation_type for KB '{id}': {e}")
-        # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
-        # They are passed to kb.search() method, not stored on the KB instance
-        if body.chunk_size is not None:
-            kb.chunk_size = body.chunk_size
-            updated_fields.append("chunk_size")
-        if body.overlap_percentage is not None:
-            kb.overlap_percentage = body.overlap_percentage
-            updated_fields.append("overlap_percentage")
+                safe_url = await assert_url_fetch_allowed(body.website_url)
+            except UnsafeUrlError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            # Re-saving an equivalent root URL (host case difference or a
+            # root trailing slash) should not trigger a spurious recrawl.
+            # Storage still uses safe_url unchanged.
+            current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
+            same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
+            website_settings_changed = kb.source_type != "website" or not same_url
+            kb.source_type = "website"
+            kb.source_paths = [safe_url]
+            updated_fields.append("website_url")
 
-        website_fields = {
-            "website_url",
-            "max_crawl_depth",
-            "max_crawl_pages",
-            "crawl_delay",
-            "include_patterns",
-            "exclude_patterns",
-        }
-        if website_fields & sent:
-            website_config = dict((kb.source_config or {}).get("website") or {})
-            website_settings_changed = False
+        if body.max_crawl_depth is not None:
+            website_settings_changed = (
+                website_settings_changed or website_config.get("max_crawl_depth") != body.max_crawl_depth
+            )
+            website_config["max_crawl_depth"] = body.max_crawl_depth
+            updated_fields.append("max_crawl_depth")
+        if body.max_crawl_pages is not None:
+            website_settings_changed = (
+                website_settings_changed or website_config.get("max_crawl_pages") != body.max_crawl_pages
+            )
+            website_config["max_crawl_pages"] = body.max_crawl_pages
+            updated_fields.append("max_crawl_pages")
+        if body.crawl_delay is not None:
+            website_settings_changed = website_settings_changed or website_config.get("crawl_delay") != body.crawl_delay
+            website_config["crawl_delay"] = body.crawl_delay
+            updated_fields.append("crawl_delay")
+        # Pattern lists clear when sent as ``null`` or ``[]`` — match the
+        # old ``_coerce_pattern_list(None) -> []`` semantic. Use
+        # ``model_fields_set`` so ``null`` is "send empty" and an
+        # entirely missing key is "leave unchanged".
+        if "include_patterns" in sent:
+            value = body.include_patterns or []
+            website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
+            website_config["include_patterns"] = value
+            updated_fields.append("include_patterns")
+        if "exclude_patterns" in sent:
+            value = body.exclude_patterns or []
+            website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
+            website_config["exclude_patterns"] = value
+            updated_fields.append("exclude_patterns")
 
-            if body.website_url is not None:
-                try:
-                    safe_url = await assert_url_fetch_allowed(body.website_url)
-                except UnsafeUrlError as e:
-                    raise HTTPException(status_code=400, detail=str(e)) from e
-                # Re-saving an equivalent root URL (host case difference or a
-                # root trailing slash) should not trigger a spurious recrawl.
-                # Storage still uses safe_url unchanged.
-                current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
-                same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
-                website_settings_changed = kb.source_type != "website" or not same_url
-                kb.source_type = "website"
-                kb.source_paths = [safe_url]
-                updated_fields.append("website_url")
+        if website_settings_changed:
+            website_config["needs_refresh"] = True
 
-            if body.max_crawl_depth is not None:
-                website_settings_changed = (
-                    website_settings_changed or website_config.get("max_crawl_depth") != body.max_crawl_depth
-                )
-                website_config["max_crawl_depth"] = body.max_crawl_depth
-                updated_fields.append("max_crawl_depth")
-            if body.max_crawl_pages is not None:
-                website_settings_changed = (
-                    website_settings_changed or website_config.get("max_crawl_pages") != body.max_crawl_pages
-                )
-                website_config["max_crawl_pages"] = body.max_crawl_pages
-                updated_fields.append("max_crawl_pages")
-            if body.crawl_delay is not None:
-                website_settings_changed = (
-                    website_settings_changed or website_config.get("crawl_delay") != body.crawl_delay
-                )
-                website_config["crawl_delay"] = body.crawl_delay
-                updated_fields.append("crawl_delay")
-            # Pattern lists clear when sent as ``null`` or ``[]`` — match the
-            # old ``_coerce_pattern_list(None) -> []`` semantic. Use
-            # ``model_fields_set`` so ``null`` is "send empty" and an
-            # entirely missing key is "leave unchanged".
-            if "include_patterns" in sent:
-                value = body.include_patterns or []
-                website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
-                website_config["include_patterns"] = value
-                updated_fields.append("include_patterns")
-            if "exclude_patterns" in sent:
-                value = body.exclude_patterns or []
-                website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
-                website_config["exclude_patterns"] = value
-                updated_fields.append("exclude_patterns")
+        kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
-            if website_settings_changed:
-                website_config["needs_refresh"] = True
+    kb.updated_at = utc_now_naive()
+    if not getattr(kb, "_tenant", None):
+        kb._tenant = current_user.tenant_name
 
-            kb.source_config = {**(kb.source_config or {}), "website": website_config}
+    # Save changes to database (critical - this was missing!)
+    if updated_fields:
+        await kb.save_to_database()
+        # Catalog-visible fields (description, icon, ...) may have changed,
+        # so the rendered `<available_knowledge_bases>` block is stale.
+        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+        logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
 
-        kb.updated_at = utc_now_naive()
-        if not getattr(kb, "_tenant", None):
-            kb._tenant = current_user.tenant_name
+    # No manifest persistence (database is the source of truth)
 
-        # Save changes to database (critical - this was missing!)
-        if updated_fields:
-            await kb.save_to_database()
-            # Catalog-visible fields (description, icon, ...) may have changed,
-            # so the rendered `<available_knowledge_bases>` block is stale.
-            invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-            logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
-
-        # No manifest persistence (database is the source of truth)
-
-        result = {
-            "message": f"Knowledge base '{id}' updated successfully",
-            "id": kb.id,
-            "name": kb.name,
-            "description": kb.description,
-            "updated_fields": updated_fields,
-            "configuration": kb.to_dict(),
-        }
-        if getattr(kb, "source_type", None) == "website":
-            result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
-        logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
-        return result
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error updating knowledge base") from e
+    result = {
+        "message": f"Knowledge base '{id}' updated successfully",
+        "id": kb.id,
+        "name": kb.name,
+        "description": kb.description,
+        "updated_fields": updated_fields,
+        "configuration": kb.to_dict(),
+    }
+    if getattr(kb, "source_type", None) == "website":
+        result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
+    logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
+    return result
 
 
 @router.post("/{id}/update-files")
@@ -394,63 +386,55 @@ async def update_kb_files(
     remove_filenames: str | None = Form(None),  # JSON array of basenames
     current_user: Auth0User = Depends(get_current_user),
 ):
-    try:
-        kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
-        new_paths: list[str] = []
-        if action in ("append", "replace"):
-            if not files:
-                raise HTTPException(
-                    status_code=400, detail="files must contain at least one upload for append/replace."
-                )
-            from framework.utils.file_utils import save_uploaded_files
+    new_paths: list[str] = []
+    if action in ("append", "replace"):
+        if not files:
+            raise HTTPException(status_code=400, detail="files must contain at least one upload for append/replace.")
+        from framework.utils.file_utils import save_uploaded_files
 
-            saved = await save_uploaded_files(files, kb.name)
-            new_paths.extend(saved)
-        elif action == "remove":
-            if files:
-                raise HTTPException(status_code=400, detail="files is only valid for append/replace.")
-        else:
+        saved = await save_uploaded_files(files, kb.name)
+        new_paths.extend(saved)
+    elif action == "remove":
+        if files:
+            raise HTTPException(status_code=400, detail="files is only valid for append/replace.")
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid action. Use append, replace, or remove.",
+        )
+
+    # Set updated_at BEFORE the lifecycle call so the internal
+    # ``save_to_database`` inside add_content / replace_files /
+    # remove_files persists this timestamp alongside source_paths.
+    # Each of those methods already saves on real changes, so an
+    # outer save here would be a redundant write.
+    kb.updated_at = utc_now_naive()
+
+    if action == "append":
+        for path in new_paths:
+            await kb.add_content(path=path, skip_if_exists=True)
+    elif action == "replace":
+        await kb.replace_files(new_paths)
+    elif action == "remove":
+        names = _parse_remove_filenames_form(remove_filenames)
+        targets = await _resolve_remove_targets(kb, names)
+        if not targets:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid action. Use append, replace, or remove.",
+                detail="No matching files to remove for provided basenames.",
             )
+        await kb.remove_files(targets)
 
-        # Set updated_at BEFORE the lifecycle call so the internal
-        # ``save_to_database`` inside add_content / replace_files /
-        # remove_files persists this timestamp alongside source_paths.
-        # Each of those methods already saves on real changes, so an
-        # outer save here would be a redundant write.
-        kb.updated_at = utc_now_naive()
-
-        if action == "append":
-            for path in new_paths:
-                await kb.add_content(path=path, skip_if_exists=True)
-        elif action == "replace":
-            await kb.replace_files(new_paths)
-        elif action == "remove":
-            names = _parse_remove_filenames_form(remove_filenames)
-            targets = await _resolve_remove_targets(kb, names)
-            if not targets:
-                raise HTTPException(
-                    status_code=400,
-                    detail="No matching files to remove for provided basenames.",
-                )
-            await kb.remove_files(targets)
-
-        stats = await kb.get_stats()
-        return {
-            "message": f"KB '{kb.name}' {action} completed",
-            "action": action,
-            "files": len(kb.source_paths),
-            "chunks": stats.get("total_chunks", 0),
-            "status": "completed",
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error updating KB files") from e
+    stats = await kb.get_stats()
+    return {
+        "message": f"KB '{kb.name}' {action} completed",
+        "action": action,
+        "files": len(kb.source_paths),
+        "chunks": stats.get("total_chunks", 0),
+        "status": "completed",
+    }
 
 
 @router.post("/{id}/update-files-json")
@@ -469,46 +453,40 @@ async def update_kb_files_json(
     - Replace:
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
-    try:
-        kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
-        # Set updated_at BEFORE the lifecycle call so the internal
-        # ``save_to_database`` inside add_content / replace_files /
-        # remove_files persists this timestamp alongside source_paths.
-        # Each of those methods already saves on real changes, so an
-        # outer save here would be a redundant write.
-        kb.updated_at = utc_now_naive()
+    # Set updated_at BEFORE the lifecycle call so the internal
+    # ``save_to_database`` inside add_content / replace_files /
+    # remove_files persists this timestamp alongside source_paths.
+    # Each of those methods already saves on real changes, so an
+    # outer save here would be a redundant write.
+    kb.updated_at = utc_now_naive()
 
-        if request.action == "remove":
-            remove_filenames = cast(list[str], request.remove_filenames)
-            targets = await _resolve_remove_targets(kb, remove_filenames)
-            if not targets:
-                raise HTTPException(
-                    status_code=400,
-                    detail="No matching files to remove for provided basenames.",
-                )
-            await kb.remove_files(targets)
+    if request.action == "remove":
+        remove_filenames = cast(list[str], request.remove_filenames)
+        targets = await _resolve_remove_targets(kb, remove_filenames)
+        if not targets:
+            raise HTTPException(
+                status_code=400,
+                detail="No matching files to remove for provided basenames.",
+            )
+        await kb.remove_files(targets)
 
-        elif request.action in ("append", "replace"):
-            file_paths = cast(list[str], request.file_paths)
-            validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
+    elif request.action in ("append", "replace"):
+        file_paths = cast(list[str], request.file_paths)
+        validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
 
-            if request.action == "append":
-                for path in validated_paths:
-                    await kb.add_content(path=path, skip_if_exists=True)
-            else:
-                await kb.replace_files(validated_paths)
+        if request.action == "append":
+            for path in validated_paths:
+                await kb.add_content(path=path, skip_if_exists=True)
+        else:
+            await kb.replace_files(validated_paths)
 
-        stats = await kb.get_stats()
-        return {
-            "message": f"KB '{kb.name}' {request.action} completed",
-            "action": request.action,
-            "files": len(kb.source_paths),
-            "chunks": stats.get("total_chunks", 0),
-            "status": "completed",
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error updating KB files") from e
+    stats = await kb.get_stats()
+    return {
+        "message": f"KB '{kb.name}' {request.action} completed",
+        "action": request.action,
+        "files": len(kb.source_paths),
+        "chunks": stats.get("total_chunks", 0),
+        "status": "completed",
+    }

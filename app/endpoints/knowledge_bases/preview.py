@@ -638,11 +638,6 @@ async def preview_knowledge_base(
             },
             "suggestions": suggestions,
         }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error generating KB preview: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error generating preview") from e
     finally:
         if not cleanup_deferred:
             _cleanup_preview_materialized(temp_files, temp_dirs)
@@ -671,152 +666,146 @@ async def preview_website_knowledge_base(
     This intentionally uses WebsiteKnowledgeSource so preview and creation share
     the same URL safety, redirect, same-origin, include, and exclude behavior.
     """
+    if not website_url or not website_url.strip():
+        raise HTTPException(status_code=400, detail="website_url is required for website preview")
+
     try:
-        if not website_url or not website_url.strip():
-            raise HTTPException(status_code=400, detail="website_url is required for website preview")
+        website_url = await assert_url_fetch_allowed(website_url)
+    except UnsafeUrlError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
-        try:
-            website_url = await assert_url_fetch_allowed(website_url)
-        except UnsafeUrlError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+    include_list = parse_url_patterns(include_patterns, "include_patterns")
+    exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
 
-        include_list = parse_url_patterns(include_patterns, "include_patterns")
-        exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
+    overlap_percentage = resolve_overlap_percentage(
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        chunk_overlap=chunk_overlap,
+    )
+    validate_chunking_parameters(
+        chunk_size=chunk_size,
+        overlap_percentage=overlap_percentage,
+        chunking_strategy=chunking_strategy,
+    )
+    effective_chunk_overlap = int(chunk_size * overlap_percentage)
+    strategy_override = _parse_strategy_or_400(chunking_strategy)
 
-        overlap_percentage = resolve_overlap_percentage(
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunk_overlap=chunk_overlap,
-        )
-        validate_chunking_parameters(
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunking_strategy=chunking_strategy,
-        )
-        effective_chunk_overlap = int(chunk_size * overlap_percentage)
-        strategy_override = _parse_strategy_or_400(chunking_strategy)
+    default_metadata = parse_json_field(kb_metadata, "kb_metadata")
+    if default_metadata is not None and not isinstance(default_metadata, dict):
+        raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
 
-        default_metadata = parse_json_field(kb_metadata, "kb_metadata")
-        if default_metadata is not None and not isinstance(default_metadata, dict):
-            raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
+    validate_website_crawl_config(
+        min(max_crawl_depth, MAX_KB_CRAWL_DEPTH),
+        min(max_crawl_pages, MAX_KB_CRAWL_PAGES),
+        min(crawl_delay, MAX_KB_CRAWL_DELAY_SECONDS),
+    )
+    max_preview_depth = min(2, max_crawl_depth)
+    max_preview_pages = min(5, int(max_crawl_pages))
+    preview_crawl_delay = min(crawl_delay, _MAX_PREVIEW_CRAWL_DELAY_SECONDS)
+    max_chunks_per_page = max(1, min(20, int(max_chunks_per_page or 5)))
 
-        validate_website_crawl_config(
-            min(max_crawl_depth, MAX_KB_CRAWL_DEPTH),
-            min(max_crawl_pages, MAX_KB_CRAWL_PAGES),
-            min(crawl_delay, MAX_KB_CRAWL_DELAY_SECONDS),
-        )
-        max_preview_depth = min(2, max_crawl_depth)
-        max_preview_pages = min(5, int(max_crawl_pages))
-        preview_crawl_delay = min(crawl_delay, _MAX_PREVIEW_CRAWL_DELAY_SECONDS)
-        max_chunks_per_page = max(1, min(20, int(max_chunks_per_page or 5)))
+    chunking_config = get_document_type_config("website")
+    chunking_config.chunk_size = chunk_size
+    chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
+    if strategy_override:
+        chunking_config.strategy = strategy_override
 
-        chunking_config = get_document_type_config("website")
-        chunking_config.chunk_size = chunk_size
-        chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
-        if strategy_override:
-            chunking_config.strategy = strategy_override
+    from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
-        from framework.knowledge.sources.website import WebsiteKnowledgeSource
+    source = WebsiteKnowledgeSource(
+        url=website_url,
+        max_depth=max_preview_depth,
+        max_pages=max_preview_pages,
+        chunking_config=chunking_config,
+        delay_between_requests=preview_crawl_delay,
+        exclude_patterns=exclude_list,
+        include_patterns=include_list,
+        kb_metadata=default_metadata,
+    )
 
-        source = WebsiteKnowledgeSource(
-            url=website_url,
-            max_depth=max_preview_depth,
-            max_pages=max_preview_pages,
-            chunking_config=chunking_config,
-            delay_between_requests=preview_crawl_delay,
-            exclude_patterns=exclude_list,
-            include_patterns=include_list,
-            kb_metadata=default_metadata,
-        )
+    page_map: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    metadata_keys: set[str] = set()
+    field_candidates = {"title", "description", "section_title", "summary"}
 
-        page_map: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        metadata_keys: set[str] = set()
-        field_candidates = {"title", "description", "section_title", "summary"}
-
-        async for doc in source.load():  # type: ignore
-            metadata = doc.metadata or {}
-            page_url = str(metadata.get("url") or metadata.get("source_file") or website_url)
-            if page_url not in page_map:
-                page_map[page_url] = {
-                    "filename": page_url,
-                    "original_name": metadata.get("title") or page_url,
-                    "source_type": "website",
-                    "chunks": [],
-                    "metrics": {
-                        "sampled_chunks": 0,
-                        "approx_word_count": 0,
-                        "approx_token_count": 0,
-                        "approx_character_count": 0,
-                        "estimated_total_chunks": None,
-                    },
-                }
-
-            page = page_map[page_url]
-            chunks = page["chunks"]
-            if len(chunks) >= max_chunks_per_page:
-                continue
-
-            for key, value in metadata.items():
-                metadata_keys.add(str(key))
-                if isinstance(value, (str, int, float)) and value not in (None, ""):
-                    field_candidates.add(str(key))
-
-            quality = {
-                "token_count": metadata.get("token_count") or 0,
-                "character_count": metadata.get("character_count") or len(doc.content or ""),
-                "word_count": len((doc.content or "").split()),
-            }
-            page["metrics"]["approx_token_count"] += int(quality["token_count"] or 0)
-            page["metrics"]["approx_character_count"] += int(quality["character_count"] or 0)
-            page["metrics"]["approx_word_count"] += int(quality["word_count"] or 0)
-            if page["metrics"]["estimated_total_chunks"] is None:
-                with contextlib.suppress(ValueError, TypeError):
-                    page["metrics"]["estimated_total_chunks"] = int(metadata.get("total_chunks"))
-
-            chunks.append(
-                {
-                    "id": getattr(doc, "id", None),
-                    "chunk_index": getattr(doc, "chunk_index", None),
-                    "content_preview": (doc.content or "")[:400],
-                    "metadata": metadata,
-                    "quality": quality,
-                }
-            )
-            page["metrics"]["sampled_chunks"] = len(chunks)
-
-        pages = list(page_map.values())
-        warnings: list[str] = []
-        if crawl_delay > preview_crawl_delay:
-            warnings.append("Preview crawl delay capped at 1 second per request.")
-        if effective_chunk_overlap > chunk_size * 0.5:
-            warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
-        if source.crawl_errors:
-            warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
-
-        return {
-            "preview": {
-                "files": pages,
-                "chunking": {
-                    "chunk_size": chunk_size,
-                    "chunk_overlap": effective_chunk_overlap,
-                    "chunking_strategy": chunking_config.strategy.value,
-                },
+    async for doc in source.load():  # type: ignore
+        metadata = doc.metadata or {}
+        page_url = str(metadata.get("url") or metadata.get("source_file") or website_url)
+        if page_url not in page_map:
+            page_map[page_url] = {
+                "filename": page_url,
+                "original_name": metadata.get("title") or page_url,
+                "source_type": "website",
+                "chunks": [],
                 "metrics": {
-                    "total_files_sampled": len(pages),
-                    "total_sampled_chunks": sum(len(page.get("chunks", [])) for page in pages),
+                    "sampled_chunks": 0,
+                    "approx_word_count": 0,
+                    "approx_token_count": 0,
+                    "approx_character_count": 0,
+                    "estimated_total_chunks": None,
                 },
-                "supported_strategies": get_supported_chunking_strategies(),
-                "warnings": warnings,
-                "crawl_errors": source.crawl_errors[:10],
-            },
-            "suggestions": _base_preview_suggestions(
-                metadata_keys,
-                field_candidates,
-                enable_llm_enrichment=enable_llm_enrichment,
-            ),
+            }
+
+        page = page_map[page_url]
+        chunks = page["chunks"]
+        if len(chunks) >= max_chunks_per_page:
+            continue
+
+        for key, value in metadata.items():
+            metadata_keys.add(str(key))
+            if isinstance(value, (str, int, float)) and value not in (None, ""):
+                field_candidates.add(str(key))
+
+        quality = {
+            "token_count": metadata.get("token_count") or 0,
+            "character_count": metadata.get("character_count") or len(doc.content or ""),
+            "word_count": len((doc.content or "").split()),
         }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error generating website KB preview: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Error generating website preview") from e
+        page["metrics"]["approx_token_count"] += int(quality["token_count"] or 0)
+        page["metrics"]["approx_character_count"] += int(quality["character_count"] or 0)
+        page["metrics"]["approx_word_count"] += int(quality["word_count"] or 0)
+        if page["metrics"]["estimated_total_chunks"] is None:
+            with contextlib.suppress(ValueError, TypeError):
+                page["metrics"]["estimated_total_chunks"] = int(metadata.get("total_chunks"))
+
+        chunks.append(
+            {
+                "id": getattr(doc, "id", None),
+                "chunk_index": getattr(doc, "chunk_index", None),
+                "content_preview": (doc.content or "")[:400],
+                "metadata": metadata,
+                "quality": quality,
+            }
+        )
+        page["metrics"]["sampled_chunks"] = len(chunks)
+
+    pages = list(page_map.values())
+    warnings: list[str] = []
+    if crawl_delay > preview_crawl_delay:
+        warnings.append("Preview crawl delay capped at 1 second per request.")
+    if effective_chunk_overlap > chunk_size * 0.5:
+        warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
+    if source.crawl_errors:
+        warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
+
+    return {
+        "preview": {
+            "files": pages,
+            "chunking": {
+                "chunk_size": chunk_size,
+                "chunk_overlap": effective_chunk_overlap,
+                "chunking_strategy": chunking_config.strategy.value,
+            },
+            "metrics": {
+                "total_files_sampled": len(pages),
+                "total_sampled_chunks": sum(len(page.get("chunks", [])) for page in pages),
+            },
+            "supported_strategies": get_supported_chunking_strategies(),
+            "warnings": warnings,
+            "crawl_errors": source.crawl_errors[:10],
+        },
+        "suggestions": _base_preview_suggestions(
+            metadata_keys,
+            field_candidates,
+            enable_llm_enrichment=enable_llm_enrichment,
+        ),
+    }
