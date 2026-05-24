@@ -21,9 +21,14 @@ import asyncio
 import json
 import os
 from typing import Any
+import uuid
+
+from sqlalchemy import text
 
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tool_service import ToolService
 from framework.tools.discovery import ToolDiscoveryError, import_tool_modules
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -145,12 +150,65 @@ def _infer_tool_type(tool) -> str:
     return "custom"
 
 
+async def _upsert_system_tool(*, db: Any, tool_data: dict[str, Any]) -> None:
+    """Upsert a system tool row by name (globally unique).
+
+    System tools are seeded from decorator metadata, so the canonical
+    user-tool path on ``ToolService`` (which enforces ``is_system_tool=False``
+    on create and ``PermissionError`` on update) doesn't fit. The seed
+    script issues its own ``INSERT ... ON CONFLICT (name) DO UPDATE``
+    against the ``tools`` table.
+    """
+    now = utc_now_naive()
+    metadata_value = tool_data.get("metadata")
+    metadata_json = json.dumps(metadata_value) if metadata_value is not None else None
+    async with db.async_session_factory() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO tools (
+                    id, name, description, function_code, configuration,
+                    is_system_tool, tool_type, created_at, updated_at,
+                    is_active, extra_metadata
+                )
+                VALUES (
+                    :id, :name, :description, :function_code,
+                    CAST(:configuration AS jsonb),
+                    :is_system_tool, :tool_type, :created_at, :updated_at,
+                    :is_active, CAST(:metadata AS jsonb)
+                )
+                ON CONFLICT (name) DO UPDATE SET
+                    description = EXCLUDED.description,
+                    function_code = EXCLUDED.function_code,
+                    configuration = EXCLUDED.configuration,
+                    is_system_tool = EXCLUDED.is_system_tool,
+                    tool_type = EXCLUDED.tool_type,
+                    updated_at = EXCLUDED.updated_at,
+                    is_active = EXCLUDED.is_active,
+                    extra_metadata = EXCLUDED.extra_metadata
+                """
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "name": tool_data["name"],
+                "description": tool_data.get("description"),
+                "function_code": tool_data.get("function_code"),
+                "configuration": json.dumps(tool_data.get("configuration") or {}),
+                "is_system_tool": tool_data.get("is_system_tool", True),
+                "tool_type": tool_data.get("tool_type", "custom"),
+                "created_at": now,
+                "updated_at": now,
+                "is_active": tool_data.get("is_active", True),
+                "metadata": metadata_json,
+            },
+        )
+        await session.commit()
+
+
 async def _prune_missing_system_tools(*, db: Any, active_tool_names: set[str]) -> dict[str, int]:
     """
     Deactivate system tools and agent assignments that are no longer present in code.
     """
-    from sqlalchemy import text
-
     async with db.async_session_factory() as session:
         # Identify stale system tools first so we can deactivate matching assignments.
         stale_tool_rows = await session.execute(
@@ -254,15 +312,15 @@ async def seed_tools(*, prune_missing: bool = False) -> dict[str, Any]:
             target_agent_names: list[str] = tool_data.get("target_agent_names") or []
 
             # Check if tool exists (by name, globally unique)
-            existing = await db.get_tool_by_name(tool_data["name"])
-            if existing and not existing.get("is_system_tool", False):
+            existing = await ToolService.get_tool_by_name(tool_data["name"])
+            if existing and not existing.is_system_tool:
                 logger.warning(
                     f"Skipping system tool '{tool_data['name']}': existing tool with same name is not a system tool."
                 )
                 continue
 
             # Upsert tool to database (no agent_id needed)
-            await db.upsert_tool(tool_data)
+            await _upsert_system_tool(db=db, tool_data=tool_data)
 
             if existing:
                 results["tools_updated"] += 1

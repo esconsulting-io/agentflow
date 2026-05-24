@@ -7,7 +7,6 @@ Includes better validation, cleaner logic, and enhanced error handling.
 
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-import os
 from typing import Any
 import uuid
 
@@ -179,46 +178,6 @@ class BypassContext(BaseModel):
     session_type: str | None = None
     execution_context: str | None = None
 
-    @classmethod
-    def detect_environment(cls) -> "BypassContext":
-        """Automatically detect the current environment."""
-        context = cls()
-
-        # Check environment variables
-        if os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true":
-            context.force_bypass = True
-            context.environment = EnvironmentType.SCRIPT
-            return context
-
-        # Detect Jupyter notebook
-        try:
-            if "ipykernel" in os.environ.get("JUPYTER_RUNTIME_DIR", ""):
-                context.environment = EnvironmentType.NOTEBOOK
-                context.interactive_session = True
-        except (ValueError, TypeError, RuntimeError):
-            pass
-
-        # Detect pytest
-        if "pytest" in os.environ.get("_", "") or os.getenv("PYTEST_CURRENT_TEST"):
-            context.environment = EnvironmentType.TEST
-            context.test_mode = True
-            context.force_bypass = True
-
-        return context
-
-    def should_bypass_approval(self) -> bool:
-        """Determine if approval should be bypassed."""
-        if self.force_bypass:
-            return True
-
-        if self.test_mode:
-            return True
-
-        # Auto-bypass for non-interactive environments
-        return bool(
-            not self.interactive_session and self.environment in [EnvironmentType.SCRIPT, EnvironmentType.NOTEBOOK]
-        )
-
 
 class ApprovalStats(BaseModel):
     """Enhanced statistics for approval tracking."""
@@ -301,43 +260,3 @@ class ApprovalPermissionError(ApprovalError):
         self.approver_id = approver_id
         self.request_id = request_id
         super().__init__(f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'")
-
-
-class ApprovalRequestEvent(BaseModel):
-    """Event data for approval requests."""
-
-    request_id: str
-    tool_id: str
-    tool_name: str
-    arguments: dict[str, Any]
-    timeout_seconds: int
-    time_remaining: int
-    conversation_id: str | None = None
-    call_id: str | None = None
-
-
-class ApprovalResponseEvent(BaseModel):
-    """Event data for approval responses."""
-
-    request_id: str
-    status: ApprovalStatus
-    approver: str
-    reason: str | None = None
-    response_time: float
-    auto_approved: bool = False
-
-
-class ApprovalContext(BaseModel):
-    """Lightweight context used when evaluating approval in tool execution."""
-
-    conversation_id: str | None = None
-    user_id: str | None = None
-    agent_name: str | None = None
-    session_id: str | None = None
-    environment: str | None = None
-    force_bypass: bool = False
-    bypass_interactive_check: bool = False
-
-    def should_bypass_approval(self) -> bool:
-        """Conservative default: never bypass unless explicitly forced."""
-        return bool(self.force_bypass)

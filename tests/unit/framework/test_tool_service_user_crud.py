@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.services import tool_service
+from framework.services.tool_service import ToolData, ToolService
+
+
+class _FakeResult:
+    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None) -> None:
+        self.rowcount = rowcount
+        self._scalar_value = scalar_value
+
+    def scalar(self) -> int | None:
+        return self._scalar_value
+
+
+class _FakeSession:
+    def __init__(self, *, active_assignment_count: int = 0) -> None:
+        self.active_assignment_count = active_assignment_count
+        self.executions: list[tuple[str, dict[str, object]]] = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:  # noqa: ANN001
+        return None
+
+    async def execute(self, statement, params: dict[str, object] | None = None) -> _FakeResult:  # noqa: ANN001
+        sql = str(statement)
+        self.executions.append((sql, dict(params or {})))
+        if "COUNT(*) FROM agent_tools" in sql:
+            return _FakeResult(scalar_value=self.active_assignment_count)
+        return _FakeResult(rowcount=1)
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        self.rollbacks += 1
+
+
+class _FakeDB:
+    def __init__(self, session: _FakeSession) -> None:
+        self.session = session
+
+    def async_session_factory(self) -> _FakeSession:
+        return self.session
+
+
+def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
+    return ToolData(
+        id="tool-1",
+        created_by_user_id="auth0|user",
+        name="custom_lookup",
+        description="Lookup a thing",
+        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        configuration={"secure_execution": True, "credentials": {"existing": "value"}},
+        is_system_tool=is_system_tool,
+        metadata={"version": version},
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved_tools: list[ToolData] = []
+
+    async def _save_tool(tool: ToolData) -> bool:
+        saved_tools.append(tool)
+        return True
+
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(tool_service, "_encrypt_tool_credentials", lambda value: {"encrypted": value})
+    monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+
+    created = await ToolService.create_tool(
+        agent_id="agent-1",
+        user_id="auth0|user",
+        name="custom_lookup",
+        description="Lookup a thing",
+        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        credentials={"api_key": "secret"},
+        require_approval=True,
+        evictable=True,
+    )
+
+    assert saved_tools == [created]
+    assert created.is_system_tool is False
+    assert created.created_by_user_id == "auth0|user"
+    assert created.configuration["credentials"] == {"encrypted": {"api_key": "secret"}}
+    assert created.configuration["require_approval"] is True
+    assert created.configuration["evictable"] is True
+    assert created.metadata == {
+        "ui_created": True,
+        "created_via": "api",
+        "created_for_agent": "agent-1",
+        "version": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_tool_encrypts_credentials_and_checks_expected_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing = _tool_data(version=3)
+    updated = _tool_data(version=4)
+    fake_session = _FakeSession()
+
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(side_effect=[existing, updated]))
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+    monkeypatch.setattr(tool_service, "_encrypt_tool_credentials", lambda value: {"encrypted": value})
+
+    result = await ToolService.update_tool(
+        "tool-1",
+        description=None,
+        configuration_patch={"credentials": {"api_key": "new"}, "secure_execution": True},
+        expected_version=3,
+    )
+
+    assert result == updated
+    assert fake_session.commits == 1
+    sql, params = fake_session.executions[0]
+    assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
+    assert params["expected_version"] == 3
+    assert params["description"] is None
+    assert json.loads(params["configuration"])["credentials"] == {"encrypted": {"api_key": "new"}}
+    assert json.loads(params["metadata"])["version"] == 4
+
+
+@pytest.mark.asyncio
+async def test_update_tool_rejects_stale_expected_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(version=2)))
+    monkeypatch.setattr(tool_service, "get_database", get_database)
+
+    with pytest.raises(RuntimeError, match="Tool version conflict"):
+        await ToolService.update_tool("tool-1", expected_version=99)
+
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(tool_service, "get_database", get_database)
+
+    with pytest.raises(PermissionError, match="Cannot edit system tools"):
+        await ToolService.update_tool("tool-1", description="new")
+
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_session = _FakeSession(active_assignment_count=0)
+
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data()))
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+
+    assert await ToolService.delete_tool("tool-1") is True
+
+    sql_statements = [sql for sql, _params in fake_session.executions]
+    assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
+    assert any("UPDATE tools" in sql and "is_system_tool = false" in sql for sql in sql_statements)
+    assert any("UPDATE agent_tools" in sql for sql in sql_statements)
+    assert fake_session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(tool_service, "get_database", get_database)
+
+    with pytest.raises(PermissionError, match="Cannot delete system tools"):
+        await ToolService.delete_tool("tool-1")
+
+    get_database.assert_not_awaited()
