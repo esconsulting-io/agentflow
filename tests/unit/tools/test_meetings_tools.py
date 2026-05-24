@@ -135,9 +135,6 @@ async def test_search_meetings_rejects_malformed_filters_before_broadening_scope
     with pytest.raises(ToolError, match="attendeeEmail is required"):
         await meetings_tools.search_meetings(attendeeEmail="")
 
-    with pytest.raises(ToolError, match="recordIds\\[\\] cannot contain surrounding whitespace"):
-        await meetings_tools.search_meetings(recordIds=["account-123", " "])
-
     with pytest.raises(ToolError, match="recordId is required"):
         await meetings_tools.search_meetings(recordId="")
 
@@ -237,7 +234,16 @@ async def test_create_meeting_passes_attachments_to_graphql_input(monkeypatch):
         captured["operation_name"] = operation_name
         captured["variables"] = variables
         captured["kwargs"] = kwargs
-        return {"newMeeting": {"meeting": {"uuid": "m_1", "name": "Sync"}}}
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_1",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
@@ -346,7 +352,16 @@ async def test_create_meeting_preserves_attendee_email_values(monkeypatch):
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["variables"] = variables
-        return {"newMeeting": {"meeting": {"uuid": "m_2", "name": "Sync"}}}
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_2",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
@@ -433,7 +448,16 @@ async def test_create_meeting_maps_valid_attachment_models(monkeypatch):
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["variables"] = variables
-        return {"newMeeting": {"meeting": {"uuid": "m_2", "name": "Sync"}}}
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_2",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
@@ -460,7 +484,16 @@ async def test_create_meeting_omits_attachments_when_none(monkeypatch):
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["variables"] = variables
-        return {"newMeeting": {"meeting": {"uuid": "m_3", "name": "Sync"}}}
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_3",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
@@ -479,7 +512,16 @@ async def test_create_meeting_omits_attachments_when_empty_list(monkeypatch):
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["variables"] = variables
-        return {"newMeeting": {"meeting": {"uuid": "m_4", "name": "Sync"}}}
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_4",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
@@ -510,7 +552,17 @@ async def test_update_meeting_resolves_add_remove_attendees_with_validation(monk
                 }
             }
         if operation_name == "UpdateMeeting":
-            return {"updateMeeting": {"success": True, "meeting": {"uuid": "meeting-1", "name": "Sync"}}}
+            return {
+                "updateMeeting": {
+                    "success": True,
+                    "meeting": {
+                        "uuid": "meeting-1",
+                        "name": "Sync",
+                        "startDateTime": "2026-05-20T09:00:00+00:00",
+                        "endDateTime": "2026-05-20T09:30:00+00:00",
+                    },
+                }
+            }
         raise AssertionError(f"unexpected operation {operation_name}")
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)

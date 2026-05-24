@@ -422,7 +422,6 @@ def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
 
 
 def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[str, Any]:
-    preview = email.get("preview") or email.get("snippet")
     compact: dict[str, Any] = {
         "email_id": email.get("emailId"),
         "message_id": email.get("messageId"),
@@ -434,7 +433,7 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
         "bcc": _recipient_emails(email.get("bcc")),
         "direction": email.get("direction"),
         "timestamp": email.get("messageTimestamp"),
-        "preview": preview,
+        "preview": email.get("preview"),
     }
     if include_body:
         raw_body = email.get("body")
@@ -895,9 +894,10 @@ async def emails(
     name="email_threads",
     label="List Email Threads",
     description=(
-        "Get email threads for a record or account. Pass record_id for CRM record threads "
-        "or account_id for account-level threads with pagination. Returns "
-        "{threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count, pagination}."
+        "Get email threads for an account. Pass account_id to fetch threads with pagination. "
+        "Returns {threads: [{thread_id, email_count, last_email_timestamp, emails: [...]}], count, pagination}. "
+        "Threads are grouped client-side from an approximation of the first (offset+limit)*5 emails "
+        "(capped at 500); `count` and `pagination.total` are best-effort scan results, not full thread counts."
     ),
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
@@ -905,31 +905,25 @@ async def emails(
     source_type="emails",
 )
 async def email_threads(
-    record_id: str | None = None,
-    account_id: str | None = None,
-    days: EmailLookbackDays = 30,
+    account_id: str,
     offset: EmailThreadOffset = 0,
     limit: EmailThreadLimit = 25,
 ) -> dict[str, Any]:
     """
-    Get email threads for a record or account.
+    Get email threads for an account.
+
+    Threads are aggregated client-side. The underlying search scans up to
+    (offset + limit) * 5 emails (capped at 500) and groups them by threadId,
+    so the returned `count` and `pagination.total` reflect the threads
+    discovered within that scan window, not the total thread count for the
+    account.
 
     Args:
-        record_id: Integration record UUID. Uses date-window filtering via days. Provide record_id or account_id.
-        account_id: Account ID. Uses offset/limit pagination. Provide record_id or account_id.
-        days: Lookback window in days when using record_id.
-        offset: Pagination offset when using account_id.
-        limit: Pagination limit when using account_id.
+        account_id: Syncly account ID to fetch threads for.
+        offset: Pagination offset over the grouped threads.
+        limit: Maximum threads to return per call.
     """
-    record_id = _validate_optional_id(record_id, field_name="record_id", tool_name="email_threads")
-    account_id = _validate_optional_id(account_id, field_name="account_id", tool_name="email_threads")
-    days = _validate_int_range(
-        days,
-        field_name="days",
-        min_value=1,
-        max_value=MAX_EMAIL_LOOKBACK_DAYS,
-        tool_name="email_threads",
-    )
+    account_id = _validate_required_id(account_id, field_name="account_id", tool_name="email_threads")
     offset = _validate_int_range(
         offset,
         field_name="offset",
@@ -944,17 +938,11 @@ async def email_threads(
         max_value=MAX_EMAIL_THREAD_LIMIT,
         tool_name="email_threads",
     )
-    if record_id and account_id:
-        raise ToolError("Provide record_id or account_id, not both", tool_name="email_threads")
-    if not record_id and not account_id:
-        raise ToolError("Either record_id or account_id is required", tool_name="email_threads")
 
-    query_input: dict[str, Any] = {"limit": min((offset + limit) * 5, MAX_EMAIL_THREAD_SCAN)}
-    if record_id:
-        query_input["recordId"] = record_id
-        query_input["days"] = days
-    elif account_id:
-        query_input["accountId"] = account_id
+    query_input: dict[str, Any] = {
+        "limit": min((offset + limit) * 5, MAX_EMAIL_THREAD_SCAN),
+        "accountId": account_id,
+    }
 
     response = await execute_graphql(
         "SearchSynclyEmails",

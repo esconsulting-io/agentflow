@@ -34,8 +34,6 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     assert account_ids_schema["maxItems"] == emails_tools.MAX_EMAIL_FILTER_IDS
 
     threads_schema = _schema_for(emails_tools.email_threads)
-    assert threads_schema["properties"]["days"]["minimum"] == 1
-    assert threads_schema["properties"]["days"]["maximum"] == emails_tools.MAX_EMAIL_LOOKBACK_DAYS
     assert threads_schema["properties"]["offset"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_OFFSET
     assert threads_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_LIMIT
 
@@ -276,6 +274,71 @@ async def test_email_threads_reports_bounded_pagination(monkeypatch):
     assert result["count"] == 2
     assert result["pagination"] == {"total": 2, "offset": 0, "limit": 1, "has_more": True}
     assert [thread["thread_id"] for thread in result["threads"]] == ["thread-2"]
+
+
+def test_email_threads_schema_advertises_account_only_contract():
+    threads_schema = _schema_for(emails_tools.email_threads)
+    properties = threads_schema["properties"]
+
+    # account_id is the sole required input; the removed dual-shape fields must not be advertised.
+    assert "account_id" in properties
+    assert threads_schema.get("required") == ["account_id"]
+    assert "record_id" not in properties
+    assert "days" not in properties
+
+
+@pytest.mark.asyncio
+async def test_email_threads_rejects_missing_or_blank_account_id_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid account_id")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="account_id is required"):
+        await emails_tools.email_threads(account_id="")
+
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await emails_tools.email_threads(account_id=" account-1 ")
+
+
+@pytest.mark.asyncio
+async def test_email_threads_sends_account_only_graphql_variables(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        captured["kwargs"] = kwargs
+        return {"searchSynclyEmails": {"data": []}}
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    await emails_tools.email_threads(account_id="account-1", offset=2, limit=4)
+
+    assert captured["operation_name"] == "SearchSynclyEmails"
+    assert captured["kwargs"]["tool_name"] == "email_threads"
+    # (offset + limit) * 5 = 30, well under the MAX_EMAIL_THREAD_SCAN cap.
+    assert captured["variables"] == {"input": {"limit": 30, "accountId": "account-1"}}
+
+
+@pytest.mark.asyncio
+async def test_email_threads_caps_scan_limit_at_max(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["variables"] = variables
+        return {"searchSynclyEmails": {"data": []}}
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    # (offset + limit) * 5 = (100 + 50) * 5 = 750, must clamp to MAX_EMAIL_THREAD_SCAN.
+    await emails_tools.email_threads(
+        account_id="account-1",
+        offset=emails_tools.MAX_EMAIL_THREAD_OFFSET,
+        limit=emails_tools.MAX_EMAIL_THREAD_LIMIT,
+    )
+
+    assert captured["variables"]["input"]["limit"] == emails_tools.MAX_EMAIL_THREAD_SCAN
 
 
 @pytest.mark.asyncio

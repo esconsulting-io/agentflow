@@ -288,53 +288,41 @@ def _validate_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> 
     return validated
 
 
-def _should_default_to_current_user_calendar(
-    *,
-    record_name: str | None,
-    record_id: str | None,
-    record_ids: list[str],
-) -> bool:
-    return not any(
-        (
-            record_name,
-            record_id,
-            record_ids,
-        )
-    )
-
-
 def _format_meeting(meeting: dict) -> dict:
     """Flatten meeting data into a compact LLM-friendly dict, omitting null values.
 
-    Handles both full meeting objects (from ``meeting(uuid)`` query) and
-    lightweight search results (from ``searchSynclyMeetings``).
-    """
-    start_raw = meeting.get("startDateTime")
-    end_raw = meeting.get("endDateTime")
-    uuid = meeting.get("uuid") or meeting.get("meetingId")
+    Handles both full meeting objects (``Meeting`` from ``meeting(uuid)``,
+    ``meetingsByUuids``, and mutation responses, where uuid/name/startDateTime/
+    endDateTime are all ``String!`` / ``ID!``) and lightweight search results
+    (``SynclyMeetingSearchResult`` from ``searchSynclyMeetings``, where the
+    same four fields are nullable per the schema). All four keys are present
+    in either case because every query/mutation in this module selects them;
+    a missing key indicates a server bug and should propagate.
 
-    if not start_raw or not end_raw:
-        result: dict[str, Any] = {"name": meeting.get("name", "Unknown")}
-        if uuid:
-            result["uuid"] = uuid
-        return result
+    Nullable values on the search path are handled below: when start/end fail
+    to parse, the function returns the minimal {uuid, name, startDateTime,
+    endDateTime} dict (uuid/name may be ``None``).
+    """
+    start_raw = meeting["startDateTime"]
+    end_raw = meeting["endDateTime"]
+    uuid = meeting["uuid"]
+    name = meeting["name"]
 
     start = _parse_optional_iso_datetime(start_raw)
     end = _parse_optional_iso_datetime(end_raw)
     if start is None or end is None:
-        result = {
+        return {
             "uuid": uuid,
-            "name": meeting.get("name", "Unknown"),
+            "name": name,
             "startDateTime": start_raw,
             "endDateTime": end_raw,
         }
-        return {k: v for k, v in result.items() if v is not None}
     duration = int((end - start).total_seconds() / 60)
     attendees = meeting.get("attendees") or []
 
     result: dict[str, Any] = {
         "uuid": uuid,
-        "name": meeting.get("name", "Unknown"),
+        "name": name,
         "startDateTime": start_raw,
         "endDateTime": end_raw,
         "date": start.strftime("%Y-%m-%d"),
@@ -560,38 +548,6 @@ async def _search_meetings_with_detail_filters(
         "has_more": has_more,
         "partial": has_more,
     }
-
-
-RESOLVE_ACCOUNT_QUERY = """
-query SearchSynclyAccounts($input: SynclyAccountSearchInput!) {
-  searchSynclyAccounts(input: $input) {
-    data { accountId accountName }
-  }
-}
-"""
-
-
-async def _resolve_record_id(record_name: str) -> str:
-    """Resolve a record name to its Syncly account ID via ES search."""
-    data = await execute_graphql(
-        "SearchSynclyAccounts",
-        RESOLVE_ACCOUNT_QUERY,
-        {"input": {"query": record_name, "limit": 1}},
-        tool_name="_resolve_record",
-    )
-    accounts = ((data.get("searchSynclyAccounts") or {}).get("data") or []) if isinstance(data, dict) else []
-    if not accounts:
-        raise ToolError(
-            f"No account found matching '{record_name}'.",
-            tool_name="search_meetings",
-        )
-    account_id = accounts[0].get("accountId") if isinstance(accounts[0], dict) else None
-    if not account_id:
-        raise ToolError(
-            f"Account matching '{record_name}' has no accountId.",
-            tool_name="search_meetings",
-        )
-    return account_id
 
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
@@ -881,8 +837,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     description=(
         "Search meetings by date range, name, account, or attendee. "
         "Calendar-wide searches default to the current user's calendar; pass repIds=['all'] for global. "
-        "Pass recordId (Syncly account ID) when available for fastest results. "
-        "Falls back to recordName for name-based lookup. "
+        "Pass recordId (Syncly account ID) to filter by account. "
         "Returns meetings with attendees and account info."
     ),
     tags=["meetings", "search", "filter", "graphql"],
@@ -893,9 +848,7 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
 async def search_meetings(
     meetingUuids: MeetingUuidList | None = None,
     name: str | None = None,
-    recordName: str | None = None,
     recordId: str | None = None,
-    recordIds: list[str] | None = None,
     startDateTime: str | None = None,
     endDateTime: str | None = None,
     attendeeEmail: EmailAddress | None = None,
@@ -912,10 +865,7 @@ async def search_meetings(
     Args:
         meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
-        recordName: Account name for name-based lookup (e.g. "Apple").
-            Use recordId instead when the Syncly account ID is available.
-        recordId: Syncly account ID (preferred over recordName). Provide recordId or recordIds, not both.
-        recordIds: Syncly account IDs. Only one ID supported per call.
+        recordId: Syncly account ID to filter meetings to a single account.
         startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
         endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
         attendeeEmail: Filter to meetings where this email is an attendee.
@@ -948,29 +898,8 @@ async def search_meetings(
 
     if name is not None:
         name = _required_text(name, field_name="name", tool_name=tool_name)
-    if recordName is not None:
-        recordName = _required_text(recordName, field_name="recordName", tool_name=tool_name)
     if recordId is not None:
         recordId = _validate_required_id(recordId, field_name="recordId", tool_name=tool_name)
-
-    validated_record_ids: list[str] = []
-    if recordIds is not None:
-        if not isinstance(recordIds, list):
-            raise ToolError("recordIds must be a list of account ID strings.", tool_name=tool_name)
-        for candidate in recordIds:
-            validated_candidate = _validate_required_id(candidate, field_name="recordIds[]", tool_name=tool_name)
-            if validated_candidate in validated_record_ids:
-                raise ToolError(f"recordIds contains duplicate id `{validated_candidate}`", tool_name=tool_name)
-            validated_record_ids.append(validated_candidate)
-
-    if recordId is not None and validated_record_ids:
-        raise ToolError(
-            "Provide either recordId or recordIds, not both.",
-            tool_name="search_meetings",
-        )
-
-    if recordName and not recordId and not validated_record_ids:
-        recordId = await _resolve_record_id(recordName)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
     if meetingUuids:
@@ -985,22 +914,10 @@ async def search_meetings(
         search_input["query"] = name
     if recordId is not None:
         search_input["accountId"] = recordId
-    elif validated_record_ids:
-        if len(validated_record_ids) > 1:
-            raise ToolError(
-                "search_meetings currently supports one account filter per call. "
-                "Run one call per recordId when filtering multiple accounts.",
-                tool_name="search_meetings",
-            )
-        search_input["accountId"] = validated_record_ids[0]
     if validated_rep_ids is not None:
         if validated_rep_ids:
             search_input["attendeeUserIds"] = validated_rep_ids
-    elif _should_default_to_current_user_calendar(
-        record_name=recordName,
-        record_id=recordId,
-        record_ids=validated_record_ids,
-    ):
+    elif recordId is None:
         search_input["attendeeUserIds"] = [_current_user_id_for_calendar(tool_name=tool_name)]
 
     es_filters: list[dict[str, Any]] = []
