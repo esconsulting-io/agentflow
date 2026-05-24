@@ -11,7 +11,7 @@ Usage:
     from framework.vision import (
         supports_vision_model,
         create_vision_message,
-        get_default_vision_model
+        get_default_vision_model,
     )
 
     # Check if model supports vision
@@ -21,41 +21,26 @@ Usage:
 """
 
 from framework.vision.image_utils import (
-    ImageProcessor,
     determine_detail_level,
     encode_image_to_base64,
     get_image_mime_type,
-    get_image_size,
     is_image_url,
+    validate_image_file,
 )
-from framework.vision.message_formatter import VisionMessageFormatter, create_vision_message
-from framework.vision.models import (
-    get_default_vision_model,
-    get_vision_models,
-    is_text_only_model,
-    supports_vision_model,
-)
-from framework.vision.types import MAX_IMAGE_SIZE, SUPPORTED_IMAGE_FORMATS, VisionConfig, VisionDetailLevel
+from framework.vision.message_formatter import create_image_content, create_vision_message
+from framework.vision.models import get_default_vision_model, supports_vision_model
 
 __all__ = [
     # Model utilities
     "supports_vision_model",
-    "get_vision_models",
     "get_default_vision_model",
-    "is_text_only_model",
     # Message formatting
     "create_vision_message",
-    "VisionMessageFormatter",
+    "create_image_content",
     # Image processing
-    "ImageProcessor",
-    "get_image_size",
     "determine_detail_level",
     "encode_image_to_base64",
     "get_image_mime_type",
     "is_image_url",
-    # Types and constants
-    "VisionDetailLevel",
-    "SUPPORTED_IMAGE_FORMATS",
-    "MAX_IMAGE_SIZE",
-    "VisionConfig",
+    "validate_image_file",
 ]

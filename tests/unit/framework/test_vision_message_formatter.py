@@ -2,12 +2,12 @@
 
 import pytest
 
-from framework.vision.message_formatter import create_vision_message, get_image_count, supports_image_formats
+from framework.vision.message_formatter import create_vision_message, is_vision_file
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
-def test_get_image_count_normalizes_file_type_metadata():
+def test_is_vision_file_normalizes_file_type_metadata():
     file_contents = [
         {"metadata": {"file_type": ".PNG"}},
         {"metadata": {"file_type": None}},
@@ -15,12 +15,7 @@ def test_get_image_count_normalizes_file_type_metadata():
         {"metadata": {"file_type": ".pdf"}},
     ]
 
-    assert get_image_count(file_contents) == 1
-
-
-def test_supports_image_formats_normalizes_values():
-    assert supports_image_formats([".JPG", ".png"])
-    assert not supports_image_formats([".JPG", None])
+    assert [is_vision_file(fc) for fc in file_contents] == [True, False, False, False]
 
 
 def test_create_vision_message_uses_shared_file_type_detection():

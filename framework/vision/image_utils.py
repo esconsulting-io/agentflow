@@ -26,63 +26,6 @@ logger = get_logger()
 _ENCODE_CACHE_MAXSIZE = 16
 
 
-class ImageProcessor:
-    """Handles image processing operations for vision models."""
-
-    @staticmethod
-    def encode_to_base64(file_path: str) -> str | None:
-        """
-        Encode image file to base64 for vision API.
-
-        Args:
-            file_path: Path to image file
-
-        Returns:
-            Base64 encoded string or None if error
-        """
-        return encode_image_to_base64(file_path)
-
-    @staticmethod
-    def get_size(file_path: str) -> tuple[int, int]:
-        """
-        Get image dimensions.
-
-        Args:
-            file_path: Path to image file
-
-        Returns:
-            Tuple of (width, height)
-        """
-        return get_image_size(file_path)
-
-    @staticmethod
-    def get_mime_type(file_path: str) -> str:
-        """
-        Get MIME type for image file.
-
-        Args:
-            file_path: Path to image file
-
-        Returns:
-            MIME type string
-        """
-        return get_image_mime_type(file_path)
-
-    @staticmethod
-    def determine_detail(file_path: str, force_detail: str | None = None) -> str:
-        """
-        Determine appropriate detail level for image.
-
-        Args:
-            file_path: Path to image file
-            force_detail: Force specific detail level
-
-        Returns:
-            Detail level ("low" or "high")
-        """
-        return determine_detail_level(file_path, force_detail)
-
-
 @lru_cache(maxsize=_ENCODE_CACHE_MAXSIZE)
 def _read_and_encode_base64(file_path: str, mtime_ns: int) -> str:
     """Read and base64-encode the file. Cached on (path, mtime_ns) so the same

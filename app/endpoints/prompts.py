@@ -84,7 +84,7 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import get_image_count
+from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
@@ -477,7 +477,7 @@ async def preview_system_prompt(
         message_text = request.message or ""
         model = request.model
 
-        has_images = get_image_count(file_contents) > 0
+        has_images = any(is_vision_file(content) for content in file_contents)
         if has_images and (not model or not supports_vision_model(model)):
             model = get_default_vision_model()
 

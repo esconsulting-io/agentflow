@@ -149,7 +149,7 @@ from framework.utils.sse import (
     try_acquire_sse_slot,
 )
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import get_image_count
+from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Create router with authentication required for all routes
@@ -550,7 +550,7 @@ def _prepare_enriched_llm_input(
     all_entities: list[dict[str, Any]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
-    has_images = get_image_count(file_contents) > 0
+    has_images = any(is_vision_file(content) for content in file_contents)
     if has_images and (not request.model or not supports_vision_model(request.model)):
         request.model = get_default_vision_model()
 

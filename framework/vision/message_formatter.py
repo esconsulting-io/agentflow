@@ -14,7 +14,6 @@ from framework.vision.image_utils import (
     is_image_url,
     validate_image_file,
 )
-from framework.vision.models import supports_vision_model
 from framework.vision.types import VISION_FILE_TYPES, ImageContentPart, TextContentPart, VisionMessageContent
 
 logger = get_logger()
@@ -27,55 +26,9 @@ def _normalized_file_type(file_content: dict[str, Any]) -> str:
     return str(metadata.get("file_type") or "").lower()
 
 
-def _is_vision_file(file_content: dict[str, Any]) -> bool:
+def is_vision_file(file_content: dict[str, Any]) -> bool:
+    """Return True if the attachment metadata declares an image file type."""
     return _normalized_file_type(file_content) in VISION_FILE_TYPES
-
-
-class VisionMessageFormatter:
-    """Handles formatting of vision messages for OpenAI API."""
-
-    def __init__(self, default_detail: str = "auto"):
-        """
-        Initialize formatter with default settings.
-
-        Args:
-            default_detail: Default detail level for images
-        """
-        self.default_detail = default_detail
-
-    def create_message(
-        self,
-        text: str,
-        file_contents: list[dict[str, Any]],
-        has_vision_model: bool,
-        image_detail: str = "auto",
-    ) -> VisionMessageContent:
-        """
-        Create message content for vision models when images are present.
-
-        Args:
-            text: Text message content
-            file_contents: List of file attachments with metadata
-            has_vision_model: Whether using a vision-capable model
-            image_detail: Detail level for images ("low", "high", "auto")
-
-        Returns:
-            String for text-only or list of content parts for vision
-        """
-        return create_vision_message(text, file_contents, has_vision_model, image_detail)
-
-    def create_image_content(self, file_content: dict[str, Any], detail_level: str = "auto") -> ImageContentPart | None:
-        """
-        Create image content part for OpenAI vision API.
-
-        Args:
-            file_content: File attachment content with metadata
-            detail_level: Detail level for the image
-
-        Returns:
-            Image content dict or None if error
-        """
-        return create_image_content(file_content, detail_level)
 
 
 def create_vision_message(
@@ -97,7 +50,7 @@ def create_vision_message(
         String for fallback or list of content parts for vision
     """
     # Check if we have images and can use vision
-    has_images = any(_is_vision_file(content) for content in file_contents)
+    has_images = any(is_vision_file(content) for content in file_contents)
 
     if not has_vision_model or not has_images:
         # Fallback to text-based formatting for non-vision models or no images
@@ -116,7 +69,7 @@ def create_vision_message(
     text_attachments = []
 
     for file_content in file_contents:
-        if _is_vision_file(file_content):
+        if is_vision_file(file_content):
             image_attachments.append(file_content)
         else:
             text_attachments.append(file_content)
@@ -191,51 +144,3 @@ def create_image_content(file_content: dict[str, Any], detail_level: str = "auto
     except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error processing image attachment: {e}")
         return None
-
-
-def supports_image_formats(file_types: list[str]) -> bool:
-    """
-    Check if all file types are supported for vision.
-
-    Args:
-        file_types: List of file type strings
-
-    Returns:
-        True if all file types are supported
-    """
-    return all(str(ft or "").lower() in VISION_FILE_TYPES for ft in file_types)
-
-
-def get_image_count(file_contents: list[dict[str, Any]]) -> int:
-    """
-    Count number of image attachments in file contents.
-
-    Args:
-        file_contents: List of file attachments
-
-    Returns:
-        Number of image files
-    """
-    return sum(1 for content in file_contents if _is_vision_file(content))
-
-
-def should_use_vision_model(file_contents: list[dict[str, Any]], current_model: str | None = None) -> bool:
-    """
-    Determine if a vision model should be used based on attachments.
-
-    Args:
-        file_contents: List of file attachments
-        current_model: Currently selected model
-
-    Returns:
-        True if vision model should be used
-    """
-    has_images = get_image_count(file_contents) > 0
-
-    if not has_images:
-        return False
-
-    if current_model and supports_vision_model(current_model):
-        return True
-
-    return has_images  # Auto-select vision model if images present

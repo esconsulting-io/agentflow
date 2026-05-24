@@ -14,16 +14,13 @@ from unittest.mock import patch
 import pytest
 
 # Import vision module components
+from framework.llm.model_registry import get_supported_model_ids, supports_vision
 from framework.vision import (
-    ImageProcessor,
-    VisionMessageFormatter,
     create_vision_message,
     determine_detail_level,
     get_default_vision_model,
     get_image_mime_type,
-    get_vision_models,
     is_image_url,
-    is_text_only_model,
     supports_vision_model,
 )
 
@@ -36,6 +33,10 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
+
+
+def _vision_models() -> list[str]:
+    return [m for m in get_supported_model_ids() if supports_vision(m)]
 
 
 class TestVisionModelDetection:
@@ -104,7 +105,7 @@ class TestVisionModelDetection:
 
     def test_supports_vision_model(self):
         """Every advertised vision model self-reports as supported."""
-        vision_models = get_vision_models()
+        vision_models = _vision_models()
         assert vision_models
         for model in vision_models:
             assert supports_vision_model(model), f"{model} in registry but supports_vision_model says no"
@@ -114,25 +115,11 @@ class TestVisionModelDetection:
         assert not supports_vision_model("openai/gpt-3.5-turbo")
         assert not supports_vision_model("invalid-model")
 
-    def test_get_vision_models(self):
-        """Vision model registry contains at least one OpenAI model and excludes retired ones."""
-        vision_models = get_vision_models()
-        assert isinstance(vision_models, list)
-        assert any(m.startswith("openai/") for m in vision_models)
-        assert "openai/gpt-4o" not in vision_models  # retired older model
-
     def test_get_default_vision_model(self):
         """Default vision model is one of the advertised vision models."""
         default_model = get_default_vision_model()
-        assert default_model in get_vision_models()
+        assert default_model in _vision_models()
         assert supports_vision_model(default_model)
-
-    def test_is_text_only_model(self):
-        """Known text-only models are detected; vision models are not."""
-        assert is_text_only_model("openai/gpt-4")
-        assert is_text_only_model("openai/gpt-3.5-turbo")
-        for model in get_vision_models():
-            assert not is_text_only_model(model), f"{model} should not be text-only"
 
 
 class TestImageUtils:
@@ -180,26 +167,12 @@ class TestImageUtils:
             mock_getsize.return_value = 800000  # 800KB (> 500KB threshold)
             assert determine_detail_level("test.jpg", "auto") == "low"
 
-    def test_image_processor_class(self):
-        """Test ImageProcessor class methods."""
-        processor = ImageProcessor()
 
-        # Test static method access
-        assert processor.get_mime_type("test.jpg") == "image/jpeg"
-
-        # Test with mocked file
-        with patch("framework.vision.image_utils.get_image_size", return_value=(1024, 768)):
-            size = processor.get_size("test.jpg")
-            assert size == (1024, 768)
-
-
-class TestVisionMessageFormatter:
-    """Test vision message formatting."""
+class TestCreateVisionMessage:
+    """Test vision message creation."""
 
     def setup_method(self):
         """Set up test fixtures."""
-        self.formatter = VisionMessageFormatter()
-
         # Sample file contents for testing (matching expected structure)
         self.text_file_content = {
             "content": {"text": "Sample document content"},
@@ -236,7 +209,7 @@ class TestVisionMessageFormatter:
         message = "Analyze this document"
         file_contents = [self.text_file_content]
 
-        result = self.formatter.create_message(message, file_contents, has_vision_model=True)
+        result = create_vision_message(message, file_contents, has_vision_model=True)
 
         # Should fallback to text formatting when no images
         assert isinstance(result, str)
@@ -252,7 +225,7 @@ class TestVisionMessageFormatter:
         message = "What do you see in this image?"
         file_contents = [self.image_file_content]
 
-        result = self.formatter.create_message(message, file_contents, has_vision_model=True)
+        result = create_vision_message(message, file_contents, has_vision_model=True)
 
         # Should return list of content parts for vision
         assert isinstance(result, list)
@@ -291,7 +264,7 @@ class TestVisionMessageFormatter:
                 return_value="base64data",
             ),
         ):
-            result = self.formatter.create_message(message, file_contents, has_vision_model=True)
+            result = create_vision_message(message, file_contents, has_vision_model=True)
 
             assert isinstance(result, list)
             # Should have text content that includes both original message and text file
@@ -462,7 +435,6 @@ class TestVisionEndpointIntegration:
         # Test vision model auto-selection
         if has_images:
             default_model = get_default_vision_model()
-            assert default_model in get_vision_models()
             assert supports_vision_model(default_model)
 
 
