@@ -50,7 +50,7 @@ scoring:
   distance_to_similarity_offset: 1.0
   context_score_decay: 0.8
 
-# Performance and reliability constants  
+# Performance constants
 performance:
   default_search_timeout: 30.0
   default_embedding_timeout: 10.0
@@ -60,15 +60,6 @@ performance:
   max_concurrent_embeddings: 10
   default_batch_size: 50
   max_batch_size: 200
-
-# Error handling and retry configuration
-reliability:
-  default_max_retries: 3
-  default_retry_delay: 1.0
-  default_backoff_factor: 2.0
-  circuit_breaker_failure_threshold: 5
-  circuit_breaker_recovery_timeout: 60.0
-  circuit_breaker_success_threshold: 3
 
 # Tokenization settings
 tokenization:

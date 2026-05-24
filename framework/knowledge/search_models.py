@@ -14,7 +14,7 @@ from framework.knowledge.base import Document
 # Re-export the operator sets actually accepted by the SQL compilation
 # layer so the validator below and the compiler can't drift.
 from framework.knowledge.mixins.metadata_filtering import _MEMBERSHIP_OPS, _RANGE_OPS
-from framework.knowledge.search_config import SearchQuality, validate_search_config
+from framework.knowledge.search_config import validate_search_config
 
 
 class SearchType(Enum):
@@ -373,41 +373,3 @@ class SearchResponse:
                 "processing_steps": self.query_processing.processing_steps,
             },
         }
-
-
-# ============ FACTORY FUNCTIONS ============
-
-
-def create_search_params(
-    query: str = "",
-    quality: SearchQuality = SearchQuality.BALANCED,
-    **overrides,
-) -> SearchParams:
-    """
-    Create SearchParams with predefined quality settings from YAML config.
-
-    Args:
-        query: Search query string
-        quality: Predefined quality level
-        **overrides: Override any default settings
-
-    Returns:
-        Configured SearchParams
-
-    Example:
-        >>> params = create_search_params("machine learning", quality=SearchQuality.STRICT, top_k=10)
-        >>> results = await kb.search(params)
-    """
-    from framework.knowledge.search_config import get_search_preset
-
-    # Get preset configuration from YAML
-    preset = get_search_preset(quality)
-
-    # Create params with preset + overrides
-    return SearchParams(
-        query=query,
-        similarity_threshold=preset.similarity_threshold,
-        enable_surrounding_chunks=preset.context_window > 0,
-        neighboring_chunks_count=preset.context_window,
-        **overrides,
-    )

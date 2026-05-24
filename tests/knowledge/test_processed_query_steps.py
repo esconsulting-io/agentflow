@@ -4,7 +4,7 @@ import pytest
 
 from framework.database.connection import set_current_tenant
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.search_models import create_search_params
+from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import QueryProcessor
 
 # kb.initialize() persists to a real tenant Postgres, so this is a DB-gated
@@ -40,12 +40,14 @@ async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
     await kb.initialize()
 
     # Build a request enabling expansion pipeline
-    req = create_search_params(
-        "test query",
+    req = SearchParams(
+        query="test query",
+        top_k=1,
+        similarity_threshold=0.5,
+        neighboring_chunks_count=1,
         enable_query_expansion=True,
         enable_hyde=False,
         enable_query_rewrite=False,
-        top_k=1,
     )
 
     # Run orchestrated search (private path) and capture processing

@@ -38,7 +38,7 @@ class MetadataType(str, Enum):
 
     BASIC = "basic"  # File-level metadata (name, size, type, etc.)
     STRUCTURAL = "structural"  # Document structure (headers, sections, etc.)
-    CONTENT = "content"  # Content analysis (language, topics, etc.)
+    CONTENT = "content"  # Content analysis (word/character/paragraph counts)
     TEMPORAL = "temporal"  # Time-based metadata (creation, modification, etc.)
     SEMANTIC = "semantic"  # Semantic understanding (entities, concepts, etc.)
 
@@ -70,7 +70,6 @@ class DocumentMetadata:
     language: str | None = None
     word_count: int | None = None
     character_count: int | None = None
-    readability_score: float | None = None
 
     # Document-specific metadata
     author: str | None = None
@@ -256,8 +255,6 @@ class MetadataExtractor:
             "word_count": len(content.split()),
             "character_count": len(content),
             "paragraph_count": len([p for p in content.split("\n\n") if p.strip()]),
-            "language": self._detect_language(content),
-            "readability_score": self._calculate_readability(content),
         }
 
     def _extract_structural_metadata(self, content: str, file_ext: str) -> dict[str, Any]:
@@ -354,48 +351,6 @@ class MetadataExtractor:
             "sections": [],
             "title": potential_headers[0] if potential_headers else None,
         }
-
-    def _detect_language(self, content: str) -> str:
-        """Simple language detection."""
-        if len(content) < 50:
-            return "unknown"
-
-        english_indicators = [
-            "the",
-            "and",
-            "is",
-            "in",
-            "to",
-            "of",
-            "a",
-            "that",
-            "it",
-            "with",
-        ]
-        words = content.lower().split()
-        english_count = sum(1 for word in words[:100] if word in english_indicators)
-
-        if english_count > 10:
-            return "en"
-        return "unknown"
-
-    def _calculate_readability(self, content: str) -> float:
-        """Calculate basic readability score."""
-        try:
-            words = content.split()
-            sentences = content.split(".")
-
-            if len(sentences) == 0 or len(words) == 0:
-                return 0.0
-
-            avg_words_per_sentence = len(words) / len(sentences)
-            avg_chars_per_word = sum(len(word) for word in words) / len(words)
-
-            # Simple readability approximation
-            score = 206.835 - (1.015 * avg_words_per_sentence) - (84.6 * avg_chars_per_word / avg_words_per_sentence)
-            return max(0.0, min(100.0, score))
-        except (ZeroDivisionError, ValueError):
-            return 0.0
 
     async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""

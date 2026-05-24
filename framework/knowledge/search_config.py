@@ -55,7 +55,6 @@ class SearchConfig:
     fusion_algorithms: dict[str, FusionConfig]
     scoring: dict[str, float]
     performance: dict[str, float]
-    reliability: dict[str, float]
     tokenization: dict[str, Any]
     global_defaults: dict[str, Any]
 
@@ -102,7 +101,6 @@ def _load_search_config() -> SearchConfig:
         # Parse other sections
         scoring = yaml_config.get("scoring", {})
         performance = yaml_config.get("performance", {})
-        reliability = yaml_config.get("reliability", {})
         tokenization = yaml_config.get("tokenization", {})
         global_defaults = yaml_config.get("global_search_defaults", {})
 
@@ -111,7 +109,6 @@ def _load_search_config() -> SearchConfig:
             fusion_algorithms=fusion_algorithms,
             scoring=scoring,
             performance=performance,
-            reliability=reliability,
             tokenization=tokenization,
             global_defaults=global_defaults,
         )
@@ -143,7 +140,6 @@ def _create_fallback_config() -> SearchConfig:
         },
         scoring={"bm25_normalization_factor": 10.0, "context_score_decay": 0.8},
         performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
-        reliability={"default_max_retries": 3, "default_retry_delay": 1.0},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
             "similarity_threshold": 0.5,
@@ -184,22 +180,10 @@ def get_performance_constant(key: str, default: float = 30.0) -> float:
     return config.performance.get(key, default)
 
 
-def get_reliability_constant(key: str, default: float = 3.0) -> float:
-    """Get reliability constant by key."""
-    config = _load_search_config()
-    return config.reliability.get(key, default)
-
-
 def get_global_default(key: str, default: Any = None) -> Any:
     """Get global search default by key."""
     config = _load_search_config()
     return config.global_defaults.get(key, default)
-
-
-def get_global_dynamic_threshold_percentile(default: Any = None) -> Any:
-    """Get global default for dynamic threshold percentile."""
-    config = _load_search_config()
-    return config.global_defaults.get("dynamic_threshold_percentile", default)
 
 
 def get_global_mmr_lambda(default: float = 0.5) -> float:
@@ -221,7 +205,6 @@ def get_search_defaults() -> dict[str, Any]:
         "fusion_algorithms": {k: asdict(v) for k, v in (config.fusion_algorithms or {}).items()},
         "scoring": dict(config.scoring or {}),
         "performance": dict(config.performance or {}),
-        "reliability": dict(config.reliability or {}),
         "tokenization": dict(config.tokenization or {}),
         "global_search_defaults": dict(config.global_defaults or {}),
     }

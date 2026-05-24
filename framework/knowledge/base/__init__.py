@@ -5,53 +5,15 @@ from collections.abc import AsyncGenerator, Callable
 import logging
 from typing import Any
 
-from pydantic import BaseModel, Field
-
 from framework.knowledge.base.document import Document as Document
 
 logger = logging.getLogger(__name__)
-
-
-class ChunkingResult(BaseModel):  # minimal fallback for type stability
-    chunks: list[Document]
-    original_length: int
-    total_chunks: int
-    avg_chunk_size: float
-    semantic_coherence_score: float | None = None
-    boundary_quality_score: float | None = None
-    strategy_used: Any  # ChunkingStrategy - imported locally to avoid circular deps
-    processing_time_ms: float
-    warnings: list[str] = Field(default_factory=list)
-    errors: list[str] = Field(default_factory=list)
 
 
 class BaseKnowledgeSource(ABC):
     @abstractmethod
     async def load(self) -> AsyncGenerator[Document, None]:
         pass
-
-    def _configure_chunking(
-        self,
-        chunking_config: Any | None,
-        chunk_size: int,
-        chunk_overlap: int,
-        document_type: str,
-    ) -> Any:
-        """
-        Helper method to configure chunking with shared parameter support.
-
-        This eliminates code duplication across all source implementations.
-        """
-        if chunking_config:
-            return chunking_config
-        else:
-            # Import here to avoid circular imports
-            from framework.knowledge.chunking import get_document_type_config
-
-            config = get_document_type_config(document_type)
-            config.chunk_size = chunk_size
-            config.chunk_overlap = chunk_overlap
-            return config
 
     async def _apply_batch_enrichment(
         self,
@@ -234,7 +196,6 @@ class BaseQueryRewriter(ABC):
 
 __all__ = [
     "Document",
-    "ChunkingResult",
     "BaseKnowledgeSource",
     "BaseEmbedder",
     "BaseVectorDB",

@@ -105,20 +105,4 @@ def parse_upload_file(content: str) -> list[dict[str, Any]]:
     raise ValueError("Could not parse file. Supported formats: JSONL, JSON array, CSV with headers, or plain text.")
 
 
-def parse_items_from_payload(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """
-    Validate and normalize items from parsed file.
-
-    Args:
-        raw_items: List of raw item dictionaries
-
-    Returns:
-        List of validated item dictionaries
-
-    Note:
-        This is a pass-through for now, but can add validation logic here.
-    """
-    return raw_items
-
-
-__all__ = ["parse_upload_file", "parse_items_from_payload"]
+__all__ = ["parse_upload_file"]
