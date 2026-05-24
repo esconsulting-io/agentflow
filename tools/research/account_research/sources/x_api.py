@@ -8,7 +8,6 @@ Setup: add a tenant X bearer token or set X_BEARER_TOKEN as the platform default
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import re
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -20,7 +19,11 @@ from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import redacted_http_error_message
+from tools.research.account_research.sources._utils import (
+    redact_transport_error,
+    redacted_http_error_message,
+    source_failure,
+)
 from tools.research.validation import require_int_range
 
 logger = get_logger()
@@ -58,31 +61,18 @@ async def search_company_x_mentions(
     Returns:
         Structured X profile and recent post data.
     """
-    start_time = datetime.now(timezone.utc)
     bearer_token = await resolve_external_api_key("x_bearer_token")
     if not bearer_token:
-        return {
-            "success": False,
-            "error": "X bearer token is not configured",
-            "source": "X",
-        }
+        return source_failure("X", "X bearer token is not configured")
 
     company = company_name.strip() if company_name else ""
     x_username = _x_username_from_handle_or_url(username)
     if not company and not x_username and not (query and query.strip()):
-        return {
-            "success": False,
-            "error": "Provide company_name, username, or query",
-            "source": "X",
-        }
+        return source_failure("X", "Provide company_name, username, or query")
 
     search_query = _build_recent_search_query(company_name=company, username=x_username, query=query)
     if not search_query:
-        return {
-            "success": False,
-            "error": "Provide a searchable company_name, username, or query",
-            "source": "X",
-        }
+        return source_failure("X", "Provide a searchable company_name, username, or query")
     result_limit = require_int_range(max_results, minimum=1, maximum=X_MAX_RESULTS, field_name="max_results")
     request_limit = max(result_limit, 10)
 
@@ -91,9 +81,8 @@ async def search_company_x_mentions(
         "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
     }
 
+    logger.info(f"Searching X for company={company}, username={x_username}")
     try:
-        logger.info(f"Searching X for company={company}, username={x_username}")
-
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             profile = None
             profile_error = None
@@ -112,43 +101,34 @@ async def search_company_x_mentions(
             )
             response.raise_for_status()
             data = response.json()
-
-        posts = _parse_x_posts(data)[:result_limit]
-        return {
-            "success": True,
-            "source": "X",
-            "query": search_query,
-            "company_name": company,
-            "username": x_username,
-            "profile": profile,
-            "profile_error": profile_error,
-            "posts": posts,
-            "items_count": len(posts),
-            "result_count": data.get("meta", {}).get("result_count", len(posts)),
-            "newest_id": data.get("meta", {}).get("newest_id"),
-            "oldest_id": data.get("meta", {}).get("oldest_id"),
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
     except httpx.HTTPStatusError as exc:
         error_msg = _format_x_http_error(exc)
         logger.warning(f"X API HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "X",
-            "status_code": exc.response.status_code,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-    except Exception as exc:
-        error_msg = redact_text(str(exc), max_chars=500)
-        logger.error(f"X search failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "X",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return source_failure("X", error_msg, status_code=exc.response.status_code)
+    except httpx.RequestError as exc:
+        error_msg = redact_transport_error(exc, _redact_x_diagnostic)
+        logger.warning(f"X transport error: {error_msg}")
+        return source_failure("X", error_msg)
+    except ValueError as exc:
+        error_msg = redact_transport_error(exc, _redact_x_diagnostic)
+        logger.warning(f"X decode error: {error_msg}")
+        return source_failure("X", error_msg)
+
+    posts = _parse_x_posts(data)[:result_limit]
+    return {
+        "success": True,
+        "source": "X",
+        "query": search_query,
+        "company_name": company,
+        "username": x_username,
+        "profile": profile,
+        "profile_error": profile_error,
+        "posts": posts,
+        "items_count": len(posts),
+        "result_count": data.get("meta", {}).get("result_count", len(posts)),
+        "newest_id": data.get("meta", {}).get("newest_id"),
+        "oldest_id": data.get("meta", {}).get("oldest_id"),
+    }
 
 
 async def _fetch_x_profile(client: httpx.AsyncClient, username: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -284,3 +264,7 @@ def _format_x_http_error(exc: httpx.HTTPStatusError) -> str:
         default = "X API rate limit or credit limit exceeded"
 
     return redacted_http_error_message(exc.response, default=default)
+
+
+def _redact_x_diagnostic(value: str) -> str:
+    return redact_text(value, max_chars=500)

@@ -19,7 +19,11 @@ from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import redacted_http_error
+from tools.research.account_research.sources._utils import (
+    redact_transport_error,
+    redacted_http_error,
+    source_failure,
+)
 from tools.research.validation import require_int_range
 
 logger = get_logger()
@@ -66,7 +70,6 @@ async def fetch_company_news_newsapi(
     Returns:
         dict with news articles and metadata
     """
-    start_time = datetime.now(timezone.utc)
     lookback_days = require_int_range(
         lookback_days,
         minimum=1,
@@ -80,89 +83,30 @@ async def fetch_company_news_newsapi(
         field_name="max_results",
     )
 
+    api_key = await resolve_external_api_key("newsapi")
+    if not api_key:
+        return source_failure("NewsAPI", "NewsAPI key is not configured")
+
+    logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
+
+    to_date = datetime.now(timezone.utc)
+    from_date = to_date - timedelta(days=lookback_days)
+
+    params = {
+        "q": f'"{company_name}"',  # Exact phrase match
+        "from": from_date.strftime("%Y-%m-%d"),
+        "to": to_date.strftime("%Y-%m-%d"),
+        "language": language,
+        "sortBy": sort_by,
+        "pageSize": max_results,  # NewsAPI max is 100
+        "apiKey": api_key,
+    }
+
     try:
-        api_key = await resolve_external_api_key("newsapi")
-        if not api_key:
-            return {
-                "success": False,
-                "error": "NewsAPI key is not configured",
-                "source": "NewsAPI",
-            }
-
-        logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
-
-        # Calculate date range
-        to_date = datetime.now(timezone.utc)
-        from_date = to_date - timedelta(days=lookback_days)
-
-        # Build query
-        params = {
-            "q": f'"{company_name}"',  # Exact phrase match
-            "from": from_date.strftime("%Y-%m-%d"),
-            "to": to_date.strftime("%Y-%m-%d"),
-            "language": language,
-            "sortBy": sort_by,
-            "pageSize": max_results,  # NewsAPI max is 100
-            "apiKey": api_key,
-        }
-
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(f"{NEWSAPI_BASE_URL}/everything", params=params)
             response.raise_for_status()
             data = response.json()
-        if not isinstance(data, dict):
-            return {
-                "success": False,
-                "error": "NewsAPI returned an invalid response",
-                "source": "NewsAPI",
-                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-            }
-
-        # Check API response status
-        if data.get("status") != "ok":
-            return {
-                "success": False,
-                "error": data.get("message", "Unknown NewsAPI error"),
-                "source": "NewsAPI",
-                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-            }
-
-        # Parse articles
-        articles = []
-        for article in data.get("articles", []):
-            if not isinstance(article, dict):
-                continue
-            if not article.get("title") and not article.get("description"):
-                continue
-            source = article.get("source") if isinstance(article.get("source"), dict) else {}
-
-            articles.append(
-                {
-                    "title": article.get("title"),
-                    "description": article.get("description"),
-                    "content": article.get("content"),
-                    "url": article.get("url"),
-                    "image_url": article.get("urlToImage"),
-                    "published_at": article.get("publishedAt"),
-                    "source": {
-                        "id": source.get("id"),
-                        "name": source.get("name"),
-                    },
-                    "author": article.get("author"),
-                }
-            )
-
-        return {
-            "success": True,
-            "source": "NewsAPI",
-            "total_results": data.get("totalResults", 0),
-            "articles": articles[:max_results],
-            "query": company_name,
-            "date_range": {"from": from_date.isoformat(), "to": to_date.isoformat()},
-            "items_count": len(articles),
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
     except httpx.HTTPStatusError as e:
         error_msg = redacted_http_error(e.response, _redact_newsapi_text)
         if e.response.status_code == 401:
@@ -171,19 +115,52 @@ async def fetch_company_news_newsapi(
             error_msg = "NewsAPI rate limit exceeded (100 requests/day on free tier)"
 
         logger.warning(f"NewsAPI HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "NewsAPI",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return source_failure("NewsAPI", error_msg)
+    except httpx.RequestError as e:
+        error_msg = redact_transport_error(e, _redact_newsapi_text)
+        logger.warning(f"NewsAPI transport error: {error_msg}")
+        return source_failure("NewsAPI", error_msg)
+    except ValueError as e:
+        error_msg = redact_transport_error(e, _redact_newsapi_text)
+        logger.warning(f"NewsAPI decode error: {error_msg}")
+        return source_failure("NewsAPI", error_msg)
 
-    except Exception as e:
-        error_msg = _redact_newsapi_text(str(e))
-        logger.error(f"NewsAPI fetch failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "NewsAPI",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+    if not isinstance(data, dict):
+        return source_failure("NewsAPI", "NewsAPI returned an invalid response")
+
+    if data.get("status") != "ok":
+        return source_failure("NewsAPI", data.get("message", "Unknown NewsAPI error"))
+
+    articles = []
+    for article in data.get("articles", []):
+        if not isinstance(article, dict):
+            continue
+        if not article.get("title") and not article.get("description"):
+            continue
+        source = article.get("source") if isinstance(article.get("source"), dict) else {}
+
+        articles.append(
+            {
+                "title": article.get("title"),
+                "description": article.get("description"),
+                "content": article.get("content"),
+                "url": article.get("url"),
+                "image_url": article.get("urlToImage"),
+                "published_at": article.get("publishedAt"),
+                "source": {
+                    "id": source.get("id"),
+                    "name": source.get("name"),
+                },
+                "author": article.get("author"),
+            }
+        )
+
+    return {
+        "success": True,
+        "source": "NewsAPI",
+        "total_results": data.get("totalResults", 0),
+        "articles": articles[:max_results],
+        "query": company_name,
+        "date_range": {"from": from_date.isoformat(), "to": to_date.isoformat()},
+        "items_count": len(articles),
+    }

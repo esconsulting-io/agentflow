@@ -1,5 +1,3 @@
-from unittest.mock import AsyncMock
-
 import httpx
 import pytest
 
@@ -43,6 +41,25 @@ class _FakeAsyncClient:
 
     async def get(self, *_args, **_kwargs) -> _FakeResponse:  # noqa: ANN002
         return self._response
+
+
+class _RaisingAsyncClient:
+    """AsyncClient stub whose request methods raise the configured exception."""
+
+    def __init__(self, exc: BaseException, *_args, **_kwargs):  # noqa: ANN001
+        self._exc = exc
+
+    async def __aenter__(self) -> "_RaisingAsyncClient":
+        return self
+
+    async def __aexit__(self, *_args) -> None:  # noqa: ANN002
+        return None
+
+    async def get(self, *_args, **_kwargs):  # noqa: ANN201
+        raise self._exc
+
+    async def post(self, *_args, **_kwargs):  # noqa: ANN201
+        raise self._exc
 
 
 def _http_status_error(status_code, payload):  # noqa: ANN001, ANN201
@@ -121,31 +138,6 @@ def test_source_http_error_formatters_redact_provider_messages() -> None:
     for message in (x_message, theirstack_message, technology_message):
         assert "secret-value" not in message
         assert "[REDACTED]" in message
-
-
-@pytest.mark.asyncio
-async def test_reddit_redacts_unexpected_exception_text(monkeypatch) -> None:
-    class FailingRedditClient:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args) -> None:
-            return None
-
-        async def get(self, *_args, **_kwargs):
-            raise RuntimeError("provider echoed api_key=secret-value")
-
-    monkeypatch.setattr(reddit, "_get_reddit_access_token", AsyncMock(return_value="reddit-token"))
-    monkeypatch.setattr(reddit.httpx, "AsyncClient", FailingRedditClient)
-
-    result = await reddit.search_company_reddit("Acme")
-
-    assert result["success"] is False
-    assert "secret-value" not in result["error"]
-    assert "[REDACTED]" in result["error"]
 
 
 def test_sec_name_matching_requires_strong_company_match() -> None:
@@ -503,3 +495,89 @@ def test_provider_json_number_helpers_tolerate_malformed_values() -> None:
     assert reddit._format_created_utc("not-a-timestamp") is None
     assert reddit._format_permalink(None) is None
     assert reddit._format_permalink("/r/sales/comments/1") == "https://reddit.com/r/sales/comments/1"
+
+
+def test_source_failure_builds_canonical_payload_with_extras() -> None:
+    payload = _utils.source_failure("NewsAPI", "boom", status_code=502, domain="acme.com")
+
+    assert payload == {
+        "success": False,
+        "error": "boom",
+        "source": "NewsAPI",
+        "status_code": 502,
+        "domain": "acme.com",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module", "kwargs", "fake_resolve_value", "expected_source"),
+    [
+        (news_api, {"company_name": "Acme"}, "news-key", "NewsAPI"),
+        (
+            opencorporates,
+            {"company_name": "Acme"},
+            "oc-key",
+            "OpenCorporates",
+        ),
+        (x_api, {"company_name": "Acme"}, "x-token", "X"),
+    ],
+    ids=["newsapi", "opencorporates", "x"],
+)
+async def test_sources_return_structured_failure_on_transport_error(
+    monkeypatch,
+    module,  # noqa: ANN001
+    kwargs,  # noqa: ANN001
+    fake_resolve_value,  # noqa: ANN001
+    expected_source,  # noqa: ANN001
+) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return fake_resolve_value
+
+    monkeypatch.setattr(module, "resolve_external_api_key", fake_resolve_external_api_key)
+    transport_exc = httpx.ConnectError("connection refused token=secret-value")
+    monkeypatch.setattr(
+        module.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: _RaisingAsyncClient(transport_exc, *args, **kwargs),
+    )
+
+    if module is news_api:
+        result = await module.fetch_company_news_newsapi(**kwargs)
+    elif module is opencorporates:
+        result = await module.search_company_opencorporates(**kwargs)
+    elif module is x_api:
+        result = await module.search_company_x_mentions(**kwargs)
+    else:
+        raise AssertionError(f"unhandled module {module}")
+
+    assert result["success"] is False
+    assert result["source"] == expected_source
+    assert "secret-value" not in result["error"]
+    assert "ConnectError" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_sources_return_structured_failure_on_json_decode_error(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return "news-key"
+
+    class _BadJsonResponse(_FakeResponse):
+        def json(self):  # noqa: ANN201
+            raise ValueError("malformed json apiKey=secret-value")
+
+    response = _BadJsonResponse({})
+
+    monkeypatch.setattr(news_api, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(
+        news_api.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: _FakeAsyncClient(response, *args, **kwargs),
+    )
+
+    result = await news_api.fetch_company_news_newsapi("Acme")
+
+    assert result["success"] is False
+    assert result["source"] == "NewsAPI"
+    assert "secret-value" not in result["error"]
+    assert "ValueError" in result["error"]

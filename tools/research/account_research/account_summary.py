@@ -9,7 +9,7 @@ the chat-based flow produces identical context to the account details page.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from typing import Any
 
@@ -32,6 +32,7 @@ from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.research.account_research._contracts import AccountId, require_account_id
+from tools.research.account_research.sources._utils import is_cache_fresh
 
 # Recommendation types — must stay in sync with SUMMARY_SYSTEM_PROMPT and
 # the frontend recommendation renderer (snc-spa renders per-type cards).
@@ -336,7 +337,7 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         logger.warning(f"Failed to read cached account summary timestamp for {account_id}: {e}")
         return None
     generated_at = generated_at or parsed.get("generated_at")
-    if not _is_cache_fresh(generated_at, max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS):
+    if not is_cache_fresh(generated_at, max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS):
         return None
 
     return {
@@ -348,27 +349,3 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         "cached_at": generated_at or "",
         "cached": True,
     }
-
-
-def _is_cache_fresh(generated_at: Any, *, max_age_days: int) -> bool:
-    generated_at_dt = _parse_cache_timestamp(generated_at)
-    if generated_at_dt is None:
-        return False
-    return datetime.now(timezone.utc) - generated_at_dt <= timedelta(days=max_age_days)
-
-
-def _parse_cache_timestamp(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if not isinstance(value, str):
-        return None
-    if not value or value != value.strip():
-        return None
-    candidate = value
-    if candidate.upper().endswith("Z"):
-        candidate = f"{candidate[:-1]}+00:00"
-    try:
-        parsed = datetime.fromisoformat(candidate)
-    except ValueError:
-        return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)

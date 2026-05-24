@@ -7,7 +7,6 @@ Setup: add a tenant TechnologyChecker key or set TECHNOLOGYCHECKER_API_KEY as th
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
 from typing import Any, Literal
 
 import httpx
@@ -16,7 +15,11 @@ from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import redacted_http_error_message
+from tools.research.account_research.sources._utils import (
+    redact_transport_error,
+    redacted_http_error_message,
+    source_failure,
+)
 from tools.research.validation import ResearchDomain, require_domain
 
 logger = get_logger()
@@ -58,31 +61,22 @@ async def get_company_technology_stack(
     Returns:
         Structured technology and company enrichment payload.
     """
-    start_time = datetime.now(timezone.utc)
     api_key = await resolve_external_api_key("technologychecker")
     if not api_key:
-        return {
-            "success": False,
-            "error": "TechnologyChecker key is not configured",
-            "source": "TechnologyChecker",
-        }
+        return source_failure("TechnologyChecker", "TechnologyChecker key is not configured")
 
     try:
         domain = require_domain(domain)
     except ValueError as exc:
-        return {
-            "success": False,
-            "error": str(exc),
-            "source": "TechnologyChecker",
-        }
+        return source_failure("TechnologyChecker", str(exc))
 
     headers = {
         "Authorization": f"Bearer {api_key}",
         "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
     }
 
+    logger.info(f"Fetching TechnologyChecker data for domain={domain}")
     try:
-        logger.info(f"Fetching TechnologyChecker data for domain={domain}")
         async with httpx.AsyncClient(timeout=timeout, headers=headers, base_url=TECHNOLOGYCHECKER_BASE_URL) as client:
             stack_data, stack_error = await _fetch_domain_technologies(client, domain)
 
@@ -95,59 +89,42 @@ async def get_company_technology_stack(
             company_error = None
             if include_company_data:
                 company_data, company_error = await _fetch_company_data(client, domain)
+    except httpx.RequestError as exc:
+        error_msg = redact_transport_error(exc, _redact_technologychecker_diagnostic)
+        logger.warning(f"TechnologyChecker transport error: {error_msg}")
+        return source_failure("TechnologyChecker", error_msg, domain=domain)
+    except ValueError as exc:
+        error_msg = redact_transport_error(exc, _redact_technologychecker_diagnostic)
+        logger.warning(f"TechnologyChecker decode error: {error_msg}")
+        return source_failure("TechnologyChecker", error_msg, domain=domain)
 
-        if stack_data is None:
-            return {
-                "success": False,
-                "error": (stack_error or {}).get("error", "Technology stack not found"),
-                "source": "TechnologyChecker",
-                "domain": domain,
-                "company_data": company_data,
-                "company_error": company_error,
-                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-            }
+    if stack_data is None:
+        return source_failure(
+            "TechnologyChecker",
+            (stack_error or {}).get("error", "Technology stack not found"),
+            domain=domain,
+            company_data=company_data,
+            company_error=company_error,
+        )
 
-        technologies = _extract_technologies(stack_data)
-        return {
-            "success": True,
-            "source": "TechnologyChecker",
-            "domain": domain,
-            "used_live_detection": used_live_detection,
-            "active_technologies": technologies["active"],
-            "historical_technologies": technologies["historical"],
-            "categories": technologies["categories"],
-            "items_count": len(technologies["active"]),
-            "historical_items_count": len(technologies["historical"]),
-            "company_data": company_data,
-            "company_error": company_error,
-            "credit_estimate": _credit_estimate(
-                include_company_data=include_company_data,
-                used_live_detection=used_live_detection,
-            ),
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
-    except httpx.HTTPStatusError as exc:
-        error_msg = _format_technologychecker_http_error(exc)
-        logger.warning(f"TechnologyChecker HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "TechnologyChecker",
-            "domain": domain,
-            "status_code": exc.response.status_code,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-    except Exception as exc:
-        error_msg = redact_text(str(exc), max_chars=500)
-        logger.error(f"TechnologyChecker lookup failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "TechnologyChecker",
-            "domain": domain,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+    technologies = _extract_technologies(stack_data)
+    return {
+        "success": True,
+        "source": "TechnologyChecker",
+        "domain": domain,
+        "used_live_detection": used_live_detection,
+        "active_technologies": technologies["active"],
+        "historical_technologies": technologies["historical"],
+        "categories": technologies["categories"],
+        "items_count": len(technologies["active"]),
+        "historical_items_count": len(technologies["historical"]),
+        "company_data": company_data,
+        "company_error": company_error,
+        "credit_estimate": _credit_estimate(
+            include_company_data=include_company_data,
+            used_live_detection=used_live_detection,
+        ),
+    }
 
 
 async def _fetch_domain_technologies(
@@ -269,3 +246,7 @@ def _format_technologychecker_http_error(exc: httpx.HTTPStatusError) -> str:
         default = "TechnologyChecker rate limit or credit limit exceeded"
 
     return redacted_http_error_message(exc.response, default=default, message_keys=("message", "error", "detail"))
+
+
+def _redact_technologychecker_diagnostic(value: str) -> str:
+    return redact_text(value, max_chars=500)

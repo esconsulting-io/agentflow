@@ -15,6 +15,10 @@ import httpx
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from tools.research.account_research.sources._utils import (
+    redact_transport_error,
+    source_failure,
+)
 
 logger = get_logger()
 
@@ -67,85 +71,66 @@ async def fetch_company_filings_sec(
     Returns:
         dict with SEC filings data
     """
-    start_time = datetime.now(timezone.utc)
-
     if not filing_types:
         filing_types = ["10-K", "10-Q", "8-K", "DEF 14A"]
 
+    logger.info(f"Fetching SEC EDGAR filings for company={company_name}, ticker={stock_ticker}, cik={cik}")
+
+    if not cik:
+        if stock_ticker:
+            cik = await _search_cik_by_ticker(stock_ticker, timeout)
+        elif company_name:
+            cik = await _search_cik_by_name(company_name, timeout)
+        else:
+            return source_failure("SEC EDGAR", "Must provide company_name, stock_ticker, or cik")
+
+    if not cik:
+        domain_hint = f", domain={company_domain}" if company_domain else ""
+        return source_failure(
+            "SEC EDGAR",
+            f"Could not find CIK for company={company_name}, ticker={stock_ticker}{domain_hint}",
+        )
+
+    submissions_url = f"{SEC_BASE_URL}/submissions/CIK{cik.zfill(10)}.json"
+
+    await _rate_limit()
     try:
-        logger.info(f"Fetching SEC EDGAR filings for company={company_name}, ticker={stock_ticker}, cik={cik}")
-
-        # Step 1: If we don't have CIK, search for it
-        if not cik:
-            if stock_ticker:
-                cik = await _search_cik_by_ticker(stock_ticker, timeout)
-            elif company_name:
-                cik = await _search_cik_by_name(company_name, timeout)
-            else:
-                return {
-                    "success": False,
-                    "error": "Must provide company_name, stock_ticker, or cik",
-                    "source": "SEC EDGAR",
-                }
-
-        if not cik:
-            domain_hint = f", domain={company_domain}" if company_domain else ""
-            return {
-                "success": False,
-                "error": f"Could not find CIK for company={company_name}, ticker={stock_ticker}{domain_hint}",
-                "source": "SEC EDGAR",
-            }
-
-        # Step 2: Fetch company submissions
-        submissions_url = f"{SEC_BASE_URL}/submissions/CIK{cik.zfill(10)}.json"
-
-        await _rate_limit()
         async with httpx.AsyncClient(timeout=timeout) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(submissions_url, headers=headers)
             response.raise_for_status()
             data = response.json()
-
-        # Step 3: Parse and filter filings
-        filings = _parse_sec_filings(data, filing_types, lookback_days)
-
-        return {
-            "success": True,
-            "source": "SEC EDGAR",
-            "company_name": data.get("name"),
-            "cik": cik,
-            "sic": data.get("sic"),
-            "sic_description": data.get("sicDescription"),
-            "filings": filings,
-            "company_info": {
-                "ein": data.get("ein"),
-                "fiscal_year_end": data.get("fiscalYearEnd"),
-                "state_of_incorporation": data.get("stateOfIncorporation"),
-                "business_address": data.get("addresses", {}).get("business"),
-            },
-            "items_count": len(filings),
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
     except httpx.HTTPStatusError as e:
         error_msg = _redact_sec_diagnostic(f"HTTP {e.response.status_code}: {e}")
         logger.warning(f"SEC EDGAR HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "SEC EDGAR",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return source_failure("SEC EDGAR", error_msg)
+    except httpx.RequestError as e:
+        error_msg = redact_transport_error(e, _redact_sec_diagnostic)
+        logger.warning(f"SEC EDGAR transport error: {error_msg}")
+        return source_failure("SEC EDGAR", error_msg)
+    except ValueError as e:
+        error_msg = redact_transport_error(e, _redact_sec_diagnostic)
+        logger.warning(f"SEC EDGAR decode error: {error_msg}")
+        return source_failure("SEC EDGAR", error_msg)
 
-    except Exception as e:
-        error_msg = _redact_sec_diagnostic(e)
-        logger.error(f"SEC EDGAR fetch failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "SEC EDGAR",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+    filings = _parse_sec_filings(data, filing_types, lookback_days)
+
+    return {
+        "success": True,
+        "source": "SEC EDGAR",
+        "company_name": data.get("name"),
+        "cik": cik,
+        "sic": data.get("sic"),
+        "sic_description": data.get("sicDescription"),
+        "filings": filings,
+        "company_info": {
+            "ein": data.get("ein"),
+            "fiscal_year_end": data.get("fiscalYearEnd"),
+            "state_of_incorporation": data.get("stateOfIncorporation"),
+            "business_address": data.get("addresses", {}).get("business"),
+        },
+        "items_count": len(filings),
+    }
 
 
 async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:

@@ -22,7 +22,12 @@ from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
-from tools.research.account_research.sources._utils import finite_json_number, json_int
+from tools.research.account_research.sources._utils import (
+    finite_json_number,
+    json_int,
+    redact_transport_error,
+    source_failure,
+)
 from tools.research.validation import require_int_range
 
 logger = get_logger()
@@ -64,40 +69,32 @@ async def search_company_reddit(
     Returns:
         dict with Reddit posts and metadata
     """
-    start_time = datetime.now(timezone.utc)
     result_limit = require_int_range(limit, minimum=1, maximum=REDDIT_MAX_RESULTS, field_name="limit")
 
+    access_token = await _get_reddit_access_token(timeout)
+    if not access_token:
+        return source_failure("Reddit", "Reddit API credentials are not configured")
+
+    logger.info(f"Searching Reddit for: {company_name}")
+
+    query = f'"{company_name}"'
+    if subreddits:
+        query += f" subreddit:{'+'.join(subreddits)}"
+
+    user_agent = await resolve_external_api_key("reddit_user_agent") or "AccountResearch/1.0"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "User-Agent": user_agent,
+    }
+
+    params = {
+        "q": query,
+        "limit": result_limit,
+        "sort": sort,
+        "t": time_filter,
+    }
+
     try:
-        # Get OAuth token
-        access_token = await _get_reddit_access_token(timeout)
-        if not access_token:
-            return {
-                "success": False,
-                "error": "Reddit API credentials are not configured",
-                "source": "Reddit",
-            }
-
-        logger.info(f"Searching Reddit for: {company_name}")
-
-        # Build search query
-        query = f'"{company_name}"'
-        if subreddits:
-            query += f" subreddit:{'+'.join(subreddits)}"
-
-        # Make API request
-        user_agent = await resolve_external_api_key("reddit_user_agent") or "AccountResearch/1.0"
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "User-Agent": user_agent,
-        }
-
-        params = {
-            "q": query,
-            "limit": result_limit,
-            "sort": sort,
-            "t": time_filter,
-        }
-
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(
                 f"{REDDIT_OAUTH_URL}/search",
@@ -106,80 +103,74 @@ async def search_company_reddit(
             )
             response.raise_for_status()
             data = response.json()
-
-        # Parse posts
-        posts = []
-        for child in data.get("data", {}).get("children", []):
-            if not isinstance(child, dict):
-                continue
-            post_data = child.get("data", {})
-            if not isinstance(post_data, dict):
-                continue
-            score = json_int(post_data.get("score"))
-            upvote_ratio = finite_json_number(post_data.get("upvote_ratio"))
-            num_comments = json_int(post_data.get("num_comments"))
-
-            posts.append(
-                {
-                    "title": post_data.get("title"),
-                    "selftext": post_data.get("selftext"),
-                    "subreddit": post_data.get("subreddit"),
-                    "author": post_data.get("author"),
-                    "score": score,
-                    "upvote_ratio": upvote_ratio,
-                    "num_comments": num_comments,
-                    "created_utc": _format_created_utc(post_data.get("created_utc")),
-                    "permalink": _format_permalink(post_data.get("permalink")),
-                    "url": post_data.get("url"),
-                    "is_self": post_data.get("is_self"),
-                }
-            )
-
-        # Calculate sentiment indicators
-        total_score = sum(post["score"] for post in posts)
-        upvote_ratios = [post["upvote_ratio"] for post in posts if post["upvote_ratio"] is not None]
-        avg_upvote_ratio = sum(upvote_ratios) / len(upvote_ratios) if upvote_ratios else 0
-
-        return {
-            "success": True,
-            "source": "Reddit",
-            "query": company_name,
-            "posts": posts,
-            "items_count": len(posts),
-            "sentiment_indicators": {
-                "total_score": total_score,
-                "avg_upvote_ratio": round(avg_upvote_ratio, 2),
-                "total_comments": sum(post["num_comments"] for post in posts),
-            },
-            "subreddits_searched": subreddits or ["all"],
-            "time_filter": time_filter,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
     except httpx.HTTPStatusError as e:
-        error_msg = f"HTTP {e.response.status_code}: {str(e)}"
+        error_msg = _redact_reddit_diagnostic(f"HTTP {e.response.status_code}: {e}")
         if e.response.status_code == 401:
             error_msg = "Reddit API authentication failed - check credentials"
         elif e.response.status_code == 429:
             error_msg = "Reddit rate limit exceeded (100/min with OAuth, 10/min without)"
 
         logger.warning(f"Reddit API HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "Reddit",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return source_failure("Reddit", error_msg)
+    except httpx.RequestError as e:
+        error_msg = redact_transport_error(e, _redact_reddit_diagnostic)
+        logger.warning(f"Reddit transport error: {error_msg}")
+        return source_failure("Reddit", error_msg)
+    except ValueError as e:
+        error_msg = redact_transport_error(e, _redact_reddit_diagnostic)
+        logger.warning(f"Reddit decode error: {error_msg}")
+        return source_failure("Reddit", error_msg)
 
-    except Exception as e:
-        error_msg = redact_text(str(e), max_chars=500)
-        logger.error(f"Reddit search failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "Reddit",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+    posts = []
+    for child in data.get("data", {}).get("children", []):
+        if not isinstance(child, dict):
+            continue
+        post_data = child.get("data", {})
+        if not isinstance(post_data, dict):
+            continue
+        score = json_int(post_data.get("score"))
+        upvote_ratio = finite_json_number(post_data.get("upvote_ratio"))
+        num_comments = json_int(post_data.get("num_comments"))
+
+        posts.append(
+            {
+                "title": post_data.get("title"),
+                "selftext": post_data.get("selftext"),
+                "subreddit": post_data.get("subreddit"),
+                "author": post_data.get("author"),
+                "score": score,
+                "upvote_ratio": upvote_ratio,
+                "num_comments": num_comments,
+                "created_utc": _format_created_utc(post_data.get("created_utc")),
+                "permalink": _format_permalink(post_data.get("permalink")),
+                "url": post_data.get("url"),
+                "is_self": post_data.get("is_self"),
+            }
+        )
+
+    # Calculate sentiment indicators
+    total_score = sum(post["score"] for post in posts)
+    upvote_ratios = [post["upvote_ratio"] for post in posts if post["upvote_ratio"] is not None]
+    avg_upvote_ratio = sum(upvote_ratios) / len(upvote_ratios) if upvote_ratios else 0
+
+    return {
+        "success": True,
+        "source": "Reddit",
+        "query": company_name,
+        "posts": posts,
+        "items_count": len(posts),
+        "sentiment_indicators": {
+            "total_score": total_score,
+            "avg_upvote_ratio": round(avg_upvote_ratio, 2),
+            "total_comments": sum(post["num_comments"] for post in posts),
+        },
+        "subreddits_searched": subreddits or ["all"],
+        "time_filter": time_filter,
+    }
+
+
+def _redact_reddit_diagnostic(value: Any) -> str:
+    return redact_text(str(value), max_chars=500)
 
 
 def _format_created_utc(value: Any) -> str | None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 import json
 from math import isfinite
 from typing import Any
@@ -80,6 +81,26 @@ def preview_text(value: object, max_chars: int = 500) -> str | None:
     return f"{compact[: max_chars - 3].rstrip()}..."
 
 
+def source_failure(source: str, error: str, **extra: Any) -> dict[str, Any]:
+    """Build the canonical ``{success: False, error, source}`` payload.
+
+    Extra keys (``status_code``, ``domain``, ``company_name`` etc.) are merged so
+    callers can attach the same diagnostic context they always have.
+    """
+    payload: dict[str, Any] = {
+        "success": False,
+        "error": error,
+        "source": source,
+    }
+    payload.update(extra)
+    return payload
+
+
+def redact_transport_error(exc: BaseException, redact_text_fn: Callable[[str], str]) -> str:
+    """Format a non-status httpx/JSON error message without leaking secrets."""
+    return redact_text_fn(f"{type(exc).__name__}: {exc}")
+
+
 def redacted_http_error(response: Any, redact_text_fn: Callable[[str], str]) -> str:
     """Format an HTTP error body without leaking provider credentials."""
     try:
@@ -95,6 +116,32 @@ def redacted_http_error(response: Any, redact_text_fn: Callable[[str], str]) -> 
         body_text = redact_text_fn(body_text)
 
     return f"HTTP {getattr(response, 'status_code', 'unknown')}: {body_text}"
+
+
+def is_cache_fresh(generated_at: Any, *, max_age_days: int) -> bool:
+    """Return True when ``generated_at`` is within ``max_age_days`` of now."""
+    generated_at_dt = parse_cache_timestamp(generated_at)
+    if generated_at_dt is None:
+        return False
+    return datetime.now(timezone.utc) - generated_at_dt <= timedelta(days=max_age_days)
+
+
+def parse_cache_timestamp(value: Any) -> datetime | None:
+    """Coerce a cached timestamp value to a UTC ``datetime`` or ``None``."""
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate:
+        return None
+    if candidate.upper().endswith("Z"):
+        candidate = f"{candidate[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def redacted_http_error_message(

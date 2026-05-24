@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from typing import Any
 
@@ -32,7 +32,11 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.records.queries import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
-from tools.research.account_research.sources._utils import domain_from_url, preview_text
+from tools.research.account_research.sources._utils import (
+    domain_from_url,
+    is_cache_fresh,
+    preview_text,
+)
 from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
 from tools.research.account_research.sources.reddit import search_company_reddit
 from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
@@ -336,7 +340,7 @@ async def _read_cached_company_news(
         logger.warning(f"Failed to read cached company news timestamp for {account_id}: {e}")
         return None
     generated_at = generated_at or parsed.get("generated_at")
-    if not _is_cache_fresh(generated_at, max_age_days=COMPANY_NEWS_CACHE_MAX_AGE_DAYS):
+    if not is_cache_fresh(generated_at, max_age_days=COMPANY_NEWS_CACHE_MAX_AGE_DAYS):
         return None
 
     return {
@@ -843,30 +847,6 @@ def _source_datetime(value: Any) -> datetime | None:
         except ValueError:
             return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
-def _is_cache_fresh(generated_at: Any, *, max_age_days: int) -> bool:
-    generated_at_dt = _parse_cache_timestamp(generated_at)
-    if generated_at_dt is None:
-        return False
-    return datetime.now(timezone.utc) - generated_at_dt <= timedelta(days=max_age_days)
-
-
-def _parse_cache_timestamp(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if not isinstance(value, str):
-        return None
-    candidate = value.strip()
-    if not candidate:
-        return None
-    if candidate.upper().endswith("Z"):
-        candidate = f"{candidate[:-1]}+00:00"
-    try:
-        parsed = datetime.fromisoformat(candidate)
-    except ValueError:
-        return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------

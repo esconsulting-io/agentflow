@@ -7,7 +7,6 @@ Setup: add a tenant TheirStack key or set THEIRSTACK_API_KEY as the platform def
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
 import re
 from typing import Annotated, Any
 
@@ -21,7 +20,9 @@ from framework.services.tenant_external_api_key_service import resolve_external_
 from tools.research.account_research.sources._utils import (
     domain_from_url,
     preview_text,
+    redact_transport_error,
     redacted_http_error_message,
+    source_failure,
 )
 from tools.research.validation import ResearchDomain, require_domain, require_int_range
 
@@ -72,33 +73,20 @@ async def search_company_job_postings(
     Returns:
         Structured job postings and hiring-signal aggregates.
     """
-    start_time = datetime.now(timezone.utc)
     posted_within_days = _require_posted_within_days(posted_within_days)
     limit = _require_limit(limit)
 
     api_key = await resolve_external_api_key("theirstack")
     if not api_key:
-        return {
-            "success": False,
-            "error": "TheirStack key is not configured",
-            "source": "TheirStack",
-        }
+        return source_failure("TheirStack", "TheirStack key is not configured")
 
     try:
         domain = require_domain(domain) if domain else None
     except ValueError as exc:
-        return {
-            "success": False,
-            "error": str(exc),
-            "source": "TheirStack",
-        }
+        return source_failure("TheirStack", str(exc))
     company = company_name.strip() if company_name else None
     if not domain and not company:
-        return {
-            "success": False,
-            "error": "Provide either company_name or domain",
-            "source": "TheirStack",
-        }
+        return source_failure("TheirStack", "Provide either company_name or domain")
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -116,8 +104,8 @@ async def search_company_job_postings(
         limit=limit,
     )
 
+    logger.info(f"Fetching TheirStack job postings for company={company}, domain={domain}")
     try:
-        logger.info(f"Fetching TheirStack job postings for company={company}, domain={domain}")
         async with httpx.AsyncClient(timeout=timeout, headers=headers, base_url=THEIRSTACK_BASE_URL) as client:
             response_payload = None
             used_attempt = None
@@ -128,52 +116,45 @@ async def search_company_job_postings(
                 used_attempt = attempt
                 if response_payload.get("data"):
                     break
-
-        jobs = _parse_jobs((response_payload or {}).get("data") or [], include_descriptions=include_descriptions)
-        return {
-            "success": True,
-            "source": "TheirStack",
-            "company_name": company,
-            "domain": domain,
-            "jobs": jobs,
-            "items_count": len(jobs),
-            "metadata": (response_payload or {}).get("metadata") or {},
-            "filters": {
-                "job_titles": job_titles or [],
-                "keywords": keywords or [],
-                "locations": locations or [],
-                "posted_within_days": posted_within_days,
-                "limit": limit,
-                "used_query": (used_attempt or {}).get("label"),
-            },
-            "hiring_signals": _summarize_hiring_signals(jobs),
-            "credit_estimate": len(jobs),
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-
     except httpx.HTTPStatusError as exc:
         error_msg = _format_theirstack_http_error(exc)
         logger.warning(f"TheirStack API HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "TheirStack",
-            "company_name": company,
-            "domain": domain,
-            "status_code": exc.response.status_code,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
-    except Exception as exc:
-        error_msg = redact_text(str(exc), max_chars=500)
-        logger.error(f"TheirStack job lookup failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "TheirStack",
-            "company_name": company,
-            "domain": domain,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return source_failure(
+            "TheirStack",
+            error_msg,
+            company_name=company,
+            domain=domain,
+            status_code=exc.response.status_code,
+        )
+    except httpx.RequestError as exc:
+        error_msg = redact_transport_error(exc, _redact_theirstack_diagnostic)
+        logger.warning(f"TheirStack transport error: {error_msg}")
+        return source_failure("TheirStack", error_msg, company_name=company, domain=domain)
+    except ValueError as exc:
+        error_msg = redact_transport_error(exc, _redact_theirstack_diagnostic)
+        logger.warning(f"TheirStack decode error: {error_msg}")
+        return source_failure("TheirStack", error_msg, company_name=company, domain=domain)
+
+    jobs = _parse_jobs((response_payload or {}).get("data") or [], include_descriptions=include_descriptions)
+    return {
+        "success": True,
+        "source": "TheirStack",
+        "company_name": company,
+        "domain": domain,
+        "jobs": jobs,
+        "items_count": len(jobs),
+        "metadata": (response_payload or {}).get("metadata") or {},
+        "filters": {
+            "job_titles": job_titles or [],
+            "keywords": keywords or [],
+            "locations": locations or [],
+            "posted_within_days": posted_within_days,
+            "limit": limit,
+            "used_query": (used_attempt or {}).get("label"),
+        },
+        "hiring_signals": _summarize_hiring_signals(jobs),
+        "credit_estimate": len(jobs),
+    }
 
 
 def _build_query_attempts(
@@ -387,3 +368,7 @@ def _format_theirstack_http_error(exc: httpx.HTTPStatusError) -> str:
         default = "TheirStack rate limit exceeded"
 
     return redacted_http_error_message(exc.response, default=default)
+
+
+def _redact_theirstack_diagnostic(value: str) -> str:
+    return redact_text(value, max_chars=500)
