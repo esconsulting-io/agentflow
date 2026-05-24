@@ -43,8 +43,9 @@ DEV_TENANT_NAME=agentflow
 DEV_USER_ID=local-dev
 ```
 
-For production, send a valid Auth0 bearer token configured for
-`AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, and `AUTH0_ISSUER`.
+For production, send a valid Auth0 bearer token whose issuer/audience pair
+is enrolled in `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` (user routes) or
+`AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` (machine-to-machine routes).
 
 ## Podcast Tool Fails With FFmpeg
 

@@ -446,8 +446,8 @@ def _validate_production_security_config() -> None:
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
     required = {
-        "AUTH0_DOMAIN": settings.AUTH0_DOMAIN,
-        "AUTH0_AUDIENCE": settings.AUTH0_AUDIENCE,
+        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
+        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
         "ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY"),
     }
     missing = [name for name, value in required.items() if not value]
