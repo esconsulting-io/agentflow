@@ -2,7 +2,25 @@
 Utility functions for prompt building.
 """
 
+from html import escape
 from typing import Any
+
+
+def xml_attr(value: Any) -> str:
+    """Escape a value for use as a model-visible XML-like attribute.
+
+    Drops newlines (collapsed to spaces), strips surrounding whitespace, and
+    HTML-escapes quotes/ampersands so the rendered attribute round-trips
+    through XML parsers.
+
+    ``None`` renders as the empty string. Other falsy primitives — ``False``,
+    ``0``, ``0.0`` — render via ``str(value)`` (``"False"`` / ``"0"`` / ``"0.0"``).
+    Silently substituting those for ``""`` would lose meaningful state on
+    context attributes (e.g. ``active="False"``, ``count="0"``).
+    """
+    if value is None:
+        return ""
+    return escape(str(value).replace("\n", " ").strip(), quote=True)
 
 
 def format_conversation_history(messages: list[dict[str, Any]], max_messages: int = 10) -> str:
@@ -60,4 +78,5 @@ def format_conversation_history(messages: list[dict[str, Any]], max_messages: in
 
 __all__ = [
     "format_conversation_history",
+    "xml_attr",
 ]

@@ -13,9 +13,9 @@ import re
 from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
-from framework.context.resolvers._formatting import xml_attr
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.utils import xml_attr
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()

@@ -42,7 +42,7 @@ import inspect
 import os
 import time
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 from urllib.parse import urlparse
 import warnings
 
@@ -73,7 +73,6 @@ from framework.context.tool_context import (
     get_user_id,
 )
 from framework.llm.http_client import install_shared_http_client
-from framework.llm.llm_protocol import ResponseMetadata
 from framework.llm.model_registry import (
     get_model_context_window,
     get_model_provider,
@@ -116,6 +115,28 @@ warnings.filterwarnings(
 )
 
 logger = get_logger()
+
+
+class ResponseMetadata(TypedDict, total=False):
+    """Per-turn metadata exchanged between Agent and the LiteLLM Responses API.
+
+    Input keys are populated by the caller before ``create_response``; output
+    keys are written as the stream is consumed.
+
+    - ``previous_response_id`` (input): server-side continuation pointer for
+      providers that manage Responses-API state (OpenAI, xAI).
+    - ``response_id`` (output): provider-assigned id of the completed response.
+    - ``reasoning_summary`` (output): provider reasoning summary text, if any.
+    - ``_usage`` (output): provider-reported token usage forwarded from
+      ``response.completed``; underscore-prefixed so it is treated as an
+      internal channel between ``create_response`` and the streaming-metrics
+      wrapper (``_wrap_stream_with_metrics``) rather than a public field.
+    """
+
+    previous_response_id: str
+    response_id: str
+    reasoning_summary: str
+    _usage: dict[str, int]
 
 
 def _redact_provider_diagnostic(error: BaseException | str) -> str:
@@ -3380,25 +3401,31 @@ class LiteLLMService:
     ) -> None:
         """Extract reasoning summary from response output items.
 
-        OpenAI/xAI Responses API ships reasoning as ``summary[].text``. Only
-        these providers reach this dispatch path (see
-        ``_supports_previous_response_id``).
+        OpenAI/xAI Responses API ships reasoning as ``summary[].text``. The
+        LiteLLM bridge can surface the same summary as ``content[].text``.
 
-        If a reasoning output item is present but its ``summary[].text`` shape
-        is broken, raise ``ValueError`` — silently dropping the reasoning
-        would hide a provider-shape regression. Output lists with no
-        reasoning items at all are a normal case (not every turn produces
-        reasoning) and return without modifying ``response_metadata``.
+        If a reasoning output item is present but neither supported text shape
+        is available, raise ``ValueError`` — silently dropping the reasoning
+        would hide a provider-shape regression. Output lists with no reasoning
+        items at all are a normal case (not every turn produces reasoning) and
+        return without modifying ``response_metadata``.
         """
         for output_item in output_items:
             if getattr(output_item, "type", "") != "reasoning":
                 continue
             summary_list = getattr(output_item, "summary", None)
-            if not summary_list:
-                raise ValueError("Reasoning output item missing 'summary' list — provider shape regression")
-            texts = [s.text for s in summary_list if hasattr(s, "text") and s.text]
+            texts = [summary.text for summary in summary_list or [] if hasattr(summary, "text") and summary.text]
             if not texts:
-                raise ValueError("Reasoning output item 'summary' entries missing 'text' — provider shape regression")
+                content_list = getattr(output_item, "content", None)
+                texts = [
+                    content.text
+                    for content in content_list or []
+                    if getattr(content, "type", "") == "output_text" and getattr(content, "text", None)
+                ]
+            if not texts:
+                raise ValueError(
+                    "Reasoning output item missing supported summary/content text — provider shape regression"
+                )
             response_metadata["reasoning_summary"] = "\n".join(texts)
             return
 

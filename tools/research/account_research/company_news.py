@@ -240,10 +240,10 @@ async def _company_news_stream(
     combined_text = _build_synthesis_input(company_name, web_payload, sec_filings, public_signals, fresh_sources)
 
     yield ToolProgress(phase="synthesizing", status="Synthesizing the company news digest")
-    from framework.llm.llm_protocol import LLMService
+    from framework.llm.litellm_service import LiteLLMService
     from framework.services import ServiceRegistry
 
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     response = await llm_service.create_chat_completion(
         model=DEFAULT_TOOL_LLM_MODEL,
         messages=[

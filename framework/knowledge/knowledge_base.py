@@ -59,8 +59,6 @@ from framework.knowledge.search_orchestrator import SearchOrchestrator
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, PGVectorDB
-
-# LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import resolve_ml_app
 from framework.services import ServiceRegistry

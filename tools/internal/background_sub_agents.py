@@ -416,10 +416,10 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
         response["summary_mode"] = "unavailable"
         return response
 
-    from framework.llm.llm_protocol import LLMService
+    from framework.llm.litellm_service import LiteLLMService
     from framework.services.service_registry import ServiceRegistry
 
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     messages = [
         {"role": "system", "content": _PROGRESS_SYSTEM_PROMPT},
         *context_messages,

@@ -29,10 +29,6 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 
-def _build_execution_response_part_id(call_id: str) -> str:
-    return build_execution_response_part_id(call_id)
-
-
 def _coerce_datetime(value: datetime | str | None) -> datetime | None:
     if value is None:
         return None

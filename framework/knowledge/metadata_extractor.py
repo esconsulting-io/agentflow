@@ -160,10 +160,10 @@ class MetadataExtractor:
                 return metadata
 
             # API verified: litellm completion v1.0+
-            from framework.llm.llm_protocol import LLMService
+            from framework.llm.litellm_service import LiteLLMService
             from framework.services import ServiceRegistry
 
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
             prompt = (
                 "You are helping to catalog a document.\n"

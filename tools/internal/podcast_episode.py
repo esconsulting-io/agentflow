@@ -21,7 +21,7 @@ from framework.artifacts.progress import artifact_progress_payload, artifact_pro
 from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
-from framework.llm.llm_protocol import LLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import SupportedModelId, normalize_supported_model_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -407,7 +407,7 @@ async def _generate_script(
     voice_b_id: str,
     reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     try:
         resolved_model = await resolve_tenant_model(
             get_tenant_id(),

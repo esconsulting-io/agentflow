@@ -31,7 +31,7 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.llm.llm_protocol import LLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
@@ -470,7 +470,7 @@ async def preview_knowledge_base(
 
         # Use LLM service to refine suggestions (best‑effort; ignore errors)
         try:
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
             # Build a compact prompt from first few chunk previews
             preview_texts = []
             for f in results:

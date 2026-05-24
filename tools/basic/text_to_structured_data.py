@@ -9,7 +9,7 @@ from config.settings import DEFAULT_TOOL_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
-from framework.llm.llm_protocol import LLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.services.service_registry import ServiceRegistry
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,7 @@ async def convert_text_to_structured_data(
         field_name="description_of_fields_and_attributes",
         max_chars=MAX_STRUCTURED_DESCRIPTION_CHARS,
     )
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
     template = (
         "Extract a JSON object from the input text using this field description:\n"

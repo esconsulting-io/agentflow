@@ -17,6 +17,7 @@ from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
+from app.endpoints.shared import get_artifact_lock, release_artifact_lock
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -433,28 +434,6 @@ def _normalize_task_record_type(record_type: str | None) -> str | None:
     return mapped.get(normalized.lower(), normalized)
 
 
-async def _get_create_task_lock(artifact_id: str) -> asyncio.Lock:
-    """Get (or create) a process-local lock for task creation per artifact."""
-    async with _CREATE_TASK_LOCKS_GUARD:
-        existing_lock = _CREATE_TASK_LOCKS.get(artifact_id)
-        if existing_lock is not None:
-            return existing_lock
-        created_lock = asyncio.Lock()
-        _CREATE_TASK_LOCKS[artifact_id] = created_lock
-        return created_lock
-
-
-async def _get_schedule_meeting_lock(artifact_id: str) -> asyncio.Lock:
-    """Get (or create) a process-local lock for meeting scheduling per artifact."""
-    async with _SCHEDULE_MEETING_LOCKS_GUARD:
-        existing_lock = _SCHEDULE_MEETING_LOCKS.get(artifact_id)
-        if existing_lock is not None:
-            return existing_lock
-        created_lock = asyncio.Lock()
-        _SCHEDULE_MEETING_LOCKS[artifact_id] = created_lock
-        return created_lock
-
-
 @router.get("/types", dependencies=[Depends(get_current_user)])
 async def list_artifact_types() -> list[dict]:
     """Return artifact type specs for frontend rendering config.
@@ -802,7 +781,11 @@ async def create_task_from_artifact(
     if not name:
         raise HTTPException(status_code=400, detail="Task name is required")
 
-    creation_lock = await _get_create_task_lock(artifact_id)
+    creation_lock = await get_artifact_lock(
+        artifact_id,
+        locks=_CREATE_TASK_LOCKS,
+        guard=_CREATE_TASK_LOCKS_GUARD,
+    )
     try:
         async with creation_lock:
             artifact = await _require_artifact(artifact_id)
@@ -967,12 +950,12 @@ async def create_task_from_artifact(
                 )
                 raise HTTPException(status_code=500, detail="Failed to create task from artifact") from None
     finally:
-        # Cleanup stale lock entries after all code paths; only remove if this
-        # exact lock is currently stored and not held by another waiter/owner.
-        async with _CREATE_TASK_LOCKS_GUARD:
-            current = _CREATE_TASK_LOCKS.get(artifact_id)
-            if current is creation_lock and not creation_lock.locked():
-                _CREATE_TASK_LOCKS.pop(artifact_id, None)
+        await release_artifact_lock(
+            artifact_id,
+            creation_lock,
+            locks=_CREATE_TASK_LOCKS,
+            guard=_CREATE_TASK_LOCKS_GUARD,
+        )
 
 
 @router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingFromArtifactResponse)
@@ -1013,7 +996,11 @@ async def schedule_meeting_from_artifact(
     if not name:
         raise HTTPException(status_code=400, detail="Meeting name is required")
 
-    scheduling_lock = await _get_schedule_meeting_lock(artifact_id)
+    scheduling_lock = await get_artifact_lock(
+        artifact_id,
+        locks=_SCHEDULE_MEETING_LOCKS,
+        guard=_SCHEDULE_MEETING_LOCKS_GUARD,
+    )
     try:
         async with scheduling_lock:
             artifact = await _require_artifact(artifact_id)
@@ -1180,12 +1167,12 @@ async def schedule_meeting_from_artifact(
                 )
                 raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact") from None
     finally:
-        # Cleanup stale lock entries after all code paths; only remove if this
-        # exact lock is currently stored and not held by another waiter/owner.
-        async with _SCHEDULE_MEETING_LOCKS_GUARD:
-            current = _SCHEDULE_MEETING_LOCKS.get(artifact_id)
-            if current is scheduling_lock and not scheduling_lock.locked():
-                _SCHEDULE_MEETING_LOCKS.pop(artifact_id, None)
+        await release_artifact_lock(
+            artifact_id,
+            scheduling_lock,
+            locks=_SCHEDULE_MEETING_LOCKS,
+            guard=_SCHEDULE_MEETING_LOCKS_GUARD,
+        )
 
 
 register_artifact_action_routes(router)

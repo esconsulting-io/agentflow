@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.llm.llm_protocol import LLMService
+    from framework.llm.litellm_service import LiteLLMService
 
 logger = get_logger()
 
@@ -47,7 +47,7 @@ class BaseQueryProcessor(ABC):
     def __init__(
         self,
         config: QueryProcessorConfig | None = None,
-        llm_service: "LLMService | None" = None,
+        llm_service: "LiteLLMService | None" = None,
     ):
         """
         Initialize the query processor with configuration.
@@ -65,7 +65,7 @@ class BaseQueryProcessor(ABC):
         else:
             logger.debug(f"{self.processor_type} is disabled")
 
-    def _get_llm_service(self) -> "LLMService":
+    def _get_llm_service(self) -> "LiteLLMService":
         """
         Get the LLM service, initializing from ServiceRegistry if needed.
 
@@ -74,10 +74,10 @@ class BaseQueryProcessor(ABC):
         """
         if self._llm_service is None:
             try:
-                from framework.llm.llm_protocol import LLMService
+                from framework.llm.litellm_service import LiteLLMService
                 from framework.services import ServiceRegistry
 
-                self._llm_service = ServiceRegistry.get("llm_service", LLMService)
+                self._llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")
                 raise QueryProcessorError("LLM service not available", self.processor_type, "initialization") from e

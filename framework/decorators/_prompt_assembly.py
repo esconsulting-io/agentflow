@@ -37,3 +37,61 @@ def build_system_prompt_from_decorator(
         agent_name=agent_name,
         block_overrides=overrides or None,
     ).prompt
+
+
+def build_agent_config_kwargs(
+    *,
+    agent_name: str,
+    agent_description: str,
+    resolved_system_prompt: str | None,
+    icon: str | None,
+    icon_type: str | None,
+    enable_planning: bool,
+    enable_reflection: bool,
+    custom_instructions: str | None,
+    additional_context_for_prompt: dict[str, Any] | None,
+    llm_config: dict[str, Any] | None,
+    reasoning_effort: str | None,
+    max_tokens: int | None,
+    top_p: float | None,
+    frequency_penalty: float | None,
+    presence_penalty: float | None,
+    max_reflection_attempts: int | None,
+    voice: str | None,
+    style: str | None,
+    agent_id: str | None,
+) -> dict[str, Any]:
+    """Assemble ``AgentConfig`` kwargs from decorator inputs.
+
+    Shared by ``@agent`` and ``@sub_agent``: both decorators forward the same
+    set of optional LLM/personalization knobs, and ``AgentConfig`` distinguishes
+    "caller omitted" from "caller set None" by key presence — so optional
+    values are only inserted when the caller supplied them.
+    """
+    kwargs: dict[str, Any] = {
+        "name": agent_name,
+        "description": agent_description,
+        "system_prompt": resolved_system_prompt,
+        "icon": icon,
+        "icon_type": icon_type or "heroicon",
+        "enable_planning": enable_planning,
+        "enable_reflection": enable_reflection,
+        "custom_instructions": custom_instructions,
+        "additional_context": additional_context_for_prompt,
+    }
+    optional_values: dict[str, Any] = {
+        "llm_config": llm_config,
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "top_p": top_p,
+        "frequency_penalty": frequency_penalty,
+        "presence_penalty": presence_penalty,
+        "max_reflection_attempts": max_reflection_attempts,
+        "voice": voice,
+        "style": style,
+        "id": agent_id,
+    }
+    for name, value in optional_values.items():
+        if value is not None:
+            kwargs[name] = value
+    return kwargs

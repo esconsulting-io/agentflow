@@ -18,6 +18,12 @@ def test_build_execution_response_part_id_appends_stable_suffix():
     assert build_execution_response_part_id("tool_call_1") == "tool_call_1__response"
 
 
+def test_build_execution_response_part_id_preserves_uuid_shape():
+    # Real call_ids are UUIDs with prefixes; must pass through unchanged.
+    raw = "tool_7d2f3a4b5c6d7e8f9a0b1c2d"
+    assert build_execution_response_part_id(raw) == f"{raw}__response"
+
+
 def test_build_execution_response_part_id_rejects_empty_call_id():
     with pytest.raises(ValueError, match="call_id is required"):
         build_execution_response_part_id("")

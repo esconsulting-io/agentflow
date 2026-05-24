@@ -533,9 +533,9 @@ async def generate_kb_description_if_missing(
 
     try:
         from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-        from framework.llm.llm_protocol import LLMService
+        from framework.llm.litellm_service import LiteLLMService
 
-        llm_service = ServiceRegistry.get("llm_service", LLMService)
+        llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
         # Sample file names for context
         file_list_preview = "\n".join([f"- {Path(p).name}" for p in saved_files[:20]])

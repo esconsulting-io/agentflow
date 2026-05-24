@@ -65,7 +65,10 @@ def agent(
                 f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead.",
             )
 
-        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
+        from framework.decorators._prompt_assembly import (
+            build_agent_config_kwargs,
+            build_system_prompt_from_decorator,
+        )
 
         resolved_system_prompt = build_system_prompt_from_decorator(
             agent_name=agent_name,
@@ -75,38 +78,27 @@ def agent(
             block_overrides=block_overrides,
         )
 
-        config_kwargs: dict[str, Any] = {
-            "name": agent_name,
-            "description": agent_description,
-            "system_prompt": resolved_system_prompt,
-            "icon": icon,
-            "icon_type": icon_type or "heroicon",
-            "enable_planning": enable_planning,
-            "enable_reflection": enable_reflection,
-            "custom_instructions": custom_instructions,
-            "additional_context": additional_context_for_prompt,
-        }
-
-        if llm_config is not None:
-            config_kwargs["llm_config"] = llm_config
-        if reasoning_effort is not None:
-            config_kwargs["reasoning_effort"] = reasoning_effort
-        if max_tokens is not None:
-            config_kwargs["max_tokens"] = max_tokens
-        if top_p is not None:
-            config_kwargs["top_p"] = top_p
-        if frequency_penalty is not None:
-            config_kwargs["frequency_penalty"] = frequency_penalty
-        if presence_penalty is not None:
-            config_kwargs["presence_penalty"] = presence_penalty
-        if max_reflection_attempts is not None:
-            config_kwargs["max_reflection_attempts"] = max_reflection_attempts
-        if voice is not None:
-            config_kwargs["voice"] = voice
-        if style is not None:
-            config_kwargs["style"] = style
-        if agent_id is not None:
-            config_kwargs["id"] = agent_id
+        config_kwargs = build_agent_config_kwargs(
+            agent_name=agent_name,
+            agent_description=agent_description,
+            resolved_system_prompt=resolved_system_prompt,
+            icon=icon,
+            icon_type=icon_type,
+            enable_planning=enable_planning,
+            enable_reflection=enable_reflection,
+            custom_instructions=custom_instructions,
+            additional_context_for_prompt=additional_context_for_prompt,
+            llm_config=llm_config,
+            reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            max_reflection_attempts=max_reflection_attempts,
+            voice=voice,
+            style=style,
+            agent_id=agent_id,
+        )
 
         cls._agent_config = AgentConfig(**config_kwargs)
         cls._agent_label = label

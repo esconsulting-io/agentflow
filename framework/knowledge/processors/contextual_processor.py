@@ -14,9 +14,7 @@ from typing import Any
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
-from framework.llm.llm_protocol import LLMService
-
-# LLMService imported lazily to avoid circular imports
+from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 
@@ -56,10 +54,10 @@ class ContxtProcessor:
     def __init__(self, config: ContextualConfig | None = None):
         """Initialize the contextual processor."""
         self.config = config or ContextualConfig()
-        self._llm_service: LLMService | None = None
+        self._llm_service: LiteLLMService | None = None
 
     @property
-    def llm_service(self) -> "LLMService":
+    def llm_service(self) -> LiteLLMService:
         """Get LLM service, creating if needed."""
         if self._llm_service is None:
             self._llm_service = ServiceRegistry.get("llm_service")

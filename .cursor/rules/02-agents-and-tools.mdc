@@ -428,10 +428,10 @@ tools/youtube/       # YouTube tools
 
 ## LLM Integration
 Multi-provider abstraction via LiteLLM in `framework/llm/`:
-- `litellm_service.py` — multi-provider LLM calls (OpenAI, Anthropic, xAI, Google, etc.)
+- `litellm_service.py` — multi-provider LLM calls (OpenAI, Anthropic, xAI, Google, etc.);
+  also home to the `ResponseMetadata` TypedDict consumed by `Agent`
 - `http_client.py` — shared HTTP/2 `httpx.AsyncClient`, provider connection prewarm, stale-client
   healing, and shutdown-safe prewarm cancellation/draining
-- `llm_protocol.py` — LLM service protocol definition
 - `model_registry.py` — canonical `ModelSpec` registry; `get_model_provider(model)` returns the
   application provider key (Gemini routes via the LiteLLM `gemini/...` prefix but reports as
   `google` for tenant-key/provider-config purposes via the `_PROVIDER_ALIASES` table). `ModelSpec`

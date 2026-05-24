@@ -8,17 +8,14 @@ conversation event.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from html import escape
 
-
-def _xml_attr(value: object) -> str:
-    return escape(str(value).replace("\n", " ").strip(), quote=True)
+from framework.prompts.utils import xml_attr
 
 
 def _attrs(attrs: Mapping[str, object | None] | None) -> str:
     if not attrs:
         return ""
-    rendered = [f'{key}="{_xml_attr(value)}"' for key, value in attrs.items() if value is not None and str(value)]
+    rendered = [f'{key}="{xml_attr(value)}"' for key, value in attrs.items() if value is not None and str(value)]
     return f" {' '.join(rendered)}" if rendered else ""
 
 

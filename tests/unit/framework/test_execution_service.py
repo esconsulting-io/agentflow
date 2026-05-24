@@ -20,27 +20,9 @@ from framework.database.base import (
 )
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
-from framework.services.execution_service import (
-    ExecutionService,
-    _build_execution_response_part_id,
-)
+from framework.services.execution_service import ExecutionService
 
 pytestmark = pytest.mark.unit
-
-
-# ---------------------------------------------------------------------------
-# _build_execution_response_part_id
-# ---------------------------------------------------------------------------
-
-
-def test_build_execution_response_part_id_appends_suffix():
-    assert _build_execution_response_part_id("call_abc") == "call_abc__response"
-
-
-def test_build_execution_response_part_id_preserves_uuid_shape():
-    # Real call_ids are UUIDs with prefixes; must pass through unchanged.
-    raw = "tool_7d2f3a4b5c6d7e8f9a0b1c2d"
-    assert _build_execution_response_part_id(raw) == f"{raw}__response"
 
 
 # ---------------------------------------------------------------------------

@@ -59,6 +59,7 @@ from app.endpoints.shared import (
     recall_archival_for_memory_policy,
     recall_conversations_for_memory_policy,
     require_conversation_agent_scope,
+    require_main_agent,
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
@@ -1769,10 +1770,7 @@ async def preload_context(
 
     # Required for available_<r>s blocks' junction-grant query — without
     # it they short-circuit to "" and the warm cache is empty.
-    registry = get_agent_registry()
-    agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
-    if not agent:
-        raise HTTPException(status_code=503, detail="MainAgent not available")
+    agent = await require_main_agent()
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)

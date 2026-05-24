@@ -16,10 +16,10 @@ Goals:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from html import escape
 from typing import Any
 
 from framework.prompts.system_context import wrap_system_context
+from framework.prompts.utils import xml_attr
 
 
 @dataclass(frozen=True)
@@ -43,12 +43,6 @@ def _safe_str(value: Any) -> str:
         return "" if value is None else str(value)
     except (ValueError, TypeError, RuntimeError):
         return ""
-
-
-def _xml_attr(value: Any) -> str:
-    """Escape model-visible XML-like attributes."""
-    s = _safe_str(value)
-    return escape(s.replace("\n", " ").strip(), quote=True)
 
 
 def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:
@@ -141,7 +135,7 @@ def _format_document_tag(
         tail_chars=tail_chars,
     )
 
-    attrs = f'id="{_xml_attr(file_id)}" file="{_xml_attr(filename)}" type="file"'
+    attrs = f'id="{xml_attr(file_id)}" file="{xml_attr(filename)}" type="file"'
     if page_count is not None:
         attrs += f' page_count="{page_count}"'
 
@@ -186,9 +180,9 @@ def _group_kb_results(
     for kb_id, kb_name in kb_order:
         kb_ids_in_order.append(kb_id)
         kb_sources.append(kb_name)
-        attrs = f'name="{_xml_attr(kb_name)}"'
+        attrs = f'name="{xml_attr(kb_name)}"'
         if kb_id:
-            attrs += f' uuid="{_xml_attr(kb_id)}"'
+            attrs += f' uuid="{xml_attr(kb_id)}"'
 
         result_lines: list[str] = []
         for i, r in enumerate(per_kb[(kb_id, kb_name)][:max_results_per_kb], 1):
@@ -205,13 +199,13 @@ def _group_kb_results(
                 head_chars=int(snippet_chars * 0.7),
                 tail_chars=int(snippet_chars * 0.3),
             )
-            r_attrs = f'index="{i}" file="{_xml_attr(source_file)}" type="kb"'
+            r_attrs = f'index="{i}" file="{xml_attr(source_file)}" type="kb"'
             if kb_id:
-                r_attrs += f' kb_id="{_xml_attr(kb_id)}"'
+                r_attrs += f' kb_id="{xml_attr(kb_id)}"'
             if chunk_id:
-                r_attrs += f' chunk_id="{_xml_attr(chunk_id)}"'
+                r_attrs += f' chunk_id="{xml_attr(chunk_id)}"'
             if chunk_index is not None:
-                r_attrs += f' chunk_index="{_xml_attr(chunk_index)}"'
+                r_attrs += f' chunk_index="{xml_attr(chunk_index)}"'
             result_lines.append(f"<result {r_attrs}>{snippet}</result>")
             included += 1
 
@@ -248,13 +242,13 @@ def _format_entity_tags(
             tail_chars=tail_chars,
         )
 
-        attrs = f'system="{_xml_attr(system)}"'
+        attrs = f'system="{xml_attr(system)}"'
         if ent_type:
-            attrs += f' type="{_xml_attr(ent_type)}"'
+            attrs += f' type="{xml_attr(ent_type)}"'
         if ent_id:
-            attrs += f' id="{_xml_attr(ent_id)}"'
+            attrs += f' id="{xml_attr(ent_id)}"'
         if name:
-            attrs += f' name="{_xml_attr(name)}"'
+            attrs += f' name="{xml_attr(name)}"'
         prefix = f"<resolved_mention {attrs}>\n"
         suffix = "\n</resolved_mention>"
         if remaining_total is not None:

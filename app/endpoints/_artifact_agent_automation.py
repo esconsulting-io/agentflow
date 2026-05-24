@@ -17,7 +17,7 @@ from app.endpoints._artifact_action_helpers import (
     apply_artifact_state_delta as _apply_state_delta,
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.endpoints.shared import NonBlankStr
+from app.endpoints.shared import NonBlankStr, get_artifact_lock, release_artifact_lock
 from app.middleware.auth0_middleware import Auth0User
 from framework.artifacts.state_models import DraftAgentAutomationState
 from framework.database.base import ArtifactData
@@ -173,23 +173,6 @@ _DELETE_STATE_DELTA: dict[str, Any] = {
     "backend_status": None,
     "active_version": None,
 }
-
-
-async def _get_create_lock(artifact_id: str) -> asyncio.Lock:
-    async with _CREATE_LOCKS_GUARD:
-        existing_lock = _CREATE_LOCKS.get(artifact_id)
-        if existing_lock is not None:
-            return existing_lock
-        created_lock = asyncio.Lock()
-        _CREATE_LOCKS[artifact_id] = created_lock
-        return created_lock
-
-
-async def _release_create_lock(artifact_id: str, create_lock: asyncio.Lock) -> None:
-    async with _CREATE_LOCKS_GUARD:
-        current = _CREATE_LOCKS.get(artifact_id)
-        if current is create_lock and not create_lock.locked():
-            _CREATE_LOCKS.pop(artifact_id, None)
 
 
 def _automation_creating_is_stale(state: dict[str, Any]) -> bool:
@@ -455,7 +438,11 @@ async def create_agent_automation(
     )
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
-    create_lock = await _get_create_lock(artifact_id)
+    create_lock = await get_artifact_lock(
+        artifact_id,
+        locks=_CREATE_LOCKS,
+        guard=_CREATE_LOCKS_GUARD,
+    )
     try:
         async with create_lock:
             artifact = await require_artifact(artifact_id)
@@ -541,7 +528,12 @@ async def create_agent_automation(
                 )
                 raise HTTPException(status_code=500, detail="Failed to create automation") from None
     finally:
-        await _release_create_lock(artifact_id, create_lock)
+        await release_artifact_lock(
+            artifact_id,
+            create_lock,
+            locks=_CREATE_LOCKS,
+            guard=_CREATE_LOCKS_GUARD,
+        )
 
 
 async def toggle_agent_automation(

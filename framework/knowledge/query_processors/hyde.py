@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
-    from framework.llm.llm_protocol import LLMService
+    from framework.llm.litellm_service import LiteLLMService
 
 from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
@@ -66,7 +66,7 @@ class HyDEProcessor(BaseQueryProcessor):
 
     def __init__(
         self,
-        llm_service: Optional["LLMService"] = None,
+        llm_service: Optional["LiteLLMService"] = None,
         config: QueryProcessorConfig | None = None,
     ):
         default_config = QueryProcessorConfig(

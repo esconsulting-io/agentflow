@@ -1,8 +1,8 @@
 import pytest
 
 from framework.context.resolvers import emails, meetings
-from framework.context.resolvers._formatting import xml_attr
 from framework.exceptions import ToolError
+from framework.prompts.utils import xml_attr
 
 pytestmark = pytest.mark.unit
 

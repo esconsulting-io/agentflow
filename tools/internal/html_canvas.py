@@ -14,7 +14,7 @@ from framework.artifacts.html_safety import HtmlValidationError, validate_html_c
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
-from framework.llm.llm_protocol import LLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -161,7 +161,7 @@ async def _llm_json(
     response_format: dict[str, Any],
     kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     llm_config = _base_llm_config(**kwargs)
     llm_config["response_format"] = response_format
     messages = [{"role": "user", "content": prompt}]

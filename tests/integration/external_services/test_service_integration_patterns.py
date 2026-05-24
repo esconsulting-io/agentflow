@@ -218,7 +218,7 @@ class TestServiceIntegrationPatterns:
 
     def test_agent_llm_service_access_pattern(self, _isolated_service_registry, test_assertions):
         """Test the pattern used in framework/agents/agent.py."""
-        from framework.llm.llm_protocol import LLMService
+        from framework.llm.litellm_service import LiteLLMService
 
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()
@@ -226,7 +226,7 @@ class TestServiceIntegrationPatterns:
 
         # Test the exact pattern from agent.py line 278
         try:
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
             assert llm_service is mock_llm
             test_assertions.assert_service_registered("llm_service")
         except (ConnectionError, TimeoutError) as e:
@@ -294,7 +294,7 @@ class TestServiceIntegrationPatterns:
 
     def test_knowledge_base_llm_service_pattern(self, _isolated_service_registry):
         """Test the pattern used in framework/knowledge/knowledge_base.py."""
-        from framework.llm.llm_protocol import LLMService
+        from framework.llm.litellm_service import LiteLLMService
 
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()
@@ -302,7 +302,7 @@ class TestServiceIntegrationPatterns:
 
         # Test the exact pattern from knowledge_base.py line 311
         try:
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
             assert llm_service is mock_llm
         except ValueError:
             pytest.fail("Knowledge base should have found the LLM service")

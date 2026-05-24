@@ -223,10 +223,10 @@ async def _account_summary_stream(
 
     try:
         yield ToolProgress(phase="synthesizing", status="Synthesizing the account summary")
-        from framework.llm.llm_protocol import LLMService
+        from framework.llm.litellm_service import LiteLLMService
         from framework.services import ServiceRegistry
 
-        llm_service = ServiceRegistry.get("llm_service", LLMService)
+        llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
         response = await llm_service.create_chat_completion(
             model=DEFAULT_TOOL_LLM_MODEL,
             messages=[

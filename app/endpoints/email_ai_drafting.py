@@ -817,13 +817,10 @@ async def _run_draft_agent(
     max_turns: int = 8,
 ) -> str:
     """Run MainAgent for drafting, collect text output. Raises HTTPException on failure."""
-    from app.endpoints.shared import get_agent_registry
+    from app.endpoints.shared import require_main_agent
     from framework.models.executable import EventType
 
-    registry = get_agent_registry()
-    agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
-    if not agent:
-        raise HTTPException(status_code=503, detail="Email drafting agent not available")
+    agent = await require_main_agent(detail="Email drafting agent not available")
 
     collected_text: list[str] = []
     async for event in agent.run(

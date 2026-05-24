@@ -14,7 +14,7 @@ from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
-from framework.llm.llm_protocol import LLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
@@ -78,7 +78,7 @@ async def reflection(
     original_query = original_query.strip()
 
     # Get shared LLM service
-    llm_service = ServiceRegistry.get("llm_service", LLMService)
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
     # Use default reflection LLM config
     llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()

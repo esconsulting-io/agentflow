@@ -56,8 +56,12 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
-from framework.llm.litellm_service import InvalidPreviousResponseIdError, LiteLLMService, fold_thinking_delta
-from framework.llm.llm_protocol import LLMService, ResponseMetadata
+from framework.llm.litellm_service import (
+    InvalidPreviousResponseIdError,
+    LiteLLMService,
+    ResponseMetadata,
+    fold_thinking_delta,
+)
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -411,12 +415,12 @@ class Agent(PromptMixin, Executable):
         return ToolManager(agent_name=self.name)
 
     @cached_property
-    def llm_service(self) -> "LLMService":
+    def llm_service(self) -> LiteLLMService:
         """Get LLM service, lazy-loaded with auto-initialization."""
         if self._llm_service is not None:
             return self._llm_service
         try:
-            return ServiceRegistry.get("llm_service", LLMService)
+            return ServiceRegistry.get("llm_service", LiteLLMService)
         except ValueError:
             return self._auto_initialize_llm_service()
 
@@ -428,11 +432,11 @@ class Agent(PromptMixin, Executable):
             llm_service=self.llm_service,
         )
 
-    def _auto_initialize_llm_service(self) -> "LLMService":
+    def _auto_initialize_llm_service(self) -> LiteLLMService:
         """Auto-initialize LiteLLM service. API verified: litellm v1.x"""
         llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
         ServiceRegistry.register("llm_service", llm_service)
-        return llm_service  # type: ignore[return-value]
+        return llm_service
 
     @property
     def identifier(self) -> str:

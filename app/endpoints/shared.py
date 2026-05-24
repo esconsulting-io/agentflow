@@ -1423,6 +1423,66 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     return agent
 
 
+async def require_main_agent(*, detail: str = "MainAgent not available") -> Agent:
+    """Resolve the configured MainAgent from the registry or 503.
+
+    Endpoints that funnel a request through MainAgent (chat preload, email
+    drafting) share the same lookup. The ``detail`` override lets callers
+    surface a feature-specific message (e.g. "Email drafting agent not
+    available") without duplicating the registry lookup + guard pair.
+    """
+    from config.settings import MAIN_AGENT_NAME
+
+    agent = await get_agent_registry().get_agent_by_name(MAIN_AGENT_NAME)
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+    return agent
+
+
+async def get_artifact_lock(
+    artifact_id: str,
+    *,
+    locks: dict[str, asyncio.Lock],
+    guard: asyncio.Lock,
+) -> asyncio.Lock:
+    """Get-or-create a process-local per-artifact lock, serialized by ``guard``.
+
+    Each artifact-side-effect endpoint (task creation, meeting scheduling,
+    automation creation) keeps its own ``locks`` dict + ``guard`` so that
+    overlapping requests for the same artifact_id serialize without blocking
+    unrelated artifacts. The lookup-or-insert is guarded so two concurrent
+    callers cannot each install a separate lock for the same artifact.
+    """
+    async with guard:
+        existing = locks.get(artifact_id)
+        if existing is not None:
+            return existing
+        new = asyncio.Lock()
+        locks[artifact_id] = new
+        return new
+
+
+async def release_artifact_lock(
+    artifact_id: str,
+    artifact_lock: asyncio.Lock,
+    *,
+    locks: dict[str, asyncio.Lock],
+    guard: asyncio.Lock,
+) -> None:
+    """Drop a process-local per-artifact lock when no other waiter holds it.
+
+    Pairs with :func:`get_artifact_lock`: only the exact lock instance the
+    caller installed is removed, and only when it is currently unheld. This
+    keeps unrelated waiters that are mid-acquire from losing their slot if
+    the original owner's ``finally`` fires after a different request
+    re-entered the map under the same id.
+    """
+    async with guard:
+        current = locks.get(artifact_id)
+        if current is artifact_lock and not artifact_lock.locked():
+            locks.pop(artifact_id, None)
+
+
 async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     """
     Get sub-agent by ID from parent agent, returning None if missing.
