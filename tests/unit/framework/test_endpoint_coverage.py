@@ -575,7 +575,7 @@ class TestModelOverrideValidation:
             )
             assert request.image_detail == detail
 
-        with pytest.raises(ValueError, match="Unsupported image_detail"):
+        with pytest.raises(ValueError, match="image_detail"):
             BaseAgentRequest(
                 message="Test",
                 conversation_id="conv-123",

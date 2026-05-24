@@ -588,7 +588,19 @@ class GraphQLClient:
                 error_type="GRAPHQL_ERRORS",
             )
 
-        return data.get("data", data)
+        if not isinstance(data, dict) or "data" not in data:
+            raise ToolError(
+                message="GraphQL response missing 'data' envelope",
+                tool_name="graphql_client",
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "url": prof.base_url,
+                },
+                is_retryable=False,
+                error_type="GRAPHQL_MALFORMED_RESPONSE",
+            )
+        return data["data"]
 
 
 @client(name="graphql")

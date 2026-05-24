@@ -9,6 +9,7 @@ import asyncio
 import csv
 import io
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 
@@ -43,7 +44,6 @@ router = APIRouter(
 )
 logger = get_logger()
 
-BATCH_OUTPUT_FORMATS = ("json", "jsonl", "csv")
 BATCH_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 1.0
 BATCH_STREAM_TERMINAL_STATUSES = ASYNC_JOB_TERMINAL_STATUSES
 
@@ -330,7 +330,7 @@ async def stream_batch_status(
 )
 async def get_batch_output(
     batch_id: str,
-    format: str = Query("json", json_schema_extra={"enum": BATCH_OUTPUT_FORMATS}),
+    format: Literal["json", "jsonl", "csv"] = Query("json"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=MAX_RESULTS_LIMIT),
     current_user: Auth0User = Depends(get_current_user),
@@ -364,10 +364,7 @@ async def get_batch_output(
         lines = "\n".join(json.dumps(record) for record in results)
         return Response(content=lines, media_type="application/x-ndjson")
 
-    if format == "csv":
-        return Response(content=_records_to_csv(results), media_type="text/csv")
-
-    raise HTTPException(status_code=400, detail="Unsupported format")
+    return Response(content=_records_to_csv(results), media_type="text/csv")
 
 
 @router.post("/{batch_id}/cancel")

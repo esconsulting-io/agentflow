@@ -412,3 +412,52 @@ async def test_504_gateway_timeout_retries():
 
     assert result == {"ok": True}
     assert calls == _RETRY_MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_response_with_data_envelope_is_unwrapped(_patch_sleep: list[float]):
+    """A standard ``{"data": {...}}`` response should be unwrapped and returned."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=request,
+            json={"data": {"thing": {"id": "abc", "name": "ok"}}},
+        )
+
+    client = _new_client(handler)
+    try:
+        result = await client.execute("Op", "query { thing { id name } }")
+    finally:
+        await client._http_client.aclose()
+
+    assert result == {"thing": {"id": "abc", "name": "ok"}}
+
+
+@pytest.mark.asyncio
+async def test_response_without_data_envelope_raises_malformed(_patch_sleep: list[float]):
+    """A response missing the ``data`` envelope must raise ``GRAPHQL_MALFORMED_RESPONSE``.
+
+    Callers depend on always receiving the inner ``data`` dict; a malformed
+    response surfaces as a typed ``ToolError`` so they can react, rather than
+    a silently-degraded result they would have to defensively re-shape.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=request,
+            json={"thing": {"id": "abc"}},  # missing top-level "data" envelope
+        )
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { thing { id } }")
+    finally:
+        await client._http_client.aclose()
+
+    assert excinfo.value.error_type == "GRAPHQL_MALFORMED_RESPONSE"
+    assert "missing 'data' envelope" in excinfo.value.message
+    assert excinfo.value.details["operation"] == "Op"
+    assert _patch_sleep == []  # not a retryable case

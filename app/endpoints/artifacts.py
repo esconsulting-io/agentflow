@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
@@ -309,23 +309,37 @@ class ScheduleMeetingFromArtifactRequest(BaseModel):
     Field names mirror the ``create_meeting`` tool signature so the endpoint
     is a thin pass-through. Pydantic's ``populate_by_name`` lets the SPA
     submit camelCase identifiers (``startDateTime``) directly.
+
+    ``extra="forbid"`` rejects unknown keys with a 422 so misnamed attendee
+    fields (e.g. ``attendeeEmails``) surface immediately instead of being
+    silently dropped and scheduling a meeting with no invitees.
     """
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
     name: str
     start_date_time: str
     end_date_time: str
     timezone: str | None = None
     description: str | None = None
-    attendee_emails: list[str] | None = None
-    attendees: list[str] | str | None = None
+    attendees: list[str] | None = None
     # Authoritative attachment file_ids live on ``artifact.content.attachments``
     # (materialized by the streaming middleware from ``art_id`` references).
     # This field is declared so the SPA payload — which echoes the artifact
     # content for symmetry — is accepted rather than silently dropped by
     # Pydantic. The endpoint reads from ``artifact.content`` regardless.
     attachments: list[dict[str, Any]] | None = None
+
+    @field_validator("attendees", mode="before")
+    @classmethod
+    def _coerce_attendees(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return [piece.strip() for piece in value.split(",") if piece.strip()]
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        raise ValueError("attendees must be a list of strings or a comma-separated string")
 
 
 class ScheduleMeetingFromArtifactResponse(BaseModel):
@@ -701,7 +715,7 @@ async def update_artifact_content(
 @router.get("/{artifact_id}/download")
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    output_format: str = Query("docx", alias="format", description="Export format (currently: docx)"),
+    output_format: Literal["docx"] = Query("docx", alias="format", description="Export format"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> Response:
     """Download a report artifact as DOCX.
@@ -709,9 +723,6 @@ async def download_artifact(
     Converts the report's Markdown content to the requested format.
     Currently supports DOCX.
     """
-    if output_format != "docx":
-        raise HTTPException(status_code=400, detail=f"Unsupported format: {output_format}. Supported: docx")
-
     artifact = await _require_artifact(artifact_id)
     if artifact.artifact_type != "report":
         raise HTTPException(status_code=400, detail="Download is only supported for report artifacts")
@@ -1094,21 +1105,13 @@ async def schedule_meeting_from_artifact(
                 content_attachments = artifact_content.get("attachments")
                 attachments = content_attachments if isinstance(content_attachments, list) else None
 
-                if body.attendee_emails is not None:
-                    attendee_emails = body.attendee_emails
-                elif body.attendees is None:
-                    attendee_emails = None
-                else:
-                    raw_attendees = body.attendees.split(",") if isinstance(body.attendees, str) else body.attendees
-                    attendee_emails = [email for email in (str(item).strip() for item in raw_attendees) if email]
-
                 result = await create_meeting(
                     name=name,
                     startDateTime=body.start_date_time,
                     endDateTime=body.end_date_time,
                     timezone=body.timezone,
                     description=body.description,
-                    attendeeEmails=attendee_emails,
+                    attendeeEmails=body.attendees,
                     attachments=attachments,
                 )
 

@@ -241,8 +241,6 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
         bearer_token_override=bearer_token,
     )
     record = result.get("synclyOpportunity") if isinstance(result, dict) else None
-    if record is None and isinstance(result, dict) and isinstance(result.get("data"), dict):
-        record = result["data"].get("synclyOpportunity")
     if not isinstance(record, dict):
         raise ToolError(
             f"Opportunity '{opportunity_id}' not found",

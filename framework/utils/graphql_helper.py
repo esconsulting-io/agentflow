@@ -61,15 +61,16 @@ def extract_graphql_payload(
     *,
     tool_name: str,
 ) -> Any:
-    """Extract a required key from a GraphQL response, checking both top-level and nested data.
+    """Extract a required key from a GraphQL response.
+
+    ``execute_graphql`` unwraps the ``{"data": {...}}`` envelope before
+    returning, so callers always receive the inner result dict — no second
+    nested ``data`` to fall through to.
 
     Raises ToolError if the key is not found.
     """
     if key in response:
         return response[key]
-    data = response.get("data")
-    if isinstance(data, dict) and key in data:
-        return data[key]
     raise ToolError(
         f"Missing required GraphQL key `{key}` in {tool_name} response",
         tool_name=tool_name,

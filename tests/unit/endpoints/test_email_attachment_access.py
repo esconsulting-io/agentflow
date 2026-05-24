@@ -35,7 +35,7 @@ async def test_email_attachment_resolution_authorizes_before_download(monkeypatc
     monkeypatch.setattr(emails, "get_authorized_attachment_metadata", _authorized_metadata)
     monkeypatch.setattr(emails, "get_s3_service", lambda _tenant: _S3())
 
-    resolved = await emails._resolve_attachments_for_graphql(["file-1"], _user())
+    resolved = await emails._resolve_attachments_for_graphql([emails.EmailAttachmentRef(file_id="file-1")], _user())
 
     assert calls == [("file-1", "auth0|email-user")]
     assert downloads == [("attachments/file.txt", True)]
@@ -66,7 +66,7 @@ async def test_email_attachment_resolution_does_not_download_unauthorized_attach
     monkeypatch.setattr(emails, "get_s3_service", _get_s3_service)
 
     with pytest.raises(HTTPException) as exc_info:
-        await emails._resolve_attachments_for_graphql(["file-1"], _user())
+        await emails._resolve_attachments_for_graphql([emails.EmailAttachmentRef(file_id="file-1")], _user())
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Attachment file-1 not found"

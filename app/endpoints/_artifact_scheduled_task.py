@@ -14,11 +14,11 @@ callers in artifacts.py that don't want a second source of truth.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import (
@@ -27,6 +27,7 @@ from app.endpoints._artifact_action_helpers import (
     apply_artifact_state_delta as _apply_state_delta,
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.shared import NonBlankStr
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
@@ -92,16 +93,13 @@ mutation DeleteAgentScheduledTask($uuid: ID!) {
 # ---------------------------------------------------------------------------
 
 
-_NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
 class UpsertScheduledTaskFromArtifactRequest(BaseModel):
     """Request body for creating or updating a scheduled task artifact."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    name: _NonBlankStr
-    instructions: _NonBlankStr
+    name: NonBlankStr
+    instructions: NonBlankStr
     schedule_kind: Literal["ONCE", "RECURRING"]
     run_at: str | None = None
     schedule: str | None = None
@@ -210,19 +208,16 @@ def _scheduled_task_response(
     error: str | None = None,
     task: dict[str, Any] | None = None,
 ) -> ScheduledTaskFromArtifactResponse:
+    t = task or {}
     return ScheduledTaskFromArtifactResponse(
         success=success,
         message=message,
         error=error,
-        scheduled_task_uuid=str(task.get("uuid")) if isinstance(task, dict) and task.get("uuid") else None,
-        active=bool(task.get("active")) if isinstance(task, dict) and task.get("active") is not None else None,
-        last_run_at=str(task.get("lastRunAt"))
-        if isinstance(task, dict) and task.get("lastRunAt") is not None
-        else None,
-        next_run_at=str(task.get("nextRunAt"))
-        if isinstance(task, dict) and task.get("nextRunAt") is not None
-        else None,
-        last_error=str(task.get("lastError")) if isinstance(task, dict) and task.get("lastError") is not None else None,
+        scheduled_task_uuid=str(t.get("uuid")) if t.get("uuid") else None,
+        active=bool(t.get("active")) if t.get("active") is not None else None,
+        last_run_at=str(t.get("lastRunAt")) if t.get("lastRunAt") is not None else None,
+        next_run_at=str(t.get("nextRunAt")) if t.get("nextRunAt") is not None else None,
+        last_error=str(t.get("lastError")) if t.get("lastError") is not None else None,
     )
 
 

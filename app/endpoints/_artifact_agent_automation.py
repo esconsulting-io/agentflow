@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Annotated, Any
+from typing import Any
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import (
@@ -17,6 +17,7 @@ from app.endpoints._artifact_action_helpers import (
     apply_artifact_state_delta as _apply_state_delta,
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.shared import NonBlankStr
 from app.middleware.auth0_middleware import Auth0User
 from framework.artifacts.state_models import DraftAgentAutomationState
 from framework.database.base import ArtifactData
@@ -90,18 +91,15 @@ mutation DeleteAgentAutomationFromArtifact($journeyUuid: ID!) {
 """
 
 
-_NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
 class CreateAgentAutomationFromArtifactRequest(BaseModel):
     """Request body for creating an Agent Playbook automation from a review artifact."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    name: _NonBlankStr
-    instructions: _NonBlankStr
-    schedule: _NonBlankStr
-    timezone: _NonBlankStr
+    name: NonBlankStr
+    instructions: NonBlankStr
+    schedule: NonBlankStr
+    timezone: NonBlankStr
     run_immediately: bool | None = None
     selected_tools: list[str] | None = None
     knowledge_bases: list[str] | None = None
@@ -408,23 +406,16 @@ def _automation_response(
     error: str | None = None,
     automation: dict[str, Any] | None = None,
 ) -> AgentAutomationFromArtifactResponse:
+    auto = automation or {}
     return AgentAutomationFromArtifactResponse(
         success=success,
         message=message,
         error=error,
-        journey_uuid=str(automation.get("journeyUuid"))
-        if isinstance(automation, dict) and automation.get("journeyUuid")
-        else None,
-        trigger_uuid=str(automation.get("triggerUuid"))
-        if isinstance(automation, dict) and automation.get("triggerUuid")
-        else None,
-        active=bool(automation.get("active"))
-        if isinstance(automation, dict) and automation.get("active") is not None
-        else None,
-        next_run_at=str(automation.get("nextExecutionAt"))
-        if isinstance(automation, dict) and automation.get("nextExecutionAt") is not None
-        else None,
-        route=str(automation.get("route")) if isinstance(automation, dict) and automation.get("route") else None,
+        journey_uuid=str(auto.get("journeyUuid")) if auto.get("journeyUuid") else None,
+        trigger_uuid=str(auto.get("triggerUuid")) if auto.get("triggerUuid") else None,
+        active=bool(auto.get("active")) if auto.get("active") is not None else None,
+        next_run_at=str(auto.get("nextExecutionAt")) if auto.get("nextExecutionAt") is not None else None,
+        route=str(auto.get("route")) if auto.get("route") else None,
     )
 
 

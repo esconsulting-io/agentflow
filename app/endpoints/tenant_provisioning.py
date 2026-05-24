@@ -7,7 +7,7 @@ exist yet.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -39,7 +39,7 @@ class TenantProvisionResponse(BaseModel):
 )
 async def provision_tenant(
     tenant: str,
-    request: TenantProvisionRequest | None = None,
+    request: TenantProvisionRequest = Body(default_factory=TenantProvisionRequest),
     current_principal: Auth0User = Depends(get_current_principal),
 ) -> TenantProvisionResponse:
     """Create, migrate, and bootstrap the authenticated tenant database."""
@@ -54,14 +54,13 @@ async def provision_tenant(
             detail="Tenant provisioning target must match the authenticated tenant.",
         )
 
-    options = request or TenantProvisionRequest()
     provisioner = TenantProvisioner()
 
     try:
         result = await provisioner.provision_tenant(
             tenant=tenant,
-            run_migrations=options.run_migrations,
-            seed_data=options.seed_data,
+            run_migrations=request.run_migrations,
+            seed_data=request.seed_data,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None

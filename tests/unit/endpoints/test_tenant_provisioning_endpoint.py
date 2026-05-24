@@ -70,7 +70,7 @@ async def test_provision_tenant_uses_default_options(monkeypatch):
 
     monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", FakeProvisioner)
 
-    await provision_tenant("tenant-a", None, current_principal=_machine_principal())
+    await provision_tenant("tenant-a", TenantProvisionRequest(), current_principal=_machine_principal())
 
     provision_mock.assert_awaited_once_with(tenant="tenant-a", run_migrations=True, seed_data=True)
 

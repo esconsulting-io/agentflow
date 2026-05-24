@@ -2,10 +2,10 @@
 
 import asyncio
 import json
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
@@ -72,7 +72,27 @@ TOOL_TEXT_MAX_CHARS = 4_000
 JSON_MAX_DEPTH = 6
 JSON_MAX_ITEMS = 200
 JSON_MAX_STRING_CHARS = 8_000
-SUPPORTED_IMAGE_DETAIL_VALUES = ("low", "high", "auto")
+
+
+# Reusable Pydantic field type: required string that auto-strips whitespace and
+# rejects empty / whitespace-only values. Used across artifact-action request
+# models (agent automation, scheduled task) and the email mutation base.
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+def extract_graphql_result(data: Any, key: str) -> Any:
+    """Return ``data[key]`` when ``data`` is a dict, else ``None``.
+
+    Shared by the email and AI-drafting endpoints, which both treat a missing
+    operation result as a "no rows" outcome (returning ``None`` / empty list)
+    rather than an error. Distinct from
+    :func:`framework.utils.graphql_helper.extract_graphql_payload`, which
+    raises on the same condition.
+    """
+    if not isinstance(data, dict):
+        return None
+    return data.get(key)
+
 
 # Conversation auto-recall overfetch buffer: ``render_conversation_recall``
 # silently drops matches whose ``_rebuild_llm_history_from_parts`` fails
@@ -153,12 +173,6 @@ def _validate_exact_non_empty_string(value: str | None, field_name: str, *, requ
         raise ValueError(f"'{field_name}' cannot be empty")
     if value != value.strip():
         raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
-    return value
-
-
-def _validate_image_detail_value(value: str | None) -> str | None:
-    if value is not None and value not in SUPPORTED_IMAGE_DETAIL_VALUES:
-        raise ValueError(f"Unsupported image_detail '{value}'. Supported values are: 'low', 'high', 'auto'")
     return value
 
 
@@ -831,7 +845,7 @@ class BaseAgentRequest(BaseModel):
     max_turns: int | None = None
 
     # Vision options
-    image_detail: str | None = "auto"  # "low", "high", or "auto" for OpenAI vision API
+    image_detail: Literal["low", "high", "auto"] = "auto"
 
     # Conversation-aware KB query rewriting (off by default — costs one
     # extra LLM call per KB search). When True and there's prior
@@ -945,12 +959,6 @@ class BaseAgentRequest(BaseModel):
     def validate_session_context(cls, v: dict[str, Any] | None):
         """Keep client-provided page/selection context bounded before prompt rendering."""
         return _validate_session_context(v)
-
-    @field_validator("image_detail")
-    @classmethod
-    def validate_image_detail(cls, v):
-        """Validate that image_detail is a supported value."""
-        return _validate_image_detail_value(v)
 
 
 class ToolCallRequest(BaseModel):
@@ -1328,7 +1336,7 @@ class SystemPromptPreviewRequest(BaseModel):
     artifacts: list[str] | None = None
     context_refs: list[dict[str, Any]] | None = None
     model: SupportedModelId | None = None
-    image_detail: str | None = "auto"
+    image_detail: Literal["low", "high", "auto"] = "auto"
     client_timezone: str | None = None
     session_context: dict[str, Any] | None = None
     memory_policy: MemoryPolicy | None = None
@@ -1353,12 +1361,6 @@ class SystemPromptPreviewRequest(BaseModel):
     @classmethod
     def validate_session_context(cls, v: dict[str, Any] | None):
         return _validate_session_context(v)
-
-    @field_validator("image_detail")
-    @classmethod
-    def validate_image_detail(cls, v):
-        """Validate that image_detail is a supported value."""
-        return _validate_image_detail_value(v)
 
 
 class SystemPromptPreviewResponse(BaseModel):

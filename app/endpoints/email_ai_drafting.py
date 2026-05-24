@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.endpoints.emails import _extract_graphql_result
+from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
 from framework.personalization import extract_personalization
@@ -257,7 +257,7 @@ async def _fetch_thread_emails(
             profile="default",
             bearer_token_override=bearer,
         )
-        search_result = _extract_graphql_result(result, "searchSynclyEmails")
+        search_result = extract_graphql_result(result, "searchSynclyEmails")
         emails = (search_result or {}).get("data", [])
         return emails[0] if emails else None
 
@@ -282,7 +282,7 @@ async def _fetch_thread_emails(
         profile="default",
         bearer_token_override=bearer,
     )
-    search_result = _extract_graphql_result(result, "searchSynclyEmails")
+    search_result = extract_graphql_result(result, "searchSynclyEmails")
     emails = (search_result or {}).get("data", [])
     if not emails and not reply_target:
         return []
@@ -321,7 +321,7 @@ async def _fetch_thread_emails(
                     profile="default",
                     bearer_token_override=bearer,
                 )
-                raw = _extract_graphql_result(body_data, "getEmailBody")
+                raw = extract_graphql_result(body_data, "getEmailBody")
                 email["body"] = _strip_html(raw, max_length=MAX_DRAFT_THREAD_BODY_CHARS) if raw else None
             except (ConnectionError, TimeoutError, ValueError):
                 logger.debug(f"Failed to fetch email body for {email.get('emailId')}", exc_info=True)

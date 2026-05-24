@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -402,20 +402,19 @@ async def delete_prompt_block(
 @router.post("/prompt-blocks/{name}/preview")
 async def preview_prompt_block(
     name: str,
-    request: PromptBlockPreviewRequest | None = None,
+    request: PromptBlockPreviewRequest = Body(default_factory=PromptBlockPreviewRequest),
     current_user: Auth0User = Depends(_require_prompt_block_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Preview one static or local dynamic prompt block."""
     await _set_request_tool_context(current_user=current_user, credentials=credentials)
     block_name = validate_prompt_block_name(name)
-    preview_request = request or PromptBlockPreviewRequest()
-    preview_agent_name = preview_request.agent_name
+    preview_agent_name = request.agent_name
     db = await get_database()
     await _bind_preview_agent_context(preview_agent_name, db)
     db_row = await db.get_prompt_block(block_name)
     if db_row is not None and db_row.type == "static":
-        body = preview_request.body if preview_request.body is not None else db_row.body
+        body = request.body if request.body is not None else db_row.body
         try:
             wrapped = wrap_prompt_block(block_name, body)
         except ValueError as exc:
@@ -426,7 +425,7 @@ async def preview_prompt_block(
     if reg is None:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
     if reg.content is not None and reg.builder is None:
-        body = preview_request.body if preview_request.body is not None else reg.content
+        body = request.body if request.body is not None else reg.content
         try:
             wrapped = wrap_prompt_block(block_name, body)
         except ValueError as exc:

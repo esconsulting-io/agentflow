@@ -6,6 +6,7 @@ Handles file upload, processing, and management for agent conversations.
 """
 
 import os
+from typing import Literal, overload
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
@@ -58,27 +59,33 @@ class AttachmentListResponse(BaseModel):
     query_params: dict
 
 
-def _require_conversation_id(value: str, field_name: str = "conversation_id") -> str:
-    """Normalize and validate required conversation IDs."""
-    if not isinstance(value, str):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
-    normalized = value.strip()
-    if not normalized:
-        raise HTTPException(status_code=400, detail=f"{field_name} cannot be empty")
-    return normalized
+@overload
+def _normalize_conversation_id(value: str | None, *, required: Literal[True]) -> str: ...
 
 
-def _normalize_optional_conversation_id(value: str | None, field_name: str = "conversation_id") -> str | None:
-    """Normalize optional conversation IDs, returning None for empty values."""
+@overload
+def _normalize_conversation_id(value: str | None, *, required: Literal[False]) -> str | None: ...
+
+
+def _normalize_conversation_id(value: str | None, *, required: bool) -> str | None:
+    """Strip + non-empty validation for ``conversation_id`` Form/Query params.
+
+    FastAPI's ``Form``/``Query`` constraints don't honor ``strip_whitespace``,
+    so the normalization happens here at the endpoint body.
+    """
     if value is None:
+        if required:
+            raise HTTPException(status_code=400, detail="conversation_id is required")
         return None
-    if not isinstance(value, str):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
     normalized = value.strip()
-    return normalized if normalized else None
+    if normalized:
+        return normalized
+    if required:
+        raise HTTPException(status_code=400, detail="conversation_id cannot be empty")
+    return None
 
 
-def _require_attachment_filename(value: str | None) -> str:
+def _safe_attachment_filename(value: str | None) -> str:
     """Validate attachment filenames before using them in temp paths or storage keys."""
     filename = str(value or "").strip()
     if not filename:
@@ -86,32 +93,6 @@ def _require_attachment_filename(value: str | None) -> str:
     if filename in {".", ".."} or any(ch in filename for ch in ("/", "\\")) or any(ord(ch) < 32 for ch in filename):
         raise HTTPException(status_code=400, detail="Filename contains invalid characters")
     return filename
-
-
-def _to_attachment_response(att: dict) -> AttachmentResponse:
-    """Build AttachmentResponse with explicit metadata invariants."""
-    required_fields = [
-        "file_id",
-        "original_name",
-        "file_type",
-        "file_size",
-        "estimated_tokens",
-        "summary",
-        "uploaded_at",
-    ]
-    missing = [field for field in required_fields if field not in att]
-    if missing:
-        raise ValueError(f"Attachment metadata missing required fields: {', '.join(missing)}")
-
-    return AttachmentResponse(
-        file_id=str(att["file_id"]),
-        original_name=str(att["original_name"]),
-        file_type=str(att["file_type"]),
-        file_size=int(att["file_size"]),
-        estimated_tokens=int(att["estimated_tokens"]),
-        summary=str(att["summary"]),
-        uploaded_at=str(att["uploaded_at"]),
-    )
 
 
 def _agent_metadata_id(agent, fallback_id: str) -> str:
@@ -163,7 +144,7 @@ async def upload_attachment(
     Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
 
-    conversation_id = _require_conversation_id(conversation_id)
+    conversation_id = _normalize_conversation_id(conversation_id, required=True)
     await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
     agent = await get_agent_by_id(id)
@@ -171,7 +152,7 @@ async def upload_attachment(
     logger.debug(f"Upload for agent: {agent.name}")
 
     # Validate file type
-    original_filename = _require_attachment_filename(file.filename)
+    original_filename = _safe_attachment_filename(file.filename)
 
     file_ext = os.path.splitext(original_filename)[1].lower()
     if not FileType.is_supported(file_ext):
@@ -267,16 +248,16 @@ async def list_attachments(
     """
 
     agent_metadata_id = await _get_agent_metadata_id(id)
-    normalized_conversation_id = _normalize_optional_conversation_id(conversation_id)
-    if normalized_conversation_id:
-        await require_conversation_access(normalized_conversation_id, current_user.auth0_user_id)
+    conversation_id = _normalize_conversation_id(conversation_id, required=False)
+    if conversation_id:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
     try:
         # Search attachments
         results = await search_attachment_files(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
-            conversation_id=normalized_conversation_id or "",
+            conversation_id=conversation_id or "",
             agent_id=agent_metadata_id,
             limit=limit,
             tenant=current_user.tenant_name,
@@ -284,14 +265,14 @@ async def list_attachments(
         results = await filter_authorized_attachments(results, current_user)
 
         # Convert to response format
-        attachments = [_to_attachment_response(att) for att in results]
+        attachments = [AttachmentResponse.model_validate(att) for att in results]
 
         return AttachmentListResponse(
             attachments=attachments,
             total_count=len(attachments),
             query_params={
                 "agent_id": id,
-                "conversation_id": normalized_conversation_id,
+                "conversation_id": conversation_id,
                 "file_type": file_type,
                 "query": query,
                 "limit": limit,
@@ -489,7 +470,7 @@ async def upload_universal_attachment(
     The file will be parsed and prepared for inclusion in chat context.
     Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
-    conversation_id = _normalize_optional_conversation_id(conversation_id)
+    conversation_id = _normalize_conversation_id(conversation_id, required=False)
 
     # ``source`` arrives as ``None`` from real HTTP requests when the form field
     # is omitted, but as a ``Form()`` ``FieldInfo`` sentinel when this function
@@ -516,7 +497,7 @@ async def upload_universal_attachment(
             raise
 
     # Validate file type
-    original_filename = _require_attachment_filename(file.filename)
+    original_filename = _safe_attachment_filename(file.filename)
 
     file_ext = os.path.splitext(original_filename)[1].lower()
     if not FileType.is_supported(file_ext):
@@ -616,16 +597,16 @@ async def list_universal_attachments(
     """
     List all attachments universally, optionally filtered by conversation, type, or name.
     """
-    normalized_conversation_id = _normalize_optional_conversation_id(conversation_id)
-    if normalized_conversation_id:
-        await require_conversation_access(normalized_conversation_id, current_user.auth0_user_id)
+    conversation_id = _normalize_conversation_id(conversation_id, required=False)
+    if conversation_id:
+        await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
     try:
         # Search attachments without agent_id filter
         results = await search_attachment_files(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
-            conversation_id=normalized_conversation_id or "",
+            conversation_id=conversation_id or "",
             agent_id="",  # Empty agent_id means search all
             limit=limit,
             tenant=current_user.tenant_name,
@@ -633,14 +614,14 @@ async def list_universal_attachments(
         results = await filter_authorized_attachments(results, current_user)
 
         # Convert to response format
-        attachments = [_to_attachment_response(att) for att in results]
+        attachments = [AttachmentResponse.model_validate(att) for att in results]
 
         return AttachmentListResponse(
             attachments=attachments,
             total_count=len(attachments),
             query_params={
                 "agent_id": "universal",
-                "conversation_id": normalized_conversation_id,
+                "conversation_id": conversation_id,
                 "file_type": file_type,
                 "query": query,
                 "limit": limit,

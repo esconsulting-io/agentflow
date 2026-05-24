@@ -434,7 +434,7 @@ async def build_context_blocks(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    request: ContextBlocksBuildRequest | None = Body(default=None),
+    request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
     """Build session context blocks for an agent.
 
@@ -445,7 +445,7 @@ async def build_context_blocks(
         agent_id=id,
         current_user=current_user,
         credentials=credentials,
-        request=request or ContextBlocksBuildRequest(),
+        request=request,
     )
 
 
@@ -458,13 +458,13 @@ async def preload_context_blocks(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    request: ContextBlocksBuildRequest | None = Body(default=None),
+    request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
     """Preload cacheable conversation context blocks for an agent with per-block status."""
     return await _build_context_blocks_response(
         agent_id=id,
         current_user=current_user,
         credentials=credentials,
-        request=request or ContextBlocksBuildRequest(),
+        request=request,
         preload_only=True,
     )

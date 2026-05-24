@@ -2476,7 +2476,7 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
                 "endDateTime": "2026-05-04T15:30:00Z",
                 "timezone": "America/New_York",
                 "description": "Quarterly check-in",
-                "attendeeEmails": ["a@example.com", "b@example.com"],
+                "attendees": ["a@example.com", "b@example.com"],
             },
         )
 

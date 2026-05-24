@@ -17,9 +17,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
+from app.endpoints.shared import NonBlankStr, extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.logging.enhanced_logger import get_logger
@@ -97,22 +98,49 @@ def normalize_emails(values: list[str] | None) -> list[str]:
     return [value.strip().lower() for value in values if isinstance(value, str) and value.strip()]
 
 
-class CreateDraftRequest(BaseModel):
-    """Request to create an email draft"""
+class EmailAttachmentRef(BaseModel):
+    """Reference to an uploaded attachment for outbound email."""
 
-    to: str = Field(..., description="Recipient email address")
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(..., min_length=1, description="Attachment file_id from /attachments upload")
+    name: str | None = Field(default=None, description="Override display name; defaults to attachment original_name")
+
+
+class _EmailMutationRequestBase(BaseModel):
+    """Shared shape for ``CreateDraftRequest`` and ``SendEmailRequest``.
+
+    The two endpoints accept identical payloads; the only behavior split is
+    whether the result is persisted as a draft or sent immediately.
+    """
+
+    to: NonBlankStr = Field(..., description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
     cc: str | None = Field(None, description="CC recipients (comma-separated)")
     bcc: str | None = Field(None, description="BCC recipients (comma-separated)")
-    attachments: list[str | dict[str, Any]] | None = Field(
+    attachments: list[EmailAttachmentRef] | None = Field(
         default=None,
-        description="Attachment refs as file_id strings or objects with file_id/name",
+        description="Attachment refs with file_id and optional name",
     )
     inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
     references: str | None = Field(None, description="Space-separated Message-IDs for threading")
     threadId: str | None = Field(None, description="Provider thread ID for threading")
     forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
+
+    @model_validator(mode="after")
+    def _validate_subject_body(self):
+        is_forward = bool(self.forwardedMessageId and self.forwardedMessageId.strip())
+        if not is_forward:
+            if not self.subject or not self.subject.strip():
+                raise ValueError("Email subject is required")
+            if not self.body or not self.body.strip():
+                raise ValueError("Email body is required")
+        return self
+
+
+class CreateDraftRequest(_EmailMutationRequestBase):
+    """Request to create an email draft."""
 
 
 class CreateDraftResponse(BaseModel):
@@ -124,22 +152,8 @@ class CreateDraftResponse(BaseModel):
     message: str = Field(..., description="Status message")
 
 
-class SendEmailRequest(BaseModel):
-    """Request to send an email"""
-
-    to: str = Field(..., description="Recipient email address")
-    subject: str = Field(..., description="Email subject line")
-    body: str = Field(..., description="Email body content (can be HTML)")
-    cc: str | None = Field(None, description="CC recipients (comma-separated)")
-    bcc: str | None = Field(None, description="BCC recipients (comma-separated)")
-    attachments: list[str | dict[str, Any]] | None = Field(
-        default=None,
-        description="Attachment refs as file_id strings or objects with file_id/name",
-    )
-    inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
-    references: str | None = Field(None, description="Space-separated Message-IDs for threading")
-    threadId: str | None = Field(None, description="Provider thread ID for threading")
-    forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
+class SendEmailRequest(_EmailMutationRequestBase):
+    """Request to send an email."""
 
 
 class SendEmailResponse(BaseModel):
@@ -151,55 +165,40 @@ class SendEmailResponse(BaseModel):
 
 
 async def _resolve_attachments_for_graphql(
-    attachments: list[str | dict[str, Any]] | None,
+    attachments: list[EmailAttachmentRef] | None,
     current_user: Auth0User,
 ) -> list[dict[str, str]]:
     if not attachments:
         return []
 
-    # Parse attachment refs (sync) and validate file_ids
-    parsed: list[tuple[str, str]] = []  # (file_id, declared_name)
-    for attachment in attachments:
-        file_id = ""
-        declared_name = ""
-        if isinstance(attachment, str):
-            file_id = attachment.strip()
-        elif isinstance(attachment, dict):
-            file_id = str(attachment.get("file_id") or "").strip()
-            declared_name = str(attachment.get("name") or "").strip()
-
-        if not file_id:
-            raise HTTPException(status_code=400, detail="Attachment file_id is required")
-        parsed.append((file_id, declared_name))
-
-    # Fetch metadata + download pipelined per attachment, bounded concurrency
     tenant_name = current_user.tenant_name
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    async def _resolve_one(file_id: str, declared_name: str) -> dict[str, str]:
+    async def _resolve_one(ref: EmailAttachmentRef) -> dict[str, str]:
         async with sem:
             try:
-                metadata = await get_authorized_attachment_metadata(file_id, current_user)
+                metadata = await get_authorized_attachment_metadata(ref.file_id, current_user)
             except HTTPException as exc:
                 if exc.status_code == 404:
-                    raise HTTPException(status_code=400, detail=f"Attachment {file_id} not found") from exc
+                    raise HTTPException(status_code=400, detail=f"Attachment {ref.file_id} not found") from exc
                 raise
             s3_key = metadata.get("s3_key")
             if not s3_key:
-                raise HTTPException(status_code=400, detail=f"Attachment {file_id} is missing storage key")
+                raise HTTPException(status_code=400, detail=f"Attachment {ref.file_id} is missing storage key")
 
             s3_service = get_s3_service(tenant_name)
             content_bytes = await s3_service.download_file(s3_key, return_content=True)
             if not isinstance(content_bytes, (bytes, bytearray)):
-                raise HTTPException(status_code=500, detail=f"Attachment {file_id} content could not be loaded")
+                raise HTTPException(status_code=500, detail=f"Attachment {ref.file_id} content could not be loaded")
 
-            name = declared_name or str(metadata.get("original_name") or file_id)
+            declared = ref.name.strip() if ref.name else ""
+            name = declared or str(metadata.get("original_name") or ref.file_id)
             content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
             content_base64 = base64.b64encode(content_bytes).decode("utf-8")
-            return {"fileId": file_id, "name": name, "contentType": content_type, "contentBase64": content_base64}
+            return {"fileId": ref.file_id, "name": name, "contentType": content_type, "contentBase64": content_base64}
 
     results = await asyncio.gather(
-        *(_resolve_one(fid, dname) for fid, dname in parsed),
+        *(_resolve_one(ref) for ref in attachments),
         return_exceptions=True,
     )
     # Re-raise the first error (all coroutines have completed)
@@ -207,17 +206,6 @@ async def _resolve_attachments_for_graphql(
         if isinstance(result, Exception):
             raise result
     return [r for r in results if not isinstance(r, BaseException)]
-
-
-def _validate_email_request(request: CreateDraftRequest | SendEmailRequest) -> None:
-    if not request.to or not request.to.strip():
-        raise HTTPException(status_code=400, detail="Recipient email is required")
-    is_forward = bool(request.forwardedMessageId and request.forwardedMessageId.strip())
-    if not is_forward:
-        if not request.subject or not request.subject.strip():
-            raise HTTPException(status_code=400, detail="Email subject is required")
-        if not request.body or not request.body.strip():
-            raise HTTPException(status_code=400, detail="Email body is required")
 
 
 async def _build_email_mutation_variables(
@@ -247,16 +235,6 @@ async def _build_email_mutation_variables(
     return {"input": payload}
 
 
-def _extract_graphql_result(data: Any, key: str) -> Any:
-    if not isinstance(data, dict):
-        return None
-    result = data.get(key)
-    if result is not None:
-        return result
-    nested = data.get("data")
-    return nested.get(key) if isinstance(nested, dict) else None
-
-
 async def _execute_email_mutation(
     *,
     operation_name: str,
@@ -275,7 +253,7 @@ async def _execute_email_mutation(
         profile="default",
         bearer_token_override=credentials.credentials if credentials else None,
     )
-    return _extract_graphql_result(data, result_key)
+    return extract_graphql_result(data, result_key)
 
 
 class RelatedEmail(BaseModel):
@@ -335,7 +313,6 @@ async def create_email_draft(
 ):
     """Create an email draft via the connected provider."""
     try:
-        _validate_email_request(request)
         variables = await _build_email_mutation_variables(request, current_user)
         logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
         draft_result = await _execute_email_mutation(
@@ -385,7 +362,6 @@ async def send_email(
 ):
     """Send an email immediately via the connected provider."""
     try:
-        _validate_email_request(request)
         variables = await _build_email_mutation_variables(request, current_user)
         logger.info(f"Sending email to {request.to} with subject: {request.subject}")
         send_result = await _execute_email_mutation(
@@ -480,7 +456,7 @@ async def query_emails(
                 profile="default",
                 bearer_token_override=bearer,
             )
-            search_result = _extract_graphql_result(result, "searchSynclyEmails")
+            search_result = extract_graphql_result(result, "searchSynclyEmails")
             payload = search_result.get("data") if isinstance(search_result, dict) else search_result
             return payload if isinstance(payload, list) else []
 
