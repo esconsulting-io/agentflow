@@ -12,7 +12,6 @@ This module provides endpoints for cancelling active agent executions:
 """
 
 import asyncio
-import contextlib
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -320,14 +319,17 @@ async def _mark_active_execution_children_cancelled(
             continue
         child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
         if child_call_id:
-            with contextlib.suppress(Exception):
-                await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
+            # ``cancel_call`` and ``mark_cancelled`` both return ``False`` on the
+            # legitimate no-op case (unknown call_id / non-cancellable job
+            # status) — no swallowed exception is needed for that path. Real
+            # failures (DB / Redis) must propagate so the caller sees them
+            # instead of a misleading "Cancellation requested" response.
+            await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
             job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
-            with contextlib.suppress(Exception):
-                await mark_cancelled(
-                    f"{job_prefix}_{child_call_id}",
-                    reason="Root execution was cancelled by user request",
-                )
+            await mark_cancelled(
+                f"{job_prefix}_{child_call_id}",
+                reason="Root execution was cancelled by user request",
+            )
         updated = await db.update_conversation_part(part.id, {"status": "cancelled"}, touch_conversation=True)
         if updated is not None:
             cancelled_count += 1
@@ -362,12 +364,20 @@ async def cancel_active_runs_for_conversation(
         root_call_id = (run.root_call_id or "").strip()
         if not root_call_id:
             continue
-        with contextlib.suppress(Exception):
-            requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
-            if requested:
-                cancelled_root_call_ids.append(root_call_id)
-                with contextlib.suppress(Exception):
-                    await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+        # ``cancel_call`` returns ``False`` on the legitimate no-op case
+        # (unknown call_id) — exceptions here indicate a real failure and
+        # must propagate. ``_mark_active_execution_children_cancelled`` is
+        # best-effort cleanup of part-row statuses; matching the existing
+        # pattern elsewhere in this module, we tolerate (RuntimeError,
+        # OSError) so one run's row-update hiccup doesn't abort the
+        # cancellation of sibling runs.
+        requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
+        if requested:
+            cancelled_root_call_ids.append(root_call_id)
+            try:
+                await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+            except (RuntimeError, OSError) as e:
+                logger.warning(f"Failed to mark cancelled child execution parts for {root_call_id}: {e}")
 
     if not cancelled_root_call_ids:
         return []
