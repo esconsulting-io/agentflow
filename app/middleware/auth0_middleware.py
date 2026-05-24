@@ -230,7 +230,7 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
 def _is_machine_token_payload(payload: dict) -> bool:
     grant_type = str(payload.get("gty") or "").strip().lower()
     subject = str(payload.get("sub") or "").strip().lower()
-    return grant_type == "client-credentials" or subject.endswith("@clients")
+    return grant_type in {"client-credentials", "client_credentials"} or subject.endswith("@clients")
 
 
 async def _verify_token_against_trust_entries(

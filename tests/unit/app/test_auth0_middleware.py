@@ -170,6 +170,23 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
     assert seen["decode"]["issuer"] == "https://agentflow.example.com/"
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"sub": "svc-client@clients", "gty": "client-credentials"},
+        {"sub": "svc-client@clients", "gty": "client_credentials"},
+        {"sub": "svc-client@clients"},
+        {"sub": "svc-client", "gty": "client_credentials"},
+    ],
+)
+def test_machine_token_payload_accepts_auth_service_client_credentials_shape(payload):
+    assert auth0_middleware._is_machine_token_payload(payload)
+
+
+def test_machine_token_payload_rejects_user_subject_without_machine_grant():
+    assert not auth0_middleware._is_machine_token_payload({"sub": "auth0|user-1", "gty": "authorization_code"})
+
+
 @pytest.mark.asyncio
 async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(monkeypatch):
     def fail_jwks_client(_url: str, **_kwargs: object):
