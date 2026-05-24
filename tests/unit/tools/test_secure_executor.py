@@ -206,6 +206,29 @@ def test_restricted_executor_emits_result_json_once_in_output():
     assert result.output.count('{"value": 7}') == 1
 
 
+def test_wasm_executor_preserves_result_text(monkeypatch):
+    class FakeWasmResult:
+        text = 'analysis log\n{"value": 7}'
+
+    class FakeWasmExecutor:
+        def exec(self, _code):
+            return FakeWasmResult()
+
+    monkeypatch.setattr(secure_executor_module, "WasmExecutor", FakeWasmExecutor)
+
+    executor = SecureExecutor(mode="auto")
+    result = executor.execute_securely(
+        "def make() -> dict:\n    return {'value': 7}\n",
+        "make",
+        (),
+        {},
+    )
+
+    assert result.success is True
+    assert result.output == 'analysis log\n{"value": 7}'
+    assert result.result == 'analysis log\n{"value": 7}'
+
+
 def test_prepare_execution_code_omits_result_print_when_not_requested():
     executor = SecureExecutor(mode="restricted")
     code = "def make() -> dict:\n    return {'value': 7}\n"

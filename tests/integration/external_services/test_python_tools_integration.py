@@ -627,7 +627,7 @@ print(f"Analyzed {len(df)} records")
         # Validate successful execution
         assert analysis_result["status"] == "success", f"Analysis failed: {analysis_result.get('message')}"
         assert analysis_result["table_used"] == table_name
-        assert "Analysis completed successfully!" in analysis_result["output"]
+        assert "Analysis completed successfully!" in analysis_result["stdout"]
 
         # Validate results structure
         result_data = analysis_result["result"]["result"]

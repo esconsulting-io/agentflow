@@ -15,12 +15,12 @@ from framework.agents.display_name import (
 class TestHumanizeIdentifier:
     def test_camelcase_splits_at_every_lowercase_to_uppercase_boundary(self) -> None:
         # The humanizer splits at every camelCase boundary; class names
-        # with embedded brands like "AtScaleAgent" are split to
-        # "At Scale Agent" by this *fallback* path. Callers that want
+        # with embedded brands like "DataCloudAgent" are split to
+        # "Data Cloud Agent" by this *fallback* path. Callers that want
         # to preserve a brand must supply it via the decorator label or
         # tenant override — those flow through ``_ensure_agent_suffix``
         # which keeps the input verbatim.
-        assert humanize_identifier("AtScaleAgent") == "At Scale Agent"
+        assert humanize_identifier("DataCloudAgent") == "Data Cloud Agent"
         assert humanize_identifier("RecordsAgent") == "Records Agent"
 
     def test_snake_and_kebab_collapse_to_single_spaces(self) -> None:
@@ -96,21 +96,21 @@ class TestResolveAgentDisplayName:
 
     @pytest.mark.asyncio
     async def test_brand_label_kept_verbatim(self) -> None:
-        # AtScale is a brand: an admin typing "AtScale" should not see
-        # it split into "At Scale".
+        # DataCloud is a brand: an admin typing "DataCloud" should not see
+        # it split into "Data Cloud".
         result = await resolve_agent_display_name(
             name="RecordsAgent",
-            decorator_label="AtScale",
+            decorator_label="DataCloud",
             tenant_override=None,
         )
-        assert result == f"AtScale{AGENT_SUFFIX}"
+        assert result == f"DataCloud{AGENT_SUFFIX}"
 
         result2 = await resolve_agent_display_name(
             name="RecordsAgent",
             decorator_label=None,
-            tenant_override="AtScale",
+            tenant_override="DataCloud",
         )
-        assert result2 == f"AtScale{AGENT_SUFFIX}"
+        assert result2 == f"DataCloud{AGENT_SUFFIX}"
 
     @pytest.mark.asyncio
     async def test_empty_tenant_override_falls_through(self) -> None:

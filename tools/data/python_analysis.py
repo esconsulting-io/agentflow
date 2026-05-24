@@ -7,17 +7,23 @@ Leverages the existing WASM/RestrictedPython infrastructure for safety.
 
 import ast
 import json
+import re
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.tools.secure_executor import SecureExecutor
-from tools.data.load_data import get_duckdb_connection
+from framework.utils.validation import require_int_range
+from tools.data.load_data import quote_duckdb_identifier, require_duckdb_identifier
 
 logger = get_logger()
 
 # Security settings
 MAX_EXECUTION_TIME = 30  # seconds
-ALLOWED_IMPORTS = [
+MAX_CODE_CHARS = 200_000
+MAX_OUTPUT_CHARS = 100_000
+MAX_RESULT_CHARS = 100_000
+ALLOWED_IMPORTS: tuple[str, ...] = (
     "pandas",
     "numpy",
     "math",
@@ -27,21 +33,83 @@ ALLOWED_IMPORTS = [
     "random",
     "re",
     "collections",
-    "itertools",
     "functools",
+    "itertools",
+    "operator",
     "decimal",
     "fractions",
     "string",
-    "matplotlib",
-    "matplotlib.pyplot",
-    "seaborn",
-    "plotly",
-    "plotly.express",
-    "plotly.graph_objects",
-    "sklearn",
-    "scipy",
-]
-ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
+)
+
+
+def _error_payload(message: str) -> dict[str, Any]:
+    return {
+        "status": "error",
+        "message": redact_text(message, max_chars=1000),
+    }
+
+
+def _validate_output_limit(value: int) -> int:
+    return require_int_range(value, minimum=1, maximum=MAX_OUTPUT_CHARS, field_name="max_output_chars")
+
+
+def _validate_table_name(table_name: str | None) -> str | None:
+    if table_name is None:
+        return None
+    try:
+        return require_duckdb_identifier(table_name, field_name="table_name")
+    except ValueError as exc:
+        if "must be a string" in str(exc):
+            raise ValueError("table_name must be a string") from exc
+        if "unpadded" in str(exc):
+            raise ValueError("table_name must be a canonical, unpadded DuckDB identifier created by load_data") from exc
+        if "bare DuckDB identifier" in str(exc):
+            raise ValueError("table_name must be a bare DuckDB identifier created by load_data") from exc
+        raise ValueError("table_name must be a canonical, unpadded DuckDB identifier created by load_data") from exc
+
+
+def _bound_output(text: str, max_output_chars: int) -> tuple[str, bool]:
+    truncated = len(text) > max_output_chars
+    return redact_text(text, max_chars=max_output_chars), truncated
+
+
+def _bound_result(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("truncated") is True:
+        return value
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+    except (TypeError, ValueError):
+        encoded = str(value)
+    if len(encoded) <= MAX_RESULT_CHARS:
+        return value
+    return {
+        "truncated": True,
+        "original_type": type(value).__name__,
+        "preview": redact_text(encoded, max_chars=MAX_RESULT_CHARS),
+        "omitted_chars": len(encoded) - MAX_RESULT_CHARS,
+    }
+
+
+def _stdout_fields(stdout: str, *, truncated: bool, max_output_chars: int) -> dict[str, Any]:
+    if not stdout and not truncated:
+        return {}
+    payload: dict[str, Any] = {"stdout": stdout}
+    if truncated:
+        payload["stdout_truncated"] = True
+        payload["stdout_char_limit"] = max_output_chars
+    return payload
+
+
+def _execution_output_text(execution_result: Any) -> str:
+    output = getattr(execution_result, "output", "") or ""
+    if output:
+        return output
+    returned = getattr(execution_result, "result", None)
+    if isinstance(returned, str):
+        return returned
+    if returned is not None:
+        return json.dumps(returned, ensure_ascii=False, default=str)
+    return ""
 
 
 # @tool(
@@ -59,7 +127,6 @@ ALLOWED_IMPORT_ROOTS = {module.split(".")[0] for module in ALLOWED_IMPORTS}
 def python_analysis(
     code: str,
     table_name: str | None = None,
-    output_file: str | None = None,
     max_output_chars: int = 50_000,
 ) -> dict[str, Any]:
     """
@@ -68,10 +135,10 @@ def python_analysis(
     Args:
         code: Python code to execute (must be valid Python)
         table_name: Name of DuckDB table to load as 'df' variable (optional)
-        output_file: Name for output file if saving results (optional)
+        max_output_chars: Maximum stdout characters to return.
 
     Returns:
-        Dictionary with execution results, output, and any generated files
+        Dictionary with status, structured result, stdout, and execution metadata.
 
     Examples:
         >>> python_analysis('''
@@ -81,21 +148,21 @@ def python_analysis(
         ... ''', table_name="data_1")
         {
             "status": "success",
-            "output": "...",
+            "stdout": "...",
             "result": {...}
         }
 
         >>> python_analysis('''
-        ... import matplotlib.pyplot as plt
-        ... plt.figure(figsize=(10, 6))
-        ... plt.hist(df['column'], bins=20)
-        ... plt.savefig('histogram.png')
-        ... print("Chart saved!")
-        ... ''', table_name="data_1", output_file="histogram.png")
+        ... result = {"columns": list(df.columns), "rows": len(df)}
+        ... ''', table_name="data_1")
     """
     try:
-        # Enhanced security validation with comprehensive checks
-        import re
+        max_output_chars = _validate_output_limit(max_output_chars)
+        if not isinstance(code, str) or not code.strip():
+            return _error_payload("code must be a non-empty Python string")
+        if len(code) > MAX_CODE_CHARS:
+            return _error_payload(f"code exceeds the {MAX_CODE_CHARS} character limit")
+        table_name = _validate_table_name(table_name)
 
         # Validate imports from AST to prevent import bypasses.
         try:
@@ -111,16 +178,12 @@ def python_analysis(
                             return {
                                 "status": "error",
                                 "message": f"Import '{alias.name}' is not allowed in python_analysis.",
-                                "output": "",
-                                "result": None,
                             }
                 elif isinstance(node, ast.ImportFrom):
                     if node.level and node.level > 0:
                         return {
                             "status": "error",
                             "message": "Relative imports are not allowed in python_analysis.",
-                            "output": "",
-                            "result": None,
                         }
                     module_name = node.module or ""
                     if not _is_allowed_import(module_name):
@@ -128,8 +191,6 @@ def python_analysis(
                         return {
                             "status": "error",
                             "message": f"Import '{module_label}' is not allowed in python_analysis.",
-                            "output": "",
-                            "result": None,
                         }
 
         # Remove comments and strings to avoid false positives
@@ -162,146 +223,108 @@ def python_analysis(
                     "status": "error",
                     "message": (
                         "Potentially unsafe code detected. Only safe data analysis "
-                        "libraries (pandas, numpy, matplotlib, seaborn, plotly, "
-                        "sklearn, scipy) are allowed."
+                        f"imports ({', '.join(ALLOWED_IMPORTS)}) are allowed."
                     ),
-                    "output": "",
-                    "result": None,
                 }
 
         # Prepare execution environment
-        execution_code = _prepare_python_execution_code(code, table_name, output_file)
+        execution_code = _prepare_python_execution_code(code, table_name)
 
         # Use the production sandbox when available; RestrictedPython remains
         # the dev/test fallback configured by SecureExecutor.
         executor = SecureExecutor(timeout=MAX_EXECUTION_TIME, mode="auto")
 
-        # Inject shared DuckDB connection for table access
-        injected_globals = {
-            "conn": get_duckdb_connection(),
-        }
-
         # Execute code securely
-        logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
+        logger.info(f"Executing Python analysis code{(' with table ' + table_name) if table_name else ''}")
 
-        # Inject globals into the execution code - skip conn as it can't be serialized
-        globals_code = "\n".join([f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"])
-
-        full_code = globals_code + "\n\n" + execution_code
-
-        result = executor.execute_securely(code=full_code, function_name="execute_analysis", args=(), kwargs={})
+        try:
+            result = executor.execute_securely(
+                code=execution_code, function_name="execute_analysis", args=(), kwargs={}
+            )
+        except Exception as exc:  # noqa: BLE001 - sandbox backends raise package-specific execution errors
+            safe_error = redact_text(str(exc), max_chars=1000)
+            return _error_payload(f"Python execution failed: {safe_error}")
 
         if not result.success:
-            output_text = result.output or ""
-            truncated = False
-            if max_output_chars and max_output_chars > 0 and len(output_text) > max_output_chars:
-                output_text = output_text[:max_output_chars]
-                truncated = True
-            return {
+            output_text, truncated = _bound_output(result.output or "", max_output_chars)
+            payload = {
                 "status": "error",
-                "message": f"Python execution failed: {result.error}",
-                "output": output_text,
-                "stdout": output_text,
-                "stderr": "",
-                "result": None,
+                "message": redact_text(f"Python execution failed: {result.error}", max_chars=1000),
                 "execution_time": result.execution_time,
-                "output_truncated": truncated,
-                "output_char_limit": max_output_chars,
             }
+            payload.update(_stdout_fields(output_text, truncated=truncated, max_output_chars=max_output_chars))
+            return payload
 
         # Try to parse the last line as JSON result
         final_result = None
-        raw_output = (result.output or "").strip()
+        raw_output = _execution_output_text(result).strip()
         output_lines = raw_output.split("\n") if raw_output else []
         if output_lines:
             # Parse last JSON blob (SecureExecutor already prints json.dumps(result))
-            try:
-                final_result = json.loads(output_lines[-1])
-            except (json.JSONDecodeError, ValueError):
-                final_result = None
+            json_tail = output_lines[-1]
+            if len(json_tail) > MAX_RESULT_CHARS:
+                final_result = {
+                    "truncated": True,
+                    "original_type": "json",
+                    "preview": redact_text(json_tail, max_chars=MAX_RESULT_CHARS),
+                    "omitted_chars": len(json_tail) - MAX_RESULT_CHARS,
+                }
+            else:
+                try:
+                    final_result = json.loads(json_tail)
+                except (json.JSONDecodeError, ValueError):
+                    final_result = None
 
         # If the returned object indicates error, reflect that in status
         if isinstance(final_result, dict) and final_result.get("error"):
             stdout_text = "\n".join(list(output_lines[:-1]))
-            truncated = False
-            if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
-                stdout_text = stdout_text[:max_output_chars]
-                truncated = True
-            return {
+            stdout_text, truncated = _bound_output(stdout_text, max_output_chars)
+            payload = {
                 "status": "error",
-                "message": f"Analysis execution failed: {final_result.get('error')}",
-                "output": stdout_text,
-                "stdout": stdout_text,
-                "stderr": "",
-                "result": None,
+                "message": redact_text(
+                    f"Analysis execution failed: {final_result.get('error')}",
+                    max_chars=1000,
+                ),
                 "execution_time": result.execution_time,
-                "table_used": table_name,
-                "output_truncated": truncated,
-                "output_char_limit": max_output_chars,
             }
+            if table_name:
+                payload["table_used"] = table_name
+            payload.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
+            return payload
 
         # Build success payload
         stdout_text = "\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""
-        truncated = False
-        if max_output_chars and max_output_chars > 0 and len(stdout_text) > max_output_chars:
-            stdout_text = stdout_text[:max_output_chars]
-            truncated = True
+        stdout_text, truncated = _bound_output(stdout_text, max_output_chars)
 
         payload = {
             "status": "success",
-            "output": stdout_text,
-            "stdout": stdout_text,
-            "stderr": "",
-            "result": final_result,
+            "result": _bound_result(final_result),
             "execution_time": result.execution_time,
-            "table_used": table_name,
             "message": f"Python analysis completed successfully in {result.execution_time:.3f}s",
-            "output_truncated": truncated,
-            "output_char_limit": max_output_chars,
         }
-
-        # If user code printed explicit success markers, include them in output for tests
-        if (
-            "Analysis completed successfully!" not in payload["output"]
-            and isinstance(final_result, dict)
-            and final_result
-        ):
-            # Append a confirmation line to output to satisfy existing tests
-            extra = "Analysis completed successfully!"
-            payload["output"] = (payload["output"] + "\n" + extra).strip()
+        if table_name:
+            payload["table_used"] = table_name
+        payload.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
 
         return payload
 
     except (RuntimeError, ValueError, OSError) as e:
-        logger.error(f"Error in python_analysis: {e}")
-        return {
-            "status": "error",
-            "message": f"Analysis execution failed: {str(e)}",
-            "output": "",
-            "stdout": "",
-            "stderr": "",
-            "result": None,
-            "execution_time": 0,
-            "output_truncated": False,
-            "output_char_limit": max_output_chars,
-        }
+        safe_error = redact_text(str(e), max_chars=1000)
+        logger.error(f"Error in python_analysis: {safe_error}")
+        return _error_payload(f"Analysis execution failed: {safe_error}")
 
 
 def _is_allowed_import(module_name: str) -> bool:
     if not module_name:
         return False
-    if module_name in ALLOWED_IMPORTS:
-        return True
-    return module_name.split(".")[0] in ALLOWED_IMPORT_ROOTS
+    return module_name in ALLOWED_IMPORTS
 
 
-def _prepare_python_execution_code(code: str, table_name: str | None, _output_file: str | None) -> str:
+def _prepare_python_execution_code(code: str, table_name: str | None) -> str:
     """
     Prepare Python code for secure execution with proper setup.
     """
     setup_code = """
-import pandas as pd
-import numpy as np
 import json
 import math
 import statistics
@@ -319,15 +342,13 @@ def execute_analysis():
 
     # Add table loading if specified
     if table_name:
+        table_identifier = quote_duckdb_identifier(table_name)
         setup_code += f"""
         # Load table from DuckDB as DataFrame using shared connection
         try:
-            try:
-                conn_shared = conn  # Use injected connection if provided
-            except NameError:
-                from tools.data.load_data import get_duckdb_connection
-                conn_shared = get_duckdb_connection()
-            df = conn_shared.execute("SELECT * FROM {table_name}").fetchdf()
+            from tools.data.load_data import get_duckdb_connection
+            conn_shared = get_duckdb_connection()
+            df = conn_shared.execute("SELECT * FROM {table_identifier}").fetchdf()
             print(f"Loaded table '{table_name}': {{len(df):,}} rows, {{len(df.columns)}} columns")
         except Exception as e:
             print(f"Error loading table '{table_name}': {{e}}")
@@ -377,10 +398,6 @@ def execute_analysis():
         print(f"Stack trace: {{stack_trace}}")
         return {{"error": error_msg, "traceback": stack_trace}}
 
-# Execute the analysis and print result as JSON
-result = execute_analysis()
-import json
-print(json.dumps(result, default=str))
 """
 
     return setup_code
@@ -418,9 +435,10 @@ def python_stats(
     """
 
     # Build analysis code
+    analysis_code = "import numpy as np\n\n"
     if columns:
         columns_filter = f"[{', '.join(repr(col) for col in columns)}]"
-        analysis_code = f"""
+        analysis_code += f"""
 # Filter to specified columns
 if df is not None:
     available_cols = [col for col in {columns_filter} if col in df.columns]
@@ -429,7 +447,7 @@ else:
     df_analysis = df
 """
     else:
-        analysis_code = """
+        analysis_code += """
 # Use all numeric columns
 if df is not None:
     numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
@@ -489,12 +507,8 @@ else:
 """
 
     resp = python_analysis(code=analysis_code, table_name=table_name)
-    try:
-        if isinstance(resp, dict) and resp.get("status") == "success":
-            inner = resp.get("result")
-            if isinstance(inner, dict) and "result" in inner:
-                # Unwrap nested result for compatibility with tests expecting top-level stats
-                resp = {**resp, "result": inner.get("result")}
-    except (KeyError, TypeError, ValueError):
-        pass
+    if isinstance(resp, dict) and resp.get("status") == "success":
+        inner = resp.get("result")
+        if isinstance(inner, dict) and isinstance(inner.get("result"), dict):
+            resp = {**resp, "result": inner["result"]}
     return resp

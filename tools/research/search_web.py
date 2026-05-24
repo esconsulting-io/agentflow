@@ -24,7 +24,7 @@ def _require_query(value: Any) -> str:
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME, "ResearchAgent", "JediAgent", "AtScaleAgent"],
+    agent=[MAIN_AGENT_NAME, "ResearchAgent", "JediAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],

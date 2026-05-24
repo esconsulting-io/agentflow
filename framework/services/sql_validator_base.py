@@ -1,13 +1,8 @@
 """Shared building blocks for warehouse SQL validators.
 
-Used by:
-- ``framework.services.snowflake_sql_validator``
-- ``demos.atscale_bmw.validator``
-
-Per-warehouse validators add their own scope rules around this base
-(Snowflake adds tenant-schema gating + bare-table auto-prefix; AtScale
-adds nothing extra — the BMW cube lives unprefixed in a single
-in-process DuckDB).
+Per-warehouse validators add their own scope rules around this base: schema
+gating, table allowlists, function allowlists, and warehouse-specific message
+wording belong in the caller.
 
 The dataclasses, statement-type tuples, and AST helpers here are the
 truly shared pieces. Per-validator message wording is supplied by the
@@ -21,6 +16,8 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
+
+from framework.utils.validation import require_int_range
 
 DEFAULT_ROW_LIMIT = 1000
 MAX_ROW_LIMIT = 10000
@@ -74,8 +71,8 @@ class ValidationResult:
     """The LIMIT value that will actually run — either the user's explicit
     LIMIT or the auto-injected default. ``None`` for non-SELECT statements."""
     dialect: str | None = None
-    """When set, included in :meth:`to_dict` output. Snowflake omits it (legacy
-    tool envelope shape); AtScale includes it so downstream UIs can syntax-color."""
+    """When set, included in :meth:`to_dict` output so downstream UIs can
+    syntax-color the validated SQL."""
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -123,9 +120,7 @@ def check_statement_whitelist(
 ) -> ValidationIssue | None:
     """Reject any statement whose top-level node isn't in the read-only whitelist.
 
-    ``allowed_suffix`` is the warehouse-specific tail of the error message
-    (e.g. ``"schema-scoped SHOW, and DESCRIBE TABLE"`` for Snowflake,
-    ``"SHOW, and DESCRIBE"`` for AtScale).
+    ``allowed_suffix`` is the warehouse-specific tail of the error message.
     """
     if isinstance(stmt, ALLOWED_STATEMENT_TYPES):
         return None
@@ -165,8 +160,7 @@ def check_no_proc_in_from(
 ) -> ValidationIssue | None:
     """Reject stored-proc / table-function invocations used as a FROM source.
 
-    ``rationale`` is the warehouse-specific second sentence (Snowflake
-    explains the owner's-rights bypass; AtScale just says they're not allowed).
+    ``rationale`` is the warehouse-specific second sentence.
     """
     name = find_function_in_from(stmt)
     if name is None:
@@ -201,6 +195,8 @@ def enforce_row_limit(
     stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
     default_limit: int,
     issues: list[ValidationIssue],
+    *,
+    max_limit: int = MAX_ROW_LIMIT,
 ) -> None:
     """Bound the outer SELECT-like node's row count.
 
@@ -208,9 +204,10 @@ def enforce_row_limit(
     ``inject_limit_if_missing``). An explicit user LIMIT is preserved as-is so
     long as it does not exceed ``MAX_ROW_LIMIT``. ``LIMIT ALL`` / ``LIMIT NULL``
     / ``FETCH FIRST ROWS ONLY`` are unbounded in Snowflake for our purposes and
-    are rewritten to ``MAX_ROW_LIMIT`` alongside explicit oversized counts.
+    are rewritten to ``max_limit`` alongside explicit oversized counts.
     """
-    default_limit = max(1, min(int(default_limit), MAX_ROW_LIMIT))
+    require_int_range(max_limit, minimum=1, maximum=MAX_ROW_LIMIT, field_name="max_limit")
+    require_int_range(default_limit, minimum=1, maximum=max_limit, field_name="default_limit")
     limit_node = stmt.args.get("limit")
     if limit_node is None:
         stmt.set("limit", exp.Limit(expression=exp.Literal.number(default_limit)))
@@ -224,15 +221,15 @@ def enforce_row_limit(
         return
 
     current_limit = read_limit(stmt)
-    if current_limit is not None and 0 <= current_limit <= MAX_ROW_LIMIT:
+    if current_limit is not None and 0 <= current_limit <= max_limit:
         return
 
-    _set_limit_value(limit_node, MAX_ROW_LIMIT)
+    _set_limit_value(limit_node, max_limit)
     issues.append(
         ValidationIssue(
             "warning",
             "LIMIT_CAPPED",
-            f"Requested row limit was unbounded or above the hard cap; capped at {MAX_ROW_LIMIT}.",
+            f"Requested row limit was unbounded or above the hard cap; capped at {max_limit}.",
         )
     )
 
@@ -271,8 +268,7 @@ def warn_on_select_star(
 ) -> None:
     """Walk every Select inside the statement; set ops nest two of them.
 
-    ``message`` is the warehouse-specific warning copy — Snowflake uses
-    "result payloads", AtScale uses "payloads".
+    ``message`` is the warehouse-specific warning copy.
     """
     for select in stmt.find_all(exp.Select):
         if any(isinstance(node, exp.Star) for node in select.expressions):

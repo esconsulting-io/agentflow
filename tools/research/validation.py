@@ -8,6 +8,10 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from framework.utils.validation import require_int_range
+
+__all__ = ["ResearchDomain", "require_domain", "require_float_range", "require_int_range"]
+
 DOMAIN_PATTERN = r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
 ResearchDomain = Annotated[
     str,
@@ -31,14 +35,6 @@ def require_domain(value: Any, *, field_name: str = "domain") -> str:
     if "://" in domain or "/" in domain or "@" in domain or ":" in domain or not _DOMAIN_RE.fullmatch(domain):
         raise ValueError(f"{field_name} must be a bare domain like example.com")
     return domain
-
-
-def require_int_range(value: Any, *, minimum: int, maximum: int, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{field_name} must be an integer")
-    if not minimum <= value <= maximum:
-        raise ValueError(f"{field_name} must be between {minimum} and {maximum}")
-    return value
 
 
 def require_float_range(value: Any, *, minimum: float, maximum: float, field_name: str) -> float:

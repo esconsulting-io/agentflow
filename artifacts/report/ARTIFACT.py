@@ -24,7 +24,7 @@ class ReportContent(BaseModel):
     },
     content_schema=ReportContent,
     description="A standalone Markdown document the user can read, edit, and download.",
-    agent=["MainAgent", "AtScaleAgent"],
+    agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Report:**

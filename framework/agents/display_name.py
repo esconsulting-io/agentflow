@@ -32,9 +32,9 @@ _SEPARATOR_RUN = re.compile(r"[\s_\-]+")
 def humanize_identifier(name: str) -> str:
     """Insert spaces at camelCase boundaries; collapse underscores/hyphens/runs.
 
-    ``"AtScaleAgent"`` → ``"AtScale Agent"``; ``"records_agent"`` →
+    ``"DataCloudAgent"`` → ``"Data Cloud Agent"``; ``"records_agent"`` →
     ``"records agent"``. Returns ``""`` when ``name`` is empty/whitespace.
-    Preserves brand casing (``"AtScale"`` stays ``"AtScale"``) because
+    Preserves brand casing (``"DataCloud"`` stays ``"DataCloud"``) because
     the camelCase boundary is the only split signal — we do NOT title-case
     or otherwise mangle the input.
     """

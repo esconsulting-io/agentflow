@@ -21,14 +21,29 @@ import pandas as pd
 from framework.attachments.ingestion import get_attachment_content
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
-_TABLE_PREFIX_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
+_DUCKDB_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def require_duckdb_identifier(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if value != value.strip():
+        raise ValueError(f"{field_name} must be a canonical, unpadded DuckDB identifier")
+    if not _DUCKDB_IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"{field_name} must be a bare DuckDB identifier")
+    return value
 
 
 def _validate_table_prefix(table_prefix: str) -> str:
-    if not isinstance(table_prefix, str) or not _TABLE_PREFIX_RE.fullmatch(table_prefix):
+    try:
+        table_prefix = require_duckdb_identifier(table_prefix, field_name="table_prefix")
+    except ValueError as exc:
+        raise ValueError("table_prefix must match [A-Za-z_][A-Za-z0-9_]{0,62}") from exc
+    if len(table_prefix) > 63:
         raise ValueError("table_prefix must match [A-Za-z_][A-Za-z0-9_]{0,62}")
     return table_prefix
 
@@ -38,8 +53,9 @@ def _scope_label_fragment(value: str) -> str:
     return label[:32] or "tenant"
 
 
-def _quote_identifier(name: str) -> str:
+def quote_duckdb_identifier(name: str) -> str:
     """Quote a DuckDB identifier without changing the displayed table name."""
+    require_duckdb_identifier(name, field_name="identifier")
     escaped = name.replace('"', '""')
     return f'"{escaped}"'
 
@@ -50,7 +66,8 @@ def _replace_table_from_dataframe(conn, table_name: str, df) -> None:
     conn.register(temp_view, df)
     try:
         conn.execute(
-            f"CREATE OR REPLACE TABLE {_quote_identifier(table_name)} AS SELECT * FROM {_quote_identifier(temp_view)}"
+            f"CREATE OR REPLACE TABLE {quote_duckdb_identifier(table_name)} AS "
+            f"SELECT * FROM {quote_duckdb_identifier(temp_view)}"
         )
     finally:
         unregister = getattr(conn, "unregister", None)
@@ -218,9 +235,11 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                 raise ValueError(f"Attachment metadata missing file_type: {file_id}")
             if not isinstance(file_path, str) or not file_path:
                 raise ValueError(f"Attachment metadata missing file_path: {file_id}")
+            if file_type not in {".csv", ".json", ".xlsx", ".xls"}:
+                raise ValueError(f"Unsupported file type for data loading: {file_type}")
 
             table_name = f"{validated_prefix}_{i + 1}"
-            table_identifier = _quote_identifier(table_name)
+            table_identifier = quote_duckdb_identifier(table_name)
 
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
 
@@ -246,9 +265,6 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
                     df = pd.read_excel(file_path)
                     _replace_table_from_dataframe(conn, table_name, df)
 
-                else:
-                    raise ValueError(f"Unsupported file type for data loading: {file_type}")
-
                 # Get table information
                 row_count = conn.execute(f"SELECT COUNT(*) FROM {table_identifier}").fetchone()[0]
                 columns = [col[0] for col in conn.execute(f"DESCRIBE {table_identifier}").fetchall()]
@@ -266,7 +282,7 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
 
                 logger.info(f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns")
 
-            except Exception as e:
+            except (duckdb.Error, KeyError, OSError, RuntimeError, TypeError, ValueError) as e:
                 raise RuntimeError(f"Failed to load {file_name}: {e}") from e
 
         result = {
@@ -280,11 +296,12 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
 
         return result
 
-    except Exception as e:
-        logger.error(f"Error in load_data: {e}", exc_info=True)
+    except (duckdb.Error, KeyError, OSError, RuntimeError, TypeError, ValueError) as e:
+        safe_error = redact_text(str(e), max_chars=1000)
+        logger.error(f"Error in load_data: {safe_error}")
         return {
             "status": "error",
-            "message": f"Failed to load data: {str(e)}",
+            "message": f"Failed to load data: {safe_error}",
             "loaded_tables": [],
             "total_tables": 0,
             "total_rows": 0,
@@ -326,7 +343,7 @@ def list_tables() -> dict[str, Any]:
         total_rows = 0
 
         for table_name in table_names:
-            table_identifier = _quote_identifier(str(table_name))
+            table_identifier = quote_duckdb_identifier(str(table_name))
             # Get schema information
             columns_info = conn.execute(f"DESCRIBE {table_identifier}").fetchall()
             row_count = conn.execute(f"SELECT COUNT(*) FROM {table_identifier}").fetchone()[0]
@@ -347,11 +364,12 @@ def list_tables() -> dict[str, Any]:
             "message": f"Found {len(table_names)} table(s) with {total_rows:,} total rows",
         }
 
-    except (OSError, RuntimeError, ValueError) as e:
-        logger.error(f"Error in list_tables: {e}")
+    except (duckdb.Error, OSError, RuntimeError, ValueError) as e:
+        safe_error = redact_text(str(e), max_chars=1000)
+        logger.error(f"Error in list_tables: {safe_error}")
         return {
             "status": "error",
-            "message": f"Failed to list tables: {str(e)}",
+            "message": f"Failed to list tables: {safe_error}",
             "tables": [],
             "schemas": {},
         }

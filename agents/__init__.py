@@ -108,6 +108,7 @@ __all__ = [
 
 
 # Demo agents — registered only when explicitly enabled via env var.
-# See demos/atscale_bmw/__init__.py for the prod fail-loud guard.
 if os.getenv("ATSCALE_DEMO_ENABLED") == "1":
-    import demos.atscale_bmw  # noqa: F401, E402 — side-effect import registers agent + tools
+    from demos.atscale_bmw import register_demo  # noqa: E402
+
+    register_demo()

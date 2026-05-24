@@ -291,6 +291,21 @@ async def test_load_data_succeeds_for_csv(monkeypatch):
     assert fake_conn.queries[0][1] == ["/tmp/sales'2026.csv"]
 
 
+def test_list_tables_returns_structured_error_for_duckdb_failure(monkeypatch):
+    class BrokenConn:
+        def execute(self, _query: str):
+            raise load_data_module.duckdb.Error("duckdb failed")
+
+    monkeypatch.setattr(load_data_module, "get_duckdb_connection", lambda: BrokenConn())
+
+    result = load_data_module.list_tables()
+
+    assert result["status"] == "error"
+    assert "Failed to list tables: duckdb failed" in result["message"]
+    assert result["tables"] == []
+    assert result["schemas"] == {}
+
+
 @pytest.mark.asyncio
 async def test_load_data_persists_dataframe_formats_as_real_tables(monkeypatch):
     fake_conn = _FakeConn()

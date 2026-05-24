@@ -13,11 +13,40 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from framework.artifacts import StateAction, artifact
 from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
+
+
+class ColumnMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str | None = Field(default=None, description="Warehouse-native type name, when available.")
+    nullable: bool | None = Field(default=None, description="Whether the warehouse reports the column as nullable.")
+    precision: int | None = Field(default=None, description="Numeric precision, when available.")
+    scale: int | None = Field(default=None, description="Numeric scale, when available.")
+
+
+class WarehouseQueryResultContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    records: list[dict[str, Any]] = Field(default_factory=list, description="Returned result rows.")
+    fields: list[str] = Field(default_factory=list, description="Column names in display order.")
+    column_metadata: dict[str, ColumnMetadata] = Field(
+        default_factory=dict,
+        description="Warehouse column metadata keyed by field name.",
+    )
+    total: int | None = Field(default=None, description="Number of rows returned by the tool.")
+    truncated: bool = Field(default=False, description="Whether the executed query hit its effective limit.")
+    effective_limit: int | None = Field(default=None, description="LIMIT value that actually ran, if applicable.")
+    sql_executed: str | None = Field(default=None, description="Validated SQL sent to the warehouse.")
+    validation_issues: list[dict[str, str]] = Field(default_factory=list, description="Validator warnings/info.")
+    query_id: str | None = Field(default=None, description="Warehouse query identifier, when available.")
+    dialect: str | None = Field(default=None, description="SQL dialect discriminator.")
 
 
 @artifact(
@@ -30,43 +59,46 @@ _SAMPLE_ROW_COUNT = 5
     supports_streaming=False,
     display_mode="canvas",
     description="SQL-aware table for cached warehouse query rows.",
-    agent=["MainAgent", "SnowflakeAgent", "AtScaleAgent"],
+    content_schema=WarehouseQueryResultContent,
+    agent=["MainAgent", "SnowflakeAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Query Result:**
-    Tabular result returned by any warehouse SQL execution tool — `execute_sql`
-    (Snowflake) or `execute_atscale_query` (AtScale BMW demo). Emit
-    `<warehouse_query_result ref="cr_xxx" />` (or `ref="art_xxx"`) in your
-    response so the SPA renders the canvas SQL/table card; without the tag
-    the user only sees the raw tool result, not the rendered artifact.
+    Tabular result returned by a warehouse SQL execution tool. Emit
+    `<warehouse_query_result ref="cr_xxx" />` (or `ref="art_xxx"`) so the SPA
+    renders the canvas SQL/table card; without the tag the user only sees the
+    raw tool result, not the rendered artifact.
     To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
     """
     records = result.get("records") or []
     fields = result.get("fields") or (list(records[0].keys()) if records else [])
+    column_metadata = result.get("column_metadata") or {}
     total = result.get("total")
     if total is None:
         total = len(records)
+    effective_limit = result.get("effective_limit")
+    truncated = bool(result.get("truncated", False))
 
-    if total <= _INLINE_ROW_THRESHOLD:
-        preview = records
-        sample_only = False
-    else:
-        preview = records[:_SAMPLE_ROW_COUNT]
-        sample_only = True
+    preview = records if total <= _INLINE_ROW_THRESHOLD else records[:_SAMPLE_ROW_COUNT]
+    subtitle = f"{total} row{'s' if total != 1 else ''} × {len(fields)} col{'s' if len(fields) != 1 else ''}"
+    if truncated:
+        if effective_limit:
+            subtitle = f"Returned {total} row{'s' if total != 1 else ''}; LIMIT {effective_limit} hit"
+        else:
+            subtitle = f"Returned {total} row{'s' if total != 1 else ''}; result limited"
 
     summary: dict[str, Any] = {
         "title": "Query result",
-        "subtitle": f"{total} row{'s' if total != 1 else ''} × {len(fields)} col{'s' if len(fields) != 1 else ''}",
+        "subtitle": subtitle,
         "total": total,
         "fields": fields,
-        "columns": result.get("columns") or [],
+        "column_metadata": column_metadata,
         "preview": preview,
-        "sample_only": sample_only,
         "sql_executed": result.get("sql_executed"),
-        "truncated": result.get("truncated", False),
+        "truncated": truncated,
+        "effective_limit": effective_limit,
         "validation_issues": result.get("validation_issues") or [],
         "query_id": result.get("query_id"),
-        "source": result.get("source"),
         "dialect": result.get("dialect"),
     }
     return summary
@@ -74,21 +106,6 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
 
 register_cached_tool(
     tool_name="execute_sql",
-    summarizer=summarize,
-    ttl_seconds=TTL_CRM,
-    cache_threshold=ALWAYS_CACHE,
-    items_key="records",
-)
-
-# `execute_atscale_query` (demos.atscale_bmw, env-gated) flows through the
-# same summarizer. Registered here at module load — the alternative of
-# importing `summarize` from this file inside the demo module triggers a
-# second module instance via the regular import path that conflicts with
-# the discovery walk's synthetic `framework.artifacts._discovered.<type>`
-# import, producing a duplicate-@artifact-registration warning at startup.
-# In prod (demo unused) this is a dormant string in the cache registry.
-register_cached_tool(
-    tool_name="execute_atscale_query",
     summarizer=summarize,
     ttl_seconds=TTL_CRM,
     cache_threshold=ALWAYS_CACHE,

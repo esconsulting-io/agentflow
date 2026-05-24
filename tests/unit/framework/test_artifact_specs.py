@@ -562,7 +562,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {"scheduled": None, "deleted": None},
         "requires_review": True,
         "review_resolves_on": ("scheduled", "deleted"),
-        "default_agents": ["MainAgent", "AtScaleAgent"],
+        "default_agents": ["MainAgent"],
     },
     "draft_agent_automation": {
         "label": "Automation",
@@ -588,7 +588,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "in_progress_status": "Writing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "default_agents": ["MainAgent", "AtScaleAgent"],
+        "default_agents": ["MainAgent"],
     },
     "slack_channel_history": {
         "label": "Slack Channel History",

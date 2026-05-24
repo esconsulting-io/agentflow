@@ -180,12 +180,13 @@ class SecureExecutor:
                         emit_result_print=True,
                     )
                     result = self._executor.exec(execution_code)
+                    output = self._result_text(result)
                     execution_time = time.monotonic() - start_time
 
                     return SecureExecutionResult(
                         success=True,
-                        result=self._parse_result(result),
-                        output=str(result),
+                        result=self._parse_result_text(output),
+                        output=output,
                         execution_time=execution_time,
                     )
                 except Exception as e:  # noqa: BLE001 - WASM fallback should preserve tool availability
@@ -296,17 +297,17 @@ class SecureExecutor:
 
         return execution_code
 
-    def _parse_result(self, result) -> Any:
-        """Parse execution result."""
-        try:
-            # Handle WASM Result objects
-            if hasattr(result, "text"):
-                result_str = result.text
-            elif hasattr(result, "output"):
-                result_str = result.output
-            else:
-                result_str = str(result)
+    def _result_text(self, result: Any) -> str:
+        """Return stdout text from a WASM result object or plain value."""
+        if hasattr(result, "text"):
+            return str(result.text)
+        if hasattr(result, "output"):
+            return str(result.output)
+        return str(result)
 
+    def _parse_result_text(self, result_str: str) -> Any:
+        """Parse execution result text."""
+        try:
             if result_str.strip():
                 return json.loads(result_str.strip())
             return None
@@ -321,6 +322,12 @@ class SecureExecutor:
                 error="RestrictedPython is not installed",
                 execution_time=time.monotonic() - start_time,
             )
+        assert safe_builtins is not None
+        assert PrintCollector is not None
+        assert safer_getattr is not None
+        assert default_guarded_getitem is not None
+        assert guarded_unpack_sequence is not None
+        assert guarded_iter_unpack_sequence is not None
 
         # Compile with restrictions
         compiled_code = compile_restricted(code, "<string>", "exec")

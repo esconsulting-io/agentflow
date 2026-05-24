@@ -28,3 +28,12 @@ def require_non_empty_str(value: Any, field_name: str) -> str:
     if not normalized:
         raise ValueError(f"{field_name} is required")
     return normalized
+
+
+def require_int_range(value: Any, *, minimum: int, maximum: int, field_name: str) -> int:
+    """Return ``value`` when it is an integer inside the inclusive range."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be an integer")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{field_name} must be between {minimum} and {maximum}")
+    return value
