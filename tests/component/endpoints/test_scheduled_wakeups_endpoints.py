@@ -166,3 +166,49 @@ def test_cancel_conversation_scheduled_wakeup_rejects_terminal_status():
         response = client.post("/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
 
     assert response.status_code == 409
+
+
+@pytest.mark.core
+def test_cancel_conversation_scheduled_wakeup_rejects_processing_status():
+    app = _build_test_app()
+    client = TestClient(app)
+
+    wakeup_row = {
+        "id": "wake_123",
+        "conversation_id": "conv_123",
+        "tool_call_id": "call_123",
+        "note": "follow up",
+        "scheduled_seconds": 120,
+        "run_at": datetime.now(timezone.utc),
+        "status": "processing",
+        "attempts": 1,
+        "max_attempts": 5,
+        "claimed_at": datetime.now(timezone.utc),
+        "completed_at": None,
+        "last_error": None,
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+    }
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations,
+            "get_scheduled_wakeup",
+            new=AsyncMock(return_value=wakeup_row),
+        ),
+        patch.object(
+            conversations,
+            "cancel_scheduled_wakeup",
+            new=AsyncMock(),
+        ) as cancel_mock,
+    ):
+        response = client.post("/conversations/conv_123/scheduled-wakeups/wake_123/cancel")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Cannot cancel scheduled wake-up after processing has started"
+    cancel_mock.assert_not_awaited()

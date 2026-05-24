@@ -392,16 +392,16 @@ async def cancel_scheduled_wakeup(
                         last_error = :reason
                     WHERE id = :id
                       AND conversation_id = :conversation_id
-                      AND status IN :active_statuses
+                      AND status = :scheduled_status
                     """
-                ).bindparams(sa.bindparam("active_statuses", expanding=True)),
+                ),
                 {
                     "cancelled_status": SCHEDULED_WAKEUP_STATUS_CANCELLED,
+                    "scheduled_status": SCHEDULED_WAKEUP_STATUS_SCHEDULED,
                     "now": now,
                     "reason": reason,
                     "id": wakeup_id,
                     "conversation_id": conversation_id,
-                    "active_statuses": list(_ACTIVE_STATUSES),
                 },
             )
             await session.commit()

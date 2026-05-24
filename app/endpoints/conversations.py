@@ -62,6 +62,7 @@ from framework.scheduling.store import (
     SCHEDULED_WAKEUP_STATUS_CANCELLED,
     SCHEDULED_WAKEUP_STATUS_COMPLETED,
     SCHEDULED_WAKEUP_STATUS_FAILED,
+    SCHEDULED_WAKEUP_STATUS_PROCESSING,
     cancel_scheduled_wakeup,
     get_scheduled_wakeup,
     list_scheduled_wakeups_for_conversation,
@@ -2065,6 +2066,8 @@ async def cancel_conversation_scheduled_wakeup(
             status_code=409,
             detail=f"Cannot cancel scheduled wake-up in terminal state '{current_status}'",
         )
+    if current_status == SCHEDULED_WAKEUP_STATUS_PROCESSING:
+        raise HTTPException(status_code=409, detail="Cannot cancel scheduled wake-up after processing has started")
 
     cancelled = await cancel_scheduled_wakeup(
         wakeup_id=wakeup_id,
@@ -2091,7 +2094,7 @@ async def cancel_conversation_scheduled_wakeup(
 
     logger.info(
         "Cancelled scheduled wake-up",
-        extra={
+        data={
             "conversation_id": conversation_id,
             "wakeup_id": wakeup_id,
             "user_id": current_user.auth0_user_id,

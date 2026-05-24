@@ -8,8 +8,12 @@ A background worker delivers the follow-up prompt after the time elapses.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field
+
+from config.settings import MAIN_AGENT_NAME
+from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import create_scheduled_wakeup
@@ -19,36 +23,68 @@ logger = get_logger()
 
 _MIN_SLEEP_SECONDS = 1
 _MAX_SLEEP_SECONDS = 86_400
+_MAX_SLEEP_NOTE_CHARS = 2_000
 _DEFAULT_MAX_ATTEMPTS = 5
+
+SleepSeconds = Annotated[
+    int,
+    Field(
+        ge=_MIN_SLEEP_SECONDS,
+        le=_MAX_SLEEP_SECONDS,
+        description="Seconds until the wake-up fires. Must be between 1 second and 24 hours.",
+    ),
+]
+SleepNote = Annotated[
+    str,
+    Field(
+        max_length=_MAX_SLEEP_NOTE_CHARS,
+        description="Optional note to show the agent when the wake-up fires.",
+    ),
+]
 
 
 def _validate_sleep_seconds(seconds: int) -> None:
+    if isinstance(seconds, bool) or not isinstance(seconds, int):
+        raise ToolError(
+            "seconds must be an integer",
+            tool_name="sleep",
+        )
     if seconds < _MIN_SLEEP_SECONDS or seconds > _MAX_SLEEP_SECONDS:
         raise ToolError(
             f"seconds must be between {_MIN_SLEEP_SECONDS} and {_MAX_SLEEP_SECONDS}",
             tool_name="sleep",
-            details={"seconds": seconds},
         )
 
 
-# @tool(
-#     name="sleep",
-#     label="Sleep",
-#     description=(
-#         "Schedule a pause for the specified number of seconds. "
-#         "Use when you need to wait for a reply, a process, or a future time to act. "
-#         "You are stateless between turns - you have no memory beyond the conversation "
-#         "history. You may leave a note for yourself; after the time elapses it will "
-#         "appear in the conversation as a prompt for your next turn. "
-#         "After calling sleep, send your final message to the user. "
-#         "Do not call additional tools after sleep."
-#     ),
-#     tags=["scheduling", "sleep", "wait"],
-#     group="Scheduling",
-#     icon="moon",
-#     icon_type="heroicon",
-# )
-async def sleep(seconds: int, note: str = "", **kwargs: Any) -> dict[str, Any]:
+def _require_runtime_id(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+        raise ToolError(
+            f"sleep requires {field_name}",
+            tool_name="sleep",
+        )
+    return value
+
+
+@tool(
+    name="sleep",
+    agent=MAIN_AGENT_NAME,
+    label="Sleep",
+    description=(
+        "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "
+        "Use only for short same-conversation pauses, such as waiting 10 minutes or resuming in an hour. "
+        "Use tasks or scheduled-task drafts for user reminders, deadlines, recurring work, "
+        "or future customer follow-ups. "
+        "You may include a note that will be shown to the agent when the wake-up fires. "
+        "After calling sleep, send your final message to the user and do not call additional tools."
+    ),
+    tags=["scheduling", "sleep", "wait"],
+    group="Scheduling",
+    icon="clock",
+    icon_type="heroicon",
+    require_approval=True,
+    progress_updates=(("scheduling_wakeup", "Scheduling the wake-up..."),),
+)
+async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> dict[str, Any]:
     """
     Schedule a pause on the current conversation.
 
@@ -60,30 +96,18 @@ async def sleep(seconds: int, note: str = "", **kwargs: Any) -> dict[str, Any]:
         Dict confirming the pause has been scheduled.
     """
     _validate_sleep_seconds(seconds)
-    note = " ".join(note.split())
+    if not isinstance(note, str):
+        raise ToolError("note must be a string", tool_name="sleep")
+    if len(note) > _MAX_SLEEP_NOTE_CHARS:
+        raise ToolError(f"note cannot exceed {_MAX_SLEEP_NOTE_CHARS} characters", tool_name="sleep")
 
-    conversation_id = kwargs.get("conversation_id")
-    if not isinstance(conversation_id, str) or not conversation_id.strip():
-        raise ToolError(
-            "sleep requires conversation_id",
-            tool_name="sleep",
-            details={"conversation_id": conversation_id},
-        )
-    conversation_id = conversation_id.strip()
+    conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id")
+    tool_call_id = _require_runtime_id(kwargs.get("call_id"), "call_id")
 
-    tool_call_id = kwargs.get("call_id")
-    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-        raise ToolError(
-            "sleep requires call_id",
-            tool_name="sleep",
-            details={"call_id": tool_call_id},
-        )
-    tool_call_id = tool_call_id.strip()
-
-    task_id = build_call_id("sleep")
+    wakeup_id = build_call_id("sleep")
     scheduled_for = datetime.now(timezone.utc) + timedelta(seconds=seconds)
     await create_scheduled_wakeup(
-        wakeup_id=task_id,
+        wakeup_id=wakeup_id,
         conversation_id=conversation_id,
         tool_call_id=tool_call_id,
         note=note,
@@ -94,13 +118,12 @@ async def sleep(seconds: int, note: str = "", **kwargs: Any) -> dict[str, Any]:
 
     logger.info(
         "Scheduled sleep",
-        extra={
-            "task_id": task_id,
+        data={
+            "wakeup_id": wakeup_id,
             "conversation_id": conversation_id,
             "tool_call_id": tool_call_id,
             "seconds": seconds,
             "scheduled_for": scheduled_for.isoformat(),
-            "note": note,
         },
     )
 
@@ -108,5 +131,5 @@ async def sleep(seconds: int, note: str = "", **kwargs: Any) -> dict[str, Any]:
         "status": "scheduled",
         "seconds": seconds,
         "note": note,
-        "task_id": task_id,
+        "wakeup_id": wakeup_id,
     }

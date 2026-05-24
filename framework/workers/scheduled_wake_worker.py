@@ -12,8 +12,6 @@ from datetime import datetime, timedelta, timezone
 import os
 from typing import Any
 
-from tenacity import RetryCallState, wait_exponential
-
 from framework.batch.processor import _trigger_scheduled_sleep_followup
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
@@ -77,10 +75,6 @@ class ScheduledWakeWorker(PollingWorker):
         self.claim_lease_seconds = _int_env("SCHEDULED_WAKE_CLAIM_LEASE_SECONDS", default=900, minimum=30)
         self.retry_base_seconds = _int_env("SCHEDULED_WAKE_RETRY_BASE_SECONDS", default=30, minimum=1)
         self.retry_max_seconds = _int_env("SCHEDULED_WAKE_RETRY_MAX_SECONDS", default=300, minimum=1)
-        self._retry_wait = wait_exponential(
-            multiplier=self.retry_base_seconds,
-            max=self.retry_max_seconds,
-        )
 
     async def setup(self) -> None:
         # Bind both tenant ContextVars: the DB-routing one
@@ -110,17 +104,17 @@ class ScheduledWakeWorker(PollingWorker):
 
         logger.info(
             f"Claimed {len(wakeups)} scheduled wake-up(s) for tenant '{self.tenant}'",
-            extra={"tenant": self.tenant, "claimed_count": len(wakeups)},
+            data={"tenant": self.tenant, "claimed_count": len(wakeups)},
         )
         for wakeup in wakeups:
             await self._process_wakeup(wakeup)
 
     def _retry_delay_seconds(self, attempts: int) -> float:
-        # attempts is 1-based after claiming a wakeup row; tenacity treats
-        # attempt_number=1 as the first retry, so the values line up directly.
-        state = RetryCallState(retry_object=None, fn=None, args=(), kwargs={})
-        state.attempt_number = max(1, attempts)
-        return self._retry_wait(state)
+        attempt_number = max(1, attempts)
+        return min(
+            self.retry_base_seconds * 2 ** (attempt_number - 1),
+            self.retry_max_seconds,
+        )
 
     async def _process_wakeup(self, wakeup: dict[str, Any]) -> None:
         # Fields are guaranteed NOT NULL + CHECK-constrained at the DB layer
@@ -159,7 +153,7 @@ class ScheduledWakeWorker(PollingWorker):
 
             logger.info(
                 "Scheduled wake-up completed",
-                extra={
+                data={
                     "tenant": self.tenant,
                     "wakeup_id": wakeup_id,
                     "conversation_id": conversation_id,
@@ -178,7 +172,7 @@ class ScheduledWakeWorker(PollingWorker):
 
                 logger.error(
                     "Scheduled wake-up failed permanently",
-                    extra={
+                    data={
                         "tenant": self.tenant,
                         "wakeup_id": wakeup_id,
                         "conversation_id": conversation_id,
@@ -201,7 +195,7 @@ class ScheduledWakeWorker(PollingWorker):
 
             logger.warning(
                 "Scheduled wake-up retry scheduled",
-                extra={
+                data={
                     "tenant": self.tenant,
                     "wakeup_id": wakeup_id,
                     "conversation_id": conversation_id,

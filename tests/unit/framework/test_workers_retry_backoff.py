@@ -1,9 +1,4 @@
-"""Unit tests for ScheduledWakeWorker exponential retry-delay calculation.
-
-The helper is a thin wrapper around ``tenacity.wait_exponential``; these tests
-pin the resulting delay schedule so swaps in the underlying implementation
-cannot silently change retry timing.
-"""
+"""Unit tests for ScheduledWakeWorker exponential retry-delay calculation."""
 
 from __future__ import annotations
 

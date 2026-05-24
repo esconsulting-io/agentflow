@@ -74,6 +74,11 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
         second_claim = await _claim_wakeup_or_fail(wakeup_complete)
         assert second_claim["attempts"] == 2
         assert await mark_scheduled_wakeup_completed(wakeup_complete)
+        assert not await cancel_scheduled_wakeup(
+            wakeup_id=wakeup_complete,
+            conversation_id=conversation_id,
+            reason="completed rows cannot be cancelled",
+        )
 
         # 2) Create -> claim -> fail terminally
         wakeup_failed = f"wake_failed_{uuid.uuid4().hex[:8]}"
@@ -87,6 +92,11 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             max_attempts=3,
         )
         await _claim_wakeup_or_fail(wakeup_failed)
+        assert not await cancel_scheduled_wakeup(
+            wakeup_id=wakeup_failed,
+            conversation_id=conversation_id,
+            reason="processing rows cannot be cancelled",
+        )
         assert await mark_scheduled_wakeup_failed(
             wakeup_id=wakeup_failed,
             error_message="terminal failure",

@@ -23,7 +23,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Required: name, instructions, schedule, timezone.
     Optional: runImmediately, selectedTools, knowledgeBases, skills, artifacts, model, temperature, maxTokens, maxTurns, enablePlanning, enableReflection, reasoningEffort, verbose.
     Use this only for reusable recurring automations that should become Agent Playbooks with their own run history and management page.
-    Do not use this for one-off reminders or "continue this chat later"; use `draft_scheduled_task` for that.
+    Do not use this for one-off follow-ups or "continue this chat later"; use `draft_scheduled_task` for that.
     Ask for missing schedule or timezone details before emitting this artifact. The user must review and create the automation from the artifact UI.
     To revise: add `id="art_xxx"` attribute.
     """
