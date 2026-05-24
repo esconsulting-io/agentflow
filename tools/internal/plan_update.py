@@ -9,7 +9,7 @@ step complete and the next step in-progress atomically.
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
@@ -33,6 +33,8 @@ PlanUuid = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_UUID_CHARS, pa
 
 class StepUpdate(BaseModel):
     """A single step update operation within a batch."""
+
+    model_config = ConfigDict(extra="forbid")
 
     operation: PlanOperation
     step_id: str | None = Field(default=None, max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)
@@ -86,12 +88,13 @@ def _step_content(update: StepUpdate, *, operation: PlanOperation) -> str:
             tool_name="update_plan",
             message=f"step_content is required for {operation.value} operation",
         )
-    if len(step_content) > MAX_PLAN_STEP_CONTENT_CHARS:
+    content = step_content.strip()
+    if len(content) > MAX_PLAN_STEP_CONTENT_CHARS:
         raise ToolError(
             tool_name="update_plan",
             message=f"step_content cannot exceed {MAX_PLAN_STEP_CONTENT_CHARS} characters",
         )
-    return step_content
+    return content
 
 
 def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[str, Any]]:

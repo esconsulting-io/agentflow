@@ -174,10 +174,11 @@ async def planning(
 
     plan_steps: list[dict[str, Any]] = []
     for i, content in enumerate(raw_steps):
+        step_content = content.strip()
         plan_steps.append(
             {
                 "id": f"step_{i + 1}",
-                "content": content,
+                "content": step_content,
                 "status": "pending",
                 "order": len(plan_steps),
             }

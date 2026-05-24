@@ -160,3 +160,31 @@ async def test_load_skill_search_requires_query():
         await load_skill_module.load_skill("account-magazine", action="search")
 
     assert "query is required" in str(exc_info.value)
+
+
+async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup():
+    async def _list_skills(*, db, agent_id, scope=None):
+        raise AssertionError("skill catalog should not load for invalid structured inputs")
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+    ):
+        with pytest.raises(ToolError, match="skill_name must be"):
+            await load_skill_module.load_skill(" account-magazine ")
+        with pytest.raises(ToolError, match="file_path must be"):
+            await load_skill_module.load_skill("account-magazine", file_path=" references/guide.md ")
+        with pytest.raises(ToolError, match="query is only valid"):
+            await load_skill_module.load_skill("account-magazine", query="guide")
+
+
+async def test_load_skill_rejects_unknown_action_before_catalog_lookup():
+    async def _list_skills(*, db, agent_id, scope=None):
+        raise AssertionError("skill catalog should not load for unsupported actions")
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="action must be one of"),
+    ):
+        await load_skill_module.load_skill("account-magazine", action="open")

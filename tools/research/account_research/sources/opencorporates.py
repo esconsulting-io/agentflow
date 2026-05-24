@@ -31,9 +31,26 @@ logger = get_logger()
 
 OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
 OPENCORPORATES_MAX_RESULTS = 100
+OPENCORPORATES_MAX_COMPANY_NAME_CHARS = 200
+OPENCORPORATES_MAX_JURISDICTION_CHARS = 32
 OPENCORPORATES_MIN_TIMEOUT_SECONDS = 1.0
 OPENCORPORATES_MAX_TIMEOUT_SECONDS = 60.0
+OPENCORPORATES_JURISDICTION_PATTERN = r"^[a-z]{2}(?:_[a-z0-9]+)*$"
 _OPENCORPORATES_TOKEN_RE = re.compile(r"(api[_-]?token=)[^&\s'\"}]+", re.IGNORECASE)
+_OPENCORPORATES_JURISDICTION_RE = re.compile(OPENCORPORATES_JURISDICTION_PATTERN)
+
+OpenCorporatesCompanyName = Annotated[
+    str,
+    Field(min_length=1, max_length=OPENCORPORATES_MAX_COMPANY_NAME_CHARS),
+]
+OpenCorporatesJurisdiction = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=OPENCORPORATES_MAX_JURISDICTION_CHARS,
+        pattern=OPENCORPORATES_JURISDICTION_PATTERN,
+    ),
+]
 OpenCorporatesMaxResults = Annotated[int, Field(ge=1, le=OPENCORPORATES_MAX_RESULTS)]
 OpenCorporatesTimeout = Annotated[
     float,
@@ -45,6 +62,19 @@ def _redact_opencorporates_text(value: str) -> str:
     return redact_text(_OPENCORPORATES_TOKEN_RE.sub(r"\1[REDACTED]", value), max_chars=500)
 
 
+def _duration_seconds(start_time: datetime) -> float:
+    return (datetime.now(timezone.utc) - start_time).total_seconds()
+
+
+def _failure(start_time: datetime, error: str) -> dict[str, Any]:
+    return {
+        "success": False,
+        "error": error,
+        "source": "OpenCorporates",
+        "duration_seconds": _duration_seconds(start_time),
+    }
+
+
 @tool(
     agent="ResearchAgent",
     label="Search OpenCorporates",
@@ -53,8 +83,8 @@ def _redact_opencorporates_text(value: str) -> str:
     icon="building_office",
 )
 async def search_company_opencorporates(
-    company_name: str,
-    jurisdiction: str | None = None,
+    company_name: OpenCorporatesCompanyName,
+    jurisdiction: OpenCorporatesJurisdiction | None = None,
     max_results: OpenCorporatesMaxResults = 10,
     timeout: OpenCorporatesTimeout = 30.0,
 ) -> dict[str, Any]:
@@ -73,18 +103,47 @@ async def search_company_opencorporates(
     start_time = datetime.now(timezone.utc)
 
     try:
-        api_key = await resolve_external_api_key("opencorporates")  # Optional
-        result_limit = require_int_range(
-            max_results,
-            minimum=1,
-            maximum=OPENCORPORATES_MAX_RESULTS,
-            field_name="max_results",
-        )
+        if not isinstance(company_name, str):
+            return _failure(start_time, "company_name must be a string")
+        query = company_name.strip()
+        if not query:
+            return _failure(start_time, "company_name is required")
+        if len(query) > OPENCORPORATES_MAX_COMPANY_NAME_CHARS:
+            return _failure(
+                start_time,
+                f"company_name cannot exceed {OPENCORPORATES_MAX_COMPANY_NAME_CHARS} characters",
+            )
 
-        logger.info(f"Searching OpenCorporates for: {company_name}")
+        if jurisdiction is not None:
+            if not isinstance(jurisdiction, str):
+                return _failure(start_time, "jurisdiction must be a string")
+            jurisdiction_too_long = len(jurisdiction) > OPENCORPORATES_MAX_JURISDICTION_CHARS
+            jurisdiction_invalid = not _OPENCORPORATES_JURISDICTION_RE.fullmatch(jurisdiction)
+            if jurisdiction_too_long or jurisdiction_invalid:
+                return _failure(start_time, "jurisdiction must be an OpenCorporates code like us_de or gb")
+
+        try:
+            result_limit = require_int_range(
+                max_results,
+                minimum=1,
+                maximum=OPENCORPORATES_MAX_RESULTS,
+                field_name="max_results",
+            )
+            request_timeout = require_float_range(
+                timeout,
+                minimum=OPENCORPORATES_MIN_TIMEOUT_SECONDS,
+                maximum=OPENCORPORATES_MAX_TIMEOUT_SECONDS,
+                field_name="timeout",
+            )
+        except ValueError as e:
+            return _failure(start_time, str(e))
+
+        api_key = await resolve_external_api_key("opencorporates")  # Optional
+
+        logger.info(f"Searching OpenCorporates for: {query}")
 
         params: dict[str, Any] = {
-            "q": company_name,
+            "q": query,
             "per_page": result_limit,
         }
 
@@ -96,12 +155,6 @@ async def search_company_opencorporates(
 
         headers = {"User-Agent": "AccountResearch/1.0"}
 
-        request_timeout = require_float_range(
-            timeout,
-            minimum=OPENCORPORATES_MIN_TIMEOUT_SECONDS,
-            maximum=OPENCORPORATES_MAX_TIMEOUT_SECONDS,
-            field_name="timeout",
-        )
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(request_timeout, connect=min(request_timeout, 10.0))
         ) as client:
@@ -110,12 +163,7 @@ async def search_company_opencorporates(
             response.raise_for_status()
             data = response.json()
         if not isinstance(data, dict):
-            return {
-                "success": False,
-                "error": "OpenCorporates returned an invalid response",
-                "source": "OpenCorporates",
-                "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-            }
+            return _failure(start_time, "OpenCorporates returned an invalid response")
 
         # Parse results
         companies = []
@@ -150,13 +198,13 @@ async def search_company_opencorporates(
         return {
             "success": True,
             "source": "OpenCorporates",
-            "query": company_name,
+            "query": query,
             "jurisdiction": jurisdiction,
             "total_results": results.get("total_count", 0),
             "companies": companies,
             "items_count": len(companies),
             "rate_limit_remaining": rate_limit_remaining,
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
+            "duration_seconds": _duration_seconds(start_time),
         }
 
     except httpx.HTTPStatusError as e:
@@ -167,19 +215,9 @@ async def search_company_opencorporates(
             error_msg = "OpenCorporates API key invalid"
 
         logger.warning(f"OpenCorporates HTTP error: {error_msg}")
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "OpenCorporates",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return _failure(start_time, error_msg)
 
     except Exception as e:
         error_msg = _redact_opencorporates_text(str(e))
         logger.error(f"OpenCorporates search failed: {error_msg}", exc_info=True)
-        return {
-            "success": False,
-            "error": error_msg,
-            "source": "OpenCorporates",
-            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
-        }
+        return _failure(start_time, error_msg)

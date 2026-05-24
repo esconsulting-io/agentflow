@@ -25,11 +25,13 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
+from tools.research.account_research._contracts import AccountId, require_account_id
 
 # Recommendation types — must stay in sync with SUMMARY_SYSTEM_PROMPT and
 # the frontend recommendation renderer (snc-spa renders per-type cards).
@@ -132,7 +134,7 @@ Choose the most appropriate recommendation type from the list. Use \
     icon="document_text",
 )
 def account_summary(
-    account_id: str,
+    account_id: AccountId,
     force_refresh: bool = False,
 ) -> AwaitableToolStream:
     """
@@ -159,6 +161,7 @@ async def _account_summary_stream(
     account_id: str,
     force_refresh: bool,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    account_id = require_account_id(account_id, tool_name="account_summary")
     if not force_refresh:
         yield ToolProgress(phase="checking_cache", status="Checking for an existing account summary")
         cached_payload = await _read_cached_account_summary(account_id)
@@ -182,33 +185,40 @@ async def _account_summary_stream(
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
-    if isinstance(prompt_data, str):
-        prompt_data = safe_json_loads(prompt_data, fallback=None)
-        if not prompt_data:
-            raise ToolError(
-                f"Failed to parse prompt data for account {account_id}.",
-                tool_name="account_summary",
-                error_type="PARSE_ERROR",
-            )
+    if not isinstance(prompt_data, dict):
+        raise ToolError(
+            f"Prompt data for account {account_id} had an invalid shape.",
+            tool_name="account_summary",
+            error_type="INVALID_PAYLOAD",
+        )
 
     user_prompt = prompt_data.get("prompt")
-    if not user_prompt:
+    if not isinstance(user_prompt, str) or not user_prompt.strip():
         raise ToolError(
             f"Prompt text missing for account {account_id}.",
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
+    user_prompt = user_prompt.strip()
 
     account_name = prompt_data.get("accountName")
-    if not account_name:
+    if not isinstance(account_name, str) or not account_name.strip():
         raise ToolError(
             f"Account name missing for account {account_id}.",
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
+    account_name = account_name.strip()
     # accountSummaryPrompt resolves accountId/uuid to the canonical accountId; use it
     # for the stored payload so a uuid-keyed call still records the canonical id.
-    canonical_account_id = prompt_data.get("accountId") or account_id
+    try:
+        canonical_account_id = require_account_id(prompt_data.get("accountId"), tool_name="account_summary")
+    except ToolError as e:
+        raise ToolError(
+            f"Canonical account ID missing for account {account_id}.",
+            tool_name="account_summary",
+            error_type="NOT_FOUND",
+        ) from e
 
     try:
         yield ToolProgress(phase="synthesizing", status="Synthesizing the account summary")
@@ -249,9 +259,10 @@ async def _account_summary_stream(
     except ToolError:
         raise
     except Exception as e:
-        logger.error(f"LLM call failed for account summary {account_id}: {e}")
+        error_msg = redact_text(str(e), max_chars=500)
+        logger.error(f"LLM call failed for account summary {account_id}: {error_msg}")
         raise ToolError(
-            f"Failed to generate account summary for {account_id}: {e}",
+            f"Failed to generate account summary for {account_id}: {error_msg}",
             tool_name="account_summary",
             error_type="LLM_ERROR",
         ) from e
@@ -305,6 +316,15 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
     recommendations = parsed.get("recommendations")
     if not isinstance(summary, str) or not summary.strip() or not isinstance(recommendations, list):
         return None
+    cached_account_id = parsed.get("account_id")
+    account_name = parsed.get("account_name")
+    try:
+        cached_account_id = require_account_id(cached_account_id, tool_name="account_summary")
+    except ToolError:
+        return None
+    if not isinstance(account_name, str) or not account_name.strip():
+        return None
+    account_name = account_name.strip()
 
     try:
         generated_at = await read_account_field(
@@ -320,8 +340,8 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         return None
 
     return {
-        "account_id": parsed.get("account_id") or account_id,
-        "account_name": parsed.get("account_name") or account_id,
+        "account_id": cached_account_id,
+        "account_name": account_name,
         "summary": summary,
         "recommendations": recommendations,
         "generated_at": generated_at or "",
@@ -342,9 +362,9 @@ def _parse_cache_timestamp(value: Any) -> datetime | None:
         return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if not isinstance(value, str):
         return None
-    candidate = value.strip()
-    if not candidate:
+    if not value or value != value.strip():
         return None
+    candidate = value
     if candidate.upper().endswith("Z"):
         candidate = f"{candidate[:-1]}+00:00"
     try:

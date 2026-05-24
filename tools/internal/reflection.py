@@ -6,10 +6,14 @@ Performs single LLM call to assess adequacy and provide critique if needed.
 """
 
 from collections.abc import AsyncGenerator
+from typing import Annotated
+
+from pydantic import Field
 
 from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, MAIN_AGENT_NAME
 from framework import tool
 from framework.context.tool_context import get_tenant_id
+from framework.exceptions import ToolError
 from framework.llm.llm_protocol import LLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -21,6 +25,12 @@ from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
+
+MAX_REFLECTION_RESPONSE_CHARS = 24000
+MAX_REFLECTION_QUERY_CHARS = 8000
+
+ReflectionResponse = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_RESPONSE_CHARS)]
+ReflectionQuery = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_QUERY_CHARS)]
 
 
 @tool(
@@ -34,8 +44,8 @@ logger = get_logger()
     ),
 )
 async def reflection(
-    response: str,
-    original_query: str,
+    response: ReflectionResponse,
+    original_query: ReflectionQuery,
     conversation_history: list[dict] | None = None,
     **kwargs,
 ) -> AsyncGenerator[ReflectionResult, None]:
@@ -50,6 +60,23 @@ async def reflection(
         - adequate: whether the response is acceptable as-is
         - critique: concise feedback for revision (empty when adequate)
     """
+    if not isinstance(response, str) or not response.strip() or len(response.strip()) > MAX_REFLECTION_RESPONSE_CHARS:
+        raise ToolError(
+            f"response must be a non-empty string no longer than {MAX_REFLECTION_RESPONSE_CHARS} characters.",
+            tool_name="reflection",
+        )
+    response = response.strip()
+    if (
+        not isinstance(original_query, str)
+        or not original_query.strip()
+        or len(original_query.strip()) > MAX_REFLECTION_QUERY_CHARS
+    ):
+        raise ToolError(
+            f"original_query must be a non-empty string no longer than {MAX_REFLECTION_QUERY_CHARS} characters.",
+            tool_name="reflection",
+        )
+    original_query = original_query.strip()
+
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LLMService)
 
@@ -118,6 +145,10 @@ async def reflection(
 
     is_adequate = reflection_data.get("adequate", False)
     critique = reflection_data.get("critique", "")
+    if not isinstance(is_adequate, bool) or not isinstance(critique, str):
+        reflection_data = fallback_result
+        is_adequate = reflection_data["adequate"]
+        critique = reflection_data["critique"]
 
     logger.info(
         f"Reflection assessment: adequate={is_adequate}, critique='{critique[:100] if critique else 'None'}...'"

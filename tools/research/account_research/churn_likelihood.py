@@ -9,8 +9,6 @@ the dedicated AgentFlow artifact.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-import json
 from math import isfinite
 from typing import Any
 
@@ -19,10 +17,9 @@ from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
+from tools.research.account_research._contracts import AccountId, require_account_id
 
 _TOOL_NAME = "get_churn_likelihood"
-_DEFAULT_THRESHOLDS = {"low_max": 0.333, "medium_max": 0.666}
-
 ACCOUNT_CHURN_LIKELIHOOD_QUERY = """\
 query AccountChurnLikelihood($accountId: String!) {
   synclyAccount(accountId: $accountId) {
@@ -46,7 +43,7 @@ _VALID_RISK_BANDS = {"low", "medium", "high"}
     icon="presentation_chart_bar",
 )
 async def get_churn_likelihood(
-    account_id: str,
+    account_id: AccountId,
 ) -> dict[str, Any]:
     """
     Fetch the saved churn likelihood score for an account.
@@ -58,9 +55,7 @@ async def get_churn_likelihood(
     Args:
         account_id: The Syncly account ID.
     """
-    if not isinstance(account_id, str) or not account_id.strip():
-        raise ToolError("account_id is required.", tool_name=_TOOL_NAME, error_type="INVALID_ARGUMENT")
-    account_id = account_id.strip()
+    account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
 
     response = await execute_graphql(
         "AccountChurnLikelihood",
@@ -77,12 +72,8 @@ async def get_churn_likelihood(
             error_type="NOT_FOUND",
         )
 
-    metrics = _coerce_mapping(account.get("metrics")) if isinstance(account, dict) else None
-    payload = (
-        _coerce_mapping(_first_present(metrics, "churnLikelihood", "churn_likelihood"))
-        if isinstance(metrics, dict)
-        else None
-    )
+    metrics = account.get("metrics") if isinstance(account, dict) else None
+    payload = metrics.get("churnLikelihood") if isinstance(metrics, dict) else None
     if not isinstance(payload, dict):
         raise ToolError(
             "No churn likelihood score is saved for this account yet. "
@@ -92,35 +83,17 @@ async def get_churn_likelihood(
             details={"account_id": account_id},
         )
 
-    return _normalize_payload(account_id, account, payload)
+    return _build_payload(account_id, account, payload)
 
 
-def _coerce_mapping(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        return value
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key in mapping:
-            return mapping[key]
-    return None
-
-
-def _normalize_payload(
+def _build_payload(
     account_id: str,
     account: dict[str, Any],
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    score = _coerce_score(_first_present(payload, "churn_score", "churnScore"))
-    risk_band = _first_present(payload, "risk_band", "riskBand")
+    returned_account_id = require_account_id(account.get("accountId"), tool_name=_TOOL_NAME)
+    score = _require_score(payload.get("churn_score"))
+    risk_band = payload.get("risk_band")
     if risk_band not in _VALID_RISK_BANDS:
         raise ToolError(
             "Saved churn likelihood payload is missing a valid risk_band.",
@@ -129,74 +102,131 @@ def _normalize_payload(
             details={"account_id": account_id, "risk_band": risk_band},
         )
 
-    trajectory = _coerce_number_list(payload.get("trajectory"))
-    summary = payload.get("summary")
-    if not isinstance(summary, str) or not summary.strip():
-        summary = _build_summary(risk_band, trajectory)
+    trajectory = _require_score_list(payload.get("trajectory"), field_name="trajectory")
+    summary = _build_summary(risk_band, trajectory)
 
-    cached_at = _first_present(payload, "cached_at", "cachedAt")
+    cached_at = payload.get("cached_at")
     if not isinstance(cached_at, str) or not cached_at:
-        cached_at = account.get("updatedAt") or datetime.now(UTC).isoformat()
+        raise ToolError(
+            "Saved churn likelihood payload is missing cached_at.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+            details={"account_id": account_id},
+        )
+
+    model_uuid = payload.get("model_uuid")
+    if not isinstance(model_uuid, str) or not model_uuid:
+        raise ToolError(
+            "Saved churn likelihood payload is missing model_uuid.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+            details={"account_id": account_id},
+        )
 
     return {
-        "account_id": account.get("accountId") or account_id,
+        "account_id": returned_account_id,
         "account_name": account.get("accountName"),
         "website": account.get("website"),
         "churn_score": score,
         "risk_band": risk_band,
-        "factors": _coerce_factor_list(payload.get("factors")),
+        "factors": _require_factor_list(payload.get("factors")),
         "trajectory": trajectory,
-        "thresholds": _coerce_thresholds(payload.get("thresholds")),
+        "thresholds": _require_thresholds(payload.get("thresholds")),
         "summary": summary,
-        "model_uuid": _first_present(payload, "model_uuid", "modelUuid"),
+        "model_uuid": model_uuid,
         "cached_at": cached_at,
     }
 
 
-def _coerce_score(value: Any) -> int:
+def _require_score(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
         raise ToolError(
             "Saved churn likelihood payload is missing a numeric churn_score.",
             tool_name=_TOOL_NAME,
             error_type="INVALID_PAYLOAD",
         )
-    return round(max(0, min(100, float(value))))
+    score = float(value)
+    if not 0 <= score <= 100:
+        raise ToolError(
+            "Saved churn likelihood payload churn_score must be between 0 and 100.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
+    return round(score)
 
 
-def _coerce_number_list(value: Any) -> list[int]:
+def _require_score_list(value: Any, *, field_name: str) -> list[int]:
     if not isinstance(value, list):
-        return []
+        raise ToolError(
+            f"Saved churn likelihood payload {field_name} must be a list of scores.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
     numbers: list[int] = []
     for item in value:
         if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(float(item)):
-            continue
-        numbers.append(round(max(0, min(100, float(item)))))
+            raise ToolError(
+                f"Saved churn likelihood payload {field_name} must contain numeric scores.",
+                tool_name=_TOOL_NAME,
+                error_type="INVALID_PAYLOAD",
+            )
+        score = float(item)
+        if not 0 <= score <= 100:
+            raise ToolError(
+                f"Saved churn likelihood payload {field_name} scores must be between 0 and 100.",
+                tool_name=_TOOL_NAME,
+                error_type="INVALID_PAYLOAD",
+            )
+        numbers.append(round(score))
     return numbers
 
 
-def _coerce_factor_list(value: Any) -> list[dict[str, Any]]:
+def _require_factor_list(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
-        return []
-    return [factor for factor in value if isinstance(factor, dict)]
+        raise ToolError(
+            "Saved churn likelihood payload factors must be a list.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
+    if not all(isinstance(factor, dict) for factor in value):
+        raise ToolError(
+            "Saved churn likelihood payload factors must contain objects.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
+    return [dict(factor) for factor in value]
 
 
-def _coerce_thresholds(value: Any) -> dict[str, float]:
+def _require_thresholds(value: Any) -> dict[str, float]:
     if not isinstance(value, dict):
-        return dict(_DEFAULT_THRESHOLDS)
+        raise ToolError(
+            "Saved churn likelihood payload thresholds must be an object.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
 
     low_raw = value.get("low_max")
     medium_raw = value.get("medium_max")
-    if isinstance(low_raw, bool) or isinstance(medium_raw, bool):
-        return dict(_DEFAULT_THRESHOLDS)
+    if (
+        isinstance(low_raw, bool)
+        or isinstance(medium_raw, bool)
+        or not isinstance(low_raw, (int, float))
+        or not isinstance(medium_raw, (int, float))
+    ):
+        raise ToolError(
+            "Saved churn likelihood payload thresholds must be numeric.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
 
-    try:
-        low = float(low_raw)
-        medium = float(medium_raw)
-    except (TypeError, ValueError):
-        return dict(_DEFAULT_THRESHOLDS)
-
+    low = float(low_raw)
+    medium = float(medium_raw)
     if not isfinite(low) or not isfinite(medium) or not 0 < low < medium < 1:
-        return dict(_DEFAULT_THRESHOLDS)
+        raise ToolError(
+            "Saved churn likelihood payload thresholds must satisfy 0 < low_max < medium_max < 1.",
+            tool_name=_TOOL_NAME,
+            error_type="INVALID_PAYLOAD",
+        )
 
     return {"low_max": low, "medium_max": medium}
 

@@ -8,12 +8,21 @@ artifact content store, and any other value is treated as a
 within the current conversation.
 """
 
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
+
+MAX_CACHE_LOOKUP_ID_CHARS = 256
+CACHE_LOOKUP_ID_PATTERN = r"^\S+$"
+CacheLookupId = Annotated[
+    str,
+    Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
+]
 
 
 @tool(
@@ -33,7 +42,7 @@ from framework.tools.result_cache import get_result_cache
     evictable=True,
 )
 async def get_cached_result(
-    cache_id: str,
+    cache_id: CacheLookupId,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Retrieve full data by ID.
@@ -42,6 +51,18 @@ async def get_cached_result(
         cache_id: A ``cr_`` cache ID from a tool result, an ``art_`` artifact
             ID, or a ``tool_call_id`` from a prior tool_response message.
     """
+    if (
+        not isinstance(cache_id, str)
+        or not cache_id
+        or len(cache_id) > MAX_CACHE_LOOKUP_ID_CHARS
+        or any(char.isspace() for char in cache_id)
+    ):
+        raise ToolError(
+            "cache_id must be a non-empty ID without whitespace "
+            f"and no longer than {MAX_CACHE_LOOKUP_ID_CHARS} characters.",
+            tool_name="get_cached_result",
+        )
+
     conversation_id = kwargs.get("conversation_id")
     if not conversation_id:
         raise ToolError(
@@ -63,7 +84,12 @@ async def get_cached_result(
                 f"Artifact '{cache_id}' not found in this conversation.",
                 tool_name="get_cached_result",
             )
-        return artifact.content if isinstance(artifact.content, dict) else {}
+        if not isinstance(artifact.content, dict):
+            raise ToolError(
+                f"Artifact '{cache_id}' has invalid content.",
+                tool_name="get_cached_result",
+            )
+        return artifact.content
 
     if cache_id.startswith("cr_"):
         cache = get_result_cache()

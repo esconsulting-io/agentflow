@@ -235,6 +235,45 @@ async def test_opencorporates_ignores_malformed_rows_and_rate_limit_header(monke
     assert result["rate_limit_remaining"] is None
 
 
+@pytest.mark.asyncio
+async def test_opencorporates_rejects_blank_company_before_client(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        raise AssertionError("API key lookup should not run for invalid company names")
+
+    monkeypatch.setattr(opencorporates, "resolve_external_api_key", fake_resolve_external_api_key)
+
+    result = await opencorporates.search_company_opencorporates("")
+
+    assert result["success"] is False
+    assert result["error"] == "company_name is required"
+
+
+@pytest.mark.asyncio
+async def test_opencorporates_rejects_invalid_limit_before_client(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        raise AssertionError("API key lookup should not run for invalid limits")
+
+    monkeypatch.setattr(opencorporates, "resolve_external_api_key", fake_resolve_external_api_key)
+
+    result = await opencorporates.search_company_opencorporates("Acme", max_results=0)
+
+    assert result["success"] is False
+    assert result["error"] == "max_results must be between 1 and 100"
+
+
+@pytest.mark.asyncio
+async def test_opencorporates_rejects_invalid_jurisdiction_before_client(monkeypatch) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        raise AssertionError("API key lookup should not run for invalid jurisdiction")
+
+    monkeypatch.setattr(opencorporates, "resolve_external_api_key", fake_resolve_external_api_key)
+
+    result = await opencorporates.search_company_opencorporates("Acme", jurisdiction=" us_de ")
+
+    assert result["success"] is False
+    assert result["error"] == "jurisdiction must be an OpenCorporates code like us_de or gb"
+
+
 def test_research_domain_validator_accepts_bare_domains_only() -> None:
     assert require_domain("example.com") == "example.com"
     assert require_domain("Example.COM") == "example.com"

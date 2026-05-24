@@ -38,7 +38,14 @@ async def test_cached_account_summary_emits_cached_at_alias(monkeypatch):
         # pre-resolution round-trip is needed.
         assert account_id == "acct-1"
         if field_name == "account_summary":
-            return json.dumps({"account_name": "Acme", "summary": "Acme is healthy.", "recommendations": []})
+            return json.dumps(
+                {
+                    "account_id": "acct-1",
+                    "account_name": "Acme",
+                    "summary": "Acme is healthy.",
+                    "recommendations": [],
+                }
+            )
         if field_name == "account_summary_generated_at":
             return _fresh_timestamp()
         return None
@@ -55,7 +62,7 @@ async def test_cached_account_summary_emits_cached_at_alias(monkeypatch):
 
 async def test_account_summary_rejects_incomplete_llm_payload(monkeypatch):
     async def fake_execute_graphql(*_args, **_kwargs):
-        return {"accountSummaryPrompt": {"prompt": "Account context", "accountName": "Acme"}}
+        return {"accountSummaryPrompt": {"prompt": "Account context", "accountId": "acct-1", "accountName": "Acme"}}
 
     class FakeLLMService:
         async def create_chat_completion(self, **_kwargs):
@@ -104,6 +111,42 @@ async def test_account_summary_writeback_tool_error_is_best_effort(monkeypatch):
 
     assert result["account_id"] == "acct-canonical"
     assert result["summary"] == "Acme is steady."
+
+
+async def test_account_summary_redacts_llm_errors(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        return {
+            "accountSummaryPrompt": {
+                "prompt": "Account context",
+                "accountId": "acct-canonical",
+                "accountName": "Acme",
+            }
+        }
+
+    class FakeLLMService:
+        async def create_chat_completion(self, **_kwargs):
+            raise RuntimeError("provider failed with api_key=super-secret")
+
+    monkeypatch.setattr(account_summary, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ServiceRegistry, "get", lambda *_args, **_kwargs: FakeLLMService())
+
+    with pytest.raises(ToolError) as exc_info:
+        async for _item in account_summary._account_summary_stream(account_id="acct-1", force_refresh=True):
+            pass
+
+    assert "super-secret" not in str(exc_info.value)
+    assert "api_key=[REDACTED]" in str(exc_info.value)
+
+
+async def test_account_summary_rejects_unclean_canonical_account_id(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        return {"accountSummaryPrompt": {"prompt": "Account context", "accountId": " acct-1 ", "accountName": "Acme"}}
+
+    monkeypatch.setattr(account_summary, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="Canonical account ID missing"):
+        async for _item in account_summary._account_summary_stream(account_id="acct-1", force_refresh=True):
+            pass
 
 
 async def test_cached_company_news_emits_cached_at_alias(monkeypatch):

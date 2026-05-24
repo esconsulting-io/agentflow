@@ -4,6 +4,7 @@ import pytest
 
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
+from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
 from tools.internal import plan_update as plan_update_module
 
@@ -256,3 +257,50 @@ async def test_update_plan_rejects_invalid_plan_artifact_payload():
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
+
+
+async def test_update_plan_rejects_blank_step_content():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="step_content is required"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "add_step", "step_content": "   "}],
+            **_KWARGS,
+        )
+
+
+async def test_update_plan_accepts_step_update_models_and_trims_content():
+    plan = _make_plan(version=1)
+    updated = _make_plan(version=2)
+    update = plan_update_module.StepUpdate(
+        operation=PlanOperation.UPDATE_STEP,
+        step_id="step_1",
+        step_content="  Revised step  ",
+    )
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(plan_uuid=_PLAN_UUID, updates=[update], **_KWARGS)
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    assert written_steps[0]["content"] == "Revised step"
+
+
+async def test_update_plan_rejects_extra_step_update_fields_before_loading_artifacts():
+    with (
+        _patch_list([]) as mock_list,
+        pytest.raises(ToolError, match="Extra inputs are not permitted"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1", "unknown": True}],
+            **_KWARGS,
+        )
+
+    mock_list.assert_not_awaited()

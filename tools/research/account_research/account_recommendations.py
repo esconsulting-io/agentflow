@@ -14,10 +14,8 @@ from typing import Any
 from config.settings import MAIN_AGENT_NAME
 from framework import tool
 from framework.base_client import depends_on_client
-from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
-
-logger = get_logger()
+from tools.research.account_research._contracts import AccountId, require_account_id
 
 ACCOUNT_RECOMMENDATIONS_QUERY = """\
 query AccountRecommendations($accountId: ID!) {
@@ -43,7 +41,7 @@ query AccountRecommendations($accountId: ID!) {
     icon="sparkles",
 )
 async def get_account_recommendations(
-    account_id: str,
+    account_id: AccountId,
 ) -> dict[str, Any]:
     """
     Fetch cached recommendations for an account.
@@ -57,6 +55,7 @@ async def get_account_recommendations(
     Args:
         account_id: The Syncly account ID.
     """
+    account_id = require_account_id(account_id, tool_name="get_account_recommendations")
     summary_data = await execute_graphql(
         "AccountRecommendations",
         ACCOUNT_RECOMMENDATIONS_QUERY,

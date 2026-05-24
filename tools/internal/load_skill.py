@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
+from pydantic import Field
+
 from framework import tool
 from framework.context.tool_context import get_agent_id, get_skills
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.skills import list_skills
+
+SkillLoadAction = Literal["read", "list", "search"]
+SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
+MAX_SKILL_NAME_CHARS = 128
+MAX_SKILL_FILE_PATH_CHARS = 512
+MAX_SKILL_SEARCH_QUERY_CHARS = 200
+SKILL_NAME_PATTERN = r"^\S+$"
+
+SkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_CHARS, pattern=SKILL_NAME_PATTERN)]
+SkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PATH_CHARS)]
+SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
 
 
 @tool(
@@ -23,10 +38,10 @@ from framework.skills import list_skills
     evictable=True,
 )
 async def load_skill(
-    skill_name: str,
-    file_path: str | None = None,
-    action: str = "read",
-    query: str | None = None,
+    skill_name: SkillName,
+    file_path: SkillFilePath | None = None,
+    action: SkillLoadAction = "read",
+    query: SkillSearchQuery | None = None,
 ) -> str:
     """
     Load skill content by name or id with filesystem-like access.
@@ -41,7 +56,68 @@ async def load_skill(
             - search: Search file contents for a query string.
         query: Search term for action="search". Required when action is "search".
     """
-    inputs = {"skill_name": skill_name, "file_path": file_path, "action": action}
+    inputs = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
+
+    if (
+        not isinstance(skill_name, str)
+        or not skill_name
+        or len(skill_name) > MAX_SKILL_NAME_CHARS
+        or any(char.isspace() for char in skill_name)
+    ):
+        raise ToolError(
+            message=(
+                "skill_name must be a non-empty name or ID without whitespace "
+                f"and no longer than {MAX_SKILL_NAME_CHARS} characters."
+            ),
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    if file_path is not None and (
+        not isinstance(file_path, str)
+        or not file_path
+        or file_path != file_path.strip()
+        or len(file_path) > MAX_SKILL_FILE_PATH_CHARS
+    ):
+        raise ToolError(
+            message=(
+                "file_path must be a non-empty relative path without surrounding whitespace "
+                f"and no longer than {MAX_SKILL_FILE_PATH_CHARS} characters."
+            ),
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    if action not in SKILL_LOAD_ACTIONS:
+        raise ToolError(
+            message=f"action must be one of: {', '.join(SKILL_LOAD_ACTIONS)}.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    if action == "search":
+        if not isinstance(query, str) or not query.strip() or len(query.strip()) > MAX_SKILL_SEARCH_QUERY_CHARS:
+            raise ToolError(
+                message=(
+                    f"query is required for action='search' and cannot exceed {MAX_SKILL_SEARCH_QUERY_CHARS} characters"
+                ),
+                tool_name="load_skill",
+                error_type="SKILL_LOAD_ERROR",
+                is_retryable=False,
+                inputs=inputs,
+            )
+        query = query.strip()
+    elif query is not None:
+        raise ToolError(
+            message="query is only valid when action='search'.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
 
     agent_id = get_agent_id()
     if not agent_id:
@@ -82,8 +158,6 @@ async def load_skill(
         if action == "list":
             return await skill.list_files(db, directory=file_path)
         if action == "search":
-            if not query:
-                raise ValueError("query is required when action='search'")
             return await skill.search_files(db, query=query)
         return await skill.load_content(db, file_path=file_path)
     except ValueError as e:
