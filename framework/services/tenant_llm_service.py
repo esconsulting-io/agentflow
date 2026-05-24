@@ -540,9 +540,11 @@ class TenantLLMService:
         return None
 
     async def _tenant_uses_custom_keys(self, tenant_id: str) -> bool:
-        """
-        Check if tenant has opted in to use custom API keys.
-        Results are cached for _CUSTOM_KEYS_CACHE_TTL seconds per tenant.
+        """Determine whether the tenant uses BYO LLM keys.
+
+        Cached for _CUSTOM_KEYS_CACHE_TTL seconds per tenant. Errors from
+        ``get_llm_key_mode`` propagate so callers fail-closed rather than
+        silently downgrade a BYO tenant to platform keys.
         """
         cached = self._custom_keys_cache.get(tenant_id)
         if cached is not None:
@@ -554,19 +556,8 @@ class TenantLLMService:
             del self._custom_keys_cache[tenant_id]
 
         _emit_cache_metric("custom_keys", hit=False)
-        try:
-            uses_custom_keys = await self.get_llm_key_mode(tenant_id) == "byo"
-            return self._cache_custom_keys_result(tenant_id, uses_custom_keys)
-        except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
-            logger.warning(
-                f"Error checking tenant LLM key mode for {tenant_id}: {e}. Falling back to active-key probe."
-            )
-
-        try:
-            return self._cache_custom_keys_result(tenant_id, await self._tenant_has_active_keys_uncached(tenant_id))
-        except (ValueError, TypeError, RuntimeError, TimeoutError, OSError) as e:
-            logger.warning(f"Error checking tenant custom keys for {tenant_id}: {e}. Defaulting to platform keys.")
-            return False
+        uses_custom_keys = await self.get_llm_key_mode(tenant_id) == "byo"
+        return self._cache_custom_keys_result(tenant_id, uses_custom_keys)
 
     async def _tenant_has_active_keys_uncached(self, tenant_id: str) -> bool:
         async with self._database_for_tenant(tenant_id) as db:

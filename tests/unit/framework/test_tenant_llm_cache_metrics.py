@@ -88,18 +88,17 @@ async def test_custom_keys_cache_hit_emits_hit_metric(_mock_metrics_client):
 @pytest.mark.asyncio
 async def test_custom_keys_cache_expired_entry_counts_as_miss(_mock_metrics_client):
     """An expired cache entry must trigger the miss path (and its metric)
-    even though the dict has a key.
+    even though the dict has a key. DB errors propagate to the caller —
+    a transient DB hiccup must NOT silently downgrade a BYO tenant to
+    platform keys.
     """
     svc = TenantLLMService()
     svc._custom_keys_cache["tenant-a"] = (True, time.monotonic() - 1)  # already expired
 
     with patch("framework.services.tenant_llm_service.get_database") as mock_db:
         mock_db.side_effect = RuntimeError("stop here")
-        # _tenant_uses_custom_keys catches the DB failure and degrades to
-        # the platform-key default; the cache miss metric still fires.
-        result = await svc._tenant_uses_custom_keys("tenant-a")
-
-    assert result is False
+        with pytest.raises(RuntimeError, match="stop here"):
+            await svc._tenant_uses_custom_keys("tenant-a")
 
     # A miss was recorded for the expired entry.
     miss_calls = [
