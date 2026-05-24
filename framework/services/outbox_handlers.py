@@ -43,39 +43,13 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import register_outbox_handler
 
 logger = get_logger()
-
-
-# Postgres SQLSTATE codes we classify explicitly. See
-# https://www.postgresql.org/docs/current/errcodes-appendix.html.
-_PG_UNIQUE_VIOLATION = "23505"
-_PG_FOREIGN_KEY_VIOLATION = "23503"
-
-
-def _sqlstate(exc: IntegrityError) -> str | None:
-    """Extract the Postgres SQLSTATE from a SQLAlchemy IntegrityError.
-
-    Under ``postgresql+asyncpg``, SQLAlchemy's dialect wraps the asyncpg
-    exception twice: ``exc.orig`` is the ``AsyncAdapt_asyncpg_dbapi.IntegrityError``
-    dialect wrapper, and the raw ``asyncpg.exceptions.ForeignKeyViolationError``
-    (or ``UniqueViolationError``) sits at ``exc.orig.__cause__``. Rather than
-    chase the wrapper chain with brittle ``isinstance`` checks, pull the
-    stable SQLSTATE off whichever layer exposes it — both the dialect
-    wrapper and the raw asyncpg exception set ``pgcode`` / ``sqlstate``.
-    """
-    orig = getattr(exc, "orig", None)
-    for candidate in (orig, getattr(orig, "__cause__", None)):
-        if candidate is None:
-            continue
-        code = getattr(candidate, "pgcode", None) or getattr(candidate, "sqlstate", None)
-        if isinstance(code, str) and code:
-            return code
-    return None
 
 
 def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str, Any]) -> bool:
@@ -85,13 +59,13 @@ def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str
     (outbox DELETE runs, no retry). Returns False if the caller should
     re-raise so the worker retries with backoff.
     """
-    code = _sqlstate(exc)
-    if code == _PG_UNIQUE_VIOLATION:
+    code = sqlstate(exc)
+    if code == PG_UNIQUE_VIOLATION:
         # PK collision on caller-supplied part_id — a prior apply already
         # committed this row. Idempotent success.
         logger.debug(f"{handler} idempotent no-op (part_id={payload.get('part_id')!r})")
         return True
-    if code == _PG_FOREIGN_KEY_VIOLATION:
+    if code == PG_FOREIGN_KEY_VIOLATION:
         # Referenced conversation row is gone. Retrying can't resurrect it;
         # drop the write so the outbox stops churning. Safe because
         # conversation_parts.conversation_id is ON DELETE CASCADE and tenant

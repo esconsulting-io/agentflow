@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
 
 from framework.context.tool_context import get_tenant_id
+from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.logging.enhanced_logger import get_logger
@@ -338,7 +339,7 @@ class TenantExternalApiKeyService:
                         raise RuntimeError(f"Tenant external API key for {tenant_id}/{provider} is empty.")
                     return decrypted_key
             except ProgrammingError as exc:
-                if "does not exist" in str(exc) or "llm_configurations" in str(exc).lower():
+                if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(
                         f"llm_configurations table not found. No tenant external API key available for "
                         f"{tenant_id}/{provider}."

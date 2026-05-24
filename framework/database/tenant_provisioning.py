@@ -99,23 +99,19 @@ class TenantProvisioner:
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
         tenant = validate_tenant_name(tenant)
+        conn = await asyncpg.connect(
+            host=self.host,
+            port=self.port,
+            user=self.username,
+            password=self.password,
+            database=self.admin_database,
+            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+        )
         try:
-            conn = await asyncpg.connect(
-                host=self.host,
-                port=self.port,
-                user=self.username,
-                password=self.password,
-                database=self.admin_database,
-                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
-            )
-            try:
-                result = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", tenant)
-                return result is not None
-            finally:
-                await conn.close()
-        except Exception as e:
-            logger.error(f"Failed to check if database exists for tenant '{tenant}': {e}")
-            raise
+            result = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", tenant)
+            return result is not None
+        finally:
+            await conn.close()
 
     async def create_database(self, tenant: str) -> bool:
         """
@@ -134,30 +130,25 @@ class TenantProvisioner:
             logger.info(f"Database for tenant '{tenant}' already exists")
             return False
 
+        # Connect to admin database to create new database
+        # Note: CREATE DATABASE cannot be run inside a transaction block
+        conn = await asyncpg.connect(
+            host=self.host,
+            port=self.port,
+            user=self.username,
+            password=self.password,
+            database=self.admin_database,
+            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+        )
         try:
-            # Connect to admin database to create new database
-            # Note: CREATE DATABASE cannot be run inside a transaction block
-            conn = await asyncpg.connect(
-                host=self.host,
-                port=self.port,
-                user=self.username,
-                password=self.password,
-                database=self.admin_database,
-                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
-            )
-            try:
-                # Create database with proper escaping
-                # asyncpg doesn't support parameterized DDL, so we use format
-                # but the tenant name is validated above
-                await conn.execute(f'CREATE DATABASE "{tenant}"')
-                logger.info(f"Created database for tenant '{tenant}'")
-                return True
-            finally:
-                await conn.close()
-
-        except Exception as e:
-            logger.error(f"Failed to create database for tenant '{tenant}': {e}")
-            raise
+            # Create database with proper escaping
+            # asyncpg doesn't support parameterized DDL, so we use format
+            # but the tenant name is validated above
+            await conn.execute(f'CREATE DATABASE "{tenant}"')
+            logger.info(f"Created database for tenant '{tenant}'")
+            return True
+        finally:
+            await conn.close()
 
     async def run_migrations(self, tenant: str) -> None:
         """
@@ -167,36 +158,30 @@ class TenantProvisioner:
             tenant: The tenant name (database name)
         """
         tenant = validate_tenant_name(tenant)
+        # Get the path to alembic.ini (relative to agentflow directory)
+        agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        alembic_ini = os.path.join(agentflow_dir, "alembic.ini")
+
+        # Alembic uses a sync driver, so swap drivername via URL.set rather
+        # than string-replacing the scheme prefix on the asyncpg DSN.
+        sync_url = self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
+
+        env = os.environ.copy()
+        env["DATABASE_URL"] = sync_url
+
         try:
-            # Get the path to alembic.ini (relative to agentflow directory)
-            agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            alembic_ini = os.path.join(agentflow_dir, "alembic.ini")
-
-            # Alembic uses a sync driver, so swap drivername via URL.set rather
-            # than string-replacing the scheme prefix on the asyncpg DSN.
-            sync_url = self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
-
-            env = os.environ.copy()
-            env["DATABASE_URL"] = sync_url
-
-            # Run alembic upgrade head
             result = subprocess.run(
                 [sys.executable, "-m", "alembic", "-c", alembic_ini, "upgrade", "head"],
                 cwd=agentflow_dir,
                 env=env,
                 capture_output=True,
                 text=True,
+                check=True,
             )
-
-            if result.returncode != 0:
-                logger.error(f"Alembic migration failed for tenant '{tenant}': {result.stderr}")
-                raise RuntimeError(f"Migration failed: {result.stderr}")
-
-            logger.info(f"Ran migrations for tenant '{tenant}'")
-
-        except Exception as e:
-            logger.error(f"Failed to run migrations for tenant '{tenant}': {e}")
-            raise
+        except subprocess.CalledProcessError as exc:
+            logger.error(f"Alembic migration failed for tenant '{tenant}': {exc.stderr}")
+            raise RuntimeError(f"Migration failed: {exc.stderr}") from exc
+        logger.debug(f"Ran migrations for tenant '{tenant}': {result.stdout.strip()}")
 
     async def seed_default_data(self, tenant: str) -> None:
         """
@@ -238,9 +223,6 @@ class TenantProvisioner:
                 logger.error(f"Bootstrap error for '{tenant}': {err}")
             for warning in e.result.warnings:
                 logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
-            logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
-            raise
-        except Exception as e:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
 
@@ -315,37 +297,32 @@ class TenantProvisioner:
             logger.warning(f"Database for tenant '{tenant}' does not exist")
             return False
 
+        conn = await asyncpg.connect(
+            host=self.host,
+            port=self.port,
+            user=self.username,
+            password=self.password,
+            database=self.admin_database,
+            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+        )
         try:
-            conn = await asyncpg.connect(
-                host=self.host,
-                port=self.port,
-                user=self.username,
-                password=self.password,
-                database=self.admin_database,
-                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
-            )
-            try:
-                if force:
-                    # Terminate existing connections
-                    await conn.execute(
-                        """
-                        SELECT pg_terminate_backend(pg_stat_activity.pid)
-                        FROM pg_stat_activity
-                        WHERE pg_stat_activity.datname = $1
-                        AND pid <> pg_backend_pid()
-                    """,
-                        tenant,
-                    )
+            if force:
+                # Terminate existing connections
+                await conn.execute(
+                    """
+                    SELECT pg_terminate_backend(pg_stat_activity.pid)
+                    FROM pg_stat_activity
+                    WHERE pg_stat_activity.datname = $1
+                    AND pid <> pg_backend_pid()
+                """,
+                    tenant,
+                )
 
-                await conn.execute(f'DROP DATABASE "{tenant}"')
-                logger.info(f"Dropped database for tenant '{tenant}'")
-                return True
-            finally:
-                await conn.close()
-
-        except Exception as e:
-            logger.error(f"Failed to drop database for tenant '{tenant}': {e}")
-            raise
+            await conn.execute(f'DROP DATABASE "{tenant}"')
+            logger.info(f"Dropped database for tenant '{tenant}'")
+            return True
+        finally:
+            await conn.close()
 
 
 # Convenience function for use in Lambda/serverless contexts

@@ -27,6 +27,7 @@ from config.settings import (
     DEFAULT_TOOL_LLM_MODEL,
     DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
 )
+from framework.database._sqlstate import PG_UNDEFINED_COLUMN, PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.model_registry import (
@@ -431,7 +432,7 @@ class TenantLLMService:
                 )
                 mode = result.scalar_one_or_none()
             except ProgrammingError as exc:
-                if "llm_key_mode" in str(exc) or "tenant_config" in str(exc):
+                if sqlstate(exc) in (PG_UNDEFINED_TABLE, PG_UNDEFINED_COLUMN):
                     return "byo" if await self._tenant_has_active_keys_uncached(tenant_id) else "platform"
                 raise
         return "byo" if mode == "byo" else "platform"
@@ -578,7 +579,7 @@ class TenantLLMService:
                     )
                     return result.scalar_one_or_none() is not None
             except ProgrammingError as exc:
-                if "does not exist" in str(exc):
+                if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return False
                 raise
 
@@ -748,14 +749,13 @@ class TenantLLMService:
                         # Other decryption errors - log and fall back
                         logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
                         return None
-            except ProgrammingError as e:
-                if "does not exist" in str(e) or "llm_configurations" in str(e).lower():
+            except ProgrammingError as exc:
+                if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(
                         f"llm_configurations table not found (migration may not be run). "
                         f"No tenant key available for {tenant_id}/{provider}."
                     )
                     return None
-                # Re-raise other database errors
                 raise
 
     async def save_tenant_key(
