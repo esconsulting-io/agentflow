@@ -25,6 +25,18 @@ _UNSET: Any = object()
 _ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
 
 
+class UnencryptedToolCredentialsError(ValueError):
+    """Raised when a persisted tool row carries credentials that lack the
+    encrypted-blob marker.
+
+    Subclasses ``ValueError`` so existing fail-loud callers continue to
+    catch it, while letting per-row handlers (e.g. the tenant tool loader
+    in ``framework.registry``) branch specifically on this case and skip
+    the stale row with a warning instead of treating it as ciphertext
+    corruption.
+    """
+
+
 def _is_encrypted_tool_credentials(value: Any) -> bool:
     return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_CREDENTIALS_MARKER
 
@@ -58,8 +70,9 @@ def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
     if credentials is None:
         return None
     if not _is_encrypted_tool_credentials(credentials):
-        # Backward-compatible read for legacy plaintext rows. New writes always encrypt.
-        return credentials if isinstance(credentials, dict) else None
+        raise UnencryptedToolCredentialsError(
+            "Tool credentials are not encrypted with the expected marker. Re-save the tool to migrate the row."
+        )
     ciphertext = credentials.get("ciphertext")
     if not isinstance(ciphertext, str) or not ciphertext:
         raise ValueError("Encrypted tool credentials are missing ciphertext")

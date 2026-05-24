@@ -1,9 +1,14 @@
 import pytest
 
 from framework.models.executable import EventType
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.services.tool_service import (
+    ToolData,
+    _encrypt_tool_credentials,
+    tool_runtime_from_data,
+)
 from framework.tools import tool as tool_module
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
+from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
 
@@ -51,25 +56,34 @@ def test_business_conversation_id_remains_public_tool_parameter():
     assert schema["required"] == ["conversation_id"]
 
 
-def test_persisted_tool_runtime_restores_credentials_without_exposing_secret():
-    data = ToolData(
-        id="tool-runtime-credentials",
-        name="persisted_credential_tool",
-        description="Persisted credential probe",
-        function_code="def persisted_credential_tool() -> dict:\n    return {'ok': True}\n",
-        configuration={
-            "secure_execution": False,
-            "credentials": {"token": "secret-token"},
-            "client_dependencies": ["example_crm"],
-        },
-    )
+def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(monkeypatch):
+    # ``_decrypt_tool_credentials`` fails loud on unencrypted credentials, so
+    # the fixture must round-trip through the production encryption helper
+    # rather than embedding plaintext in the persisted row.
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        encrypted_credentials = _encrypt_tool_credentials({"token": "secret-token"})
+        data = ToolData(
+            id="tool-runtime-credentials",
+            name="persisted_credential_tool",
+            description="Persisted credential probe",
+            function_code="def persisted_credential_tool() -> dict:\n    return {'ok': True}\n",
+            configuration={
+                "secure_execution": False,
+                "credentials": encrypted_credentials,
+                "client_dependencies": ["example_crm"],
+            },
+        )
 
-    tool = tool_runtime_from_data(data)
+        tool = tool_runtime_from_data(data)
 
-    assert tool.credentials == {"token": "secret-token"}
-    assert tool.client_dependencies == ("example_crm",)
-    assert tool.to_dict()["has_credentials"] is True
-    assert "credentials" not in tool.to_dict()
+        assert tool.credentials == {"token": "secret-token"}
+        assert tool.client_dependencies == ("example_crm",)
+        assert tool.to_dict()["has_credentials"] is True
+        assert "credentials" not in tool.to_dict()
+    finally:
+        get_encryption_service.cache_clear()
 
 
 def test_framework_agents_public_import_exports_subagent():

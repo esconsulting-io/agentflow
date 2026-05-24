@@ -114,7 +114,11 @@ class TenantToolState:
 
             # Load user-created tools from tools table
             try:
-                from framework.services.tool_service import ToolService, tool_runtime_from_data
+                from framework.services.tool_service import (
+                    ToolService,
+                    UnencryptedToolCredentialsError,
+                    tool_runtime_from_data,
+                )
 
                 user_tools = await ToolService.list_tools(include_system=False)
 
@@ -123,8 +127,15 @@ class TenantToolState:
                         try:
                             tool = tool_runtime_from_data(tool_data)
                             self._user_tools[tool.name] = tool
+                        except UnencryptedToolCredentialsError as e:
+                            # Stale row from before the encryption marker was
+                            # introduced. Skip with a warning so the operator
+                            # can re-save the tool to migrate it; do not
+                            # conflate with genuine ciphertext corruption.
+                            logger.warning(f"Skipping user tool {tool_data.name} with unencrypted credentials: {e}")
+                            continue
                         except (ValueError, TypeError, RuntimeError) as e:
-                            logger.warning(f"Failed to load user tool {tool_data.name}: {e}")
+                            logger.error(f"Failed to load user tool {tool_data.name}: {e}")
                             continue
 
                     logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
