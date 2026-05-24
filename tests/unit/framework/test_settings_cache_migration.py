@@ -126,24 +126,6 @@ async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_s
 
 
 @pytest.mark.asyncio
-async def test_removed_retrieval_setting_is_not_returned_or_persisted(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
-
-    svc, stub_db = await _make_service(
-        monkeypatch,
-        override={"capabilities": {"enableRetrieval": True, "enablePlanning": True}},
-    )
-
-    current = await svc.get_settings("user-1")
-    assert current["capabilities"] == {"enablePlanning": True, "enableReflection": False}
-
-    await svc.update_user_settings("user-1", {"capabilities": {"enableRetrieval": True, "enableReflection": True}})
-    _, stored = stub_db.upserts[-1]
-    assert stored["capabilities"] == {"enablePlanning": True, "enableReflection": True}
-
-
-@pytest.mark.asyncio
 async def test_unsupported_model_settings_fall_back_to_defaults(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
 

@@ -72,11 +72,7 @@ def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
 
 @dataclass
 class ToolData:
-    """Data model for tool storage.
-
-    Note: agent_id was removed from the tools table in migration 033.
-    Tool-agent assignments are now managed via the agent_tools junction table.
-    """
+    """Persistence row for a tool. Agent assignments live in ``agent_tools``."""
 
     id: str
     name: str
@@ -237,13 +233,7 @@ class ToolService:
 
     @staticmethod
     async def _save_tool(tool: ToolData) -> bool:
-        """Save tool to database.
-
-        Note: agent_id column was removed in migration 033.
-        Tool-agent assignments are managed via the agent_tools junction table.
-        """
-        import json
-
+        """Insert a tool row. Agent assignments live in ``agent_tools``."""
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -308,9 +298,9 @@ class ToolService:
 
         Bounded by ``limit`` (default 1000) to prevent unbounded fetches
         when a tenant accumulates many user-created tools. Callers that
-        need to iterate the full set must paginate via ``offset``.
-
-        Note: To get tools for a specific agent, use the agent_tools junction table.
+        need to iterate the full set must paginate via ``offset``. To get
+        tools for a specific agent, query the ``agent_tools`` junction
+        table.
         """
         conditions: list[str] = []
         params: dict[str, Any] = {"limit": limit, "offset": offset}
@@ -467,23 +457,17 @@ class ToolService:
     @staticmethod
     def _row_to_tool_data(row) -> ToolData:
         """Convert database row to ToolData."""
-        import json
-
-        # Handle extra_metadata column (renamed from metadata in migration 030)
-        metadata_value = getattr(row, "extra_metadata", None) or getattr(row, "metadata", None)
         return ToolData(
             id=str(row.id),
             created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
             name=row.name,
             description=row.description,
             function_code=row.function_code,
-            configuration=row.configuration
-            if isinstance(row.configuration, dict)
-            else json.loads(row.configuration or "{}"),
+            configuration=row.configuration or {},
             is_system_tool=row.is_system_tool,
             tool_type=row.tool_type,
             created_at=row.created_at,
             updated_at=row.updated_at,
             is_active=row.is_active,
-            metadata=metadata_value if isinstance(metadata_value, dict) else json.loads(metadata_value or "{}"),
+            metadata=row.extra_metadata or {},
         )

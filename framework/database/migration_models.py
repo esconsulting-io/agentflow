@@ -1,12 +1,4 @@
-"""
-SQLAlchemy models for Alembic migrations only.
-
-These models are used solely for database schema generation and migrations.
-Runtime database operations use Pydantic models (AgentConfig, etc.) defined
-in framework.models.agent_models.
-
-DO NOT use these models for runtime database operations.
-"""
+"""SQLAlchemy ORM models for the tenant database schema."""
 
 import uuid
 
@@ -52,7 +44,7 @@ class TSVECTOR(sa.types.UserDefinedType):
 
 
 class Agent(Base):
-    """Agent table storing agent configurations. FOR MIGRATIONS ONLY."""
+    """Agent table storing agent configurations."""
 
     __tablename__ = "agents"
     __mapper_args__ = {"eager_defaults": True}
@@ -101,7 +93,7 @@ class Agent(Base):
 
 
 class Conversation(Base):
-    """Conversation table storing chat sessions. FOR MIGRATIONS ONLY."""
+    """Conversation table storing chat sessions."""
 
     __tablename__ = "conversations"
     __mapper_args__ = {"eager_defaults": True}
@@ -189,7 +181,7 @@ class Conversation(Base):
 
 
 class ConversationGrant(Base):
-    """Generic conversation access grants. FOR MIGRATIONS ONLY."""
+    """Generic conversation access grants."""
 
     __tablename__ = "conversation_grants"
     __mapper_args__ = {"eager_defaults": True}
@@ -232,7 +224,7 @@ class ConversationGrant(Base):
 
 
 class ConversationUserState(Base):
-    """Per-user conversation state such as read cursors. FOR MIGRATIONS ONLY."""
+    """Per-user conversation state such as read cursors."""
 
     __tablename__ = "conversation_user_state"
     __mapper_args__ = {"eager_defaults": True}
@@ -253,7 +245,7 @@ class ConversationUserState(Base):
 
 
 class ConversationContextRef(Base):
-    """Generic external refs associated with a conversation. FOR MIGRATIONS ONLY."""
+    """Generic external refs associated with a conversation."""
 
     __tablename__ = "conversation_context_refs"
     __mapper_args__ = {"eager_defaults": True}
@@ -287,7 +279,7 @@ class ConversationContextRef(Base):
 
 
 class ConversationRun(Base):
-    """Root execution lifecycle for a conversation turn. FOR MIGRATIONS ONLY."""
+    """Root execution lifecycle for a conversation turn."""
 
     __tablename__ = "conversation_runs"
     __mapper_args__ = {"eager_defaults": True}
@@ -332,7 +324,7 @@ class ConversationRun(Base):
 
 
 class ConversationMarker(Base):
-    """Filterable inbox/action/read/status marker for a conversation. FOR MIGRATIONS ONLY."""
+    """Filterable inbox/action/read/status marker for a conversation."""
 
     __tablename__ = "conversation_markers"
     __mapper_args__ = {"eager_defaults": True}
@@ -396,7 +388,7 @@ class ConversationMarker(Base):
 
 
 class ExecutionMetric(Base):
-    """Execution metrics table storing performance and LLM usage data. FOR MIGRATIONS ONLY."""
+    """Execution metrics table storing performance and LLM usage data."""
 
     __tablename__ = "execution_metrics"
     __mapper_args__ = {"eager_defaults": True}
@@ -451,11 +443,11 @@ class ExecutionMetric(Base):
 
 
 class ConversationPart(Base):
-    """Unified conversation parts table. FOR MIGRATIONS ONLY.
+    """Unified conversation parts table.
 
-    Replaces both `messages` and `tool_calls` tables. Every conversation element
-    (user messages, agent text segments, tool/sub-agent executions) is a row
-    ordered by seq, with parent_call_id creating the nesting tree.
+    Every conversation element (user messages, agent text segments, tool /
+    sub-agent executions) is a row ordered by seq, with ``parent_call_id``
+    creating the nesting tree.
     """
 
     __tablename__ = "conversation_parts"
@@ -565,7 +557,7 @@ def active_parts_filter():
 
 
 class Attachment(Base):
-    """Attachment table storing file attachments linked to conversation parts. FOR MIGRATIONS ONLY."""
+    """Attachment table storing file attachments linked to conversation parts."""
 
     __tablename__ = "attachments"
     __mapper_args__ = {"eager_defaults": True}
@@ -603,7 +595,7 @@ class Attachment(Base):
 
 
 class SkillModel(Base):
-    """Skill catalog row. FOR MIGRATIONS ONLY.
+    """Skill catalog row.
 
     Single source of truth for skills. Bootstrap upserts framework defaults
     into every tenant DB; tenants can add their own rows via the API.
@@ -629,7 +621,7 @@ class SkillModel(Base):
 
 
 class SkillFile(Base):
-    """Support file inside a skill bundle. FOR MIGRATIONS ONLY."""
+    """Support file inside a skill bundle."""
 
     __tablename__ = "skill_files"
 
@@ -647,7 +639,7 @@ class SkillFile(Base):
 
 
 class ArtifactModel(Base):
-    """Artifact catalog row (LLM-emitted artifact types). FOR MIGRATIONS ONLY.
+    """Artifact catalog row (LLM-emitted artifact types).
 
     Distinct from ``ArtifactInstance`` (table ``artifact_instances``) which
     stores the runtime per-conversation artifact instances.
@@ -683,7 +675,7 @@ class ArtifactModel(Base):
 
 
 class MentionTypeModel(Base):
-    """Tenant-configurable mention type catalog row. FOR MIGRATIONS ONLY."""
+    """Tenant-configurable mention type catalog row."""
 
     __tablename__ = "mention_types"
 
@@ -717,7 +709,7 @@ class MentionTypeModel(Base):
 
 
 class KnowledgeBaseModel(Base):
-    """Knowledge base metadata table. FOR MIGRATIONS ONLY."""
+    """Knowledge base metadata table."""
 
     __tablename__ = "knowledge_bases"
 
@@ -749,7 +741,7 @@ class KnowledgeBaseModel(Base):
 
 
 class KBDocumentModel(Base):
-    """Knowledge base document chunks with vector embeddings. FOR MIGRATIONS ONLY."""
+    """Knowledge base document chunks with vector embeddings."""
 
     __tablename__ = "kb_documents"
 
@@ -796,7 +788,7 @@ class KBDocumentModel(Base):
 
 
 class UserSettings(Base):
-    """User-level settings. FOR MIGRATIONS ONLY.
+    """User-level settings.
 
     In database-per-tenant architecture, user_id is the Auth0 user ID string.
     """
@@ -815,7 +807,7 @@ class UserSettings(Base):
 
 
 class UserBudgetConfig(Base):
-    """Per-user LLM budget configuration. FOR MIGRATIONS ONLY."""
+    """Per-user LLM budget configuration."""
 
     __tablename__ = "user_budget_config"
 
@@ -829,7 +821,7 @@ class UserBudgetConfig(Base):
 
 
 class TenantConfigModel(Base):
-    """Singleton tenant-scoped configuration row. FOR MIGRATIONS ONLY."""
+    """Singleton tenant-scoped configuration row."""
 
     __tablename__ = "tenant_config"
 
@@ -841,7 +833,7 @@ class TenantConfigModel(Base):
 
 
 class PromptConfig(Base):
-    """Per-agent persisted prompt assembly config. FOR MIGRATIONS ONLY."""
+    """Per-agent persisted prompt assembly config."""
 
     __tablename__ = "prompt_configs"
     __mapper_args__ = {"eager_defaults": True}
@@ -869,7 +861,7 @@ class PromptConfig(Base):
 
 
 class PromptBlock(Base):
-    """DB-backed prompt block row. FOR MIGRATIONS ONLY."""
+    """DB-backed prompt block row."""
 
     __tablename__ = "prompt_blocks"
     __mapper_args__ = {"eager_defaults": True}
@@ -914,7 +906,7 @@ class PromptBlock(Base):
 
 
 class MemoryBlock(Base):
-    """Agent-maintained memory blocks. FOR MIGRATIONS ONLY.
+    """Agent-maintained memory blocks.
 
     subject_type + subject_id scope what the memory is about (user now, contact/account later).
     owner_user_id tracks who created the block.
@@ -950,7 +942,7 @@ class MemoryBlock(Base):
 
 
 class ToolModel(Base):
-    """Tool table for persistent tool storage. FOR MIGRATIONS ONLY.
+    """Tool table for persistent tool storage.
 
     Tools can be:
     - System tools: Code-based tools from tools/ directory (is_system_tool=True)
@@ -1000,7 +992,7 @@ class ToolModel(Base):
 
 
 class AgentSubagents(Base):
-    """Agent sub-agent relationships (parent-child). FOR MIGRATIONS ONLY.
+    """Agent sub-agent relationships (parent-child).
 
     Maps which sub-agents belong to which parent agents.
     """
@@ -1020,7 +1012,7 @@ class AgentSubagents(Base):
 
 
 class AgentTools(Base):
-    """Agent tool assignments (many-to-many). FOR MIGRATIONS ONLY.
+    """Agent tool assignments (many-to-many).
 
     Maps which tools are available to which agents.
     """
@@ -1041,7 +1033,7 @@ class AgentTools(Base):
 
 
 class AgentKnowledgeBases(Base):
-    """Agent knowledge base assignments (many-to-many). FOR MIGRATIONS ONLY."""
+    """Agent knowledge base assignments (many-to-many)."""
 
     __tablename__ = "agent_knowledge_bases"
 
@@ -1061,7 +1053,7 @@ class AgentKnowledgeBases(Base):
 
 
 class AgentSkills(Base):
-    """Agent skill assignments (many-to-many). FOR MIGRATIONS ONLY."""
+    """Agent skill assignments (many-to-many)."""
 
     __tablename__ = "agent_skills"
 
@@ -1079,7 +1071,7 @@ class AgentSkills(Base):
 
 
 class AgentArtifacts(Base):
-    """Agent artifact assignments (many-to-many). FOR MIGRATIONS ONLY."""
+    """Agent artifact assignments (many-to-many)."""
 
     __tablename__ = "agent_artifacts"
 
@@ -1099,7 +1091,7 @@ class AgentArtifacts(Base):
 
 
 class ArtifactInstance(Base):
-    """Per-conversation artifact instance. FOR MIGRATIONS ONLY.
+    """Per-conversation artifact instance.
 
     Stores the structured content and user-interaction state of an artifact
     that an agent has emitted into a conversation (an email draft, meeting
@@ -1136,7 +1128,7 @@ class ArtifactInstance(Base):
 
 
 class LLMConfigurationModel(Base):
-    """LLM configuration for API key management. FOR MIGRATIONS ONLY."""
+    """LLM configuration for API key management."""
 
     __tablename__ = "llm_configurations"
 

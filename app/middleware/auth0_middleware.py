@@ -138,74 +138,18 @@ def _parse_trusted_issuer_audiences(raw: str | None, *, setting_name: str) -> li
     return entries
 
 
-def _legacy_trust_entry(issuer: str | None, audience: str | None) -> list[Auth0TrustEntry]:
-    if not issuer or not audience:
-        return []
-    return [Auth0TrustEntry(issuer=issuer, audiences=(audience,))]
-
-
 def _get_m2m_trust_entries() -> list[Auth0TrustEntry]:
-    entries = _parse_trusted_issuer_audiences(
+    return _parse_trusted_issuer_audiences(
         settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
         setting_name="AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
     )
-    if entries:
-        return entries
-    return _legacy_trust_entry(_get_required_m2m_issuer(), _get_required_m2m_audience())
 
 
 def _get_user_trust_entries() -> list[Auth0TrustEntry]:
-    entries = _parse_trusted_issuer_audiences(
+    return _parse_trusted_issuer_audiences(
         settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
         setting_name="AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
     )
-    if entries:
-        return entries
-    return _legacy_trust_entry(_get_required_user_issuer(), _get_required_user_audience())
-
-
-def _get_required_m2m_issuer() -> str:
-    issuer = settings.AUTH0_M2M_ISSUER or settings.AUTH0_ISSUER
-    if not issuer and settings.AUTH0_DOMAIN:
-        issuer = f"https://{settings.AUTH0_DOMAIN}/"
-    if not issuer:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Machine token verification is not configured. Set AUTH0_ISSUER or AUTH0_M2M_ISSUER.",
-        )
-    return issuer
-
-
-def _get_required_m2m_audience() -> str:
-    audience = settings.AUTH0_M2M_AUDIENCE or settings.AUTH0_AUDIENCE
-    if not audience:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Machine token verification is not configured. Set AUTH0_AUDIENCE or AUTH0_M2M_AUDIENCE.",
-        )
-    return audience
-
-
-def _get_required_user_issuer() -> str:
-    issuer = settings.AUTH0_ISSUER
-    if not issuer and settings.AUTH0_DOMAIN:
-        issuer = f"https://{settings.AUTH0_DOMAIN}/"
-    if not issuer:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="User token verification is not configured. Set AUTH0_ISSUER or AUTH0_DOMAIN.",
-        )
-    return issuer
-
-
-def _get_required_user_audience() -> str:
-    audience = settings.AUTH0_AUDIENCE or settings.AUTH0_M2M_AUDIENCE
-    if not audience:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="User token verification is not configured. Set AUTH0_AUDIENCE.",
-        )
-    return audience
 
 
 def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:

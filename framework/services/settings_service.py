@@ -26,7 +26,6 @@ _SENTINEL: Final[object] = object()
 # used, so the cross-worker sharing is transparent to callers.
 _SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
 _SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process (local fallback)
-_REMOVED_CAPABILITY_SETTINGS: Final[frozenset[str]] = frozenset({"enableRetrieval"})
 MODEL_SETTING_FIELDS: Final[frozenset[str]] = frozenset(
     {"selectedModel", "pinnedDefaultModel", "backgroundModel", "subAgentModel"}
 )
@@ -239,10 +238,6 @@ class SettingsService:
     @staticmethod
     def _normalize_settings(settings: dict[str, Any], *, strict_model_settings: bool = False) -> dict[str, Any]:
         normalized = SettingsService._deep_merge(settings, {})
-        capabilities = normalized.get("capabilities")
-        if isinstance(capabilities, dict):
-            for key in _REMOVED_CAPABILITY_SETTINGS:
-                capabilities.pop(key, None)
         model_settings = normalized.get("model")
         if model_settings is not None:
             if not isinstance(model_settings, dict):
