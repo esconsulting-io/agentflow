@@ -1,9 +1,97 @@
 import pytest
 
+from framework.context.tool_context import clear_context, set_bearer_token
 from framework.exceptions import ToolError
 from tools.slack import slack_tools
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def slack_auth_context():
+    clear_context()
+    set_bearer_token("test-bearer")
+    yield
+    clear_context()
+
+
+def _schema_for(tool_func):
+    return tool_func.get().input_schema_openai
+
+
+def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
+    field = schema["properties"][field_name]
+    if field.get("type") == schema_type:
+        return field
+    for branch in field.get("anyOf", []):
+        if isinstance(branch, dict) and branch.get("type") == schema_type:
+            return branch
+    raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> None:
+    channels_schema = _schema_for(slack_tools.list_slack_channels)
+    assert channels_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_CHANNEL_LIMIT
+
+    history_schema = _schema_for(slack_tools.get_slack_channel_history)
+    assert history_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_HISTORY_LIMIT
+    oldest_schema = _schema_branch(history_schema, "oldest", "string")
+    assert oldest_schema["pattern"] == slack_tools.SLACK_TS_PATTERN
+    assert oldest_schema["minLength"] == 1
+    assert oldest_schema["maxLength"] == slack_tools.MAX_SLACK_TS_CHARS
+
+    send_schema = _schema_for(slack_tools.send_slack_message)
+    assert send_schema["properties"]["action"]["enum"] == ["message", "upload_files", "reaction"]
+    file_ids_schema = _schema_branch(send_schema, "file_ids", "array")
+    assert file_ids_schema["minItems"] == 1
+    assert file_ids_schema["maxItems"] == slack_tools.MAX_SLACK_FILE_IDS
+
+    search_schema = _schema_for(slack_tools.search_slack_messages)
+    assert search_schema["properties"]["count"]["maximum"] == slack_tools.MAX_SLACK_SEARCH_LIMIT
+    assert search_schema["properties"]["sort"]["enum"] == ["timestamp", "score"]
+
+
+async def test_slack_tools_require_user_auth_context_before_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_context()
+
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run without Slack auth context")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="require user authentication context"):
+        await slack_tools.list_slack_channels()
+
+
+async def test_list_slack_channels_requires_api_conversation_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        assert operation_name == "SlackConversations"
+        return {"slackConversations": [{"id": "C123", "name": "general", "is_private": False}]}
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="missing conversation_type"):
+        await slack_tools.list_slack_channels()
+
+
+async def test_list_slack_channels_rejects_unsupported_conversation_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        assert operation_name == "SlackConversations"
+        return {
+            "slackConversations": [
+                {
+                    "id": "C123",
+                    "name": "general",
+                    "conversation_type": "channel",
+                    "is_private": False,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="unsupported conversation_type"):
+        await slack_tools.list_slack_channels()
 
 
 async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metadata(
@@ -36,7 +124,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
     result = await slack_tools.send_slack_message(
-        channel="#general",
+        channel="general",
         text="Schedule this follow-up",
         thread_ts="1737678000.123456",
         scheduled_at="2026-03-07T14:22:14-05:00",
@@ -56,6 +144,57 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     assert result["scheduled_at"] == "2026-03-07T19:22:14Z"
 
 
+async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["variables"] = variables
+        return {
+            "sendSlackMessage": {
+                "ok": True,
+                "ts": "1737678000.123456",
+                "channel": "C123",
+                "scheduled": False,
+            }
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.send_slack_message(channel="general", text="  Hello\n")
+
+    assert captured["variables"]["input"]["text"] == "  Hello\n"
+    assert result["text"] == "  Hello\n"
+
+
+@pytest.mark.asyncio
+async def test_send_slack_message_rejects_hash_prefixed_channel() -> None:
+    with pytest.raises(ToolError, match="without '#'"):
+        await slack_tools.send_slack_message(channel="#general", text="Hello")
+
+
+async def test_send_slack_message_rejects_channel_whitespace() -> None:
+    with pytest.raises(ToolError, match="channel cannot contain surrounding whitespace"):
+        await slack_tools.send_slack_message(channel=" general ", text="Hello")
+
+
+async def test_get_channel_history_rejects_oversized_timestamp_before_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for oversized timestamps")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match=f"oldest cannot exceed {slack_tools.MAX_SLACK_TS_CHARS} characters"):
+        await slack_tools.get_slack_channel_history(
+            channel="general",
+            oldest="1" * (slack_tools.MAX_SLACK_TS_CHARS + 1),
+        )
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await slack_tools.get_slack_channel_history(
+            channel="general",
+            oldest=" 1737678000.123456 ",
+        )
+
+
 async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> None:
     with pytest.raises(ToolError, match="scheduled_at must include a timezone offset or Z"):
         await slack_tools.send_slack_message(
@@ -63,3 +202,199 @@ async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> Non
             text="Hello",
             scheduled_at="2026-03-07T14:22:14",
         )
+
+
+async def test_send_slack_message_rejects_scheduled_at_whitespace() -> None:
+    with pytest.raises(ToolError, match="scheduled_at cannot contain surrounding whitespace"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            text="Hello",
+            scheduled_at=" 2026-03-07T14:22:14Z ",
+        )
+
+
+async def test_send_slack_message_rejects_mixed_reaction_and_message_inputs() -> None:
+    with pytest.raises(ToolError, match="can only be used when action is reaction"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            text="Hello",
+            reaction_emoji="thumbsup",
+            message_ts="1737678000.123456",
+        )
+
+
+async def test_send_slack_message_rejects_colon_wrapped_reaction() -> None:
+    with pytest.raises(ToolError, match="without colons"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="reaction",
+            reaction_emoji=":thumbsup:",
+            message_ts="1737678000.123456",
+        )
+
+
+async def test_send_slack_message_rejects_reaction_whitespace() -> None:
+    with pytest.raises(ToolError, match="reaction_emoji cannot contain whitespace"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="reaction",
+            reaction_emoji="thumbs up",
+            message_ts="1737678000.123456",
+        )
+
+
+async def test_send_slack_message_requires_explicit_upload_action_for_files() -> None:
+    with pytest.raises(ToolError, match="file_ids can only be used when action is upload_files"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            text="See attached",
+            file_ids=["file-1"],
+        )
+
+
+async def test_send_slack_message_rejects_duplicate_file_ids_before_resolving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve_file_attachments(*args, **kwargs):
+        raise AssertionError("File attachment resolution should not run for duplicate file IDs")
+
+    monkeypatch.setattr(slack_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+
+    with pytest.raises(ToolError, match="duplicate file ID"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="upload_files",
+            file_ids=["file-1", "file-1"],
+        )
+    with pytest.raises(ToolError, match="at least one file ID"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="upload_files",
+            file_ids=[],
+        )
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="upload_files",
+            file_ids=[" file-1 "],
+        )
+
+
+async def test_send_slack_message_rejects_oversized_file_ids_before_resolving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve_file_attachments(*args, **kwargs):
+        raise AssertionError("File attachment resolution should not run for invalid file IDs")
+
+    monkeypatch.setattr(slack_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+
+    with pytest.raises(ToolError, match="file_ids\\[\\] cannot exceed"):
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="upload_files",
+            file_ids=["f" * (slack_tools.MAX_SLACK_FILE_ID_CHARS + 1)],
+        )
+
+
+async def test_send_slack_message_upload_failure_reports_partial_uploads(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_resolve_file_attachments(file_ids, *, tool_name):
+        assert file_ids == ["file-1", "file-2"]
+        assert tool_name == "send_slack_message"
+        return [
+            {"name": "one.txt", "contentBase64": "b25l", "contentType": "text/plain"},
+            {"name": "two.txt", "contentBase64": "dHdv", "contentType": "text/plain"},
+        ]
+
+    calls = 0
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"slackUploadFile": {"ok": True, "file": {"id": "F1", "name": "one.txt"}}}
+        return {"slackUploadFile": {"ok": False, "error": "quota_exceeded"}}
+
+    monkeypatch.setattr(slack_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="after 1 successful upload") as exc_info:
+        await slack_tools.send_slack_message(
+            channel="general",
+            action="upload_files",
+            file_ids=["file-1", "file-2"],
+        )
+
+    assert exc_info.value.details["uploaded_files"] == [{"file_id": "F1", "name": "one.txt"}]
+
+
+async def test_post_meeting_notes_omits_body_when_not_provided(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["variables"] = variables
+        return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "QBR"}}}
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel="general")
+
+    assert result["note_uuid"] == "note-1"
+    assert captured["variables"]["input"] == {"noteUuid": "note-1", "channel": "general"}
+
+
+async def test_slack_history_returns_compact_bounded_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        assert variables["limit"] == slack_tools.MAX_SLACK_HISTORY_LIMIT
+        return {
+            "slackChannelHistory": {
+                "conversation_id": "C123",
+                "messages": [
+                    {
+                        "ts": "1737678000.123456",
+                        "text": "x" * (slack_tools.MAX_SLACK_RESULT_TEXT_CHARS + 10),
+                        "user": "U123",
+                        "blocks": [{"type": "section", "text": {"text": "huge"}}],
+                        "attachments": [
+                            {
+                                "title": "Deploy notes",
+                                "text": "Attachment context",
+                                "fallback": "Legacy duplicate fallback",
+                                "author_name": "Release Bot",
+                            }
+                        ],
+                        "files": [
+                            {
+                                "id": "F123",
+                                "name": "screen.png",
+                                "thumb_data_url": "data:image/png;base64,secret",
+                                "url_private": "https://private.example/file",
+                            }
+                        ],
+                    },
+                    {
+                        "ts": "1737678001.123456",
+                        "text": "Short message",
+                        "files": None,
+                        "attachments": None,
+                        "reactions": None,
+                    },
+                ],
+            }
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.get_slack_channel_history(
+        channel="general",
+        limit=slack_tools.MAX_SLACK_HISTORY_LIMIT,
+    )
+
+    message = result["messages"][0]
+    assert "blocks" not in message
+    assert "text_truncated" not in message
+    assert message["text"] == "x" * slack_tools.MAX_SLACK_RESULT_TEXT_CHARS + "..."
+    assert message["attachments"] == [
+        {"title": "Deploy notes", "text": "Attachment context", "author_name": "Release Bot"}
+    ]
+    assert message["files"] == [{"id": "F123", "name": "screen.png"}]
+    assert result["messages"][1] == {"ts": "1737678001.123456", "text": "Short message"}

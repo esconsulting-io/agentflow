@@ -7,28 +7,324 @@ These tools interact with the Slack endpoints defined in the API's GraphQL schem
 
 from datetime import datetime, timezone
 import logging
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
+from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
 
+SlackSendAction = Literal["message", "upload_files", "reaction"]
+SLACK_CONVERSATION_TYPES = frozenset({"public_channel", "private_channel", "direct_message", "group_direct_message"})
+MAX_SLACK_CHANNEL_LIMIT = 200
+MAX_SLACK_USER_LIMIT = 50
+MAX_SLACK_HISTORY_LIMIT = 100
+MAX_SLACK_SEARCH_LIMIT = 100
+MAX_SLACK_FILE_IDS = 10
+MAX_SLACK_QUERY_CHARS = 500
+MAX_SLACK_CHANNEL_CHARS = 512
+MAX_SLACK_MESSAGE_CHARS = 40000
+MAX_SLACK_RESULT_TEXT_CHARS = 2000
+MAX_SLACK_CURSOR_CHARS = 1024
+MAX_SLACK_NOTE_UUID_CHARS = 128
+MAX_SLACK_REACTION_CHARS = 100
+MAX_SLACK_FILE_ID_CHARS = 256
+MAX_SLACK_SCHEDULED_AT_CHARS = 64
+MAX_SLACK_TS_CHARS = 32
+SLACK_TS_PATTERN = r"^\d+(?:\.\d+)?$"
+SLACK_TS_RE = re.compile(SLACK_TS_PATTERN)
 
-def _normalize_scheduled_at(value: str, *, tool_name: str) -> str:
-    trimmed = value.strip()
-    if not trimmed:
+SlackChannel = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_CHANNEL_CHARS)]
+SlackQuery = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_QUERY_CHARS)]
+SlackMessageText = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_MESSAGE_CHARS)]
+SlackTimestamp = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_TS_CHARS, pattern=SLACK_TS_PATTERN)]
+SlackCursor = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_CURSOR_CHARS)]
+SlackNoteUuid = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_NOTE_UUID_CHARS)]
+SlackReactionName = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_REACTION_CHARS)]
+SlackFileId = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_FILE_ID_CHARS)]
+SlackScheduledAt = Annotated[str, Field(min_length=1, max_length=MAX_SLACK_SCHEDULED_AT_CHARS)]
+SlackChannelLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_CHANNEL_LIMIT)]
+SlackUserLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_USER_LIMIT)]
+SlackHistoryLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_HISTORY_LIMIT)]
+SlackSearchLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_SEARCH_LIMIT)]
+SlackFileIdList = Annotated[list[SlackFileId], Field(min_length=1, max_length=MAX_SLACK_FILE_IDS)]
+
+
+def _safe_error_message(exc: Exception, *, max_chars: int = 500) -> str:
+    return redact_text(str(exc), max_chars=max_chars)
+
+
+def _require_slack_auth_context(*, tool_name: str) -> None:
+    if get_bearer_token():
+        return
+    if get_tenant_id() and get_user_id():
+        return
+    raise ToolError("Slack tools require user authentication context", tool_name=tool_name)
+
+
+async def _execute_slack_graphql(
+    operation_name: str,
+    query: str,
+    variables: dict[str, Any] | None,
+    *,
+    tool_name: str,
+) -> dict[str, Any]:
+    _require_slack_auth_context(tool_name=tool_name)
+    return await execute_graphql(operation_name, query, variables, tool_name=tool_name)
+
+
+def _raise_slack_tool_error(exc: Exception, *, tool_name: str, action: str) -> None:
+    if isinstance(exc, ToolError):
+        raise exc
+    error_msg = _safe_error_message(exc)
+    if "not connected" in error_msg.lower() or "not integrated to slack" in error_msg.lower():
+        raise ToolError(
+            "User does not have Slack integration connected. Please connect Slack in Settings.",
+            tool_name=tool_name,
+        ) from exc
+    logger.error(f"Failed to {action}: {error_msg}")
+    raise ToolError(f"Failed to {action}: {error_msg}", tool_name=tool_name) from exc
+
+
+def _require_text(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_chars: int | None = None,
+) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if max_chars is not None and len(value) > max_chars:
+        raise ToolError(f"{field_name} cannot exceed {max_chars} characters", tool_name=tool_name)
+    return value
+
+
+def _optional_text(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_chars: int | None = None,
+) -> str | None:
+    if value is None:
+        return None
+    return _require_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
+
+
+def _require_structured_text(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_chars: int | None = None,
+) -> str:
+    text = _require_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
+    if text != text.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    return text
+
+
+def _optional_structured_text(
+    value: Any,
+    *,
+    field_name: str,
+    tool_name: str,
+    max_chars: int | None = None,
+) -> str | None:
+    if value is None:
+        return None
+    return _require_structured_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
+
+
+def _validate_int_range(value: Any, *, field_name: str, minimum: int, maximum: int, tool_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(
+            f"{field_name} must be an integer between {minimum} and {maximum}",
+            tool_name=tool_name,
+        )
+    if value < minimum or value > maximum:
+        raise ToolError(f"{field_name} must be between {minimum} and {maximum}", tool_name=tool_name)
+    return value
+
+
+def _require_response_object(value: Any, *, field_name: str, tool_name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ToolError(f"{field_name} response is malformed", tool_name=tool_name)
+    return value
+
+
+def _require_response_list(value: Any, *, field_name: str, tool_name: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ToolError(f"{field_name} response is malformed", tool_name=tool_name)
+    return value
+
+
+def _validate_channel(value: Any, *, tool_name: str) -> str:
+    channel = _require_structured_text(
+        value,
+        field_name="channel",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_CHANNEL_CHARS,
+    )
+    if channel.startswith("#"):
+        raise ToolError("channel must be a channel name without '#' or a Slack conversation ID", tool_name=tool_name)
+    return channel
+
+
+def _validate_slack_ts(value: Any, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    if len(value) > MAX_SLACK_TS_CHARS:
+        raise ToolError(f"{field_name} cannot exceed {MAX_SLACK_TS_CHARS} characters", tool_name=tool_name)
+    if not SLACK_TS_RE.match(value):
+        raise ToolError(f"{field_name} must be a Slack timestamp like 1737678000.123456", tool_name=tool_name)
+    return value
+
+
+def _validate_optional_slack_ts(value: Any, *, field_name: str, tool_name: str) -> str | None:
+    if value is None:
+        return None
+    return _validate_slack_ts(value, field_name=field_name, tool_name=tool_name)
+
+
+def _validate_file_ids(file_ids: list[str] | None, *, tool_name: str) -> list[str]:
+    if file_ids is None:
+        return []
+    if not isinstance(file_ids, list):
+        raise ToolError("file_ids must be a list of file ID strings", tool_name=tool_name)
+    if not file_ids:
+        raise ToolError("file_ids must include at least one file ID", tool_name=tool_name)
+    if len(file_ids) > MAX_SLACK_FILE_IDS:
+        raise ToolError(f"file_ids cannot include more than {MAX_SLACK_FILE_IDS} files", tool_name=tool_name)
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for file_id in file_ids:
+        if not isinstance(file_id, str) or not file_id:
+            raise ToolError("file_ids[] is required", tool_name=tool_name)
+        if file_id != file_id.strip():
+            raise ToolError("file_ids[] cannot contain surrounding whitespace", tool_name=tool_name)
+        if len(file_id) > MAX_SLACK_FILE_ID_CHARS:
+            raise ToolError(f"file_ids[] cannot exceed {MAX_SLACK_FILE_ID_CHARS} characters", tool_name=tool_name)
+        if file_id in seen:
+            raise ToolError(f"file_ids contains duplicate file ID `{file_id}`", tool_name=tool_name)
+        seen.add(file_id)
+        validated.append(file_id)
+    return validated
+
+
+def _truncate_text(value: Any, *, max_chars: int = MAX_SLACK_RESULT_TEXT_CHARS) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "..."
+
+
+def _prune_empty(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: cleaned for key, item in value.items() if not _is_empty_value(cleaned := _prune_empty(item))}
+    if isinstance(value, list):
+        return [cleaned for item in value if not _is_empty_value(cleaned := _prune_empty(item))]
+    return value
+
+
+def _is_empty_value(value: Any) -> bool:
+    return value is None or value == "" or (isinstance(value, (list, dict)) and len(value) == 0)
+
+
+def _compact_slack_file(file: Any) -> dict[str, Any] | None:
+    if not isinstance(file, dict):
+        return None
+    return _prune_empty(
+        {
+            "id": file.get("id"),
+            "name": file.get("name") or file.get("title"),
+            "mimetype": file.get("mimetype"),
+            "filetype": file.get("filetype"),
+            "size": file.get("size"),
+            "permalink": file.get("permalink"),
+        }
+    )
+
+
+def _compact_slack_attachment(attachment: Any) -> dict[str, Any] | None:
+    if not isinstance(attachment, dict):
+        return None
+    return _prune_empty(
+        {
+            "title": attachment.get("title"),
+            "text": _truncate_text(attachment.get("text")),
+            "author_name": attachment.get("author_name"),
+        }
+    )
+
+
+def _compact_slack_reaction(reaction: Any) -> dict[str, Any] | None:
+    if not isinstance(reaction, dict):
+        return None
+    return _prune_empty({"name": reaction.get("name"), "count": reaction.get("count")})
+
+
+def _compact_slack_message(message: dict[str, Any]) -> dict[str, Any]:
+    files = [_compact_slack_file(file) for file in (message.get("files") or []) if isinstance(file, dict)]
+    attachments = [
+        _compact_slack_attachment(attachment)
+        for attachment in (message.get("attachments") or [])
+        if isinstance(attachment, dict)
+    ]
+    reactions = [
+        _compact_slack_reaction(reaction) for reaction in (message.get("reactions") or []) if isinstance(reaction, dict)
+    ]
+    return _prune_empty(
+        {
+            "ts": message.get("ts"),
+            "thread_ts": message.get("thread_ts"),
+            "text": _truncate_text(message.get("text")),
+            "user": message.get("user"),
+            "subtype": message.get("subtype"),
+            "bot_id": message.get("bot_id"),
+            "parent_user_id": message.get("parent_user_id"),
+            "reply_count": message.get("reply_count"),
+            "latest_reply": message.get("latest_reply"),
+            "files": files,
+            "attachments": attachments,
+            "reactions": reactions,
+        }
+    )
+
+
+def _compact_slack_messages(messages: list[Any], *, field_name: str, tool_name: str) -> list[dict[str, Any]]:
+    compacted: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ToolError(f"{field_name}[] response is malformed", tool_name=tool_name)
+        compacted.append(_compact_slack_message(message))
+    return compacted
+
+
+def _validate_scheduled_at(value: str, *, tool_name: str) -> str:
+    if not value:
         raise ToolError(
             "scheduled_at must be a non-empty ISO 8601 datetime",
             tool_name=tool_name,
         )
 
     try:
-        parsed = datetime.fromisoformat(trimmed)
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ToolError(
             "scheduled_at must be a valid ISO 8601 datetime",
@@ -42,6 +338,16 @@ def _normalize_scheduled_at(value: str, *, tool_name: str) -> str:
         )
 
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _validate_conversation_type(value: Any, *, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError("Slack conversations response is missing conversation_type", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError("Slack conversations response has whitespace around conversation_type", tool_name=tool_name)
+    if value not in SLACK_CONVERSATION_TYPES:
+        raise ToolError(f"Slack conversations response has unsupported conversation_type: {value}", tool_name=tool_name)
+    return value
 
 
 # ---------- GraphQL Documents ----------
@@ -105,7 +411,6 @@ query SlackChannelHistory(
       files
       attachments
       reactions
-      blocks
     }
   }
 }
@@ -145,7 +450,6 @@ query SlackThreadReplies(
       files
       attachments
       reactions
-      blocks
     }
   }
 }
@@ -238,8 +542,8 @@ query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: 
 async def list_slack_channels(
     include_direct_messages: bool = False,
     include_group_direct_messages: bool = True,
-    query: str | None = None,
-    limit: int = 50,
+    query: SlackQuery | None = None,
+    limit: SlackChannelLimit = 50,
 ) -> list[dict[str, Any]]:
     """
     List Slack destinations the user is a member of.
@@ -250,11 +554,20 @@ async def list_slack_channels(
         query: Filter channels by name.
         limit: Max channels to return. Must be a positive integer, max 200.
     """
-    if not isinstance(limit, int) or limit <= 0:
-        raise ToolError(
-            "limit must be a positive integer",
-            tool_name="list_slack_channels",
-        )
+    tool_name = "list_slack_channels"
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        minimum=1,
+        maximum=MAX_SLACK_CHANNEL_LIMIT,
+        tool_name=tool_name,
+    )
+    query_filter = _optional_text(
+        query,
+        field_name="query",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_QUERY_CHARS,
+    )
 
     variables = {
         # Group DMs are part of Slack direct-message conversation families.
@@ -262,51 +575,30 @@ async def list_slack_channels(
     }
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackConversations",
             SLACK_CHANNELS_QUERY,
             variables,
-            tool_name="list_slack_channels",
+            tool_name=tool_name,
         )
-        channels = data.get("slackConversations", [])
-        if not isinstance(channels, list):
-            return []
+        channels = _require_response_list(
+            data.get("slackConversations"), field_name="slackConversations", tool_name=tool_name
+        )
 
-        normalized_query = query.strip().lower() if isinstance(query, str) and query.strip() else ""
-        result_limit = min(limit, 200)
-
-        def normalize_conversation_type(raw_channel: dict[str, Any]) -> str:
-            channel_name = str(raw_channel.get("name", "")).lower()
-
-            conversation_type = raw_channel.get("conversation_type")
-            if isinstance(conversation_type, str) and conversation_type.strip():
-                normalized_type = conversation_type.strip().lower()
-                if normalized_type == "direct_message" and channel_name.startswith("mpdm-"):
-                    return "group_direct_message"
-                return normalized_type
-
-            # Defensive normalization in case the API omitted conversation_type.
-            channel_id = str(raw_channel.get("id", "")).upper()
-            dm_user_id = str(raw_channel.get("dm_user_id", "")).upper()
-            if channel_name.startswith("mpdm-"):
-                return "group_direct_message"
-            if dm_user_id.startswith(("U", "W")) or channel_id.startswith("D"):
-                return "direct_message"
-            if bool(raw_channel.get("is_private")):
-                return "private_channel"
-            return "public_channel"
+        query_filter_lower = query_filter.lower() if query_filter else ""
 
         compact_channels: list[dict[str, Any]] = []
         for raw_channel in channels:
             if not isinstance(raw_channel, dict):
-                continue
+                raise ToolError("slackConversations[] response is malformed", tool_name=tool_name)
 
-            channel_id = str(raw_channel.get("id", "")).strip()
-            channel_name = str(raw_channel.get("name", "")).strip()
-            if not channel_id or not channel_name:
-                continue
-
-            conversation_type = normalize_conversation_type(raw_channel)
+            channel_id = _require_structured_text(
+                raw_channel.get("id"), field_name="slackConversations.id", tool_name=tool_name
+            )
+            channel_name = _require_text(
+                raw_channel.get("name"), field_name="slackConversations.name", tool_name=tool_name
+            )
+            conversation_type = _validate_conversation_type(raw_channel.get("conversation_type"), tool_name=tool_name)
             if conversation_type == "group_direct_message" and not include_group_direct_messages:
                 continue
             if conversation_type == "direct_message" and not include_direct_messages:
@@ -321,14 +613,14 @@ async def list_slack_channels(
                 "is_member": bool(raw_channel.get("is_member", True)),
             }
 
-            if normalized_query:
+            if query_filter_lower:
                 searchable_values = [
                     compact_channel["id"],
                     compact_channel["name"],
                     compact_channel["conversation_type"],
                     str(compact_channel.get("dm_user_id") or ""),
                 ]
-                if not any(normalized_query in str(value).lower() for value in searchable_values):
+                if not any(query_filter_lower in str(value).lower() for value in searchable_values):
                     continue
 
             compact_channels.append(compact_channel)
@@ -346,13 +638,9 @@ async def list_slack_channels(
             )
         )
 
-        return compact_channels[:result_limit]
-    except Exception as e:
-        logger.error(f"Failed to list Slack channels: {e}")
-        raise ToolError(
-            f"Failed to list Slack channels: {str(e)}",
-            tool_name="list_slack_channels",
-        ) from e
+        return compact_channels[:limit]
+    except Exception as e:  # noqa: BLE001
+        _raise_slack_tool_error(e, tool_name=tool_name, action="list Slack channels")
 
 
 @depends_on_client("graphql")
@@ -369,8 +657,8 @@ async def list_slack_channels(
     source_type="slack",
 )
 async def find_slack_users(
-    query: str,
-    limit: int = 10,
+    query: SlackQuery,
+    limit: SlackUserLimit = 10,
 ) -> list[dict[str, Any]]:
     """
     Find Slack users for identity disambiguation before direct messages.
@@ -379,56 +667,49 @@ async def find_slack_users(
         query: Display name, real name, username, or email to search for.
         limit: Max users to return. Must be a positive integer, max 50.
     """
-    if not query or not query.strip():
-        raise ToolError(
-            "query is required",
-            tool_name="find_slack_users",
-        )
-    if not isinstance(limit, int) or limit <= 0:
-        raise ToolError(
-            "limit must be a positive integer",
-            tool_name="find_slack_users",
-        )
+    tool_name = "find_slack_users"
+    query = _require_text(query, field_name="query", tool_name=tool_name, max_chars=MAX_SLACK_QUERY_CHARS)
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        minimum=1,
+        maximum=MAX_SLACK_USER_LIMIT,
+        tool_name=tool_name,
+    )
 
     variables: dict[str, Any] = {
-        "query": query.strip(),
-        "limit": min(limit, 50),
+        "query": query,
+        "limit": limit,
     }
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackUsers",
             SLACK_USERS_QUERY,
             variables,
-            tool_name="find_slack_users",
+            tool_name=tool_name,
         )
-        users = data.get("slackUsers", [])
-        if not isinstance(users, list):
-            return []
+        users = _require_response_list(data.get("slackUsers"), field_name="slackUsers", tool_name=tool_name)
 
-        return [
-            {
-                "id": user.get("id"),
-                "display_name": user.get("display_name"),
-                "real_name": user.get("real_name"),
-                "name": user.get("name"),
-                "email": user.get("email"),
-            }
-            for user in users
-            if isinstance(user, dict) and user.get("id")
-        ]
-    except Exception as e:
-        error_msg = str(e)
-        if "not connected" in error_msg.lower():
-            raise ToolError(
-                "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="find_slack_users",
-            ) from e
-        logger.error(f"Failed to find Slack users: {e}")
-        raise ToolError(
-            f"Failed to find Slack users: {error_msg}",
-            tool_name="find_slack_users",
-        ) from e
+        compact_users: list[dict[str, Any]] = []
+        for user in users:
+            if not isinstance(user, dict):
+                raise ToolError("slackUsers[] response is malformed", tool_name=tool_name)
+            user_id = _require_structured_text(user.get("id"), field_name="slackUsers.id", tool_name=tool_name)
+            compact_users.append(
+                {
+                    "id": user_id,
+                    "display_name": user.get("display_name"),
+                    "real_name": user.get("real_name"),
+                    "name": user.get("name"),
+                    "email": user.get("email"),
+                    "is_bot": bool(user.get("is_bot")),
+                    "is_deleted": bool(user.get("is_deleted")),
+                }
+            )
+        return compact_users
+    except Exception as e:  # noqa: BLE001
+        _raise_slack_tool_error(e, tool_name=tool_name, action="find Slack users")
 
 
 @depends_on_client("graphql")
@@ -445,11 +726,11 @@ async def find_slack_users(
     source_type="slack",
 )
 async def get_slack_channel_history(
-    channel: str,
-    limit: int = 50,
-    cursor: str | None = None,
-    oldest: str | None = None,
-    latest: str | None = None,
+    channel: SlackChannel,
+    limit: SlackHistoryLimit = 50,
+    cursor: SlackCursor | None = None,
+    oldest: SlackTimestamp | None = None,
+    latest: SlackTimestamp | None = None,
 ) -> dict[str, Any]:
     """
     Get recent message history for a Slack channel or conversation.
@@ -461,65 +742,71 @@ async def get_slack_channel_history(
         oldest: Only return messages after this Slack ts (epoch format, e.g. "1234567890.123456").
         latest: Only return messages before this Slack ts (epoch format, e.g. "1234567890.123456").
     """
-    if not channel or not channel.strip():
-        raise ToolError(
-            "channel is required",
-            tool_name="get_slack_channel_history",
-        )
-    if not isinstance(limit, int) or limit <= 0:
-        raise ToolError(
-            "limit must be a positive integer",
-            tool_name="get_slack_channel_history",
-        )
-
-    channel_value = channel.strip()
-    if channel_value.startswith("#"):
-        channel_value = channel_value[1:]
+    tool_name = "get_slack_channel_history"
+    channel_value = _validate_channel(channel, tool_name=tool_name)
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        minimum=1,
+        maximum=MAX_SLACK_HISTORY_LIMIT,
+        tool_name=tool_name,
+    )
+    cursor = _optional_structured_text(
+        cursor, field_name="cursor", tool_name=tool_name, max_chars=MAX_SLACK_CURSOR_CHARS
+    )
+    oldest = _validate_optional_slack_ts(oldest, field_name="oldest", tool_name=tool_name)
+    latest = _validate_optional_slack_ts(latest, field_name="latest", tool_name=tool_name)
 
     variables: dict[str, Any] = {
         "channel": channel_value,
-        "limit": min(limit, 1000),
+        "limit": limit,
     }
-    if cursor and cursor.strip():
-        variables["cursor"] = cursor.strip()
-    if oldest and oldest.strip():
-        variables["oldest"] = oldest.strip()
-    if latest and latest.strip():
-        variables["latest"] = latest.strip()
+    if cursor:
+        variables["cursor"] = cursor
+    if oldest:
+        variables["oldest"] = oldest
+    if latest:
+        variables["latest"] = latest
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackChannelHistory",
             SLACK_CHANNEL_HISTORY_QUERY,
             variables,
-            tool_name="get_slack_channel_history",
+            tool_name=tool_name,
         )
-        history = data.get("slackChannelHistory", {}) or {}
+        history = _require_response_object(
+            data.get("slackChannelHistory"), field_name="slackChannelHistory", tool_name=tool_name
+        )
+        messages = _require_response_list(
+            history.get("messages"), field_name="slackChannelHistory.messages", tool_name=tool_name
+        )
+        conversation_id = _require_structured_text(
+            history.get("conversation_id"), field_name="slackChannelHistory.conversation_id", tool_name=tool_name
+        )
         return {
-            "conversation_id": history.get("conversation_id", channel_value),
+            "conversation_id": conversation_id,
             "thread_ts": history.get("thread_ts"),
-            "messages": history.get("messages", []),
+            "messages": _compact_slack_messages(
+                messages, field_name="slackChannelHistory.messages", tool_name=tool_name
+            ),
             "has_more": bool(history.get("has_more", False)),
             "next_cursor": history.get("next_cursor"),
         }
-    except Exception as e:
-        error_msg = str(e)
+    except Exception as e:  # noqa: BLE001
+        error_msg = _safe_error_message(e)
         if "channel_not_found" in error_msg.lower():
             raise ToolError(
                 "Slack conversation not found. Use list_slack_channels and pass the "
                 "conversation id (for example C123...) or a valid channel name.",
-                tool_name="get_slack_channel_history",
+                tool_name=tool_name,
             ) from e
         if "not connected" in error_msg.lower():
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="get_slack_channel_history",
+                tool_name=tool_name,
             ) from e
-        logger.error(f"Failed to fetch Slack channel history: {e}")
-        raise ToolError(
-            f"Failed to fetch Slack channel history: {error_msg}",
-            tool_name="get_slack_channel_history",
-        ) from e
+        _raise_slack_tool_error(e, tool_name=tool_name, action="fetch Slack channel history")
 
 
 @depends_on_client("graphql")
@@ -536,12 +823,12 @@ async def get_slack_channel_history(
     source_type="slack",
 )
 async def get_slack_thread_replies(
-    channel: str,
-    thread_ts: str,
-    limit: int = 50,
-    cursor: str | None = None,
-    oldest: str | None = None,
-    latest: str | None = None,
+    channel: SlackChannel,
+    thread_ts: SlackTimestamp,
+    limit: SlackHistoryLimit = 50,
+    cursor: SlackCursor | None = None,
+    oldest: SlackTimestamp | None = None,
+    latest: SlackTimestamp | None = None,
 ) -> dict[str, Any]:
     """
     Get replies for a Slack thread.
@@ -554,71 +841,73 @@ async def get_slack_thread_replies(
         oldest: Only return replies after this Slack ts (epoch format, e.g. "1234567890.123456").
         latest: Only return replies before this Slack ts (epoch format, e.g. "1234567890.123456").
     """
-    if not channel or not channel.strip():
-        raise ToolError(
-            "channel is required",
-            tool_name="get_slack_thread_replies",
-        )
-    if not thread_ts or not thread_ts.strip():
-        raise ToolError(
-            "thread_ts is required",
-            tool_name="get_slack_thread_replies",
-        )
-    if not isinstance(limit, int) or limit <= 0:
-        raise ToolError(
-            "limit must be a positive integer",
-            tool_name="get_slack_thread_replies",
-        )
-
-    channel_value = channel.strip()
-    if channel_value.startswith("#"):
-        channel_value = channel_value[1:]
+    tool_name = "get_slack_thread_replies"
+    channel_value = _validate_channel(channel, tool_name=tool_name)
+    thread_ts = _validate_slack_ts(thread_ts, field_name="thread_ts", tool_name=tool_name)
+    limit = _validate_int_range(
+        limit,
+        field_name="limit",
+        minimum=1,
+        maximum=MAX_SLACK_HISTORY_LIMIT,
+        tool_name=tool_name,
+    )
+    cursor = _optional_structured_text(
+        cursor, field_name="cursor", tool_name=tool_name, max_chars=MAX_SLACK_CURSOR_CHARS
+    )
+    oldest = _validate_optional_slack_ts(oldest, field_name="oldest", tool_name=tool_name)
+    latest = _validate_optional_slack_ts(latest, field_name="latest", tool_name=tool_name)
 
     variables: dict[str, Any] = {
         "channel": channel_value,
-        "thread_ts": thread_ts.strip(),
-        "limit": min(limit, 1000),
+        "thread_ts": thread_ts,
+        "limit": limit,
     }
-    if cursor and cursor.strip():
-        variables["cursor"] = cursor.strip()
-    if oldest and oldest.strip():
-        variables["oldest"] = oldest.strip()
-    if latest and latest.strip():
-        variables["latest"] = latest.strip()
+    if cursor:
+        variables["cursor"] = cursor
+    if oldest:
+        variables["oldest"] = oldest
+    if latest:
+        variables["latest"] = latest
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackThreadReplies",
             SLACK_THREAD_REPLIES_QUERY,
             variables,
-            tool_name="get_slack_thread_replies",
+            tool_name=tool_name,
         )
-        replies = data.get("slackThreadReplies", {}) or {}
+        replies = _require_response_object(
+            data.get("slackThreadReplies"), field_name="slackThreadReplies", tool_name=tool_name
+        )
+        messages = _require_response_list(
+            replies.get("messages"), field_name="slackThreadReplies.messages", tool_name=tool_name
+        )
+        conversation_id = _require_structured_text(
+            replies.get("conversation_id"), field_name="slackThreadReplies.conversation_id", tool_name=tool_name
+        )
         return {
-            "conversation_id": replies.get("conversation_id", channel_value),
-            "thread_ts": replies.get("thread_ts", thread_ts.strip()),
-            "messages": replies.get("messages", []),
+            "conversation_id": conversation_id,
+            "thread_ts": replies.get("thread_ts", thread_ts),
+            "messages": _compact_slack_messages(
+                messages, field_name="slackThreadReplies.messages", tool_name=tool_name
+            ),
             "has_more": bool(replies.get("has_more", False)),
             "next_cursor": replies.get("next_cursor"),
         }
-    except Exception as e:
-        error_msg = str(e)
+    except Exception as e:  # noqa: BLE001
+        error_msg = _safe_error_message(e)
         if "channel_not_found" in error_msg.lower():
             raise ToolError(
                 "Slack conversation not found. Use list_slack_channels and pass the "
                 "conversation id (for example C123...) or a valid channel name.",
-                tool_name="get_slack_thread_replies",
+                tool_name=tool_name,
             ) from e
         if "not connected" in error_msg.lower():
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="get_slack_thread_replies",
+                tool_name=tool_name,
             ) from e
-        logger.error(f"Failed to fetch Slack thread replies: {e}")
-        raise ToolError(
-            f"Failed to fetch Slack thread replies: {error_msg}",
-            tool_name="get_slack_thread_replies",
-        ) from e
+        _raise_slack_tool_error(e, tool_name=tool_name, action="fetch Slack thread replies")
 
 
 @depends_on_client("graphql")
@@ -628,7 +917,7 @@ async def get_slack_thread_replies(
     label="Post Meeting Notes",
     description=(
         "Post meeting notes to a Slack channel. Requires a note UUID and channel name. "
-        "Returns {success, note_uuid, channel}."
+        "Returns {success, note_uuid, note, channel}."
     ),
     tags=["slack", "notes", "meeting", "post", "graphql"],
     group="Slack",
@@ -637,9 +926,9 @@ async def get_slack_thread_replies(
     require_approval=True,
 )
 async def post_meeting_notes_to_slack(
-    note_uuid: str,
-    channel: str,
-    body: str | None = None,
+    note_uuid: SlackNoteUuid,
+    channel: SlackChannel,
+    body: SlackMessageText | None = None,
 ) -> dict[str, Any]:
     """
     Post meeting notes to a Slack channel.
@@ -649,59 +938,54 @@ async def post_meeting_notes_to_slack(
         channel: Slack channel name (e.g. "general") or conversation ID.
         body: Custom body text. If omitted, uses note content.
     """
-    if not note_uuid or not note_uuid.strip():
-        raise ToolError(
-            "note_uuid is required",
-            tool_name="post_meeting_notes_to_slack",
-        )
+    tool_name = "post_meeting_notes_to_slack"
+    note_uuid = _require_structured_text(
+        note_uuid,
+        field_name="note_uuid",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_NOTE_UUID_CHARS,
+    )
+    body = _optional_text(body, field_name="body", tool_name=tool_name, max_chars=MAX_SLACK_MESSAGE_CHARS)
 
-    if not channel or not channel.strip():
-        raise ToolError(
-            "channel is required",
-            tool_name="post_meeting_notes_to_slack",
-        )
+    channel_name = _validate_channel(channel, tool_name=tool_name)
 
-    # Clean channel name (remove # if present)
-    channel_name = channel.strip().lstrip("#")
-
-    variables = {
-        "input": {
-            "noteUuid": note_uuid.strip(),
-            "channel": channel_name,
-            "body": body.strip() if body else "",
-        }
+    payload = {
+        "noteUuid": note_uuid,
+        "channel": channel_name,
     }
+    if body is not None:
+        payload["body"] = body
+    variables = {"input": payload}
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "PostNoteToSlack",
             POST_NOTE_TO_SLACK_MUTATION,
             variables,
-            tool_name="post_meeting_notes_to_slack",
+            tool_name=tool_name,
         )
-        result = data.get("postNoteToSlack", {})
+        result = _require_response_object(
+            data.get("postNoteToSlack"), field_name="postNoteToSlack", tool_name=tool_name
+        )
         return {
             "success": True,
+            "note_uuid": note_uuid,
             "note": result.get("note"),
             "channel": channel_name,
         }
-    except Exception as e:
-        error_msg = str(e)
-        if "not integrated to Slack" in error_msg:
+    except Exception as e:  # noqa: BLE001
+        error_msg = _safe_error_message(e)
+        if "not integrated to slack" in error_msg.lower():
             raise ToolError(
                 "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="post_meeting_notes_to_slack",
+                tool_name=tool_name,
             ) from e
         if "already posted" in error_msg:
             raise ToolError(
                 "This note has already been posted to Slack.",
-                tool_name="post_meeting_notes_to_slack",
+                tool_name=tool_name,
             ) from e
-        logger.error(f"Failed to post notes to Slack: {e}")
-        raise ToolError(
-            f"Failed to post notes to Slack: {error_msg}",
-            tool_name="post_meeting_notes_to_slack",
-        ) from e
+        _raise_slack_tool_error(e, tool_name=tool_name, action="post notes to Slack")
 
 
 async def _send_slack_message_via_graphql(
@@ -724,13 +1008,15 @@ async def _send_slack_message_via_graphql(
         variables["input"]["scheduledAt"] = scheduled_at
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SendSlackMessage",
             SEND_SLACK_MESSAGE_MUTATION,
             variables,
             tool_name=tool_name,
         )
-        result = data.get("sendSlackMessage", {})
+        result = _require_response_object(
+            data.get("sendSlackMessage"), field_name="sendSlackMessage", tool_name=tool_name
+        )
 
         if not result.get("ok"):
             error = result.get("error", "Unknown error")
@@ -752,18 +1038,8 @@ async def _send_slack_message_via_graphql(
         }
     except ToolError:
         raise
-    except Exception as e:
-        error_msg = str(e)
-        if "not integrated to slack" in error_msg.lower():
-            raise ToolError(
-                "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name=tool_name,
-            ) from e
-        logger.error(f"Failed to send Slack message via {tool_name}: {e}")
-        raise ToolError(
-            f"Failed to send Slack message: {error_msg}",
-            tool_name=tool_name,
-        ) from e
+    except Exception as e:  # noqa: BLE001
+        _raise_slack_tool_error(e, tool_name=tool_name, action="send Slack message")
 
 
 @depends_on_client("graphql")
@@ -773,8 +1049,9 @@ async def _send_slack_message_via_graphql(
     label="Send Slack Message",
     description=(
         "Send a Slack message, upload files, or add a reaction. "
-        "For messages: provide channel + text. Optionally attach files via file_ids (from prior tool results; "
-        "requires Slack files:write scope). "
+        "Set action='message', 'upload_files', or 'reaction' to make the mode explicit. "
+        "For messages: provide channel + text. "
+        "For file uploads: set action='upload_files' and provide file_ids from prior tool results. "
         "For reactions: provide channel + reaction_emoji + message_ts (text is ignored). "
         "For person-name requests, use find_slack_users first, then pass the resolved user id."
     ),
@@ -785,13 +1062,14 @@ async def _send_slack_message_via_graphql(
     require_approval=True,
 )
 async def send_slack_message(
-    channel: str,
-    text: str | None = None,
-    thread_ts: str | None = None,
-    scheduled_at: str | None = None,
-    file_ids: list[str] | None = None,
-    reaction_emoji: str | None = None,
-    message_ts: str | None = None,
+    channel: SlackChannel,
+    text: SlackMessageText | None = None,
+    thread_ts: SlackTimestamp | None = None,
+    scheduled_at: SlackScheduledAt | None = None,
+    file_ids: SlackFileIdList | None = None,
+    reaction_emoji: SlackReactionName | None = None,
+    message_ts: SlackTimestamp | None = None,
+    action: SlackSendAction = "message",
 ) -> dict[str, Any]:
     """
     Send a message, upload files, or add a reaction in Slack.
@@ -804,40 +1082,79 @@ async def send_slack_message(
         file_ids: File IDs (from prior tool results) to upload alongside the message.
         reaction_emoji: Emoji name without colons (e.g. "thumbsup") to react to a message. Requires message_ts.
         message_ts: Timestamp of the message to react to. Required when reaction_emoji is set.
+        action: Operation mode. Use "message" for text messages, "upload_files" for files, or "reaction" for emoji.
     """
-    if not channel or not channel.strip():
-        raise ToolError("channel is required", tool_name="send_slack_message")
-
-    channel_value = channel.strip()
-    if channel_value.startswith("#"):
-        channel_value = channel_value[1:]
+    tool_name = "send_slack_message"
+    channel_value = _validate_channel(channel, tool_name=tool_name)
+    text_value = _optional_text(
+        text,
+        field_name="text",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_MESSAGE_CHARS,
+    )
+    thread_value = _validate_optional_slack_ts(thread_ts, field_name="thread_ts", tool_name=tool_name)
+    message_ts_value = _validate_optional_slack_ts(message_ts, field_name="message_ts", tool_name=tool_name)
+    file_values = _validate_file_ids(file_ids, tool_name=tool_name)
+    reaction_value = _optional_structured_text(
+        reaction_emoji,
+        field_name="reaction_emoji",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_REACTION_CHARS,
+    )
+    scheduled_at_text = _optional_structured_text(
+        scheduled_at,
+        field_name="scheduled_at",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_SCHEDULED_AT_CHARS,
+    )
+    action_value = action
+    if action_value not in ("message", "upload_files", "reaction"):
+        raise ToolError("action must be one of: message, upload_files, reaction", tool_name=tool_name)
 
     # --- Reaction mode ---
-    if reaction_emoji:
-        emoji = reaction_emoji.strip().strip(":")
-        if not emoji:
-            raise ToolError("reaction_emoji must be a non-empty emoji name", tool_name="send_slack_message")
-        if not message_ts or not message_ts.strip():
-            raise ToolError("message_ts is required when adding a reaction", tool_name="send_slack_message")
+    if action_value == "reaction":
+        if text_value or file_values or thread_value or scheduled_at_text:
+            raise ToolError(
+                "reaction mode cannot be combined with text, file_ids, thread_ts, or scheduled_at",
+                tool_name=tool_name,
+            )
+        if not reaction_value:
+            raise ToolError("reaction_emoji is required when action is reaction", tool_name=tool_name)
+        if ":" in reaction_value:
+            raise ToolError("reaction_emoji must be an emoji name without colons", tool_name=tool_name)
+        if any(char.isspace() for char in reaction_value):
+            raise ToolError("reaction_emoji cannot contain whitespace", tool_name=tool_name)
+        if not message_ts_value:
+            raise ToolError("message_ts is required when action is reaction", tool_name=tool_name)
 
         return await _add_slack_reaction(
             channel=channel_value,
-            emoji=emoji,
-            message_ts=message_ts.strip(),
+            emoji=reaction_value,
+            message_ts=message_ts_value,
+        )
+
+    if reaction_value or message_ts_value:
+        raise ToolError(
+            "reaction_emoji and message_ts can only be used when action is reaction",
+            tool_name=tool_name,
         )
 
     # --- Message / file mode ---
-    has_files = bool(file_ids)
-    has_text = bool(text and text.strip())
+    has_files = bool(file_values)
+    has_text = bool(text_value)
 
-    if not has_text and not has_files:
-        raise ToolError("text is required (or provide file_ids to upload files)", tool_name="send_slack_message")
+    if action_value == "message" and has_files:
+        raise ToolError("file_ids can only be used when action is upload_files", tool_name=tool_name)
+    if action_value == "upload_files" and not has_files:
+        raise ToolError("file_ids are required when action is upload_files", tool_name=tool_name)
+    if action_value == "message" and not has_text:
+        raise ToolError("text is required when action is message", tool_name=tool_name)
 
-    if has_files and scheduled_at is not None and scheduled_at.strip():
+    if has_files and scheduled_at_text is not None:
         raise ToolError(
             "scheduled_at cannot be combined with file_ids: file uploads send immediately. "
             "Omit scheduled_at for uploads, or schedule a text-only message without file_ids.",
-            tool_name="send_slack_message",
+            tool_name=tool_name,
         )
 
     # Upload files first if provided.
@@ -845,9 +1162,9 @@ async def send_slack_message(
     if has_files:
         file_results = await _upload_slack_files(
             channel=channel_value,
-            file_ids=file_ids,
-            thread_ts=thread_ts.strip() if thread_ts and thread_ts.strip() else None,
-            initial_comment=text.strip() if has_text else None,
+            file_ids=file_values,
+            thread_ts=thread_value,
+            initial_comment=text_value if has_text else None,
         )
 
     # If we uploaded files with a comment, the message was sent with the upload.
@@ -855,7 +1172,7 @@ async def send_slack_message(
         return {
             "success": True,
             "channel": channel_value,
-            "text": text.strip() if has_text else None,
+            "text": text_value if has_text else None,
             "files": file_results,
         }
 
@@ -868,16 +1185,15 @@ async def send_slack_message(
         }
 
     # Standard message send (no files).
-    thread_value = thread_ts.strip() if thread_ts and thread_ts.strip() else None
     scheduled_at_value = (
-        _normalize_scheduled_at(scheduled_at, tool_name="send_slack_message") if scheduled_at is not None else None
+        _validate_scheduled_at(scheduled_at_text, tool_name=tool_name) if scheduled_at_text is not None else None
     )
     return await _send_slack_message_via_graphql(
         channel=channel_value,
-        text=text.strip(),
+        text=text_value,
         thread_ts=thread_value,
         scheduled_at=scheduled_at_value,
-        tool_name="send_slack_message",
+        tool_name=tool_name,
     )
 
 
@@ -896,13 +1212,15 @@ async def _add_slack_reaction(
         }
     }
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackAddReaction",
             SLACK_ADD_REACTION_MUTATION,
             variables,
             tool_name="send_slack_message",
         )
-        result = data.get("slackAddReaction", {})
+        result = _require_response_object(
+            data.get("slackAddReaction"), field_name="slackAddReaction", tool_name="send_slack_message"
+        )
         if not result.get("ok"):
             error = result.get("error", "Unknown error")
             raise ToolError(f"Slack API error: {error}", tool_name="send_slack_message")
@@ -910,15 +1228,8 @@ async def _add_slack_reaction(
         return {"success": True, "channel": channel, "reaction": emoji, "message_ts": message_ts}
     except ToolError:
         raise
-    except Exception as e:
-        error_msg = str(e)
-        if "not integrated to slack" in error_msg.lower():
-            raise ToolError(
-                "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="send_slack_message",
-            ) from e
-        logger.error(f"Failed to add Slack reaction: {e}")
-        raise ToolError(f"Failed to add reaction: {error_msg}", tool_name="send_slack_message") from e
+    except Exception as e:  # noqa: BLE001
+        _raise_slack_tool_error(e, tool_name="send_slack_message", action="add Slack reaction")
 
 
 async def _upload_slack_files(
@@ -950,36 +1261,50 @@ async def _upload_slack_files(
             variables["input"]["initialComment"] = initial_comment
 
         try:
-            data = await execute_graphql(
+            data = await _execute_slack_graphql(
                 "SlackUploadFile",
                 SLACK_UPLOAD_FILE_MUTATION,
                 variables,
                 tool_name="send_slack_message",
             )
-            result = data.get("slackUploadFile", {})
+            result = _require_response_object(
+                data.get("slackUploadFile"), field_name="slackUploadFile", tool_name="send_slack_message"
+            )
             if not result.get("ok"):
                 error = result.get("error", "Unknown error")
-                raise ToolError(f"Slack file upload error: {error}", tool_name="send_slack_message")
+                raise ToolError(
+                    f"Slack file upload error after {len(results)} successful upload(s): {error}",
+                    tool_name="send_slack_message",
+                    details={"uploaded_files": results},
+                    is_retryable=False,
+                )
 
             file_info = result.get("file", {})
             results.append(
-                {
-                    "file_id": file_info.get("id"),
-                    "name": file_info.get("name", attachment["name"]),
-                    "permalink": file_info.get("permalink"),
-                }
+                _prune_empty(
+                    {
+                        "file_id": file_info.get("id"),
+                        "name": file_info.get("name", attachment["name"]),
+                        "permalink": file_info.get("permalink"),
+                    }
+                )
             )
         except ToolError:
             raise
-        except Exception as e:
-            error_msg = str(e)
-            if "not integrated to slack" in error_msg.lower():
+        except Exception as e:  # noqa: BLE001
+            error_msg = _safe_error_message(e)
+            if "not integrated to slack" in error_msg.lower() or "not connected" in error_msg.lower():
                 raise ToolError(
                     "User does not have Slack integration connected. Please connect Slack in Settings.",
                     tool_name="send_slack_message",
                 ) from e
-            logger.error(f"Failed to upload file to Slack: {e}")
-            raise ToolError(f"Failed to upload file: {error_msg}", tool_name="send_slack_message") from e
+            logger.error(f"Failed to upload file to Slack: {error_msg}")
+            raise ToolError(
+                f"Failed to upload file after {len(results)} successful upload(s): {error_msg}",
+                tool_name="send_slack_message",
+                details={"uploaded_files": results},
+                is_retryable=False,
+            ) from e
 
     return results
 
@@ -1000,9 +1325,9 @@ async def _upload_slack_files(
     source_type="slack",
 )
 async def search_slack_messages(
-    query: str,
-    count: int = 20,
-    cursor: str | None = None,
+    query: SlackQuery,
+    count: SlackSearchLimit = 20,
+    cursor: SlackCursor | None = None,
     sort: Literal["timestamp", "score"] = "timestamp",
     sort_dir: Literal["desc", "asc"] = "desc",
 ) -> dict[str, Any]:
@@ -1016,38 +1341,54 @@ async def search_slack_messages(
         sort: Sort field — "timestamp" (default) or "score" (relevance).
         sort_dir: Sort direction — "desc" (newest first, default) or "asc".
     """
-    if not query or not query.strip():
-        raise ToolError("query is required", tool_name="search_slack_messages")
-    if not isinstance(count, int) or count <= 0:
-        raise ToolError("count must be a positive integer", tool_name="search_slack_messages")
+    tool_name = "search_slack_messages"
+    query = _require_text(query, field_name="query", tool_name=tool_name, max_chars=MAX_SLACK_QUERY_CHARS)
+    count = _validate_int_range(
+        count,
+        field_name="count",
+        minimum=1,
+        maximum=MAX_SLACK_SEARCH_LIMIT,
+        tool_name=tool_name,
+    )
+    cursor = _optional_structured_text(
+        cursor, field_name="cursor", tool_name=tool_name, max_chars=MAX_SLACK_CURSOR_CHARS
+    )
+    if sort not in ("timestamp", "score"):
+        raise ToolError("sort must be one of: timestamp, score", tool_name=tool_name)
+    if sort_dir not in ("asc", "desc"):
+        raise ToolError("sort_dir must be one of: asc, desc", tool_name=tool_name)
 
     variables: dict[str, Any] = {
-        "query": query.strip(),
-        "count": min(count, 100),
-        "sort": sort if sort in ("timestamp", "score") else "timestamp",
-        "sortDir": sort_dir if sort_dir in ("asc", "desc") else "desc",
+        "query": query,
+        "count": count,
+        "sort": sort,
+        "sortDir": sort_dir,
     }
-    if cursor and cursor.strip():
-        variables["cursor"] = cursor.strip()
+    if cursor:
+        variables["cursor"] = cursor
 
     try:
-        data = await execute_graphql(
+        data = await _execute_slack_graphql(
             "SlackSearchMessages",
             SLACK_SEARCH_MESSAGES_QUERY,
             variables,
-            tool_name="search_slack_messages",
+            tool_name=tool_name,
         )
-        result = data.get("slackSearchMessages", {}) or {}
-        messages = result.get("messages", [])
+        result = _require_response_object(
+            data.get("slackSearchMessages"), field_name="slackSearchMessages", tool_name=tool_name
+        )
+        messages = _require_response_list(
+            result.get("messages"), field_name="slackSearchMessages.messages", tool_name=tool_name
+        )
 
         compact_messages = []
         for msg in messages:
             if not isinstance(msg, dict):
-                continue
+                raise ToolError("slackSearchMessages.messages[] response is malformed", tool_name=tool_name)
             compact_messages.append(
                 {
                     "ts": msg.get("ts"),
-                    "text": msg.get("text"),
+                    "text": _truncate_text(msg.get("text")),
                     "user": msg.get("user"),
                     "channel_id": msg.get("channelId"),
                     "channel_name": msg.get("channelName"),
@@ -1060,12 +1401,5 @@ async def search_slack_messages(
             "messages": compact_messages,
             "next_cursor": result.get("next_cursor"),
         }
-    except Exception as e:
-        error_msg = str(e)
-        if "not connected" in error_msg.lower():
-            raise ToolError(
-                "User does not have Slack integration connected. Please connect Slack in Settings.",
-                tool_name="search_slack_messages",
-            ) from e
-        logger.error(f"Failed to search Slack messages: {e}")
-        raise ToolError(f"Failed to search Slack messages: {error_msg}", tool_name="search_slack_messages") from e
+    except Exception as e:  # noqa: BLE001
+        _raise_slack_tool_error(e, tool_name=tool_name, action="search Slack messages")

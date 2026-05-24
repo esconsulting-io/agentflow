@@ -10,6 +10,7 @@ from html import escape
 import logging
 from typing import Any
 
+from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,8 @@ query SlackUsers($query: String, $limit: Int) {
 
 CONTEXT_HISTORY_LIMIT = 20
 DIRECTORY_LIMIT = 500
+MAX_CONTEXT_CHANNELS = 8
+MAX_CONTEXT_USERS = 20
 
 
 def _xml_attr(value: Any) -> str:
@@ -63,7 +66,7 @@ async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
         )
         users = data.get("slackUsers", [])
         if not isinstance(users, list):
-            return {}
+            raise TypeError("SlackUsers response is malformed")
 
         directory: dict[str, dict[str, Any]] = {}
         for u in users:
@@ -71,7 +74,7 @@ async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
                 continue
             directory[u["id"]] = u
         return directory
-    except (ValueError, TypeError, RuntimeError) as exc:
+    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
         logger.warning(f"Failed to fetch Slack user directory: {exc}")
         return {}
 
@@ -97,8 +100,12 @@ async def _fetch_channel_context(
             {"channel": channel_id, "limit": CONTEXT_HISTORY_LIMIT},
             tool_name="slack_context_service",
         )
-        history = data.get("slackChannelHistory", {}) or {}
+        history = data.get("slackChannelHistory")
+        if not isinstance(history, dict):
+            raise TypeError("SlackChannelHistory response is malformed")
         messages = history.get("messages", [])
+        if not isinstance(messages, list):
+            raise TypeError("SlackChannelHistory.messages response is malformed")
 
         if not messages:
             return {
@@ -126,7 +133,7 @@ async def _fetch_channel_context(
             "name": name,
             "content": "\n".join(lines),
         }
-    except (ValueError, TypeError, RuntimeError) as exc:
+    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
         logger.warning(f"Failed to fetch Slack channel context for {channel_id}: {exc}")
         return None
 
@@ -156,8 +163,8 @@ def _entry_conversation_id(entry: dict[str, Any]) -> str:
     if not isinstance(metadata, dict):
         return ""
     value = metadata.get("conversation_id")
-    if isinstance(value, str) and value.strip():
-        return value.strip()
+    if isinstance(value, str) and value and value == value.strip():
+        return value
     return ""
 
 
@@ -172,7 +179,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
         )
         users = data.get("slackUsers", [])
         if not isinstance(users, list):
-            return None
+            raise TypeError("SlackUsers response is malformed")
 
         matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
         if not matched:
@@ -185,7 +192,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
             }
 
         return _format_user_entity(user_id, name, matched)
-    except (ValueError, TypeError, RuntimeError) as exc:
+    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
         logger.warning(f"Failed to fetch Slack user context for {user_id}: {exc}")
         return None
 
@@ -215,9 +222,15 @@ async def get_slack_entity_contexts(
     channel_tasks = []
     seen_channel_ids: set[str] = set()
     user_entries = []
+    skipped_channel_count = 0
+    skipped_user_count = 0
 
     def enqueue_channel_context(channel_id: str, name: str) -> None:
+        nonlocal skipped_channel_count
         if channel_id in seen_channel_ids:
+            return
+        if len(channel_tasks) >= MAX_CONTEXT_CHANNELS:
+            skipped_channel_count += 1
             return
         seen_channel_ids.add(channel_id)
         channel_tasks.append(_fetch_channel_context(channel_id, name, directory))
@@ -232,12 +245,22 @@ async def get_slack_entity_contexts(
             continue
 
         if entry_type == "user":
-            user_entries.append(entry)
+            if len(user_entries) < MAX_CONTEXT_USERS:
+                user_entries.append(entry)
+            else:
+                skipped_user_count += 1
             conversation_id = _entry_conversation_id(entry)
             if conversation_id:
                 enqueue_channel_context(conversation_id, entry_name or entry_id)
         else:
             enqueue_channel_context(entry_id, entry_name)
+
+    if skipped_channel_count:
+        logger.info(
+            f"Skipped {skipped_channel_count} Slack channel context fetches after reaching cap {MAX_CONTEXT_CHANNELS}"
+        )
+    if skipped_user_count:
+        logger.info(f"Skipped {skipped_user_count} Slack user context fetches after reaching cap {MAX_CONTEXT_USERS}")
 
     results = await asyncio.gather(*channel_tasks, return_exceptions=True)
 

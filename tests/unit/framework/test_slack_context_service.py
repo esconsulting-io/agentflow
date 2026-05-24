@@ -89,3 +89,35 @@ async def test_slack_user_context_escapes_fallback_profile_text(monkeypatch):
 
     assert len(result) == 1
     assert result[0]["content"] == "Slack user Dana &lt;script&gt; (U&lt;script&gt;)."
+
+
+@pytest.mark.asyncio
+async def test_slack_context_caps_channel_history_fanout(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+        assert tool_name == "slack_context_service"
+        calls.append((op_name, variables or {}))
+        if op_name == "SlackUsers":
+            return {"slackUsers": []}
+        if op_name == "SlackChannelHistory":
+            return {"slackChannelHistory": {"conversation_id": variables["channel"], "messages": []}}
+        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
+
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "channel",
+                "ref_id": f"C{i}",
+                "label": f"channel-{i}",
+            }
+            for i in range(slack_context_service.MAX_CONTEXT_CHANNELS + 3)
+        ]
+    )
+
+    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
+    assert len(history_calls) == slack_context_service.MAX_CONTEXT_CHANNELS
+    assert len(result) == slack_context_service.MAX_CONTEXT_CHANNELS
