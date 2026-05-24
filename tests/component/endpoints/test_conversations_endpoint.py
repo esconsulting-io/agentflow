@@ -2356,10 +2356,90 @@ def test_update_conversation_rejects_empty_updates():
     ):
         response = client.put("/conversations/conv_upd", json={})
 
-    # FastAPI parses empty dict as None for the updates parameter since it's dict | None
-    # The endpoint checks "if not updates" and returns 400
-    assert response.status_code == 400
-    assert "No updates provided" in response.json()["detail"]
+    # Pydantic's model_validator rejects bodies that supply no actionable field
+    # (FastAPI surfaces ValidationError as 422 by default).
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert any("At least one of" in str(err.get("msg", "")) for err in detail)
+
+
+def test_update_conversation_rejects_all_none_updates():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.put(
+            "/conversations/conv_upd",
+            json={"title": None, "is_active": None, "metadata": None},
+        )
+
+    # Supplying every field as null is the same observable intent as an empty
+    # body — neither carries an actionable update.
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert any("At least one of" in str(err.get("msg", "")) for err in detail)
+
+
+def test_update_conversation_rejects_extra_fields():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.put(
+            "/conversations/conv_upd",
+            json={"title": "New Title", "unexpected_field": True},
+        )
+
+    assert response.status_code == 422
+
+
+def test_update_conversation_rejects_blank_title():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations,
+        "require_conversation_access",
+        new=AsyncMock(return_value=None),
+    ):
+        response = client.put("/conversations/conv_upd", json={"title": "   "})
+
+    assert response.status_code == 422
+
+
+def test_update_conversation_strips_title_whitespace():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    updated = _make_conversation(conversation_id="conv_upd", title="Trimmed Title")
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "update_conversation",
+            new=AsyncMock(return_value=updated),
+        ) as update_mock,
+    ):
+        response = client.put(
+            "/conversations/conv_upd",
+            json={"title": "  Trimmed Title  "},
+        )
+
+    assert response.status_code == 200
+    update_mock.assert_awaited_once_with("conv_upd", title="Trimmed Title", is_active=None, metadata=None)
 
 
 # ---------------------------------------------------------------------------

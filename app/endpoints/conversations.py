@@ -12,10 +12,10 @@ from collections.abc import AsyncIterator
 from datetime import timedelta, timezone
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
@@ -87,6 +87,30 @@ STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
+
+CONVERSATION_TITLE_MAX_LENGTH = 255
+
+
+def _strip_nonblank(label: str):
+    """Trim a string and reject empty-after-strip with a labeled error."""
+
+    def _validator(value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(f"{label} cannot be blank")
+        return normalized
+
+    return _validator
+
+
+# Unified title field type shared across every request body that accepts a
+# conversation title. Required at the title-set endpoint; optional everywhere
+# else, but normalized identically when supplied.
+ConversationTitle = Annotated[
+    str,
+    Field(max_length=CONVERSATION_TITLE_MAX_LENGTH),
+    AfterValidator(_strip_nonblank("title")),
+]
 
 # Singleton title service (module-level): shared by the conversation-title
 # endpoints below and by the agent-execution handlers that fire-and-forget
@@ -259,7 +283,7 @@ class ConversationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agent_id: str
-    title: str | None = None
+    title: ConversationTitle | None = None
     metadata: dict[str, Any] | None = None
     origin_type: str = "user_chat"
     origin_id: str | None = None
@@ -367,9 +391,15 @@ class ConversationUpdateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = None
+    title: ConversationTitle | None = None
     is_active: bool | None = None
     metadata: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _require_at_least_one_actionable_field(self) -> ConversationUpdateRequest:
+        if any(v is not None for v in (self.title, self.is_active, self.metadata)):
+            return self
+        raise ValueError("At least one of 'title', 'is_active', or 'metadata' must be provided")
 
 
 class ConversationUpdateSummary(BaseModel):
@@ -424,6 +454,23 @@ class ConversationTitleResponse(BaseModel):
 
     conversation_id: str
     title: str
+
+
+class ConversationTitleUpdateRequest(BaseModel):
+    """Request body for setting a conversation title."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: ConversationTitle
+
+
+class ConversationTitleGenerateRequest(BaseModel):
+    """Request body for generating a conversation title from a seed message."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seed_message: Annotated[str, AfterValidator(_strip_nonblank("seed_message"))]
+    force: bool = False
 
 
 class ConversationTitlesResponse(BaseModel):
@@ -2152,24 +2199,17 @@ async def delete_conversation(
 
 @router.put("/{conversation_id}", response_model=ConversationUpdateResponse)
 async def update_conversation(
+    updates: ConversationUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    updates: ConversationUpdateRequest | None = None,
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """
     Update conversation metadata.
 
-    Supports updating:
-    - title
-    - is_active (for archiving)
-    - metadata
-
-    Args:
-        conversation_id: The unique conversation identifier
-        updates: Dictionary of fields to update
-
-    Returns:
-        Updated conversation data
+    See :class:`ConversationUpdateRequest` for the request body contract.
+    At least one of ``title``, ``is_active``, or ``metadata`` must be supplied
+    with a non-null value; ``ConversationService.update_conversation`` skips
+    every field left as ``None``.
     """
     try:
         await require_conversation_access(
@@ -2178,17 +2218,11 @@ async def update_conversation(
             required_access_level="owner",
         )
 
-        if updates is None:
-            raise HTTPException(status_code=400, detail="No updates provided")
-        update_values = updates.model_dump(exclude_unset=True)
-        if not update_values:
-            raise HTTPException(status_code=400, detail="No updates provided")
-
         updated_conv = await ConversationService.update_conversation(
             conversation_id,
-            title=update_values.get("title"),
-            is_active=update_values.get("is_active"),
-            metadata=update_values.get("metadata"),
+            title=updates.title,
+            is_active=updates.is_active,
+            metadata=updates.metadata,
         )
 
         if not updated_conv:
@@ -2439,8 +2473,8 @@ async def get_full_conversation(
 
 @agent_conversations_router.put("/{conversation_id}/title", response_model=ConversationTitleResponse)
 async def update_conversation_title(
+    payload: ConversationTitleUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    title_data: dict[str, str] | None = None,
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
@@ -2451,12 +2485,7 @@ async def update_conversation_title(
             required_access_level="owner",
         )
 
-        if not title_data or "title" not in title_data:
-            raise HTTPException(status_code=400, detail="Title is required")
-
-        new_title = title_data["title"].strip()
-        if not new_title:
-            raise HTTPException(status_code=400, detail="Title cannot be empty")
+        new_title = payload.title
 
         # Persist to database
         await ConversationService.update_conversation(conversation_id, title=new_title)
@@ -2474,15 +2503,13 @@ async def update_conversation_title(
 
 @agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
 async def generate_conversation_title(
+    payload: ConversationTitleGenerateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    body: dict[str, Any] | None = None,
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """Generate (or regenerate) a title for a conversation using a provided seed message.
 
-    Body:
-      - seed_message: str (required) The message content to base the title on
-      - force: bool (optional) Regenerate even if a title already exists
+    See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
     try:
         await require_conversation_access(
@@ -2491,21 +2518,12 @@ async def generate_conversation_title(
             required_access_level="owner",
         )
 
-        seed_message = None
-        force = False
-        if body:
-            seed_message = body.get("seed_message")
-            force = bool(body.get("force", False))
-
-        if not seed_message or not str(seed_message).strip():
-            raise HTTPException(status_code=400, detail="'seed_message' is required")
-
-        if not force:
+        if not payload.force:
             existing = await title_service.get_title(conversation_id)
             if existing is not None:
                 return {"conversation_id": conversation_id, "title": existing}
 
-        title = await title_service.generate_title(str(seed_message), conversation_id)
+        title = await title_service.generate_title(payload.seed_message, conversation_id)
         if not title:
             raise HTTPException(status_code=500, detail="Title generation failed")
 
