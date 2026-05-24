@@ -2098,7 +2098,7 @@ class ArtifactMiddleware:
                 )
             if artifact:
                 self._track_streamed_artifact(artifact.id)
-                context_state = artifact.state or {}
+                context_state = artifact.state
                 if stream_status:
                     state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
                     state_artifact = await ArtifactService.update_artifact_state(
@@ -2148,13 +2148,13 @@ class ArtifactMiddleware:
             self._queue_artifact_result_delta(
                 artifact,
                 content=content,
-                state=artifact.state or {},
+                state=artifact.state,
             )
         await self._write_artifact_context(
             self.tag_type,
             artifact.id,
             content,
-            artifact.state or {},
+            artifact.state,
             cache_id=cache_id,
         )
         return self._emit_artifact_marker_if_changed(

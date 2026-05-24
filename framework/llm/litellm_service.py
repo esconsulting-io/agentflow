@@ -810,7 +810,7 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
             try:
                 if count == 1:
                     await r.expire(key, _RATE_LIMIT_WINDOW_SECONDS + 5)
-                ttl = int(await r.ttl(key) or retry_after)
+                ttl = int(await r.ttl(key))
                 if ttl > 0:
                     retry_after = max(1, ttl)
             except Exception as e:  # noqa: BLE001 - best-effort TTL refresh; counter is already valid
@@ -2183,20 +2183,17 @@ class LiteLLMService:
             cache_creation_tokens = 0
             reasoning_tokens = 0
             if provider_usage:
-                input_tokens = provider_usage.get("input_tokens", 0)
-                output_tokens = provider_usage.get("output_tokens", 0)
-                cache_read_tokens = int(provider_usage.get("cache_read_tokens", 0) or 0)
-                cache_creation_tokens = int(provider_usage.get("cache_creation_tokens", 0) or 0)
-                reasoning_tokens = int(provider_usage.get("reasoning_tokens", 0) or 0)
+                input_tokens = provider_usage["input_tokens"]
+                output_tokens = provider_usage["output_tokens"]
+                cache_read_tokens = provider_usage["cache_read_tokens"]
+                cache_creation_tokens = provider_usage["cache_creation_tokens"]
+                reasoning_tokens = provider_usage["reasoning_tokens"]
             elif last_chunk_usage:
-                input_tokens = (
-                    getattr(last_chunk_usage, "prompt_tokens", 0) or getattr(last_chunk_usage, "input_tokens", 0) or 0
-                )
-                output_tokens = (
-                    getattr(last_chunk_usage, "completion_tokens", 0)
-                    or getattr(last_chunk_usage, "output_tokens", 0)
-                    or 0
-                )
+                # LiteLLM chat-completions Usage object: OpenAI naming
+                # (``prompt_tokens`` / ``completion_tokens``). The Responses
+                # API path stores its own usage in ``_usage`` above.
+                input_tokens = getattr(last_chunk_usage, "prompt_tokens", 0)
+                output_tokens = getattr(last_chunk_usage, "completion_tokens", 0)
                 cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(last_chunk_usage)
                 reasoning_tokens = _extract_reasoning_tokens(last_chunk_usage)
             else:
@@ -3227,7 +3224,8 @@ class LiteLLMService:
                         "output": content,
                     }
                 )
-            # Skip other roles (e.g. function) -- not used in our codebase
+            else:
+                raise ValueError(f"Unsupported message role for Responses API: {role!r}")
         return items
 
     @staticmethod
@@ -3344,13 +3342,15 @@ class LiteLLMService:
                     usage = getattr(resp, "usage", None)
                     if usage:
                         cache_read, cache_create = _extract_cache_tokens(usage)
+                        # Responses API usage objects carry ``input_tokens`` /
+                        # ``output_tokens`` natively. The consumer in
+                        # ``_wrap_stream_with_metrics`` reads these keys strict,
+                        # so the producer must commit to non-None ints —
+                        # an AttributeError here surfaces a real provider-shape
+                        # regression rather than silently zeroing usage.
                         response_metadata["_usage"] = {  # type: ignore[misc]
-                            "input_tokens": getattr(usage, "input_tokens", 0)
-                            or getattr(usage, "prompt_tokens", 0)
-                            or 0,
-                            "output_tokens": getattr(usage, "output_tokens", 0)
-                            or getattr(usage, "completion_tokens", 0)
-                            or 0,
+                            "input_tokens": int(usage.input_tokens),
+                            "output_tokens": int(usage.output_tokens),
                             "cache_read_tokens": cache_read,
                             "cache_creation_tokens": cache_create,
                             "reasoning_tokens": _extract_reasoning_tokens(usage),
@@ -3380,23 +3380,27 @@ class LiteLLMService:
     ) -> None:
         """Extract reasoning summary from response output items.
 
-        Native providers use summary[].text; the LiteLLM bridge uses content[].text.
+        OpenAI/xAI Responses API ships reasoning as ``summary[].text``. Only
+        these providers reach this dispatch path (see
+        ``_supports_previous_response_id``).
+
+        If a reasoning output item is present but its ``summary[].text`` shape
+        is broken, raise ``ValueError`` — silently dropping the reasoning
+        would hide a provider-shape regression. Output lists with no
+        reasoning items at all are a normal case (not every turn produces
+        reasoning) and return without modifying ``response_metadata``.
         """
         for output_item in output_items:
             if getattr(output_item, "type", "") != "reasoning":
                 continue
-            # Native format: summary list with .text fields
-            summary_list = getattr(output_item, "summary", None) or []
+            summary_list = getattr(output_item, "summary", None)
+            if not summary_list:
+                raise ValueError("Reasoning output item missing 'summary' list — provider shape regression")
             texts = [s.text for s in summary_list if hasattr(s, "text") and s.text]
-            if texts:
-                response_metadata["reasoning_summary"] = "\n".join(texts)
-                return
-            # Bridge format: content list with .text fields
-            content_list = getattr(output_item, "content", None) or []
-            texts = [c.text for c in content_list if hasattr(c, "text") and c.text]
-            if texts:
-                response_metadata["reasoning_summary"] = "\n".join(texts)
-                return
+            if not texts:
+                raise ValueError("Reasoning output item 'summary' entries missing 'text' — provider shape regression")
+            response_metadata["reasoning_summary"] = "\n".join(texts)
+            return
 
     async def create_response(
         self,

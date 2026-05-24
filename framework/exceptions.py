@@ -84,6 +84,15 @@ class FrameworkError(Exception):
         )
 
 
+class MalformedSchemaError(FrameworkError):
+    """Tool argument schema is structurally broken (unresolved $ref, etc.).
+
+    Distinct from ``ValueError``/``TypeError``/``RuntimeError`` so the outer
+    permissive catches in schema-cleanup paths do not silently downgrade a
+    malformed schema to an empty ``{"type":"object","properties":{}}`` shape.
+    """
+
+
 class ToolError(FrameworkError):
     """Base class for errors related to tool definition or execution."""
 

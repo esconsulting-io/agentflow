@@ -9,7 +9,7 @@ import warnings
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
-from framework.exceptions import ToolValidationError
+from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.clean_validation import (
     _inline_local_refs,
@@ -966,21 +966,42 @@ async def test_ask_question_tool_populates_request_owner_from_request_context(
     assert captured_user_ids == ["auth0|owner-user"]
 
 
-def test_inline_local_refs_unresolved_ref_falls_back_without_ref_leak():
+def test_inline_local_refs_unresolved_ref_raises_malformed_schema():
+    """Unresolved $ref must fail loud — a permissive ``{"type": "object"}``
+    fallback would let the LLM emit arbitrary args against a tool whose
+    schema is structurally broken."""
     schema_node = {"$ref": "#/$defs/Missing"}
-    inlined = _inline_local_refs(schema_node, defs={})
-    assert inlined == {"type": "object"}
+    with pytest.raises(MalformedSchemaError, match="Unresolved local JSON schema ref"):
+        _inline_local_refs(schema_node, defs={})
 
     schema_with_overrides = {
         "$ref": "#/$defs/Missing",
         "description": "payload",
         "additionalProperties": False,
     }
-    inlined_with_overrides = _inline_local_refs(schema_with_overrides, defs={})
-    assert "$ref" not in inlined_with_overrides
-    assert inlined_with_overrides["type"] == "object"
-    assert inlined_with_overrides["description"] == "payload"
-    assert inlined_with_overrides["additionalProperties"] is False
+    with pytest.raises(MalformedSchemaError, match="Unresolved local JSON schema ref"):
+        _inline_local_refs(schema_with_overrides, defs={})
+
+
+def test_inline_local_refs_recursive_ref_falls_back_to_object():
+    """Self-referential schemas (tree-shaped filter nodes etc.) cannot be
+    fully inlined for OpenAI tool schemas. The cycle terminator falls back
+    to a permissive ``{"type": "object"}`` shape — pydantic still rejects
+    bad payloads at the typed-parameter boundary."""
+    defs = {"Node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}}}
+    inlined = _inline_local_refs({"$ref": "#/$defs/Node"}, defs=defs)
+    # Outer ref is resolved; the inner self-reference collapses to {"type":"object"}.
+    assert inlined["type"] == "object"
+    assert "$ref" not in inlined
+    assert inlined["properties"]["child"] == {"type": "object"}
+
+    # Overrides on the referencing node survive the cycle-break fallback.
+    inlined_with_override = _inline_local_refs(
+        {"$ref": "#/$defs/Node", "description": "tree leaf"},
+        defs=defs,
+        ref_stack=("Node",),
+    )
+    assert inlined_with_override == {"type": "object", "description": "tree leaf"}
 
 
 @pytest.mark.asyncio

@@ -113,7 +113,7 @@ async def execute_operation(
     results = await batch_service.process_batch(
         items=config.items,
         build_messages=lambda item: message_builder(item),
-        model=config.model or None,
+        model=config.model,
         temperature=config.temperature if config.temperature is not None else 0.7,
         max_tokens=config.max_tokens,
         response_format=resolved_response_format,

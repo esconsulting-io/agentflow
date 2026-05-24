@@ -17,7 +17,7 @@ import warnings
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
-from framework.exceptions import ToolValidationError
+from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -50,25 +50,27 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
         target = defs.get(def_name)
         if isinstance(target, dict):
             if def_name in ref_stack:
-                # Break recursive schema cycles (e.g., self-referential tree nodes).
-                # Preserve local overrides when present; otherwise fall back to a
-                # permissive object shape instead of recursing indefinitely.
+                # Self-referential schemas (e.g. tree-shaped filter nodes) cannot
+                # be fully inlined for the OpenAI tool-schema dialect. The cycle
+                # terminator falls back to a permissive ``{"type": "object"}`` —
+                # tool-side pydantic validation still rejects bad shapes via the
+                # typed parameter annotation, so the schema only needs to be
+                # well-formed at the JSON-Schema level. Overrides on the
+                # referencing node (e.g. ``description``) are preserved.
                 overrides = {k: v for k, v in node.items() if k != "$ref"}
-                if not overrides:
-                    return {"type": "object"}
-                return {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+                fallback: dict[str, Any] = {"type": "object"}
+                if overrides:
+                    fallback.update(
+                        {key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()}
+                    )
+                return fallback
 
             # Preserve non-$ref keys on the referencing node as overrides.
             overrides = {k: v for k, v in node.items() if k != "$ref"}
             merged = {**target, **overrides}
             return _inline_local_refs(merged, defs, ref_stack + (def_name,))
 
-        logger.warning(f"Unresolved local JSON schema ref '#/$defs/{def_name}'; falling back to object schema.")
-        overrides = {k: v for k, v in node.items() if k != "$ref"}
-        fallback: dict[str, Any] = {"type": "object"}
-        if overrides:
-            fallback.update({key: _inline_local_refs(value, defs, ref_stack) for key, value in overrides.items()})
-        return fallback
+        raise MalformedSchemaError(f"Unresolved local JSON schema ref '#/$defs/{def_name}'")
 
     return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
 
@@ -403,5 +405,9 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
         return {"type": "object", "properties": properties, "required": required}
 
     except (ValueError, TypeError, RuntimeError) as e:
+        # Pydantic internals occasionally raise these for genuinely-loose
+        # cases (forward refs that never resolve, custom __get_pydantic_core_schema__
+        # blowing up). Schema malformation surfaces as MalformedSchemaError
+        # (a FrameworkError, not one of these) and intentionally propagates.
         logger.warning(f"Failed to generate schema: {e}")
         return {"type": "object", "properties": {}, "required": []}

@@ -517,7 +517,7 @@ class ToolExecutor:
                     if tool_call_id in batch.tool_results:
                         continue
                     batch.tool_results[tool_call_id] = {
-                        "tool_name": _tool_call_function_name(tool_call) or "<unknown>",
+                        "tool_name": _tool_call_function_name(tool_call),
                         "result": dict(fallback_result),
                         "success": False,
                     }
@@ -1318,7 +1318,6 @@ class ToolExecutor:
 
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
             safe_call_id = tool_call_id or context.call_id
-            safe_tool_name = tool_name or "<unknown>"
 
             error_result: dict[str, Any] = {
                 "error_message": redact_text(str(e)),
@@ -1331,7 +1330,7 @@ class ToolExecutor:
 
             if tool_call_id:
                 batch.tool_results[tool_call_id] = {
-                    "tool_name": safe_tool_name,
+                    "tool_name": tool_name,
                     "result": error_result,
                     "success": False,
                 }
@@ -1352,14 +1351,13 @@ class ToolExecutor:
         except asyncio.CancelledError:
             if context.cancellation_token and context.cancellation_token.is_set():
                 safe_call_id = tool_call_id or context.call_id
-                safe_tool_name = tool_name or "<unknown>"
                 terminal_error_result = {
                     "error_message": "Operation cancelled by user request",
                     "error_type": "OperationCancelled",
                 }
                 if tool_call_id:
                     batch.tool_results[tool_call_id] = {
-                        "tool_name": safe_tool_name,
+                        "tool_name": tool_name,
                         "result": terminal_error_result,
                         "success": False,
                     }
@@ -1493,7 +1491,7 @@ class ToolExecutor:
                             "original_error_message": redact_text(str(e)),
                         }
                         batch.tool_results[tool_call_id] = {
-                            "tool_name": tool_name or "<unknown>",
+                            "tool_name": tool_name,
                             "result": persistence_error,
                             "success": False,
                         }
