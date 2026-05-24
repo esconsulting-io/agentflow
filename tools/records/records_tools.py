@@ -25,6 +25,11 @@ from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from tools._record_metadata import (
+    find_field_mapping_or_none,
+    find_in_list_by_name,
+    load_record_metadata,
+)
 from tools.records.queries import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
@@ -40,7 +45,6 @@ RECORDS_AGENT_NAME = "RecordsAgent"
 RecordObjectType = Literal["accounts", "contacts", "opportunities"]
 FieldKind = Literal["builtin", "custom", "metric"]
 SortOrder = Literal["asc", "desc"]
-RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
 CustomObjectFilterOperator = Literal[
     "any",
     "between",
@@ -211,42 +215,6 @@ SEARCH_BUILTIN_ALIASES: dict[RecordObjectType, dict[str, dict[str, Any]]] = {
     },
     "contacts": {},
 }
-
-GET_RECORD_FIELDS_QUERY = """
-query GetRecordFields($targetTableName: String!, $objectType: String!) {
-  getFieldMappings(targetTableName: $targetTableName) {
-    id
-    viewType
-    name
-    label
-    category
-    objectType
-    type
-    targetTableName
-    fieldStorage
-    sourceSystem
-    sourceFieldPath
-    crmApiFieldName
-    snowflakeColumnName
-    mysqlColumnName
-    isActive
-    systemLocked
-    options
-    permissions
-    sourceMetadata
-    metadata
-    readonly
-    aggregateChildren
-  }
-  getSynclyObjectDefinition(objectType: $objectType) {
-    name
-    label
-    type
-    mysqlColumnName
-    snowflakeColumnName
-  }
-}
-"""
 
 LIST_VIEWS_QUERY = """
 query ListViews {
@@ -579,15 +547,6 @@ def _balanced_merge_search_records(results: list[dict[str, Any]], *, limit: int)
             if len(merged) >= limit:
                 break
     return merged
-
-
-def _ensure_metadata_cache() -> dict[RecordObjectType, RecordMetadata]:
-    request_cache = ensure_request_cache()
-    cache = request_cache.get("records_metadata")
-    if not isinstance(cache, dict):
-        cache = {}
-        request_cache["records_metadata"] = cache
-    return cache
 
 
 def _normalize_rep_ids(
@@ -1130,7 +1089,7 @@ async def _build_search_input(
         search_input["repIds"] = normalized_rep_ids
 
     if field_filters is not None or sort_field is not None:
-        raw_field_mappings, raw_object_definition = await _load_record_metadata(
+        raw_field_mappings, raw_object_definition = await load_record_metadata(
             object_type,
             tool_name=tool_name,
         )
@@ -1322,55 +1281,6 @@ async def _search_object(
     }
 
 
-async def _load_record_metadata(
-    object_type: RecordObjectType,
-    *,
-    tool_name: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    cache = _ensure_metadata_cache()
-    cached_metadata = cache.get(object_type)
-    if cached_metadata is not None:
-        return cached_metadata
-
-    response = await execute_graphql(
-        "GetRecordFields",
-        GET_RECORD_FIELDS_QUERY,
-        {"targetTableName": object_type, "objectType": object_type},
-        tool_name=tool_name,
-    )
-    field_mappings = extract_graphql_payload(
-        response,
-        "getFieldMappings",
-        tool_name=tool_name,
-    )
-    object_definition = extract_graphql_payload(
-        response,
-        "getSynclyObjectDefinition",
-        tool_name=tool_name,
-    )
-    if not isinstance(field_mappings, list):
-        raise ToolError(
-            "Expected getFieldMappings to return a list",
-            tool_name=tool_name,
-        )
-    if not isinstance(object_definition, list):
-        raise ToolError(
-            "Expected getSynclyObjectDefinition to return a list",
-            tool_name=tool_name,
-        )
-    metadata: RecordMetadata = (field_mappings, object_definition)
-    cache[object_type] = metadata
-    logger.debug(
-        "Loaded record metadata",
-        data={
-            "object_type": object_type,
-            "field_mapping_count": len(field_mappings),
-            "object_definition_count": len(object_definition),
-        },
-    )
-    return metadata
-
-
 def _field_options_from_metadata(metadata: Any) -> list[dict[str, Any]] | None:
     if isinstance(metadata, list):
         raw_options = metadata
@@ -1453,27 +1363,6 @@ def _compact_builtin_field(
     return field_data
 
 
-def _find_in_list_by_name(
-    items: list[dict[str, Any]],
-    name: str,
-) -> dict[str, Any] | None:
-    """Find a dict in a list by case-insensitive name or label match."""
-    normalized = name.lower()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        item_name = item.get("name")
-        if isinstance(item_name, str) and item_name.lower() == normalized:
-            return item
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        item_label = item.get("label")
-        if isinstance(item_label, str) and item_label.lower() == normalized:
-            return item
-    return None
-
-
 def _find_field_mapping(
     field_mappings: list[dict[str, Any]],
     *,
@@ -1491,30 +1380,12 @@ def _find_field_mapping(
     )
 
 
-def _find_field_mapping_or_none(
-    field_mappings: list[dict[str, Any]],
-    *,
-    field_name: str,
-) -> dict[str, Any] | None:
-    result = _find_in_list_by_name(field_mappings, field_name)
-    if result is not None:
-        return result
-    normalized = field_name.lower()
-    for mapping in field_mappings:
-        if not isinstance(mapping, dict):
-            continue
-        mapping_id = mapping.get("id")
-        if mapping_id is not None and str(mapping_id).lower() == normalized:
-            return mapping
-    return None
-
-
 def _find_builtin_field_or_none(
     object_definition: list[dict[str, Any]],
     *,
     field_name: str,
 ) -> dict[str, Any] | None:
-    return _find_in_list_by_name(object_definition, field_name)
+    return find_in_list_by_name(object_definition, field_name)
 
 
 def _builtin_search_name(field_definition: dict[str, Any] | None, fallback: str) -> str:
@@ -1538,7 +1409,7 @@ def _resolve_search_field(
     normalized_field_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
     explicit_kind = _normalize_optional_field_kind(field_kind, tool_name=tool_name)
 
-    mapping = _find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
+    mapping = find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
     builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
 
     if explicit_kind == "metric":
@@ -2620,7 +2491,7 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
             Use plural form: "accounts", "contacts", or "opportunities".
     """
     normalized_object_type = _normalize_object_type(object_type, tool_name="get_record_fields")
-    field_mappings, object_definition = await _load_record_metadata(
+    field_mappings, object_definition = await load_record_metadata(
         normalized_object_type,
         tool_name="get_record_fields",
     )
@@ -2634,7 +2505,7 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
         "built_in_fields": [
             _compact_builtin_field(
                 field,
-                _find_field_mapping_or_none(
+                find_field_mapping_or_none(
                     [mapping for mapping in field_mappings if isinstance(mapping, dict)],
                     field_name=str(field.get("name") or ""),
                 ),
@@ -2881,7 +2752,7 @@ async def record_metric_drilldown(
     normalized_limit = _require_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
     normalized_offset = _require_offset(offset, tool_name="record_metric_drilldown")
 
-    field_mappings, _ = await _load_record_metadata(
+    field_mappings, _ = await load_record_metadata(
         normalized_object_type,
         tool_name="record_metric_drilldown",
     )
@@ -2984,7 +2855,7 @@ async def update_record_field(
     normalized_object_type = _normalize_object_type(object_type, tool_name="update_record_field")
     normalized_record_id = _require_non_empty_string(record_id, field_name="record_id", tool_name="update_record_field")
 
-    field_mappings, _ = await _load_record_metadata(
+    field_mappings, _ = await load_record_metadata(
         normalized_object_type,
         tool_name="update_record_field",
     )

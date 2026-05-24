@@ -527,8 +527,12 @@ async def test_summarize_transcript_fetches_transcript_only_after_cache_miss(ts,
             }
         ]
 
+    async def fake_fetch_users():
+        return []
+
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
     monkeypatch.setattr(ts, "execute_operation", fake_execute_operation)
+    monkeypatch.setattr(ts, "fetch_users", fake_fetch_users)
 
     result = await ts.summarize_transcript("meeting-cache-miss", force=False)
 
@@ -626,7 +630,11 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
             }
         raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
+    async def fake_fetch_users():
+        return []
+
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ts, "fetch_users", fake_fetch_users)
 
     result = await ts.summarize_transcript("meeting-cached-linked-account", force=False)
 
@@ -670,7 +678,11 @@ async def test_summarize_transcript_cached_summary_preserves_linked_account_fiel
             }
         raise AssertionError("Only MeetingTranscriptSummary should be queried for cached summary path")
 
+    async def fake_fetch_users():
+        return []
+
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(ts, "fetch_users", fake_fetch_users)
 
     result = await ts.summarize_transcript(
         "meeting-cached-linked-account",
@@ -733,8 +745,12 @@ async def test_summarize_transcript_persists_linked_accounts_in_agentflow_writeb
             }
         ]
 
+    async def fake_fetch_users():
+        return []
+
     monkeypatch.setattr(ts, "execute_graphql", fake_execute_graphql)
     monkeypatch.setattr(ts, "execute_operation", fake_execute_operation)
+    monkeypatch.setattr(ts, "fetch_users", fake_fetch_users)
 
     result = await ts.summarize_transcript(
         "meeting-generated-linked-account",

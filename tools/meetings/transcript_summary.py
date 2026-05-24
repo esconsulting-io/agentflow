@@ -12,7 +12,6 @@ from config.settings import (
     DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS,
 )
 from framework.context.tool_context import get_tenant_id
-from framework.exceptions import ToolError
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
@@ -516,11 +515,7 @@ async def _enrich_action_item_owners(
     if not owner_names:
         return action_items
 
-    try:
-        users = await fetch_users()
-    except (ToolError, RuntimeError, ValueError, OSError):
-        return action_items
-
+    users = await fetch_users()
     resolved, _ = match_users_by_name(owner_names, users)
     resolved_map = {r["input"].lower(): r for r in resolved}
 

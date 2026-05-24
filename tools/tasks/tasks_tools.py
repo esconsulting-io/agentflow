@@ -705,7 +705,7 @@ async def update_task(
         results.append(data)
         applied_fields.append(field_name)
 
-    return results[-1] if len(results) == 1 else {"updates": results}
+    return {"updates": results}
 
 
 @depends_on_client("graphql")

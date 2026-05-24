@@ -14,23 +14,9 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from tools._record_metadata import load_field_mappings
 from tools.meetings.transcript_summary import extract_transcript_text
 from tools.users.user_tools import fetch_users, match_users_by_name
-
-GET_FIELD_MAPPINGS_QUERY = """
-query GetFieldMappings($targetTableName: String!) {
-  getFieldMappings(targetTableName: $targetTableName) {
-    id
-    name
-    label
-    type
-    crmApiFieldName
-    sourceFieldPath
-    metadata
-    readonly
-  }
-}
-"""
 
 logger = get_logger()
 
@@ -552,16 +538,11 @@ async def _search_meetings_with_detail_filters(
 
 async def _get_meeting_purpose_field_mapping(*, tool_name: str) -> tuple[str, list[dict[str, Any]]]:
     """Load the meeting_purpose custom field mapping and options."""
-    data = await execute_graphql(
-        "GetFieldMappings",
-        GET_FIELD_MAPPINGS_QUERY,
-        {"targetTableName": "meetings"},
-        tool_name=tool_name,
-    )
-    mappings = data.get("getFieldMappings", []) if isinstance(data, dict) else []
-    if not isinstance(mappings, list):
-        raise ToolError("Expected getFieldMappings to return a list", tool_name=tool_name)
+    mappings = await load_field_mappings("meetings", tool_name=tool_name)
 
+    # Exact-name match on `meeting_purpose` — the field name is fixed by the
+    # warehouse schema, so we don't want the records-side fuzzy fallback on
+    # `label`/`id`.
     purpose_field = next(
         (mapping for mapping in mappings if isinstance(mapping, dict) and mapping.get("name") == "meeting_purpose"),
         None,
@@ -1421,12 +1402,9 @@ async def get_transcript(meetingId: str) -> dict[str, Any]:
             if p not in participant_names:
                 participant_names.append(p)
 
-    try:
-        users = await fetch_users()
-        resolved, _ = match_users_by_name(participant_names, users)
-        resolved_map = {r["input"].lower(): r for r in resolved}
-    except (ToolError, RuntimeError, ValueError, OSError):
-        resolved_map = {}
+    users = await fetch_users()
+    resolved, _ = match_users_by_name(participant_names, users)
+    resolved_map = {r["input"].lower(): r for r in resolved}
 
     participants = []
     for name in participant_names:

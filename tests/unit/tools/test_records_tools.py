@@ -1,3 +1,4 @@
+from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -32,6 +33,21 @@ def clear_request_context():
     clear_context()
     yield
     clear_context()
+
+
+@contextmanager
+def patch_graphql(mock_execute: AsyncMock):
+    """Patch the two `execute_graphql` call sites used by records tools.
+
+    `records_tools` calls it directly for its own queries; the shared metadata
+    loader in `tools._record_metadata` calls it for getFieldMappings and the
+    record-metadata fetch. Tests need both patched against the same mock so a
+    single AsyncMock controls every GraphQL hop.
+    """
+    with ExitStack() as stack:
+        stack.enter_context(patch("tools.records.records_tools.execute_graphql", mock_execute))
+        stack.enter_context(patch("tools._record_metadata.execute_graphql", mock_execute))
+        yield mock_execute
 
 
 def _tool_required_fields(tool_func) -> set[str]:
@@ -127,7 +143,7 @@ async def test_get_record_fields_loads_plural_object_type():
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await get_record_fields(object_type="accounts")
 
     variables = mock_execute.await_args.args[2]
@@ -236,7 +252,7 @@ async def test_search_records_includes_object_type_when_results_are_unambiguous(
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await search_records(query="nvidia", objects=["accounts", "contacts"], limit=10)
 
     assert result["object_type"] == "accounts"
@@ -274,7 +290,7 @@ async def test_search_records_omits_object_type_for_mixed_results():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await search_records(query="adams", objects=["accounts", "opportunities"], limit=10)
 
     assert "object_type" not in result
@@ -307,7 +323,7 @@ async def test_search_records_balances_mixed_object_results_before_truncating():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await search_records(
             query="acme",
             objects=["accounts", "contacts", "opportunities"],
@@ -356,7 +372,7 @@ async def test_metadata_cache_reuses_metadata_within_request():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         await get_record_fields(object_type="accounts")
         result = await list_records(
             object_type="accounts",
@@ -409,7 +425,7 @@ async def test_list_records_passes_rep_ids_and_translated_filters():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await list_records(
             object_type="accounts",
             query="Acme",
@@ -466,10 +482,7 @@ async def test_list_records_rejects_empty_eq_list_with_operator_specific_message
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="eq/is filters"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="eq/is filters"):
         await list_records(
             object_type="accounts",
             field_filters=[{"field": "industry", "operator": "eq", "value": []}],
@@ -511,10 +524,7 @@ async def test_list_records_rejects_non_canonical_filter_shapes(field_filter, me
         ]
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match=message),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match=message):
         await list_records(object_type="accounts", field_filters=[field_filter])
 
     assert mock_execute.await_count == 1
@@ -570,7 +580,7 @@ async def test_list_records_routes_category_metric_fields_to_metrics_paths():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await list_records(
             object_type="accounts",
             field_filters=[{"field": {"id": "99"}, "operator": "gt", "value": 0}],
@@ -652,7 +662,7 @@ async def test_list_records_uses_type_aware_custom_sort_paths():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         await get_record_fields(object_type="accounts")
         await list_records(
             object_type="accounts",
@@ -728,7 +738,7 @@ async def test_list_records_uses_builtin_search_paths_and_opportunity_name_alias
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await list_records(
             object_type="opportunities",
             field_filters=[{"field": "opportunityName", "operator": "contains", "value": "renewal"}],
@@ -780,7 +790,7 @@ async def test_list_records_uses_builtin_keyword_paths_for_exact_text_filters():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         await list_records(
             object_type="accounts",
             field_filters=[
@@ -844,7 +854,7 @@ async def test_record_metric_drilldown_resolves_field_id_before_querying():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await record_metric_drilldown(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -915,7 +925,7 @@ async def test_record_metric_drilldown_accepts_category_metric_and_passes_aggreg
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await record_metric_drilldown(
             object_type="accounts",
             record_id="acct-parent",
@@ -962,7 +972,7 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -1026,7 +1036,7 @@ async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_pickl
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -1060,8 +1070,11 @@ async def test_update_record_field_rejects_field_id_that_is_a_field_name():
     )
 
     with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="No field mapping found for field_id `healthFlag`"),
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="No field mapping found for field_id `healthFlag`",
+        ),
     ):
         await update_record_field(
             object_type="accounts",
@@ -1092,10 +1105,7 @@ async def test_update_record_field_enforces_readonly_metadata():
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="readonly"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="readonly"):
         await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -1134,7 +1144,7 @@ async def test_update_record_field_supports_explicit_clear_with_none():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await update_record_field(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -1151,10 +1161,7 @@ async def test_update_record_field_supports_explicit_clear_with_none():
 async def test_create_contact_rejects_malformed_email_before_graphql():
     mock_execute = AsyncMock()
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="email must be a valid email address"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="email must be a valid email address"):
         await create_contact(first_name="Ada", last_name="Lovelace", email="ada-at-example")
 
     assert mock_execute.await_count == 0
@@ -1198,7 +1205,7 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await get_record_fields(object_type="accounts")
 
     assert result["built_in_fields"] == [
@@ -1239,7 +1246,7 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await get_record(
             object_type="accounts",
             record_id="001xx000003DHP0",
@@ -1333,7 +1340,7 @@ async def test_list_views_filters_to_records_object_types():
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await list_views(object_type="accounts")
 
     assert result == {
@@ -1411,7 +1418,7 @@ async def test_get_view_returns_best_effort_list_records_input():
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await get_view(view_uuid="view-1")
 
     assert result == {
@@ -1512,7 +1519,7 @@ async def test_get_view_preserves_grouped_or_filters_without_flattening_to_list_
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await get_view(view_uuid="view-1")
 
     view = result["view"]
@@ -1578,7 +1585,7 @@ async def test_list_custom_object_schemas_returns_queryable_fields():
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await list_custom_object_schemas()
 
     assert result == {
@@ -1606,10 +1613,7 @@ async def test_list_custom_object_schemas_returns_queryable_fields():
 async def test_list_custom_object_schemas_rejects_non_boolean_include_fields():
     mock_execute = AsyncMock()
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="include_fields must be a boolean"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="include_fields must be a boolean"):
         await list_custom_object_schemas(include_fields="false")  # type: ignore[arg-type]
 
     assert mock_execute.await_count == 0
@@ -1659,7 +1663,7 @@ async def test_search_custom_objects_resolves_schema_slug_validates_and_projects
 
     filters = {"join": "and", "filters": [{"field": "status", "operator": "equals", "value": "open"}]}
     sorting = {"field": "subject", "order": "asc"}
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await search_custom_objects(
             schema_slug="intercom-conversations",
             filters=filters,
@@ -1718,10 +1722,7 @@ async def test_search_custom_objects_requires_exact_schema_slug():
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="No custom object schema found for schema_slug"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="No custom object schema found for schema_slug"):
         await search_custom_objects(schema_slug="Intercom Conversations")
 
     assert mock_execute.await_count == 1
@@ -1752,7 +1753,7 @@ async def test_search_custom_objects_accepts_canonical_single_filter():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         await search_custom_objects(
             entity_uuid="schema-1",
             filters={"field": "status", "operator": "equals", "value": "open"},
@@ -1790,7 +1791,7 @@ async def test_search_custom_objects_accepts_canonical_group_filter_shape():
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         await search_custom_objects(
             entity_uuid="schema-1",
             filters={
@@ -1826,10 +1827,7 @@ async def test_search_custom_objects_rejects_filter_aliases():
     }
     mock_execute = AsyncMock(return_value={"entitySchema": schema_payload})
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="Unsupported custom object filter key"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="Unsupported custom object filter key"):
         await search_custom_objects(
             entity_uuid="schema-1",
             filters={"field": "status", "comparison": "is", "value": "open"},
@@ -1862,10 +1860,7 @@ async def test_search_custom_objects_rejects_non_canonical_sorting(sorting, mess
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match=message),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match=message):
         await search_custom_objects(entity_uuid="schema-1", sorting=sorting)
 
     assert mock_execute.await_count == 1
@@ -1890,7 +1885,7 @@ async def test_search_custom_objects_include_schema_returns_full_compact_schema(
         ]
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await search_custom_objects(entity_uuid="schema-1", include_schema=True)
 
     assert result["schema"]["field_count"] == 1
@@ -1914,10 +1909,7 @@ async def test_search_custom_objects_rejects_unknown_projection_field():
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="Unknown custom object projection field"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="Unknown custom object projection field"):
         await search_custom_objects(entity_uuid="schema-1", fields=["missing"])
 
     assert mock_execute.await_count == 1
@@ -1943,10 +1935,7 @@ async def test_search_custom_objects_rejects_malformed_upload_payload():
         ]
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="Expected entityUploads.data to be a list"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="Expected entityUploads.data to be a list"):
         await search_custom_objects(entity_uuid="schema-1")
 
 
@@ -1986,10 +1975,7 @@ async def test_search_custom_objects_rejects_unsafe_or_unknown_filter_shapes(fil
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match=message),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match=message):
         await search_custom_objects(entity_uuid="schema-1", filters=filters)
 
     assert mock_execute.await_count == 1
@@ -2012,10 +1998,7 @@ async def test_search_custom_objects_rejects_filters_for_non_zero_copy_schemas()
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="zero-copy or hotglue"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="zero-copy or hotglue"):
         await search_custom_objects(
             entity_uuid="schema-1",
             filters={"field": "status", "operator": "equals", "value": "open"},
@@ -2041,10 +2024,7 @@ async def test_search_custom_objects_rejects_unknown_group_filter_keys():
         }
     )
 
-    with (
-        patch("tools.records.records_tools.execute_graphql", mock_execute),
-        pytest.raises(ToolError, match="Unsupported custom object filter group key"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="Unsupported custom object filter group key"):
         await search_custom_objects(
             entity_uuid="schema-1",
             filters={
