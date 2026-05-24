@@ -14,7 +14,7 @@ from pydantic import Field
 
 from framework import tool
 from framework.exceptions import ToolError
-from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
+from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
@@ -239,8 +239,6 @@ async def retrieval(
         )
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
-            category=TimeoutCategory.SEARCH,
-            operation="retrieval_tool_search",
             batch_size=len(available_kbs),
             knowledge_bases=available_kbs,
             params=params,
@@ -256,8 +254,6 @@ async def retrieval(
     except asyncio.TimeoutError:
         execution_time = time.time() - start_time
         timeout_limit = timeout_manager.config.get_timeout(
-            TimeoutCategory.SEARCH,
-            "retrieval_tool_search",
             batch_size=len(available_kbs)
             if "available_kbs" in locals()
             else (len(knowledge_bases) if knowledge_bases else None),

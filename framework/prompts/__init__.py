@@ -15,7 +15,7 @@ Everything else should be imported from its specific submodule:
     framework.prompts.configuration — input normalization
     framework.prompts.context_aggregation — LLM input building with context tags
     framework.prompts.formatters — document/file formatting
-    framework.prompts.templates — planning/reflection/retrieval templates
+    framework.prompts.templates — planning/reflection templates
     framework.prompts.utils — text utilities
 """
 

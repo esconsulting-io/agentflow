@@ -6,13 +6,13 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Path, Query
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.context.tool_context import (
@@ -39,7 +39,6 @@ router = APIRouter(
     prefix="/agent",
     tags=["context-blocks"],
 )
-security = HTTPBearer(auto_error=False)
 _BLOCK_BUILD_TIMEOUT_SEC = 8.0
 
 

@@ -12,6 +12,11 @@ from urllib.parse import urlparse
 from framework.security.redaction import redact_text, redact_value
 
 
+def duration_seconds(start_time: datetime) -> float:
+    """Seconds elapsed since `start_time` (UTC-aware)."""
+    return (datetime.now(timezone.utc) - start_time).total_seconds()
+
+
 def domain_from_url(value: str | None) -> str | None:
     """Return a bare hostname from a URL-like value."""
     if not value:
@@ -81,7 +86,7 @@ def preview_text(value: object, max_chars: int = 500) -> str | None:
     return f"{compact[: max_chars - 3].rstrip()}..."
 
 
-def source_failure(source: str, error: str, **extra: Any) -> dict[str, Any]:
+def source_failure(source: str, error: str, start_time: datetime | None = None, **extra: Any) -> dict[str, Any]:
     """Build the canonical ``{success: False, error, source}`` payload.
 
     Extra keys (``status_code``, ``domain``, ``company_name`` etc.) are merged so
@@ -92,6 +97,8 @@ def source_failure(source: str, error: str, **extra: Any) -> dict[str, Any]:
         "error": error,
         "source": source,
     }
+    if start_time is not None:
+        payload["duration_seconds"] = duration_seconds(start_time)
     payload.update(extra)
     return payload
 

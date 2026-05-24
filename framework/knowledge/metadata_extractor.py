@@ -38,7 +38,7 @@ class MetadataType(str, Enum):
 
     BASIC = "basic"  # File-level metadata (name, size, type, etc.)
     STRUCTURAL = "structural"  # Document structure (headers, sections, etc.)
-    CONTENT = "content"  # Content analysis (word/character/paragraph counts)
+    CONTENT = "content"  # Content stats (word/char/paragraph counts, readability)
     TEMPORAL = "temporal"  # Time-based metadata (creation, modification, etc.)
     SEMANTIC = "semantic"  # Semantic understanding (entities, concepts, etc.)
 

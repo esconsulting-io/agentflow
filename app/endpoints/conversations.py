@@ -15,7 +15,7 @@ import json
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
@@ -86,30 +86,23 @@ CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
 STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
-AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
-
 CONVERSATION_TITLE_MAX_LENGTH = 255
 
 
-def _strip_nonblank(label: str):
-    """Trim a string and reject empty-after-strip with a labeled error."""
-
-    def _validator(value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError(f"{label} cannot be blank")
-        return normalized
-
-    return _validator
+def _strip_string(value: Any) -> Any:
+    return value.strip() if isinstance(value, str) else value
 
 
-# Unified title field type shared across every request body that accepts a
-# conversation title. Required at the title-set endpoint; optional everywhere
-# else, but normalized identically when supplied.
+AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
 ConversationTitle = Annotated[
     str,
-    Field(max_length=CONVERSATION_TITLE_MAX_LENGTH),
-    AfterValidator(_strip_nonblank("title")),
+    BeforeValidator(_strip_string),
+    Field(min_length=1, max_length=CONVERSATION_TITLE_MAX_LENGTH),
+]
+ConversationSeedMessage = Annotated[
+    str,
+    BeforeValidator(_strip_string),
+    Field(min_length=1),
 ]
 
 # Singleton title service (module-level): shared by the conversation-title
@@ -469,7 +462,7 @@ class ConversationTitleGenerateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    seed_message: Annotated[str, AfterValidator(_strip_nonblank("seed_message"))]
+    seed_message: ConversationSeedMessage
     force: bool = False
 
 
@@ -2485,15 +2478,13 @@ async def update_conversation_title(
             required_access_level="owner",
         )
 
-        new_title = payload.title
-
         # Persist to database
-        await ConversationService.update_conversation(conversation_id, title=new_title)
+        await ConversationService.update_conversation(conversation_id, title=payload.title)
 
         # Update in-memory cache
-        await title_service.set_title(conversation_id, new_title)
+        await title_service.set_title(conversation_id, payload.title)
 
-        return {"conversation_id": conversation_id, "title": new_title}
+        return {"conversation_id": conversation_id, "title": payload.title}
     except HTTPException:
         raise
     except Exception as e:

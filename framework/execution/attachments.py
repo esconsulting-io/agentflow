@@ -8,8 +8,7 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
 from framework.context.tool_context import get_tenant_id
 from framework.vision import supports_vision_model
-from framework.vision.message_formatter import create_image_content
-from framework.vision.types import VISION_FILE_TYPES
+from framework.vision.message_formatter import create_image_content, is_vision_file
 
 
 async def gather_attachment_contents(
@@ -82,8 +81,7 @@ def build_user_content(
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]
     for fc in file_contents:
-        file_type = str((fc.get("metadata") or {}).get("file_type", "")).lower()
-        if file_type not in VISION_FILE_TYPES:
+        if not is_vision_file(fc):
             continue
         image_part = create_image_content(fc, image_detail or "auto")
         if image_part:

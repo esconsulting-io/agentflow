@@ -504,8 +504,9 @@ def parse_special_keys(payload: dict) -> dict:
         )
     payload[AUTH0_CLAIM_KEY] = dict(existing_claims)
 
+    prefixes = _claim_prefixes()
     for key in list(payload.keys()):
-        for prefix in _claim_prefixes():
+        for prefix in prefixes:
             if key.startswith(prefix):
                 parsed_key = key.removeprefix(prefix).lstrip("/")
                 if parsed_key:

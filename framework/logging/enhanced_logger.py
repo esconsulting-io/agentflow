@@ -316,15 +316,11 @@ class EnhancedLogger:
         self.logger.setLevel(self.min_level)
 
         if not self.logger.handlers:
-            has_json_formatter = any(isinstance(h.formatter, EnhancedJSONFormatter) for h in self.logger.handlers)
-            if not has_json_formatter:
-                formatter = EnhancedJSONFormatter()
-                console_handler = logging.StreamHandler()
-                console_handler.setFormatter(formatter)
-                self.logger.addHandler(console_handler)
-                self.logger.propagate = False
-            else:
-                pass
+            formatter = EnhancedJSONFormatter()
+            console_handler = logging.StreamHandler()
+            console_handler.setFormatter(formatter)
+            self.logger.addHandler(console_handler)
+            self.logger.propagate = False
 
             # Add Datadog handler when API key is configured
             dd_api_key = os.environ.get("DATADOG_API_KEY")

@@ -95,11 +95,10 @@ async def test_x_mentions_accepts_query_without_company_name(monkeypatch) -> Non
 
     result = await x_api.search_company_x_mentions(query="from:acme product launch")
 
-    assert result == {
-        "success": False,
-        "error": "X bearer token is not configured",
-        "source": "X",
-    }
+    assert result["success"] is False
+    assert result["error"] == "X bearer token is not configured"
+    assert result["source"] == "X"
+    assert isinstance(result["duration_seconds"], float)
 
 
 def test_opencorporates_redacts_http_error_body() -> None:

@@ -11,12 +11,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.agents.agent import Agent
 from framework.context.tool_context import set_agent_id, set_agent_name, set_knowledge_bases
 from framework.models.executable import EventType
@@ -26,7 +26,6 @@ router = APIRouter(
     prefix="/agent",
     tags=["agent-capabilities"],
 )
-security = HTTPBearer(auto_error=False)
 
 # =============================================================================
 # CAPABILITY ENDPOINTS

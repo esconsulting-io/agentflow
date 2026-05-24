@@ -25,9 +25,8 @@ from framework.vision.image_utils import (
     encode_image_to_base64,
     get_image_mime_type,
     is_image_url,
-    validate_image_file,
 )
-from framework.vision.message_formatter import create_image_content, create_vision_message
+from framework.vision.message_formatter import create_vision_message, is_vision_file
 from framework.vision.models import get_default_vision_model, supports_vision_model
 
 __all__ = [
@@ -36,11 +35,10 @@ __all__ = [
     "get_default_vision_model",
     # Message formatting
     "create_vision_message",
-    "create_image_content",
+    "is_vision_file",
     # Image processing
     "determine_detail_level",
     "encode_image_to_base64",
     "get_image_mime_type",
     "is_image_url",
-    "validate_image_file",
 ]

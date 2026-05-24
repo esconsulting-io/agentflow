@@ -166,12 +166,10 @@ class TestImportValidation:
     async def test_retrieval_timeout_error_handling_imports(self):
         """Test that timeout error handling imports work correctly."""
         from framework.knowledge.internals.timeout_utils import (
-            TimeoutCategory,
             timeout_manager,
         )
 
-        # Verify the timeout manager components are available
-        assert TimeoutCategory.SEARCH
+        # Verify the timeout manager is available
         assert timeout_manager
 
         # Test that we can access timeout configuration
@@ -179,7 +177,7 @@ class TestImportValidation:
         assert hasattr(timeout_config, "get_timeout")
 
         # Test getting a timeout value
-        search_timeout = timeout_config.get_timeout(TimeoutCategory.SEARCH, "test_operation")
+        search_timeout = timeout_config.get_timeout()
         assert isinstance(search_timeout, (int, float))
         assert search_timeout > 0
 

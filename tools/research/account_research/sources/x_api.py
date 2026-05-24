@@ -8,6 +8,7 @@ Setup: add a tenant X bearer token or set X_BEARER_TOKEN as the platform default
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -20,6 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
+    duration_seconds,
     redact_transport_error,
     redacted_http_error_message,
     source_failure,
@@ -61,18 +63,19 @@ async def search_company_x_mentions(
     Returns:
         Structured X profile and recent post data.
     """
+    start_time = datetime.now(timezone.utc)
     bearer_token = await resolve_external_api_key("x_bearer_token")
     if not bearer_token:
-        return source_failure("X", "X bearer token is not configured")
+        return source_failure("X", "X bearer token is not configured", start_time)
 
     company = company_name.strip() if company_name else ""
     x_username = _x_username_from_handle_or_url(username)
     if not company and not x_username and not (query and query.strip()):
-        return source_failure("X", "Provide company_name, username, or query")
+        return source_failure("X", "Provide company_name, username, or query", start_time)
 
     search_query = _build_recent_search_query(company_name=company, username=x_username, query=query)
     if not search_query:
-        return source_failure("X", "Provide a searchable company_name, username, or query")
+        return source_failure("X", "Provide a searchable company_name, username, or query", start_time)
     result_limit = require_int_range(max_results, minimum=1, maximum=X_MAX_RESULTS, field_name="max_results")
     request_limit = max(result_limit, 10)
 
@@ -104,15 +107,15 @@ async def search_company_x_mentions(
     except httpx.HTTPStatusError as exc:
         error_msg = _format_x_http_error(exc)
         logger.warning(f"X API HTTP error: {error_msg}")
-        return source_failure("X", error_msg, status_code=exc.response.status_code)
+        return source_failure("X", error_msg, start_time, status_code=exc.response.status_code)
     except httpx.RequestError as exc:
         error_msg = redact_transport_error(exc, _redact_x_diagnostic)
         logger.warning(f"X transport error: {error_msg}")
-        return source_failure("X", error_msg)
+        return source_failure("X", error_msg, start_time)
     except ValueError as exc:
         error_msg = redact_transport_error(exc, _redact_x_diagnostic)
         logger.warning(f"X decode error: {error_msg}")
-        return source_failure("X", error_msg)
+        return source_failure("X", error_msg, start_time)
 
     posts = _parse_x_posts(data)[:result_limit]
     return {
@@ -128,6 +131,7 @@ async def search_company_x_mentions(
         "result_count": data.get("meta", {}).get("result_count", len(posts)),
         "newest_id": data.get("meta", {}).get("newest_id"),
         "oldest_id": data.get("meta", {}).get("oldest_id"),
+        "duration_seconds": duration_seconds(start_time),
     }
 
 

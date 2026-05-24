@@ -661,18 +661,17 @@ class TestBudgetGating:
         """Default tenant-model resolution to identity so the embedder /
         reranker don't hit the tenant DB during these unit tests.
 
-        The embedder imports `resolve_tenant_model` at module level (so the
-        local reference is captured at import time and source-module patches
-        are invisible to it); the reranker still does an inline import
-        (source patches still work). Patch both sites so either provider is
-        covered. Individual tests can override the relevant site directly."""
+        Both the embedder and the reranker import ``resolve_tenant_model``
+        at module level, so the local reference is captured at import time
+        and source-module patches are invisible to them. Patch each
+        consumer site so individual tests don't have to."""
 
         async def _identity(_tenant_id, model, **_kwargs):
             return SimpleNamespace(model=model)
 
         with (
             patch(
-                "framework.services.tenant_llm_service.resolve_tenant_model",
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_identity,
             ),

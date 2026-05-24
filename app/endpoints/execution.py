@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -62,7 +62,7 @@ from app.endpoints.shared import (
     require_main_agent,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
 from config.settings import (
@@ -162,7 +162,6 @@ internal_router = APIRouter(
     prefix="/internal/evals",
     tags=["agent-execution"],
 )
-security = HTTPBearer(auto_error=False)
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks

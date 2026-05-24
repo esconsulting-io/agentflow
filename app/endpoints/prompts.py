@@ -9,7 +9,7 @@ import asyncio
 from typing import Any, Awaitable, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 import litellm
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
@@ -30,7 +30,7 @@ from app.endpoints.shared import (
     recall_conversations_for_memory_policy,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
@@ -92,7 +92,6 @@ router = APIRouter(
     prefix="/agent",
     tags=["prompt-configuration"],
 )
-security = HTTPBearer(auto_error=False)
 _PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side

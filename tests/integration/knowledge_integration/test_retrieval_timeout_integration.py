@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
+from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.models.agent_models import RetrievalResult
 
 # Mark all tests in this module
@@ -34,7 +34,7 @@ class TestRetrievalTimeoutIntegration:
         assert hasattr(timeout_manager.config, "get_timeout")
 
         # Test that we can get timeout values for retrieval operations
-        search_timeout = timeout_manager.config.get_timeout(TimeoutCategory.SEARCH, "retrieval_tool_search")
+        search_timeout = timeout_manager.config.get_timeout()
         assert isinstance(search_timeout, (int, float))
         assert search_timeout > 0
 
@@ -168,12 +168,10 @@ class TestRetrievalTimeoutIntegration:
         # First, verify the correct module can be imported
         try:
             from framework.knowledge.internals.timeout_utils import (
-                TimeoutCategory,
                 timeout_manager,
             )
 
             # Should succeed
-            assert TimeoutCategory.SEARCH
             assert timeout_manager
         except ImportError as e:
             pytest.fail(f"Should be able to import timeout_utils: {e}")
@@ -181,7 +179,6 @@ class TestRetrievalTimeoutIntegration:
         # Verify the old/incorrect path fails
         with pytest.raises((ImportError, ModuleNotFoundError)):
             from framework.knowledge.utils.timeout_utils import (
-                TimeoutCategory,
                 timeout_manager,
             )
 

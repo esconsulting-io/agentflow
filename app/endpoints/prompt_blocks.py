@@ -6,13 +6,13 @@ import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database.connection import get_database
@@ -29,7 +29,6 @@ from framework.prompts.db_blocks import prompt_block_data_to_dict
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
-security = HTTPBearer(auto_error=False)
 
 _PREVIEW_TIMEOUT_SEC = 8.0
 _NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl"})
