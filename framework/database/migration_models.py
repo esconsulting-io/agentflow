@@ -153,7 +153,8 @@ class Conversation(Base):
             "'workflow_chat', "
             "'system_chat', "
             "'direct_tool_chat', "
-            "'direct_sub_agent_chat'"
+            "'direct_sub_agent_chat', "
+            "'slack_thread'"
             ")",
             name="check_conversation_origin_type",
         ),
@@ -275,6 +276,157 @@ class ConversationContextRef(Base):
         ),
         Index("idx_conversation_context_refs_lookup", "ref_system", "ref_type", "ref_id"),
         Index("idx_conversation_context_refs_conversation", "conversation_id"),
+    )
+
+
+class SlackInstallation(Base):
+    """Slack workspace installation and encrypted OAuth tokens."""
+
+    __tablename__ = "slack_installations"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    slack_team_id = Column(String(64), nullable=False)
+    slack_team_name = Column(String(255), nullable=True)
+    slack_enterprise_id = Column(String(64), nullable=True)
+    slack_enterprise_name = Column(String(255), nullable=True)
+    app_id = Column(String(64), nullable=True)
+    bot_user_id = Column(String(64), nullable=True)
+    installed_by_slack_user_id = Column(String(64), nullable=True)
+    installed_by_user_id = Column(String(255), nullable=True)
+    encrypted_bot_token = Column(Text, nullable=False)
+    encrypted_user_token = Column(Text, nullable=True)
+    bot_token_fingerprint = Column(String(64), nullable=True)
+    bot_token_last_four = Column(String(16), nullable=True)
+    user_token_fingerprint = Column(String(64), nullable=True)
+    user_token_last_four = Column(String(16), nullable=True)
+    bot_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    user_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    incoming_webhook = Column(JSONB, nullable=True)
+    response_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    is_enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    disabled_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("uq_slack_installations_team", "slack_team_id", unique=True),
+        Index("idx_slack_installations_enabled", "is_enabled"),
+    )
+
+
+class SlackOAuthState(Base):
+    """Short-lived Slack OAuth CSRF state bound to a tenant admin install flow."""
+
+    __tablename__ = "slack_oauth_states"
+    __mapper_args__ = {"eager_defaults": True}
+
+    state = Column(String(512), primary_key=True)
+    tenant_id = Column(String(255), nullable=False)
+    admin_user_id = Column(String(255), nullable=False)
+    redirect_uri = Column(String(2048), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (Index("idx_slack_oauth_states_expires", "expires_at"),)
+
+
+class SlackUserLink(Base):
+    """Link between a Slack workspace user and an AgentFlow/Auth0 user."""
+
+    __tablename__ = "slack_user_links"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    slack_team_id = Column(String(64), nullable=False)
+    slack_user_id = Column(String(64), nullable=False)
+    auth0_user_id = Column(String(255), nullable=False)
+    email = Column(String(320), nullable=True)
+    display_name = Column(String(255), nullable=True)
+    linked_by_user_id = Column(String(255), nullable=True)
+    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index(
+            "uq_slack_user_links_active_user",
+            "slack_team_id",
+            "slack_user_id",
+            unique=True,
+            postgresql_where=sa.text("is_active"),
+        ),
+        Index("idx_slack_user_links_auth0_user", "auth0_user_id"),
+        Index("idx_slack_user_links_email", "slack_team_id", "email"),
+    )
+
+
+class SlackEventReceipt(Base):
+    """Idempotency receipts for Slack Events API deliveries."""
+
+    __tablename__ = "slack_event_receipts"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    slack_team_id = Column(String(64), nullable=False)
+    slack_event_id = Column(String(255), nullable=False)
+    slack_event_type = Column(String(128), nullable=True)
+    payload = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    processing_status = Column(String(32), nullable=False, server_default="received")
+    error_info = Column(JSONB, nullable=True)
+    received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    processed_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "processing_status IN ('received', 'processing', 'processed', 'failed', 'ignored')",
+            name="check_slack_event_receipt_status",
+        ),
+        Index("uq_slack_event_receipts_event", "slack_team_id", "slack_event_id", unique=True),
+        Index("idx_slack_event_receipts_status", "processing_status", "received_at"),
+    )
+
+
+class SlackThreadBinding(Base):
+    """Mapping from a Slack thread to the AgentFlow conversation that owns it."""
+
+    __tablename__ = "slack_thread_bindings"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    slack_team_id = Column(String(64), nullable=False)
+    slack_channel_id = Column(String(64), nullable=False)
+    slack_thread_ts = Column(String(64), nullable=False)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    created_by_slack_user_id = Column(String(64), nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)
+    last_slack_message_ts = Column(String(64), nullable=True)
+    last_agent_message_ts = Column(String(64), nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    archived_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    conversation = orm_relationship("Conversation")
+
+    __table_args__ = (
+        Index(
+            "uq_slack_thread_bindings_active_thread",
+            "slack_team_id",
+            "slack_channel_id",
+            "slack_thread_ts",
+            unique=True,
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        Index(
+            "uq_slack_thread_bindings_active_conversation",
+            "conversation_id",
+            unique=True,
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        Index("idx_slack_thread_bindings_conversation", "conversation_id"),
     )
 
 

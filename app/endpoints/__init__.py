@@ -30,6 +30,7 @@ from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
+from app.endpoints.slack_admin import router as slack_admin_router
 from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
@@ -62,6 +63,7 @@ __all__ = [
     "prompt_blocks_router",
     "s3_management_router",
     "settings_router",
+    "slack_admin_router",
     "subagents_router",
     "tasks_router",
     "tenant_provisioning_router",

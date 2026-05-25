@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+import hashlib
+import re
+from typing import Any, Literal
+
+SlackRoute = Literal[
+    "message.im",
+    "app_mention",
+    "assistant_thread_started",
+    "assistant_thread_context_changed",
+    "file_shared",
+]
+
+_LEADING_MENTION_RE = re.compile(r"^(?:\s*<@[A-Z0-9]+(?:\|[^>]+)?>\s*)+")
+_IGNORED_MESSAGE_SUBTYPES = frozenset(
+    {
+        "bot_message",
+        "message_changed",
+        "message_deleted",
+        "channel_join",
+        "channel_leave",
+    }
+)
+
+
+@dataclass(frozen=True)
+class SlackTurn:
+    """Normalized Slack event shape consumed by the standalone Slack worker."""
+
+    route: SlackRoute
+    team_id: str
+    channel_id: str
+    thread_ts: str
+    message_ts: str
+    event_ts: str
+    text: str
+    message_id: str
+    origin_id: str
+    origin_metadata: dict[str, Any]
+    context_refs: list[dict[str, Any]]
+    raw_event: Mapping[str, Any] = field(repr=False, compare=False)
+    raw_payload: Mapping[str, Any] = field(repr=False, compare=False)
+    user_id: str | None = None
+    enterprise_id: str | None = None
+    event_id: str | None = None
+    bot_id: str | None = None
+    file_ids: tuple[str, ...] = ()
+
+
+def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
+    """Normalize a Socket Mode envelope or Events API payload into a SlackTurn.
+
+    Supported routes intentionally mirror Slack's direct Web API event concepts:
+    ``message.im``, ``app_mention``, ``assistant_thread_started``, and
+    ``assistant_thread_context_changed``.
+    """
+    payload = _payload_from_envelope(envelope)
+    event = payload.get("event") if isinstance(payload.get("event"), Mapping) else payload
+    if not isinstance(event, Mapping):
+        return None
+
+    route = _resolve_route(event)
+    if route is None:
+        return None
+
+    channel_id = _resolve_channel_id(event)
+    thread_ts = _resolve_thread_ts(event)
+    message_ts = _resolve_message_ts(event, thread_ts)
+    if not channel_id or not thread_ts or not message_ts:
+        return None
+
+    team_id = _resolve_team_id(payload, event)
+    enterprise_id = _first_string(
+        event.get("enterprise"),
+        event.get("enterprise_id"),
+        payload.get("enterprise_id"),
+        _first_authorization_value(payload, "enterprise_id"),
+    )
+    event_ts = _first_string(event.get("event_ts"), payload.get("event_time"), message_ts) or message_ts
+    user_id = _first_string(event.get("user"), event.get("user_id"), _assistant_thread(event).get("user_id"))
+    bot_id = _first_string(event.get("bot_id"))
+    text = _normalize_text(route, event.get("text"))
+    file_ids = _file_ids(event)
+    conversation_type = _conversation_type(event, channel_id)
+    event_id = _first_string(payload.get("event_id"), envelope.get("envelope_id"))
+    message_id = slack_message_id(team_id=team_id, channel_id=channel_id, message_ts=message_ts)
+    origin_id = slack_origin_id(team_id=team_id, channel_id=channel_id, thread_ts=thread_ts)
+
+    origin_metadata = _without_none(
+        {
+            "source": "slack",
+            "route": route,
+            "team_id": team_id,
+            "enterprise_id": enterprise_id,
+            "channel_id": channel_id,
+            "channel_type": conversation_type,
+            "thread_ts": thread_ts,
+            "message_ts": message_ts,
+            "event_ts": event_ts,
+            "event_id": event_id,
+            "user_id": user_id,
+            "bot_id": bot_id,
+            "file_ids": list(file_ids) if file_ids else None,
+        }
+    )
+
+    return SlackTurn(
+        route=route,
+        team_id=team_id,
+        enterprise_id=enterprise_id,
+        channel_id=channel_id,
+        thread_ts=thread_ts,
+        message_ts=message_ts,
+        event_ts=event_ts,
+        user_id=user_id,
+        bot_id=bot_id,
+        text=text,
+        message_id=message_id,
+        origin_id=origin_id,
+        origin_metadata=origin_metadata,
+        context_refs=_context_refs(
+            team_id=team_id,
+            channel_id=channel_id,
+            conversation_type=conversation_type,
+            thread_ts=thread_ts,
+            user_id=user_id,
+            file_ids=file_ids,
+        ),
+        raw_event=event,
+        raw_payload=payload,
+        event_id=event_id,
+        file_ids=file_ids,
+    )
+
+
+def slack_message_id(*, team_id: str, channel_id: str, message_ts: str) -> str:
+    """Return a deterministic AgentFlow message id for a Slack message/event."""
+    digest = hashlib.sha256(f"{team_id}|{channel_id}|{message_ts}".encode()).hexdigest()[:32]
+    return f"slack_msg_{digest}"
+
+
+def slack_origin_id(*, team_id: str, channel_id: str, thread_ts: str) -> str:
+    """Return a deterministic conversation origin id for a Slack thread."""
+    value = f"slack:{team_id}:{channel_id}:{thread_ts}"
+    if len(value) <= 255:
+        return value
+    digest = hashlib.sha256(value.encode()).hexdigest()
+    return f"slack_thread_{digest}"
+
+
+def _payload_from_envelope(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = envelope.get("payload")
+    if isinstance(payload, Mapping):
+        return payload
+    return envelope
+
+
+def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
+    event_type = _first_string(event.get("type"))
+    if event_type == "app_mention":
+        return "app_mention"
+    if event_type == "assistant_thread_started":
+        return "assistant_thread_started"
+    if event_type == "assistant_thread_context_changed":
+        return "assistant_thread_context_changed"
+    if event_type == "file_shared":
+        return "file_shared"
+    if event_type != "message":
+        return None
+    subtype = _first_string(event.get("subtype"))
+    if subtype in _IGNORED_MESSAGE_SUBTYPES or _first_string(event.get("bot_id")):
+        return None
+    channel_type = _first_string(event.get("channel_type"))
+    channel_id = _first_string(event.get("channel"))
+    if channel_type == "im" or (channel_id and channel_id.startswith("D")):
+        return "message.im"
+    return None
+
+
+def _assistant_thread(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    assistant_thread = event.get("assistant_thread")
+    return assistant_thread if isinstance(assistant_thread, Mapping) else {}
+
+
+def _resolve_channel_id(event: Mapping[str, Any]) -> str | None:
+    assistant_thread = _assistant_thread(event)
+    return _first_string(
+        event.get("channel"),
+        event.get("channel_id"),
+        assistant_thread.get("channel_id"),
+        assistant_thread.get("channel"),
+    )
+
+
+def _resolve_thread_ts(event: Mapping[str, Any]) -> str | None:
+    assistant_thread = _assistant_thread(event)
+    return _first_string(
+        event.get("thread_ts"),
+        assistant_thread.get("thread_ts"),
+        event.get("ts"),
+        event.get("event_ts"),
+        assistant_thread.get("ts"),
+    )
+
+
+def _resolve_message_ts(event: Mapping[str, Any], thread_ts: str | None) -> str | None:
+    assistant_thread = _assistant_thread(event)
+    return _first_string(
+        event.get("ts"),
+        event.get("message_ts"),
+        assistant_thread.get("thread_ts"),
+        event.get("event_ts"),
+        thread_ts,
+    )
+
+
+def _resolve_team_id(payload: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+    return (
+        _first_string(
+            event.get("team"),
+            event.get("team_id"),
+            payload.get("team_id"),
+            payload.get("team"),
+            _first_authorization_value(payload, "team_id"),
+        )
+        or "unknown_team"
+    )
+
+
+def _first_authorization_value(payload: Mapping[str, Any], key: str) -> Any:
+    authorizations = payload.get("authorizations")
+    if not isinstance(authorizations, list):
+        return None
+    for authorization in authorizations:
+        if isinstance(authorization, Mapping) and authorization.get(key):
+            return authorization[key]
+    return None
+
+
+def _first_string(*values: Any) -> str | None:
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, str):
+            if value:
+                return value
+            continue
+        if isinstance(value, int):
+            return str(value)
+    return None
+
+
+def _normalize_text(route: SlackRoute, raw_text: Any) -> str:
+    text = raw_text if isinstance(raw_text, str) else ""
+    if route == "app_mention":
+        text = _LEADING_MENTION_RE.sub("", text)
+    return text.strip()
+
+
+def _file_ids(event: Mapping[str, Any]) -> tuple[str, ...]:
+    ids: list[str] = []
+    direct_file_id = _first_string(event.get("file_id"))
+    if direct_file_id:
+        ids.append(direct_file_id)
+
+    files = event.get("files")
+    if isinstance(files, list):
+        for item in files:
+            if not isinstance(item, Mapping):
+                continue
+            file_id = _first_string(item.get("id"))
+            if file_id:
+                ids.append(file_id)
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for file_id in ids:
+        if file_id in seen:
+            continue
+        seen.add(file_id)
+        unique.append(file_id)
+    return tuple(unique)
+
+
+def _conversation_type(event: Mapping[str, Any], channel_id: str) -> str:
+    channel_type = _first_string(event.get("channel_type"))
+    if channel_type == "im" or channel_id.startswith("D"):
+        return "direct_message"
+    if channel_type == "mpim" or channel_id.startswith("G"):
+        return "private_channel"
+    if channel_type == "channel" or channel_id.startswith("C"):
+        return "public_channel"
+    return channel_type or "channel"
+
+
+def _context_refs(
+    *,
+    team_id: str,
+    channel_id: str,
+    conversation_type: str,
+    thread_ts: str,
+    user_id: str | None,
+    file_ids: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = [
+        {
+            "ref_system": "slack",
+            "ref_type": conversation_type,
+            "ref_id": channel_id,
+            "label": channel_id,
+            "metadata": {
+                "team_id": team_id,
+                "conversation_id": channel_id,
+                "conversation_type": conversation_type,
+                "thread_ts": thread_ts,
+            },
+        }
+    ]
+    if user_id:
+        refs.append(
+            {
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": user_id,
+                "label": user_id,
+                "metadata": {
+                    "team_id": team_id,
+                    "conversation_id": channel_id,
+                    "conversation_type": conversation_type,
+                    "thread_ts": thread_ts,
+                    "user_id": user_id,
+                },
+            }
+        )
+    for file_id in file_ids:
+        refs.append(
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": file_id,
+                "label": file_id,
+                "metadata": {
+                    "team_id": team_id,
+                    "conversation_id": channel_id,
+                    "conversation_type": conversation_type,
+                    "thread_ts": thread_ts,
+                    "file_id": file_id,
+                },
+            }
+        )
+    return refs
+
+
+def _without_none(values: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in values.items() if value is not None}

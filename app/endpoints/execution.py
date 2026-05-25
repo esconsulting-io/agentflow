@@ -122,6 +122,7 @@ from framework.prompts.runtime_blocks import (
 from framework.prompts.system_context import conversation_summary_event
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_chat_runtime import consume_agent_chat_stream
 from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -912,7 +913,12 @@ def _error_info_from_event(event: Any) -> dict[str, Any]:
     content = _event_content(event)
     if isinstance(content, dict):
         error_type = content.get("error_type") or "ExecutionError"
-        error_message = content.get("error_message") or content.get("message") or str(content)
+        if "error_message" in content and content.get("error_message") is not None:
+            error_message = content["error_message"]
+        elif "message" in content and content.get("message") is not None:
+            error_message = content["message"]
+        else:
+            error_message = str(content)
     else:
         error_type = "ExecutionError"
         error_message = str(content) if content is not None else "Execution failed"
@@ -1663,88 +1669,29 @@ async def _consume_detached_chat_stream(
     schedule_memory: bool = True,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection."""
-    final_status = "completed"
-    error_info: dict[str, Any] | None = None
     watchdog = await _get_detached_run_watchdog(root_call_id)
-    try:
-        async for event in event_generator:
-            # The run emitted an event: stamp progress for the inactivity
-            # watchdog. One lock-free event-loop-clock store on the
-            # chokepoint every detached-run event already passes through.
-            if watchdog is not None:
-                watchdog.note_progress()
-            await _record_conversation_run_event_markers(
-                event=event,
-                conversation_id=conversation_id,
-                user_id=user_id,
-                run_id=conversation_run_id,
-            )
-            if _is_root_error_event(event, root_call_id):
-                error_info = _error_info_from_event(event)
-                final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
-            elif end_error_info := _root_end_error_info(event, root_call_id):
-                error_info = end_error_info
-                final_status = "failed"
-            await relay.publish(event)
-    except asyncio.CancelledError:
-        final_status = "cancelled"
-        error_info = {
-            "error_type": "CancelledError",
-            "error_message": "Detached chat execution was cancelled.",
-            "root_call_id": root_call_id,
-        }
-        raise
-    except Exception as e:  # noqa: BLE001 — publish a terminal error event instead of killing the relay
-        logger.exception("Detached chat execution failed")
-        final_status = "failed"
-        error_info = {
-            "error_type": redact_text(type(e).__name__, max_chars=256),
-            "error_message": redact_text(str(e)),
-            "root_call_id": root_call_id,
-        }
-        await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
-    finally:
-        try:
-            try:
-                await _finish_conversation_run_best_effort(
-                    run_id=conversation_run_id,
-                    in_progress_marker_id=in_progress_marker_id,
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    status=final_status,
-                    error_info=error_info,
-                )
-            finally:
-                # Release the dedup lock unconditionally: ``_finish_conversation_run_best_effort``
-                # can be interrupted by ``CancelledError`` (a ``BaseException`` not caught
-                # by its inner ``except Exception`` guards), and we must not leave the lock
-                # held until TTL — that would block legitimate client retries.
-                if request_lock_acquired and request_lock_key is not None:
-                    try:
-                        await release_request_lock(
-                            tenant_name,
-                            request_lock_key[0],
-                            request_lock_key[1],
-                            owner_token=request_lock_owner_token,
-                        )
-                    except Exception as e:  # noqa: BLE001 — background cleanup should not mask finalization
-                        logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
-                if schedule_memory and final_status == "completed" and user_id:
-                    schedule_memory_creation(
-                        conversation_id,
-                        user_id,
-                        tenant_name,
-                        agent_id=agent_id,
-                    )
-        finally:
-            try:
-                await relay.finish()
-            finally:
-                # The run reached a terminal state (normal completion, error,
-                # or cancellation — including an idle-cancel that the watchdog
-                # itself triggered). Remove and disarm it so no idle task is
-                # left dangling and a reused root_call_id can't inherit it.
-                await _finish_detached_run_watchdog(root_call_id)
+    await consume_agent_chat_stream(
+        event_generator=event_generator,
+        sink=relay,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        tenant_name=tenant_name,
+        agent_id=agent_id,
+        root_call_id=root_call_id,
+        request_lock_acquired=request_lock_acquired,
+        request_lock_key=request_lock_key,
+        request_lock_owner_token=request_lock_owner_token,
+        conversation_run_id=conversation_run_id,
+        in_progress_marker_id=in_progress_marker_id,
+        schedule_memory=schedule_memory,
+        watchdog=watchdog,
+        finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
+        error_event_factory=_detached_stream_error_payload,
+        finish_run_func=_finish_conversation_run_best_effort,
+        release_lock_func=release_request_lock,
+        schedule_memory_func=schedule_memory_creation,
+        record_markers_func=_record_conversation_run_event_markers,
+    )
 
 
 # --- Context preload ---

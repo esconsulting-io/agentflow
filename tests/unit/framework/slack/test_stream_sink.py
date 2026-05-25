@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import pytest
+
+from config.settings import settings
+from framework.slack.stream_sink import SlackStreamSink
+
+pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+
+
+class StreamingSlackClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    async def chat_startStream(self, **kwargs):
+        self.calls.append(("chat.startStream", kwargs))
+        return {"ok": True, "ts": "1737679000.000001"}
+
+    async def chat_appendStream(self, **kwargs):
+        self.calls.append(("chat.appendStream", kwargs))
+        return {"ok": True}
+
+    async def chat_stopStream(self, **kwargs):
+        self.calls.append(("chat.stopStream", kwargs))
+        return {"ok": True}
+
+
+class PostMessageOnlySlackClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    async def chat_postMessage(self, **kwargs):
+        self.calls.append(("chat.postMessage", kwargs))
+        return {"ok": True, "ts": "1737679000.000002"}
+
+
+class UnsupportedStreamingSlackClient(PostMessageOnlySlackClient):
+    async def chat_startStream(self, **kwargs):
+        self.calls.append(("chat.startStream", kwargs))
+        return {"ok": False, "error": "unknown_method"}
+
+
+async def test_stream_sink_coalesces_append_stream_calls() -> None:
+    client = StreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456", coalesce_chars=10)
+
+    await sink.start()
+    await sink.append("hello")
+    await sink.append(" world")
+    await sink.append("!")
+    await sink.finish()
+
+    assert client.calls == [
+        ("chat.startStream", {"channel": "D123", "thread_ts": "1737678000.123456"}),
+        (
+            "chat.appendStream",
+            {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello world"},
+        ),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "!"}),
+        ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
+    ]
+
+
+async def test_stream_sink_falls_back_to_single_post_message_when_stream_methods_are_missing() -> None:
+    client = PostMessageOnlySlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456", coalesce_chars=5)
+
+    await sink.append("hello")
+    await sink.append(" world")
+    await sink.finish()
+
+    assert sink.fallback_to_post_message is True
+    assert client.calls == [
+        (
+            "chat.postMessage",
+            {"channel": "D123", "thread_ts": "1737678000.123456", "text": "hello world"},
+        )
+    ]
+
+
+async def test_stream_sink_falls_back_when_start_stream_returns_unsupported_error() -> None:
+    client = UnsupportedStreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="C123", thread_ts="1737678000.123456")
+
+    await sink.append("fallback text")
+    await sink.finish()
+
+    assert client.calls == [
+        ("chat.startStream", {"channel": "C123", "thread_ts": "1737678000.123456"}),
+        (
+            "chat.postMessage",
+            {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
+        ),
+    ]
+
+
+async def test_stream_sink_applies_broad_mention_policy_to_streamed_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "SLACK_BROAD_MENTION_POLICY", "block")
+    client = StreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", coalesce_chars=1)
+
+    await sink.append("hello <!here> <@U123>")
+    await sink.finish()
+
+    assert client.calls[1] == (
+        "chat.appendStream",
+        {
+            "channel": "D123",
+            "ts": "1737679000.000001",
+            "markdown_text": "hello &lt;!here&gt; <@U123>",
+        },
+    )
+
+
+async def test_stream_sink_applies_broad_mention_policy_to_post_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "SLACK_BROAD_MENTION_POLICY", "block")
+    client = PostMessageOnlySlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123")
+
+    await sink.append("fallback <!channel>")
+    await sink.finish()
+
+    assert client.calls == [
+        (
+            "chat.postMessage",
+            {"channel": "D123", "thread_ts": None, "text": "fallback &lt;!channel&gt;"},
+        )
+    ]

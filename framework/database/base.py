@@ -44,6 +44,7 @@ CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
 CONVERSATION_ATTENTION_PRIORITIES = ("needs_approval", "needs_reply", "needs_review")
 CONVERSATION_ATTENTION_STATUSES = frozenset((*CONVERSATION_ATTENTION_PRIORITIES, "none"))
+SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
@@ -52,6 +53,7 @@ CONVERSATION_ORIGIN_TYPES = frozenset(
         "system_chat",
         "direct_tool_chat",
         "direct_sub_agent_chat",
+        SLACK_THREAD_ORIGIN_TYPE,
     }
 )
 CONVERSATION_GRANT_GRANTEE_TYPES = frozenset({"user", "tenant"})

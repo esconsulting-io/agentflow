@@ -129,6 +129,7 @@ async def ingest_file(
     tenant: str,
     uploaded_by_user_id: str | None = None,
     source: str | None = None,
+    source_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
@@ -142,6 +143,8 @@ async def ingest_file(
         source: Optional provenance tag persisted in attachment metadata.
             ``"chart_png"`` skips vision-LLM analysis on PNG uploads — chart
             screenshots are storage-only and never feed back into agent context.
+        source_metadata: Optional sanitized provenance details for the source
+            system. Callers must not include private URLs or credentials.
 
     Returns:
         Dict with file_id, metadata, and content
@@ -223,6 +226,7 @@ async def ingest_file(
             "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
             "source": source,
+            "source_metadata": source_metadata,
         }
 
         await _save_metadata_or_rollback_s3(
@@ -279,6 +283,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
                 "summary": metadata.get("summary"),
                 "s3_key": metadata.get("s3_key"),
                 "source": metadata.get("source"),
+                "source_metadata": metadata.get("source_metadata"),
                 "content_hash": metadata.get("content_hash"),
             },
             uploaded_at=uploaded_at,

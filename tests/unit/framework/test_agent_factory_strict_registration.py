@@ -60,13 +60,13 @@ def test_register_agent_implementations_uses_decorator_names():
             AgentFactory.register_implementation(name, impl)
 
 
-def test_register_agent_implementations_orders_root_first_then_alphabetical():
-    """Discovery must register the root ``Agent`` (``MainAgent``) ahead of any
-    ``SubAgent`` subclass, then sub-agents in alphabetical order.
+def test_register_agent_implementations_orders_root_agents_first_then_alphabetical():
+    """Discovery must register root ``Agent`` classes ahead of any ``SubAgent``
+    subclass, then keep each group in alphabetical order.
 
     Iteration order on ``AgentFactory.list_implementations()`` reflects
     registration order — downstream code that iterates the factory (e.g.
-    chat-surface tool catalogues) depends on the orchestrator coming first
+    chat-surface tool catalogues) depends on root agents preceding sub-agents
     and the rest being deterministic.
     """
     from agents import register_agent_implementations
@@ -80,19 +80,18 @@ def test_register_agent_implementations_orders_root_first_then_alphabetical():
         registered_names = list(AgentFactory.list_implementations().keys())
         assert registered_names, "register_agent_implementations registered nothing"
 
-        first_name = registered_names[0]
-        first_impl = AgentFactory.list_implementations()[first_name]
-        assert not issubclass(first_impl, SubAgent), (
-            f"first registered agent {first_name!r} is a SubAgent — root Agent must come first"
-        )
+        implementations = AgentFactory.list_implementations()
+        root_agent_names = [name for name in registered_names if not issubclass(implementations[name], SubAgent)]
+        sub_agent_names = [name for name in registered_names if issubclass(implementations[name], SubAgent)]
 
-        sub_agent_names = [
-            name for name in registered_names[1:] if issubclass(AgentFactory.list_implementations()[name], SubAgent)
-        ]
+        assert root_agent_names, "register_agent_implementations registered no root Agent classes"
+        assert root_agent_names[0] == "MainAgent"
+        assert root_agent_names == sorted(root_agent_names), (
+            f"root agents not in alphabetical order: {root_agent_names}"
+        )
         assert sub_agent_names == sorted(sub_agent_names), f"sub-agents not in alphabetical order: {sub_agent_names}"
-        # All sub-agents come after the root Agent — there is no interleaving.
-        assert registered_names[1:] == sub_agent_names, (
-            f"non-sub-agent registered after a sub-agent: {registered_names}"
+        assert registered_names == root_agent_names + sub_agent_names, (
+            f"root agents and sub-agents interleaved: {registered_names}"
         )
     finally:
         AgentFactory.clear_registrations()

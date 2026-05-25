@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+import inspect
+from typing import Any
+
+from config.settings import settings
+from framework.logging.enhanced_logger import get_logger
+from framework.slack.mrkdwn import apply_slack_broad_mention_policy
+
+logger = get_logger()
+
+STREAM_UNSUPPORTED_ERRORS = frozenset(
+    {
+        "method_not_supported",
+        "missing_scope",
+        "not_allowed_token_type",
+        "unknown_method",
+    }
+)
+
+
+class SlackStreamError(RuntimeError):
+    """Raised when a Slack Web API stream call fails."""
+
+
+class SlackStreamUnsupported(SlackStreamError):
+    """Raised when Slack streaming APIs are unavailable for the installed app."""
+
+
+class SlackStreamSink:
+    """Coalesce AgentFlow text deltas into Slack chat streaming Web API calls."""
+
+    def __init__(
+        self,
+        *,
+        slack_client: Any,
+        channel_id: str,
+        thread_ts: str | None = None,
+        coalesce_chars: int = 600,
+        empty_fallback_text: str = "I could not produce a response.",
+    ) -> None:
+        if not channel_id:
+            raise ValueError("channel_id is required")
+        if coalesce_chars < 1:
+            raise ValueError("coalesce_chars must be >= 1")
+        self._slack_client = slack_client
+        self._channel_id = channel_id
+        self._thread_ts = thread_ts
+        self._coalesce_chars = coalesce_chars
+        self._empty_fallback_text = empty_fallback_text
+        self._buffer: list[str] = []
+        self._buffer_chars = 0
+        self._full_text: list[str] = []
+        self._stream_ts: str | None = None
+        self._started = False
+        self._closed = False
+        self._fallback_to_post_message = False
+
+    @property
+    def fallback_to_post_message(self) -> bool:
+        return self._fallback_to_post_message
+
+    @property
+    def stream_ts(self) -> str | None:
+        return self._stream_ts
+
+    async def start(self) -> None:
+        """Start a Slack stream, falling back to postMessage when unsupported."""
+        if self._started or self._closed:
+            return
+        self._started = True
+        try:
+            response = await _call_slack_api(
+                self._slack_client,
+                "chat.startStream",
+                channel=self._channel_id,
+                thread_ts=self._thread_ts,
+            )
+            data = _ensure_ok(response)
+            self._stream_ts = _response_ts(data)
+            if not self._stream_ts:
+                raise SlackStreamUnsupported("chat.startStream response did not include a stream ts")
+        except SlackStreamUnsupported as exc:
+            self._fallback_to_post_message = True
+            logger.info(
+                "Slack chat streaming unavailable; falling back to chat.postMessage",
+                event="slack_stream_fallback",
+                data={"channel_id": self._channel_id, "reason": str(exc)},
+            )
+
+    async def append(self, text: str) -> None:
+        """Buffer text and flush it to Slack when the coalescing threshold is reached."""
+        if self._closed:
+            raise SlackStreamError("Cannot append to a closed Slack stream sink")
+        if not text:
+            return
+
+        self._full_text.append(text)
+        if not self._started:
+            await self.start()
+        if self._fallback_to_post_message:
+            return
+
+        self._buffer.append(text)
+        self._buffer_chars += len(text)
+        if self._buffer_chars >= self._coalesce_chars:
+            await self.flush()
+
+    async def flush(self) -> None:
+        """Flush buffered text to Slack with chat.appendStream."""
+        if self._fallback_to_post_message or not self._buffer:
+            return
+        if not self._stream_ts:
+            self._fallback_to_post_message = True
+            return
+
+        markdown_text = _outbound_slack_text("".join(self._buffer))
+        self._buffer = []
+        self._buffer_chars = 0
+        try:
+            response = await _call_slack_api(
+                self._slack_client,
+                "chat.appendStream",
+                channel=self._channel_id,
+                ts=self._stream_ts,
+                markdown_text=markdown_text,
+            )
+            _ensure_ok(response)
+        except SlackStreamUnsupported as exc:
+            self._fallback_to_post_message = True
+            logger.info(
+                "Slack chat.appendStream unavailable; falling back to chat.postMessage",
+                event="slack_stream_fallback",
+                data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
+            )
+
+    async def finish(self) -> None:
+        """Flush and close the stream, or post a single fallback message."""
+        if self._closed:
+            return
+        self._closed = True
+
+        if not self._started:
+            await self.start()
+
+        if self._fallback_to_post_message:
+            await self._post_message_fallback()
+            return
+
+        await self.flush()
+        if not self._stream_ts:
+            await self._post_message_fallback()
+            return
+
+        try:
+            response = await _call_slack_api(
+                self._slack_client,
+                "chat.stopStream",
+                channel=self._channel_id,
+                ts=self._stream_ts,
+            )
+            _ensure_ok(response)
+        except SlackStreamUnsupported as exc:
+            self._fallback_to_post_message = True
+            logger.info(
+                "Slack chat.stopStream unavailable; falling back to chat.postMessage",
+                event="slack_stream_fallback",
+                data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
+            )
+            await self._post_message_fallback()
+
+    async def _post_message_fallback(self) -> None:
+        text = "".join(self._full_text).strip() or self._empty_fallback_text
+        await post_slack_message(
+            self._slack_client,
+            channel_id=self._channel_id,
+            thread_ts=self._thread_ts,
+            text=text,
+        )
+
+
+async def post_slack_message(slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str) -> None:
+    """Post a single Slack message using the same client compatibility path as streams."""
+    response = await _call_slack_api(
+        slack_client,
+        "chat.postMessage",
+        channel=channel_id,
+        thread_ts=thread_ts,
+        text=_outbound_slack_text(text),
+    )
+    _ensure_ok(response)
+
+
+def _outbound_slack_text(text: str) -> str:
+    return apply_slack_broad_mention_policy(text, policy=settings.SLACK_BROAD_MENTION_POLICY)
+
+
+async def _call_slack_api(slack_client: Any, method_name: str, **kwargs: Any) -> Mapping[str, Any]:
+    sdk_method_name = method_name.replace(".", "_")
+    method = getattr(slack_client, sdk_method_name, None)
+    if method is not None:
+        try:
+            return _response_mapping(await _maybe_await(method(**kwargs)))
+        except Exception as exc:
+            raise _classify_slack_exception(exc, method_name) from exc
+
+    api_call = getattr(slack_client, "api_call", None)
+    if api_call is None:
+        raise SlackStreamUnsupported(f"Slack client does not expose {sdk_method_name} or api_call")
+    try:
+        return _response_mapping(await _maybe_await(api_call(method_name, json=kwargs)))
+    except Exception as exc:
+        raise _classify_slack_exception(exc, method_name) from exc
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+def _ensure_ok(response: Mapping[str, Any]) -> Mapping[str, Any]:
+    if response.get("ok", True) is not False:
+        return response
+    error = str(response.get("error") or "slack_api_error")
+    if error in STREAM_UNSUPPORTED_ERRORS:
+        raise SlackStreamUnsupported(error)
+    raise SlackStreamError(error)
+
+
+def _response_mapping(response: Any) -> Mapping[str, Any]:
+    if response is None:
+        return {}
+    if isinstance(response, Mapping):
+        return response
+    data = getattr(response, "data", None)
+    if isinstance(data, Mapping):
+        return data
+    return {}
+
+
+def _response_ts(response: Mapping[str, Any]) -> str | None:
+    ts = response.get("ts")
+    if isinstance(ts, str) and ts:
+        return ts
+    message = response.get("message")
+    if isinstance(message, Mapping):
+        message_ts = message.get("ts")
+        if isinstance(message_ts, str) and message_ts:
+            return message_ts
+    return None
+
+
+def _classify_slack_exception(exc: Exception, method_name: str) -> SlackStreamError:
+    error = _exception_error_code(exc)
+    if error in STREAM_UNSUPPORTED_ERRORS:
+        return SlackStreamUnsupported(f"{method_name}: {error}")
+    return SlackStreamError(f"{method_name}: {error or exc}")
+
+
+def _exception_error_code(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    if isinstance(response, Mapping):
+        value = response.get("error")
+        return str(value) if value else None
+    data = getattr(response, "data", None)
+    if isinstance(data, Mapping):
+        value = data.get("error")
+        return str(value) if value else None
+    value = getattr(exc, "error", None)
+    return str(value) if value else None

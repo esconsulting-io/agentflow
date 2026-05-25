@@ -1,0 +1,473 @@
+"""Transport-neutral agent chat runtime helpers.
+
+This module owns the durable bookkeeping that happens while an agent event
+stream is consumed. HTTP SSE and Slack Socket Mode can use different delivery
+sinks without forking conversation-run finalization, interaction markers, or
+request-lock cleanup.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+import contextlib
+from dataclasses import dataclass
+from typing import Any, Protocol
+import uuid
+
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.security.redaction import redact_text
+from framework.services.conversation_service import ConversationService
+from framework.utils.request_dedup import release_request_lock
+
+logger = get_logger()
+
+_USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(
+    event_type.value if isinstance(event_type, EventType) else str(event_type)
+    for event_type in USER_INTERACTION_EVENT_TYPES
+)
+
+
+class AgentChatEventSink(Protocol):
+    """Delivery target for an agent event stream."""
+
+    async def publish(self, event: Any) -> None:
+        """Publish one event to the transport."""
+
+    async def finish(self) -> None:
+        """Signal transport completion."""
+
+
+class ChatRuntimeWatchdog(Protocol):
+    """Optional detached-run progress hook."""
+
+    def note_progress(self) -> None:
+        """Mark progress for the owning transport watchdog."""
+
+
+@dataclass(slots=True)
+class AgentChatConsumptionResult:
+    """Terminal status for a consumed agent stream."""
+
+    status: str
+    error_info: dict[str, Any] | None
+    sink_failed: bool = False
+
+
+def conversation_run_marker_id(run_id: str, suffix: str) -> str:
+    return f"cm_{suffix}_{run_id}"
+
+
+def conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
+    key = f"{conversation_id}:{kind}:{request_id}"
+    return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
+def event_type_value(event: Any) -> str | None:
+    if isinstance(event, Event):
+        raw_type = event.type.value if isinstance(event.type, EventType) else event.type
+        return raw_type if isinstance(raw_type, str) else None
+    if isinstance(event, dict):
+        raw_type = event.get("type")
+        return raw_type if isinstance(raw_type, str) else None
+    return None
+
+
+def event_content(event: Any) -> Any:
+    if isinstance(event, Event):
+        return event.content
+    if isinstance(event, dict):
+        return event.get("content")
+    return None
+
+
+def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
+    if isinstance(event, Event):
+        return event.call_id, event.parent_call_id, event.root_call_id
+    if isinstance(event, dict):
+        return event.get("call_id"), event.get("parent_call_id"), event.get("root_call_id")
+    return None, None, None
+
+
+def extract_event_request_id(event: Any) -> str | None:
+    content = event_content(event)
+    if not isinstance(content, dict):
+        return None
+    raw_id = content.get("id") or content.get("request_id")
+    return raw_id if isinstance(raw_id, str) and raw_id else None
+
+
+def error_info_from_event(event: Any) -> dict[str, Any]:
+    content = event_content(event)
+    if isinstance(content, dict):
+        error_type = content.get("error_type") or "ExecutionError"
+        if "error_message" in content and content.get("error_message") is not None:
+            error_message = content["error_message"]
+        elif "message" in content and content.get("message") is not None:
+            error_message = content["message"]
+        else:
+            error_message = str(content)
+    else:
+        error_type = "ExecutionError"
+        error_message = str(content) if content is not None else "Execution failed"
+    call_id, parent_call_id, root_call_id = event_call_ids(event)
+    return {
+        "error_type": redact_text(str(error_type), max_chars=256),
+        "error_message": redact_text(str(error_message)),
+        "call_id": call_id,
+        "parent_call_id": parent_call_id,
+        "root_call_id": root_call_id,
+    }
+
+
+def is_root_error_event(event: Any, root_call_id: str | None) -> bool:
+    if event_type_value(event) != EventType.ERROR.value:
+        return False
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
+
+
+def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict) or "error_message" not in result:
+        return None
+    if "error_type" not in result and result.get("success") is not False:
+        return None
+    return {
+        "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),
+        "error_message": redact_text(str(result["error_message"])),
+    }
+
+
+def root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    if event_type_value(event) != EventType.END.value:
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    content = event_content(event)
+    if not isinstance(content, dict):
+        return None
+    error_info = error_info_from_end_result(content.get("result"))
+    if error_info is None:
+        return None
+    return {
+        **error_info,
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
+def derive_run_status_from_events(
+    events: list[dict[str, Any]],
+    *,
+    root_call_id: str | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    for event in reversed(events):
+        if is_root_error_event(event, root_call_id):
+            error_info = error_info_from_event(event)
+            if error_info.get("error_type") == "OperationCancelled":
+                return "cancelled", error_info
+            return "failed", error_info
+        if end_error_info := root_end_error_info(event, root_call_id):
+            return "failed", end_error_info
+    return "completed", None
+
+
+async def start_conversation_run_best_effort(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    user_id: str | None,
+    agent_id: str,
+    stream: bool,
+    origin_type: str,
+    client_call_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Persist root run and active marker without blocking chat on marker failures."""
+    try:
+        run = await ConversationService.create_run(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            user_id=user_id,
+            status="running",
+            metadata={
+                "agent_id": agent_id,
+                "stream": stream,
+                "origin_type": origin_type,
+                **({"client_call_id": client_call_id} if client_call_id else {}),
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
+        )
+        return None, None
+
+    marker_id = conversation_run_marker_id(run.id, "run")
+    try:
+        await ConversationService.create_marker(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind="in_progress",
+            source_type="conversation_run",
+            source_id=run.id,
+            severity="info",
+            value={
+                "run_id": run.id,
+                "root_call_id": root_call_id,
+                **({"client_call_id": client_call_id} if client_call_id else {}),
+                "message_id": message_id,
+                "agent_id": agent_id,
+            },
+            marker_id=marker_id,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to create in_progress marker for conversation run {run.id}: {e}")
+        marker_id = None
+    return run.id, marker_id
+
+
+async def finish_conversation_run_best_effort(
+    *,
+    run_id: str | None,
+    in_progress_marker_id: str | None,
+    conversation_id: str,
+    user_id: str | None,
+    status: str,
+    error_info: dict[str, Any] | None = None,
+) -> None:
+    """Finalize the root run and resolve/projection markers."""
+    if run_id is None:
+        return
+    try:
+        await ConversationService.update_run(run_id, status=status, error_info=error_info)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
+
+    if in_progress_marker_id is not None:
+        try:
+            await ConversationService.resolve_marker(in_progress_marker_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Failed to resolve in_progress marker {in_progress_marker_id}: {e}")
+
+    if status not in {"failed", "cancelled"}:
+        return
+
+    try:
+        await ConversationService.create_marker(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            kind=status,
+            source_type="conversation_run",
+            source_id=run_id,
+            severity="error" if status == "failed" else "warning",
+            value={
+                "run_id": run_id,
+                "error_info": error_info or {},
+            },
+            marker_id=conversation_run_marker_id(run_id, status),
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to create {status} marker for conversation run {run_id}: {e}")
+
+
+async def record_conversation_run_event_markers(
+    *,
+    event: Any,
+    conversation_id: str,
+    user_id: str | None,
+    run_id: str | None,
+) -> None:
+    """Project interaction events into markers for future inbox filters."""
+    raw_event_type = event_type_value(event)
+    if raw_event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
+        return
+
+    request_id = extract_event_request_id(event)
+    if not request_id:
+        return
+
+    if raw_event_type in {EventType.APPROVAL_REQUIRED.value, EventType.QUESTION_REQUIRED.value}:
+        kind = "needs_approval" if raw_event_type == EventType.APPROVAL_REQUIRED.value else "needs_reply"
+        source_type = "approval_request" if kind == "needs_approval" else "question_request"
+        call_id, parent_call_id, root_call_id = event_call_ids(event)
+        try:
+            await ConversationService.create_marker(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                kind=kind,
+                source_type=source_type,
+                source_id=request_id,
+                severity="warning" if kind == "needs_approval" else "info",
+                value={
+                    "request_id": request_id,
+                    "run_id": run_id,
+                    "call_id": call_id,
+                    "parent_call_id": parent_call_id,
+                    "root_call_id": root_call_id,
+                },
+                marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Failed to create {kind} marker for request {request_id}: {e}")
+        if run_id is not None:
+            with contextlib.suppress(Exception):
+                await ConversationService.update_run(run_id, status="waiting_for_user")
+        return
+
+    kind = "needs_approval" if raw_event_type.startswith("approval_") else "needs_reply"
+    marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
+    try:
+        await ConversationService.resolve_marker(marker_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to resolve {kind} marker {marker_id}: {e}")
+    if run_id is not None:
+        with contextlib.suppress(Exception):
+            await ConversationService.update_run(run_id, status="running")
+
+
+async def consume_agent_chat_stream(
+    *,
+    event_generator: Any,
+    sink: AgentChatEventSink,
+    conversation_id: str,
+    user_id: str | None,
+    tenant_name: str,
+    agent_id: str | None,
+    root_call_id: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+    conversation_run_id: str | None,
+    in_progress_marker_id: str | None,
+    schedule_memory: bool = True,
+    watchdog: ChatRuntimeWatchdog | None = None,
+    finish_watchdog: Any | None = None,
+    error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
+    finish_run_func: Callable[..., Any] | None = None,
+    release_lock_func: Callable[..., Any] | None = None,
+    schedule_memory_func: Callable[..., Any] | None = None,
+    record_markers_func: Callable[..., Any] | None = None,
+) -> AgentChatConsumptionResult:
+    """Consume an agent stream while preserving durable run cleanup.
+
+    Sink delivery is best-effort: a transport failure should not cancel the
+    agent run or prevent the assistant turn from being persisted.
+    """
+    final_status = "completed"
+    error_info: dict[str, Any] | None = None
+    sink_failed = False
+    finish_run = finish_run_func or finish_conversation_run_best_effort
+    release_lock = release_lock_func or release_request_lock
+    schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
+    record_markers = record_markers_func or record_conversation_run_event_markers
+    try:
+        async for event in event_generator:
+            if watchdog is not None:
+                watchdog.note_progress()
+            await record_markers(
+                event=event,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                run_id=conversation_run_id,
+            )
+            if is_root_error_event(event, root_call_id):
+                error_info = error_info_from_event(event)
+                final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
+            elif end_error_info := root_end_error_info(event, root_call_id):
+                error_info = end_error_info
+                final_status = "failed"
+            if not sink_failed:
+                try:
+                    await sink.publish(event)
+                except Exception as sink_exc:  # noqa: BLE001
+                    sink_failed = True
+                    logger.warning(
+                        f"Agent chat event sink failed for conversation_id={conversation_id} "
+                        f"root_call_id={root_call_id}: {sink_exc}",
+                        exc_info=True,
+                    )
+    except asyncio.CancelledError:
+        final_status = "cancelled"
+        error_info = {
+            "error_type": "CancelledError",
+            "error_message": "Detached chat execution was cancelled.",
+            "root_call_id": root_call_id,
+        }
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.exception("Detached chat execution failed")
+        final_status = "failed"
+        error_info = {
+            "error_type": redact_text(type(e).__name__, max_chars=256),
+            "error_message": redact_text(str(e)),
+            "root_call_id": root_call_id,
+        }
+        if error_event_factory is not None and not sink_failed:
+            try:
+                await sink.publish(error_event_factory(root_call_id, error_info))
+            except Exception as sink_exc:  # noqa: BLE001
+                sink_failed = True
+                logger.warning(
+                    f"Agent chat event sink failed while publishing terminal error "
+                    f"for conversation_id={conversation_id} root_call_id={root_call_id}: {sink_exc}",
+                    exc_info=True,
+                )
+    finally:
+        try:
+            try:
+                await finish_run(
+                    run_id=conversation_run_id,
+                    in_progress_marker_id=in_progress_marker_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    status=final_status,
+                    error_info=error_info,
+                )
+            finally:
+                if request_lock_acquired and request_lock_key is not None:
+                    try:
+                        await release_lock(
+                            tenant_name,
+                            request_lock_key[0],
+                            request_lock_key[1],
+                            owner_token=request_lock_owner_token,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
+                if schedule_memory and final_status == "completed" and user_id:
+                    schedule_memory_creation_func(
+                        conversation_id,
+                        user_id,
+                        tenant_name,
+                        agent_id=agent_id,
+                    )
+        finally:
+            try:
+                with contextlib.suppress(Exception):
+                    await sink.finish()
+            finally:
+                if finish_watchdog is not None:
+                    await finish_watchdog()
+
+    return AgentChatConsumptionResult(status=final_status, error_info=error_info, sink_failed=sink_failed)
+
+
+async def resolve_agent_db_id_by_name_or_id(agent_ref: str) -> str | None:
+    """Resolve a configured agent id/name without importing API endpoint helpers."""
+    db = await get_database()
+    agent = await db.get_agent(agent_ref)
+    if agent is not None:
+        return agent.id
+    agents = await db.list_agents()
+    for candidate in agents:
+        if candidate.name == agent_ref:
+            return candidate.id
+    return None

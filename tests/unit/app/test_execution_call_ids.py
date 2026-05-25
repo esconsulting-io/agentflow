@@ -80,3 +80,21 @@ def test_derive_run_status_fails_on_root_error_only():
 
     assert status == "failed"
     assert error_info is not None
+
+
+def test_derive_run_status_preserves_explicit_empty_root_error_message():
+    status, error_info = _derive_run_status_from_events(
+        [
+            {
+                "type": "error",
+                "call_id": "root_call",
+                "root_call_id": "root_call",
+                "content": {"error_type": "ValueError", "error_message": ""},
+            }
+        ],
+        root_call_id="root_call",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["error_message"] == ""

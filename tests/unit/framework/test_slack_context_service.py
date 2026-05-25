@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+import httpx
 import pytest
 
 from framework.services import slack_context_service
@@ -64,6 +67,250 @@ async def test_slack_user_context_uses_dm_conversation_when_provided(monkeypatch
     assert "Can you look at &lt;escalation&gt; &amp; status?" in result[0]["content"]
     assert result[1]["type"] == "user"
     assert "dana@example.com" in result[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            method = url.rsplit("/", 1)[-1]
+            calls.append((method, params or {}))
+            assert headers == {"Authorization": "Bearer xoxb-token"}
+            if method == "conversations.history":
+                return FakeResponse(
+                    {
+                        "ok": True,
+                        "messages": [
+                            {
+                                "user": "U123",
+                                "text": "Can you review <launch> & risks?",
+                            }
+                        ],
+                    }
+                )
+            if method == "users.info":
+                return FakeResponse(
+                    {
+                        "ok": True,
+                        "user": {
+                            "id": params["user"],
+                            "name": "dana",
+                            "profile": {
+                                "display_name": "Dana",
+                                "real_name": "Dana Example",
+                                "email": "dana@example.com",
+                            },
+                        },
+                    }
+                )
+            if method == "files.info":
+                return FakeResponse(
+                    {
+                        "ok": True,
+                        "file": {
+                            "id": params["file"],
+                            "title": "Launch brief",
+                            "name": "launch.md",
+                            "mimetype": "text/markdown",
+                            "size": 128,
+                            "url_private": "https://files.slack.com/private-url",
+                        },
+                    }
+                )
+            raise AssertionError(f"Unexpected Slack API method {method}")
+
+    class FakeService:
+        async def get_installation_tokens(self, tenant_id, slack_team_id):
+            assert tenant_id == "tenant-a"
+            assert slack_team_id == "T123"
+            return SimpleNamespace(bot_token="xoxb-token")
+
+    async def fail_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("direct Slack refs should not call GraphQL")
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fail_execute_graphql)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "public_channel",
+                "ref_id": "C123",
+                "label": "launch",
+                "metadata": {"team_id": "T123"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": "U123",
+                "label": "Dana",
+                "metadata": {"team_id": "T123"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F123",
+                "label": "Launch brief",
+                "metadata": {"team_id": "T123"},
+            },
+        ]
+    )
+
+    assert [entity["type"] for entity in result] == ["channel", "user", "file"]
+    assert "Can you review &lt;launch&gt; &amp; risks?" in result[0]["content"]
+    assert "dana@example.com" in result[1]["content"]
+    assert "Launch brief" in result[2]["content"]
+    assert "files.slack.com" not in result[2]["content"]
+    assert [call[0] for call in calls] == ["conversations.history", "users.info", "users.info", "files.info"]
+
+
+@pytest.mark.asyncio
+async def test_direct_slack_context_skips_failed_user_ref(monkeypatch):
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            method = url.rsplit("/", 1)[-1]
+            if method == "users.info":
+                return FakeResponse({"ok": False, "error": "user_not_found"})
+            if method == "files.info":
+                return FakeResponse({"ok": True, "file": {"id": params["file"], "title": "Launch brief"}})
+            raise AssertionError(f"Unexpected Slack API method {method}")
+
+    class FakeService:
+        async def get_installation_tokens(self, tenant_id, slack_team_id):
+            assert tenant_id == "tenant-a"
+            assert slack_team_id == "T123"
+            return SimpleNamespace(bot_token="xoxb-token")
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "user",
+                "ref_id": "U404",
+                "label": "Missing user",
+                "metadata": {"team_id": "T123"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F123",
+                "label": "Launch brief",
+                "metadata": {"team_id": "T123"},
+            },
+        ]
+    )
+
+    assert [entity["type"] for entity in result] == ["file"]
+    assert result[0]["id"] == "F123"
+
+
+@pytest.mark.asyncio
+async def test_direct_slack_channel_context_survives_profile_http_error(monkeypatch):
+    request = httpx.Request("GET", "https://slack.com/api/users.info")
+
+    class FakeResponse:
+        def __init__(self, payload=None, *, status_error=False):
+            self._payload = payload or {}
+            self._status_error = status_error
+
+        def raise_for_status(self):
+            if self._status_error:
+                response = httpx.Response(500, request=request)
+                raise httpx.HTTPStatusError("Slack unavailable", request=request, response=response)
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            method = url.rsplit("/", 1)[-1]
+            if method == "conversations.history":
+                return FakeResponse({"ok": True, "messages": [{"user": "U123", "text": "Still include this"}]})
+            if method == "users.info":
+                return FakeResponse(status_error=True)
+            raise AssertionError(f"Unexpected Slack API method {method}")
+
+    class FakeService:
+        async def get_installation_tokens(self, tenant_id, slack_team_id):
+            assert tenant_id == "tenant-a"
+            assert slack_team_id == "T123"
+            return SimpleNamespace(bot_token="xoxb-token")
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "public_channel",
+                "ref_id": "C123",
+                "label": "launch",
+                "metadata": {"team_id": "T123"},
+            }
+        ]
+    )
+
+    assert len(result) == 1
+    assert result[0]["type"] == "channel"
+    assert "Still include this" in result[0]["content"]
 
 
 @pytest.mark.asyncio

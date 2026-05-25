@@ -338,6 +338,24 @@ class Settings(BaseSettings):
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None
 
+    # Slack Agent OAuth / Events API
+    SLACK_CLIENT_ID: str | None = None
+    SLACK_CLIENT_SECRET: str | None = None
+    SLACK_SIGNING_SECRET: str | None = None
+    SLACK_APP_TOKEN: str | None = None
+    SLACK_REDIRECT_URI: str | None = None
+    SLACK_SOCKET_MODE_ENABLED: bool = False
+    SLACK_DEFAULT_AGENT_REF: str = "SlackAgent"
+    SLACK_EVENT_MAX_AGE_SECONDS: int = 300
+    SLACK_SOCKET_MODE_CONCURRENCY: int = 8
+    SLACK_FILE_MAX_BYTES: int = 5 * 1024 * 1024
+    SLACK_BROAD_MENTION_POLICY: str = "block"
+    SLACK_BOT_SCOPES: str = (
+        "app_mentions:read,assistant:write,channels:read,chat:write,files:read,groups:read,"
+        "im:history,im:read,im:write,mpim:read,usergroups:read,users:read,users:read.email"
+    )
+    SLACK_USER_SCOPES: str | None = None
+
     # Vapi Voice Calling
     VAPI_API_KEY: str | None = None
     VAPI_PHONE_NUMBER_ID: str | None = None

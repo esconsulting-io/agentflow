@@ -32,10 +32,9 @@ def register_agent_implementations() -> None:
 def _discover_agent_implementations() -> tuple[type, ...]:
     """Import ``agents/*.py`` and return decorated Agent/SubAgent classes.
 
-    Ordering: the root ``Agent`` (non-``SubAgent``) classes first, then
-    sub-agents alphabetically. This is a stable structural rule — there
-    is only one root ``Agent`` in production today (``MainAgent``) — so
-    callers iterating ``AgentFactory`` see the orchestrator before any
+    Ordering: root ``Agent`` (non-``SubAgent``) classes first, then
+    sub-agents alphabetically. This is a stable structural rule so callers
+    iterating ``AgentFactory`` see standalone/root agents before any
     sub-agent.
     """
     from framework.agents.agent import Agent
