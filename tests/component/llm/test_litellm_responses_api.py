@@ -504,6 +504,51 @@ class TestStreamAdapter:
         assert meta["reasoning_summary"] == "This is simple arithmetic."
 
     @pytest.mark.asyncio
+    async def test_empty_reasoning_item_without_summary_does_not_abort_stream(self):
+        """Providers may emit hidden reasoning items without public summary text."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", delta="Done")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_empty_reasoning",
+                    output=[
+                        SimpleNamespace(type="reasoning", summary=[], content=[]),
+                        SimpleNamespace(type="message", content=[]),
+                    ],
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert chunks[0].choices[0].delta.content == "Done"
+        assert meta["response_id"] == "resp_empty_reasoning"
+        assert "reasoning_summary" not in meta
+
+    @pytest.mark.asyncio
+    async def test_unsupported_reasoning_payload_still_raises(self):
+        """Non-empty unknown reasoning payloads should still surface provider drift."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_bad_reasoning",
+                    output=[SimpleNamespace(type="reasoning", summary=[SimpleNamespace(value="unknown")])],
+                ),
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(ValueError, match="provider shape regression"):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}):
+                pass
+
+    @pytest.mark.asyncio
     async def test_reasoning_summary_from_bridge_format(self):
         """LiteLLM bridge surfaces reasoning as content[].text (not summary)."""
 

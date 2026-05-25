@@ -3404,28 +3404,37 @@ class LiteLLMService:
         OpenAI/xAI Responses API ships reasoning as ``summary[].text``. The
         LiteLLM bridge can surface the same summary as ``content[].text``.
 
-        If a reasoning output item is present but neither supported text shape
-        is available, raise ``ValueError`` — silently dropping the reasoning
-        would hide a provider-shape regression. Output lists with no reasoning
-        items at all are a normal case (not every turn produces reasoning) and
-        return without modifying ``response_metadata``.
+        Reasoning items may be present with an empty ``summary`` when the
+        provider produced hidden reasoning but no public summary text. Treat
+        those like the no-reasoning-summary case: leave ``response_metadata``
+        unchanged instead of aborting the user-visible stream.
         """
+
         for output_item in output_items:
             if getattr(output_item, "type", "") != "reasoning":
                 continue
-            summary_list = getattr(output_item, "summary", None)
-            texts = [summary.text for summary in summary_list or [] if hasattr(summary, "text") and summary.text]
+            supported_shape_seen = False
+            summary_list = getattr(output_item, "summary", None) or []
+            content_list = []
+            texts: list[str] = []
+            for summary in summary_list:
+                if hasattr(summary, "text"):
+                    supported_shape_seen = True
+                    if summary.text:
+                        texts.append(summary.text)
             if not texts:
-                content_list = getattr(output_item, "content", None)
-                texts = [
-                    content.text
-                    for content in content_list or []
-                    if getattr(content, "type", "") == "output_text" and getattr(content, "text", None)
-                ]
+                content_list = getattr(output_item, "content", None) or []
+                for content in content_list:
+                    if getattr(content, "type", "") == "output_text" and hasattr(content, "text"):
+                        supported_shape_seen = True
+                        if content.text:
+                            texts.append(content.text)
             if not texts:
-                raise ValueError(
-                    "Reasoning output item missing supported summary/content text — provider shape regression"
-                )
+                if (summary_list or content_list) and not supported_shape_seen:
+                    raise ValueError(
+                        "Reasoning output item missing supported summary/content text — provider shape regression"
+                    )
+                continue
             response_metadata["reasoning_summary"] = "\n".join(texts)
             return
 
