@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
 import app.endpoints.conversations as conversations_endpoint
@@ -63,13 +64,14 @@ def test_creation_payload_uses_explicit_origin_columns() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_conversation_resolves_agent_name_before_persisting(monkeypatch) -> None:
-    resolve_agent_db_id = AsyncMock(return_value="314c9222-262c-4110-822f-f81e34b7859f")
+async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> None:
+    require_main_agent = AsyncMock(return_value=SimpleNamespace(_db_agent_id="main-agent-db-id"))
+    get_agent_by_id = AsyncMock()
     create_conversation = AsyncMock(
         return_value=SimpleNamespace(
             id="conv_123",
             title="New Conversation",
-            agent_id="314c9222-262c-4110-822f-f81e34b7859f",
+            agent_id="main-agent-db-id",
             owner_user_id="auth0|alice",
             created_at=datetime(2026, 1, 1, 0, 0, 0),
             updated_at=datetime(2026, 1, 1, 0, 0, 0),
@@ -77,29 +79,97 @@ async def test_create_conversation_resolves_agent_name_before_persisting(monkeyp
             metadata={},
         )
     )
-    monkeypatch.setattr(conversations_endpoint, "resolve_agent_db_id", resolve_agent_db_id)
+    monkeypatch.setattr(conversations_endpoint, "require_main_agent", require_main_agent)
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "create_conversation", create_conversation)
 
     response = await conversations_endpoint.create_conversation(
-        ConversationCreateRequest(agent_id="MainAgent"),
+        ConversationCreateRequest(),
         current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
     )
 
-    resolve_agent_db_id.assert_awaited_once_with("MainAgent")
+    require_main_agent.assert_awaited_once_with()
+    get_agent_by_id.assert_not_awaited()
     create_conversation.assert_awaited_once()
-    assert create_conversation.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
-    assert response.conversation.agent_id == "314c9222-262c-4110-822f-f81e34b7859f"
+    assert create_conversation.await_args.kwargs["agent_id"] == "main-agent-db-id"
+    assert response.conversation.agent_id == "main-agent-db-id"
 
 
 @pytest.mark.asyncio
-async def test_create_conversation_resolves_agent_name_for_origin_dedupe(monkeypatch) -> None:
-    resolve_agent_db_id = AsyncMock(return_value="314c9222-262c-4110-822f-f81e34b7859f")
+async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypatch) -> None:
+    require_main_agent = AsyncMock(return_value=SimpleNamespace(name="MainAgent"))
+    create_conversation = AsyncMock()
+    monkeypatch.setattr(conversations_endpoint, "require_main_agent", require_main_agent)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "create_conversation", create_conversation)
+
+    with pytest.raises(HTTPException) as exc:
+        await conversations_endpoint.create_conversation(
+            ConversationCreateRequest(),
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        )
+
+    assert exc.value.status_code == 500
+    require_main_agent.assert_awaited_once_with()
+    create_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_accepts_explicit_agent_id_before_persisting(monkeypatch) -> None:
+    get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
+    create_conversation = AsyncMock(
+        return_value=SimpleNamespace(
+            id="conv_123",
+            title="New Conversation",
+            agent_id="agent-db-id",
+            owner_user_id="auth0|alice",
+            created_at=datetime(2026, 1, 1, 0, 0, 0),
+            updated_at=datetime(2026, 1, 1, 0, 0, 0),
+            is_active=True,
+            metadata={},
+        )
+    )
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "create_conversation", create_conversation)
+
+    response = await conversations_endpoint.create_conversation(
+        ConversationCreateRequest(agent_id="agent-db-id"),
+        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+    )
+
+    get_agent_by_id.assert_awaited_once_with("agent-db-id")
+    create_conversation.assert_awaited_once()
+    assert create_conversation.await_args.kwargs["agent_id"] == "agent-db-id"
+    assert response.conversation.agent_id == "agent-db-id"
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_rejects_agent_name_before_persisting(monkeypatch) -> None:
+    get_agent_by_id = AsyncMock(side_effect=HTTPException(status_code=404, detail="Agent not found"))
+    create_conversation = AsyncMock()
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "create_conversation", create_conversation)
+
+    with pytest.raises(HTTPException) as exc:
+        await conversations_endpoint.create_conversation(
+            ConversationCreateRequest(agent_id="MainAgent"),
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        )
+
+    assert exc.value.status_code == 404
+    get_agent_by_id.assert_awaited_once_with("MainAgent")
+    create_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monkeypatch) -> None:
+    require_main_agent = AsyncMock(return_value=SimpleNamespace(_db_agent_id="main-agent-db-id"))
+    get_agent_by_id = AsyncMock()
     get_or_create = AsyncMock(
         return_value=(
             SimpleNamespace(
                 id="conv_123",
                 title="New Conversation",
-                agent_id="314c9222-262c-4110-822f-f81e34b7859f",
+                agent_id="main-agent-db-id",
                 owner_user_id="auth0|alice",
                 created_at=datetime(2026, 1, 1, 0, 0, 0),
                 updated_at=datetime(2026, 1, 1, 0, 0, 0),
@@ -109,7 +179,8 @@ async def test_create_conversation_resolves_agent_name_for_origin_dedupe(monkeyp
             True,
         )
     )
-    monkeypatch.setattr(conversations_endpoint, "resolve_agent_db_id", resolve_agent_db_id)
+    monkeypatch.setattr(conversations_endpoint, "require_main_agent", require_main_agent)
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "get_or_create_conversation_by_origin",
@@ -118,25 +189,25 @@ async def test_create_conversation_resolves_agent_name_for_origin_dedupe(monkeyp
 
     response = await conversations_endpoint.create_conversation(
         ConversationCreateRequest(
-            agent_id="MainAgent",
             origin_type="embedded_chat",
             origin_id="external-thread-1",
         ),
         current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
     )
 
-    resolve_agent_db_id.assert_awaited_once_with("MainAgent")
+    require_main_agent.assert_awaited_once_with()
+    get_agent_by_id.assert_not_awaited()
     get_or_create.assert_awaited_once()
-    assert get_or_create.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
-    assert response.conversation.agent_id == "314c9222-262c-4110-822f-f81e34b7859f"
+    assert get_or_create.await_args.kwargs["agent_id"] == "main-agent-db-id"
+    assert response.conversation.agent_id == "main-agent-db-id"
 
 
 @pytest.mark.asyncio
-async def test_list_all_conversations_resolves_agent_name_filter(monkeypatch) -> None:
-    resolve_agent_db_id = AsyncMock(return_value="314c9222-262c-4110-822f-f81e34b7859f")
+async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> None:
+    get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     list_conversations = AsyncMock(return_value=[])
     count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "resolve_agent_db_id", resolve_agent_db_id)
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
@@ -145,7 +216,7 @@ async def test_list_all_conversations_resolves_agent_name_filter(monkeypatch) ->
         current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
         limit=50,
         offset=0,
-        agent_id="MainAgent",
+        agent_id="agent-db-id",
         scope="visible",
         origin_type=None,
         context_ref_system=None,
@@ -156,18 +227,18 @@ async def test_list_all_conversations_resolves_agent_name_filter(monkeypatch) ->
         attention_status=None,
     )
 
-    resolve_agent_db_id.assert_awaited_once_with("MainAgent")
-    assert list_conversations.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
-    assert count_conversations.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
+    get_agent_by_id.assert_awaited_once_with("agent-db-id")
+    assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
+    assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert response.total == 0
 
 
 @pytest.mark.asyncio
-async def test_agent_conversation_list_resolves_agent_name_filter(monkeypatch) -> None:
-    resolve_agent_db_id = AsyncMock(return_value="314c9222-262c-4110-822f-f81e34b7859f")
+async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) -> None:
+    get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     list_conversations = AsyncMock(return_value=[])
     count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "resolve_agent_db_id", resolve_agent_db_id)
+    monkeypatch.setattr(conversations_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
 
@@ -175,14 +246,14 @@ async def test_agent_conversation_list_resolves_agent_name_filter(monkeypatch) -
         limit=50,
         offset=0,
         current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
-        agent_id="MainAgent",
+        agent_id="agent-db-id",
         include_total=True,
         attention_status=None,
     )
 
-    resolve_agent_db_id.assert_awaited_once_with("MainAgent")
-    assert list_conversations.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
-    assert count_conversations.await_args.kwargs["agent_id"] == "314c9222-262c-4110-822f-f81e34b7859f"
+    get_agent_by_id.assert_awaited_once_with("agent-db-id")
+    assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
+    assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert response.total == 0
 
 

@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
 
-import app.endpoints.shared as shared_endpoint
-from app.endpoints.shared import _inject_memory_reminders, _resolve_agent_db_id, resolve_agent_db_id
+from app.endpoints.shared import _inject_memory_reminders, _resolve_agent_db_id
 from tools.conversations._render import CONVERSATION_SECTION_HEADER_PREFIX
 
 
@@ -39,38 +37,6 @@ def test_resolve_agent_db_id_rejects_blank_or_repaired_db_attr():
 def test_resolve_agent_db_id_rejects_non_string_db_attr():
     with pytest.raises(HTTPException):
         _resolve_agent_db_id(SimpleNamespace(_db_agent_id=123), "fallback")
-
-
-@pytest.mark.asyncio
-async def test_resolve_agent_db_id_requires_registry_db_id(monkeypatch):
-    registry = SimpleNamespace(
-        get_agent_by_id=AsyncMock(return_value=None),
-        get_agent_by_name=AsyncMock(return_value=SimpleNamespace(name="MainAgent")),
-    )
-    monkeypatch.setattr(shared_endpoint, "_agent_registry", registry)
-
-    with pytest.raises(HTTPException) as exc:
-        await resolve_agent_db_id("MainAgent")
-
-    assert exc.value.status_code == 500
-
-
-@pytest.mark.asyncio
-async def test_resolve_agent_db_id_resolves_stable_name_to_registry_db_id(monkeypatch):
-    registry = SimpleNamespace(
-        get_agent_by_id=AsyncMock(return_value=None),
-        get_agent_by_name=AsyncMock(
-            return_value=SimpleNamespace(
-                name="MainAgent",
-                _db_agent_id="314c9222-262c-4110-822f-f81e34b7859f",
-            )
-        ),
-    )
-    monkeypatch.setattr(shared_endpoint, "_agent_registry", registry)
-
-    assert await resolve_agent_db_id("MainAgent") == "314c9222-262c-4110-822f-f81e34b7859f"
-    registry.get_agent_by_id.assert_awaited_once_with("MainAgent")
-    registry.get_agent_by_name.assert_awaited_once_with("MainAgent")
 
 
 def test_inject_memory_reminders_returns_none_when_no_results():

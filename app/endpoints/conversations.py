@@ -35,8 +35,9 @@ from app.endpoints.shared import (
     _validate_json_object,
     _validate_origin_string,
     conversation_access_policy_to_grants,
+    get_agent_by_id,
     require_conversation_agent_scope,
-    resolve_agent_db_id,
+    require_main_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent import Agent
@@ -276,7 +277,7 @@ class ConversationCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    agent_id: str
+    agent_id: str | None = None
     title: ConversationTitle | None = None
     metadata: dict[str, Any] | None = None
     origin_type: str = "user_chat"
@@ -309,9 +310,11 @@ class ConversationCreateRequest(BaseModel):
 
     @field_validator("agent_id")
     @classmethod
-    def validate_agent_id(cls, value: str) -> str:
+    def validate_agent_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not isinstance(value, str) or not value or value != value.strip():
-            raise ValueError("'agent_id' must be a non-empty agent id or name")
+            raise ValueError("'agent_id' must be a non-empty canonical id")
         return value
 
 
@@ -320,6 +323,22 @@ _LAST_MESSAGE_AT_DESCRIPTION = (
     "tool/system/sub-agent activity. ``updated_at`` still bumps on every part "
     "insert (sidebar sort + change detection)."
 )
+
+
+async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
+    """Return a canonical DB agent id for conversation persistence."""
+    if agent_id is not None:
+        await get_agent_by_id(agent_id)
+        return agent_id
+
+    agent = await require_main_agent()
+    default_agent_id = getattr(agent, "_db_agent_id", None)
+    if not isinstance(default_agent_id, str) or not default_agent_id or default_agent_id != default_agent_id.strip():
+        raise HTTPException(
+            status_code=500,
+            detail="MainAgent database id must be available before conversation persistence.",
+        )
+    return default_agent_id
 
 
 class ConversationMetadataResponse(BaseModel):
@@ -1238,7 +1257,7 @@ async def create_conversation(
                 status_code=400,
                 detail=f"Unsupported origin_type: {payload.origin_type}",
             )
-        agent_id = await resolve_agent_db_id(payload.agent_id)
+        agent_id = await _conversation_agent_id_or_default(payload.agent_id)
         access_grants = conversation_access_policy_to_grants(
             payload.conversation_access,
             tenant_grant_source=CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -1423,7 +1442,8 @@ async def list_all_conversations(
         _require_conversation_api_access(current_user)
     if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
         raise HTTPException(status_code=400, detail=f"Unsupported origin_type: {origin_type}")
-    resolved_agent_id = await resolve_agent_db_id(agent_id) if agent_id is not None else None
+    if agent_id is not None:
+        await get_agent_by_id(agent_id)
     context_ref_filter = _conversation_context_ref_filter(
         ref_system=context_ref_system,
         ref_type=context_ref_type,
@@ -1436,7 +1456,7 @@ async def list_all_conversations(
             user_id=user_filter,
             limit=limit,
             offset=offset,
-            agent_id=resolved_agent_id,
+            agent_id=agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
@@ -1445,7 +1465,7 @@ async def list_all_conversations(
         ),
         ConversationService.count_conversations(
             user_id=user_filter,
-            agent_id=resolved_agent_id,
+            agent_id=agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
@@ -2260,7 +2280,8 @@ async def list_conversations(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
-    resolved_agent_id = await resolve_agent_db_id(agent_id) if agent_id is not None else None
+    if agent_id is not None:
+        await get_agent_by_id(agent_id)
     # When the caller asks for an exact total we issue a separate COUNT
     # and only need `limit` rows; without one we over-fetch by 1 to
     # detect more pages without a second query. The two paths derive
@@ -2272,7 +2293,7 @@ async def list_conversations(
         user_id=current_user.auth0_user_id,
         limit=fetch_limit,
         offset=offset,
-        agent_id=resolved_agent_id,
+        agent_id=agent_id,
         attention_status=attention_status,
         attention_user_id=current_user.auth0_user_id,
     )
@@ -2283,7 +2304,7 @@ async def list_conversations(
     if include_total:
         total = await ConversationService.count_conversations(
             user_id=current_user.auth0_user_id,
-            agent_id=resolved_agent_id,
+            agent_id=agent_id,
             attention_status=attention_status,
             attention_user_id=current_user.auth0_user_id,
         )
