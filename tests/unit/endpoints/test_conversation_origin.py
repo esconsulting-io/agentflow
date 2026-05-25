@@ -108,7 +108,7 @@ async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypat
             current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
         )
 
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     require_main_agent.assert_awaited_once_with()
     create_conversation.assert_not_awaited()
 
@@ -361,6 +361,13 @@ def test_create_conversation_request_rejects_raw_access_grants_field() -> None:
                 }
             ],
         )
+
+
+def test_create_conversation_request_allows_omitted_agent_id() -> None:
+    request = ConversationCreateRequest(origin_type="user_chat")
+
+    assert request.agent_id is None
+    assert request.origin_type == "user_chat"
 
 
 def test_conversation_access_policy_translates_visibility_and_shares_to_grants() -> None:

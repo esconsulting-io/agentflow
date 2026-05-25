@@ -335,7 +335,7 @@ async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
     default_agent_id = getattr(agent, "_db_agent_id", None)
     if not isinstance(default_agent_id, str) or not default_agent_id or default_agent_id != default_agent_id.strip():
         raise HTTPException(
-            status_code=500,
+            status_code=503,
             detail="MainAgent database id must be available before conversation persistence.",
         )
     return default_agent_id

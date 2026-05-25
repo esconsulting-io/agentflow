@@ -130,6 +130,14 @@ def _make_conversation(
     )
 
 
+def _mock_agent_lookup(agent_id: str = "agent_1"):
+    return patch.object(
+        conversations,
+        "get_agent_by_id",
+        new=AsyncMock(return_value=SimpleNamespace(id=agent_id)),
+    )
+
+
 def _make_grant(
     *,
     grant_id: str = "grant_1",
@@ -526,11 +534,14 @@ def test_create_conversation_returns_persisted_shell():
     conv = _make_conversation(conversation_id="conv_created", agent_id="agent_1", origin_type="user_chat")
 
     # No origin_id -> the endpoint takes the plain create path.
-    with patch.object(
-        conversations.ConversationService,
-        "create_conversation",
-        new=AsyncMock(return_value=conv),
-    ) as create_mock:
+    with (
+        _mock_agent_lookup("agent_1"),
+        patch.object(
+            conversations.ConversationService,
+            "create_conversation",
+            new=AsyncMock(return_value=conv),
+        ) as create_mock,
+    ):
         response = client.post(
             "/conversations",
             json={"agent_id": "agent_1", "origin_type": "user_chat"},
@@ -544,6 +555,52 @@ def test_create_conversation_returns_persisted_shell():
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == "auth0|user_test"
     assert create_mock.await_args.kwargs["agent_id"] == "agent_1"
+
+
+def test_create_conversation_defaults_to_main_agent_database_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_created", agent_id="agent_main_db", origin_type="user_chat")
+
+    with (
+        patch.object(
+            conversations,
+            "require_main_agent",
+            new=AsyncMock(return_value=SimpleNamespace(_db_agent_id="agent_main_db")),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "create_conversation",
+            new=AsyncMock(return_value=conv),
+        ) as create_mock,
+    ):
+        response = client.post(
+            "/conversations",
+            json={"origin_type": "user_chat"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is True
+    assert body["conversation"]["agent_id"] == "agent_main_db"
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["agent_id"] == "agent_main_db"
+
+
+def test_create_conversation_rejects_unbound_default_agent():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        conversations, "require_main_agent", new=AsyncMock(return_value=SimpleNamespace(_db_agent_id=None))
+    ):
+        response = client.post(
+            "/conversations",
+            json={"origin_type": "user_chat"},
+        )
+
+    assert response.status_code == 503
+    assert "database id" in response.json()["detail"]
 
 
 def test_create_conversation_rejects_agent_id_requiring_whitespace_repair():
@@ -863,7 +920,10 @@ def test_create_conversation_persists_server_generated_handle():
     conv = _make_conversation(conversation_id="conv_sdk_generated", title="SDK", agent_id="agent_123")
     create_mock = AsyncMock(return_value=conv)
 
-    with patch.object(conversations.ConversationService, "create_conversation", new=create_mock):
+    with (
+        _mock_agent_lookup("agent_123"),
+        patch.object(conversations.ConversationService, "create_conversation", new=create_mock),
+    ):
         response = client.post(
             "/conversations",
             json={
@@ -894,6 +954,7 @@ def test_create_conversation_dedups_on_origin_type_and_origin_id():
     sync_refs_mock = AsyncMock(return_value=None)
 
     with (
+        _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock) as _,
         patch.object(conversations.ConversationService, "sync_managed_access_grants", new=sync_mock),
         patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
@@ -946,6 +1007,37 @@ def test_create_conversation_dedups_on_origin_type_and_origin_id():
     )
 
 
+def test_create_conversation_dedup_defaults_to_main_agent_database_id():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_main_db", origin_type="workflow_chat")
+    dedup_mock = AsyncMock(return_value=(conv, True))
+
+    with (
+        patch.object(
+            conversations,
+            "require_main_agent",
+            new=AsyncMock(return_value=SimpleNamespace(_db_agent_id="agent_main_db")),
+        ),
+        patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
+    ):
+        response = client.post(
+            "/conversations",
+            json={
+                "origin_type": "workflow_chat",
+                "origin_id": "journey:node:record",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is True
+    assert body["conversation"]["agent_id"] == "agent_main_db"
+    dedup_mock.assert_awaited_once()
+    assert dedup_mock.await_args.kwargs["agent_id"] == "agent_main_db"
+
+
 def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_refs():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -956,6 +1048,7 @@ def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_re
     sync_refs_mock = AsyncMock(return_value=None)
 
     with (
+        _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
         patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
         patch("app.endpoints.conversations.require_conversation_access", new=access_mock),
@@ -983,6 +1076,7 @@ def test_create_conversation_rejects_deduped_wrong_agent_scope():
     dedup_mock = AsyncMock(return_value=(conv, False))
 
     with (
+        _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
         patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
     ):
@@ -1007,6 +1101,7 @@ def test_create_conversation_rejects_deduped_unscoped_conversation():
     dedup_mock = AsyncMock(return_value=(conv, False))
 
     with (
+        _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
         patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
     ):
