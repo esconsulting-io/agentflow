@@ -32,6 +32,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "calendar": {"meetings": []},
     "records_table": {"object_type": "accounts", "records": []},
     "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
+    "python_execution_result": {"status": "success", "stdout": "hello\n", "code_executed": "print('hello')"},
     "jedi_council_debate": {"question": "Should we?", "cast": [], "turns": []},
     "html_canvas": {"title": "HTML Canvas", "html": "<!doctype html><html><body><main>Canvas</main></body></html>"},
     "motion_html_canvas": {
