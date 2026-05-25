@@ -148,14 +148,15 @@ class RealLLMTestDataFactory:
             "stream": stream,
             "temperature": temperature,
             "max_tokens": 500,
-            "conversation_id": RealLLMTestDataFactory.create_unique_conversation_id(),
-            "message_id": RealTestDataFactory.create_unique_id("msg"),
-            # Store validation data for later testing
+            # Validation/trace data is namespaced under ``_test_metadata`` so it
+            # never reaches the endpoint payload (LLMChatRequest forbids extras).
             "_test_metadata": {
                 "scenario_type": conversation_type,
                 "expected_answer": scenario["expected_answer"],
                 "validation_keywords": scenario["validation_keywords"],
                 "prompt": actual_prompt,
+                "conversation_id": RealLLMTestDataFactory.create_unique_conversation_id(),
+                "message_id": RealTestDataFactory.create_unique_id("msg"),
             },
         }
 
@@ -223,12 +224,14 @@ class RealLLMTestDataFactory:
             "stream": True,
             "temperature": 0.3,
             "max_tokens": 800,
-            "conversation_id": RealLLMTestDataFactory.create_unique_conversation_id(),
-            "message_id": RealTestDataFactory.create_unique_id("msg"),
+            # Validation/trace data is namespaced under ``_test_metadata`` so it
+            # never reaches the endpoint payload (LLMChatRequest forbids extras).
             "_test_metadata": {
                 "scenario_type": "streaming_" + scenario,
                 "expected_progression": scenario_data["expected_progression"],
                 "prompt": scenario_data["prompt"],
+                "conversation_id": RealLLMTestDataFactory.create_unique_conversation_id(),
+                "message_id": RealTestDataFactory.create_unique_id("msg"),
             },
         }
 

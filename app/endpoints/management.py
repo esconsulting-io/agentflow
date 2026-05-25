@@ -753,24 +753,7 @@ async def generate_tool_code(
             model_use_case="code_generation",
             allow_model_policy_fallback=request.model is None,
         )
-        # Robust content extraction across providers/shapes
-        content = None
-        try:
-            if hasattr(response, "choices"):
-                choice0 = response.choices[0]
-                if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-                    content = choice0.message.content
-                elif hasattr(choice0, "delta") and hasattr(choice0.delta, "content"):
-                    content = choice0.delta.content
-            elif isinstance(response, dict):
-                choices = response.get("choices") or []
-                if choices:
-                    msg = choices[0].get("message") or {}
-                    content = msg.get("content")
-        except (AttributeError, IndexError, KeyError, TypeError):
-            content = None
-        if content is None and isinstance(response, str):
-            content = response
+        content = response.choices[0].message.content if response.choices else None
         if not content:
             raise HTTPException(
                 status_code=502,

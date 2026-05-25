@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -66,10 +66,78 @@ logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 
 
+class ChatContentPart(BaseModel):
+    """OpenAI-compatible message content part."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: str
+    text: str | None = None
+    image_url: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _validate_content_part_shape(self) -> "ChatContentPart":
+        if self.type in {"text", "input_text"} and self.text is None:
+            raise ValueError("text content parts must include text")
+        if self.type == "image_url" and self.image_url is None:
+            raise ValueError("image_url content parts must include image_url")
+        return self
+
+
+class ChatToolFunction(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., min_length=1)
+    arguments: str
+
+
+class ChatToolCall(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str = Field(..., min_length=1)
+    type: Literal["function"]
+    function: ChatToolFunction
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["system", "user", "assistant", "tool", "developer", "function"]
+    content: str | list[ChatContentPart] | None = None
+    # Assistant turns with tool calls carry content=None and a tool_calls list.
+    tool_calls: list[ChatToolCall] | None = None
+    # Tool/function-result turns reference the originating call.
+    tool_call_id: str | None = None
+    # Function/tool turns may carry a name.
+    name: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_provider_message_shape(self) -> "ChatMessage":
+        if self.role != "assistant" and self.tool_calls is not None:
+            raise ValueError("tool_calls are only valid on assistant messages")
+        if self.role != "tool" and self.tool_call_id is not None:
+            raise ValueError("tool_call_id is only valid on tool messages")
+
+        if self.role == "assistant":
+            if self.tool_calls is not None and not self.tool_calls:
+                raise ValueError("assistant tool_calls must not be empty")
+            if self.content is None and not self.tool_calls:
+                raise ValueError("assistant messages must have content or tool_calls")
+            return self
+
+        if self.content is None:
+            raise ValueError(f"{self.role} messages must have content")
+        if self.role == "tool" and not self.tool_call_id:
+            raise ValueError("tool messages must include tool_call_id")
+        if self.role == "function" and not self.name:
+            raise ValueError("function messages must include name")
+        return self
+
+
 class LLMChatRequest(BaseModel):
-    system_prompt: str | None = None
-    prompt: str | None = None
-    messages: list[dict[str, Any]] | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    messages: list[ChatMessage] = Field(..., min_length=1)
 
     # Core generation params
     model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
@@ -108,58 +176,16 @@ class AutocompleteResponse(BaseModel):
     model: str = Field(..., description="Model used for completion")
 
 
-def _build_messages(req: LLMChatRequest, current_user: Auth0User) -> list[dict[str, Any]]:
-    if req.messages and isinstance(req.messages, list) and len(req.messages) > 0:
-        messages = req.messages
-    else:
-        if not req.prompt:
-            raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
-        messages = []
-        if req.system_prompt:
-            messages.append({"role": "system", "content": req.system_prompt})
-        messages.append({"role": "user", "content": req.prompt})
-
-    # Inject request-scoped user identity as a system hint (does not require DB persistence).
-    # This allows the model to answer "what is my name" and to use signatures reliably.
-    # Strip both candidates so whitespace-only ``name`` falls through to ``email``.
-    display_name = (current_user.name or "").strip() or (current_user.email or "").strip()
-    if display_name:
-        messages.insert(0, {"role": "system", "content": f"<current_user>\nname: {display_name}\n</current_user>"})
-    return messages
-
-
 def _extract_chunk_content(chunk: Any) -> str | None:
-    try:
-        # Dict-like
-        if isinstance(chunk, dict):
-            choices = chunk.get("choices") or []
-            if choices:
-                c0 = choices[0]
-                if isinstance(c0, dict):
-                    delta = c0.get("delta") or {}
-                    return delta.get("content")
-        # Object-like
-        if hasattr(chunk, "choices") and chunk.choices:
-            choice0 = chunk.choices[0]
-            delta = getattr(choice0, "delta", None)
-            if delta is not None:
-                return getattr(delta, "content", None)
+    if not chunk.choices:
         return None
-    except (AttributeError, KeyError, IndexError, TypeError):
-        return None
+    return chunk.choices[0].delta.content
 
 
-def _extract_finish_reason(obj: Any) -> str | None:
-    try:
-        if isinstance(obj, dict):
-            choices = obj.get("choices") or []
-            if choices:
-                return choices[0].get("finish_reason")
-        elif hasattr(obj, "choices") and obj.choices:
-            return getattr(obj.choices[0], "finish_reason", None)
+def _extract_finish_reason(chunk: Any) -> str | None:
+    if not chunk.choices:
         return None
-    except (AttributeError, KeyError, IndexError, TypeError):
-        return None
+    return chunk.choices[0].finish_reason
 
 
 @router.post("/chat")
@@ -174,7 +200,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     model = request.model or DEFAULT_AGENT_LLM_MODEL
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
-    messages = _build_messages(request, current_user)
+    messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
     reasoning_effort = (
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
@@ -212,36 +238,14 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         )
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
-        # Extract content robustly
-        content: str | None = None
+        content: str | None = result.choices[0].message.content if result.choices else None
         usage: dict[str, Any] | None = None
-        try:
-            if hasattr(result, "choices"):
-                choice0 = result.choices[0]
-                if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-                    content = choice0.message.content
-                elif hasattr(choice0, "delta") and hasattr(choice0.delta, "content"):
-                    content = choice0.delta.content
-            elif isinstance(result, dict):
-                choices = result.get("choices") or []
-                if choices:
-                    msg = choices[0].get("message") or {}
-                    content = msg.get("content") or choices[0].get("text")
-        except (AttributeError, KeyError, IndexError, TypeError):
-            content = None
-
-        try:
-            if hasattr(result, "usage") and result.usage:
-                usage = {
-                    "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
-                    "completion_tokens": getattr(result.usage, "completion_tokens", None),
-                    "total_tokens": getattr(result.usage, "total_tokens", None),
-                }
-            elif isinstance(result, dict) and result.get("usage"):
-                usage = result.get("usage")
-        except (AttributeError, KeyError, IndexError, TypeError):
-            usage = None
-
+        if result.usage:
+            usage = {
+                "prompt_tokens": result.usage.prompt_tokens,
+                "completion_tokens": result.usage.completion_tokens,
+                "total_tokens": result.usage.total_tokens,
+            }
         total_ms = (time.perf_counter() - handler_start) * 1000.0
 
         # Build standardized response
@@ -466,10 +470,9 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         allow_model_policy_fallback=False,
     )
 
-    try:
-        content = result.choices[0].message.content
-    except (AttributeError, IndexError) as e:
-        raise HTTPException(status_code=500, detail="LLM returned malformed response") from e
+    if not result.choices:
+        raise HTTPException(status_code=500, detail="LLM returned no choices for recommendation")
+    content = result.choices[0].message.content
     if not content:
         raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
 
@@ -559,20 +562,7 @@ Rules:
     )
     llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
-    # Extract content
-    completion: str = ""
-    if hasattr(result, "choices"):
-        choice0 = result.choices[0]
-        if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
-            completion = choice0.message.content or ""
-    elif isinstance(result, dict):
-        choices = result.get("choices", [])
-        if choices:
-            message = choices[0].get("message", {})
-            completion = message.get("content", "")
-
-    # Clean up the completion (remove leading/trailing whitespace)
-    completion = completion.strip()
+    completion = (result.choices[0].message.content or "").strip() if result.choices else ""
 
     handler_ms = (time.perf_counter() - handler_start) * 1000.0
     logger.debug(
