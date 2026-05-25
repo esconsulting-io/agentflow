@@ -486,6 +486,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     _assert_tenant_scoped_database(db)
 
     try:
+        AgentFactory.ensure_implementations_registered()
         result.agents_upserted = await _upsert_system_agents(db)
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Agent upsert failed: {e}")

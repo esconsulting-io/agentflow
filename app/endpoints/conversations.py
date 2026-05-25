@@ -36,6 +36,7 @@ from app.endpoints.shared import (
     _validate_origin_string,
     conversation_access_policy_to_grants,
     require_conversation_agent_scope,
+    resolve_agent_db_id,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent import Agent
@@ -310,7 +311,7 @@ class ConversationCreateRequest(BaseModel):
     @classmethod
     def validate_agent_id(cls, value: str) -> str:
         if not isinstance(value, str) or not value or value != value.strip():
-            raise ValueError("'agent_id' must be a non-empty canonical id")
+            raise ValueError("'agent_id' must be a non-empty agent id or name")
         return value
 
 
@@ -1237,6 +1238,7 @@ async def create_conversation(
                 status_code=400,
                 detail=f"Unsupported origin_type: {payload.origin_type}",
             )
+        agent_id = await resolve_agent_db_id(payload.agent_id)
         access_grants = conversation_access_policy_to_grants(
             payload.conversation_access,
             tenant_grant_source=CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -1248,7 +1250,7 @@ async def create_conversation(
                 origin_type=payload.origin_type,
                 origin_id=payload.origin_id,
                 title=payload.title,
-                agent_id=payload.agent_id,
+                agent_id=agent_id,
                 metadata=payload.metadata,
                 origin_metadata=payload.origin_metadata,
                 access_grants=access_grants,
@@ -1265,7 +1267,7 @@ async def create_conversation(
                     current_user.auth0_user_id,
                     required_access_level=required_access_level,
                 )
-                require_conversation_agent_scope(conversation, payload.agent_id)
+                require_conversation_agent_scope(conversation, agent_id)
                 if payload.conversation_access is not None:
                     await ConversationService.sync_managed_access_grants(
                         conversation_id=conversation.id,
@@ -1281,7 +1283,7 @@ async def create_conversation(
             conversation = await ConversationService.create_conversation(
                 owner_user_id=current_user.auth0_user_id,
                 title=payload.title,
-                agent_id=payload.agent_id,
+                agent_id=agent_id,
                 metadata=payload.metadata,
                 origin_type=payload.origin_type,
                 origin_id=payload.origin_id,
@@ -1421,6 +1423,7 @@ async def list_all_conversations(
         _require_conversation_api_access(current_user)
     if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
         raise HTTPException(status_code=400, detail=f"Unsupported origin_type: {origin_type}")
+    resolved_agent_id = await resolve_agent_db_id(agent_id) if agent_id is not None else None
     context_ref_filter = _conversation_context_ref_filter(
         ref_system=context_ref_system,
         ref_type=context_ref_type,
@@ -1433,7 +1436,7 @@ async def list_all_conversations(
             user_id=user_filter,
             limit=limit,
             offset=offset,
-            agent_id=agent_id,
+            agent_id=resolved_agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
@@ -1442,7 +1445,7 @@ async def list_all_conversations(
         ),
         ConversationService.count_conversations(
             user_id=user_filter,
-            agent_id=agent_id,
+            agent_id=resolved_agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
@@ -2257,6 +2260,7 @@ async def list_conversations(
     current_user: Auth0User = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
+    resolved_agent_id = await resolve_agent_db_id(agent_id) if agent_id is not None else None
     # When the caller asks for an exact total we issue a separate COUNT
     # and only need `limit` rows; without one we over-fetch by 1 to
     # detect more pages without a second query. The two paths derive
@@ -2268,7 +2272,7 @@ async def list_conversations(
         user_id=current_user.auth0_user_id,
         limit=fetch_limit,
         offset=offset,
-        agent_id=agent_id,
+        agent_id=resolved_agent_id,
         attention_status=attention_status,
         attention_user_id=current_user.auth0_user_id,
     )
@@ -2279,7 +2283,7 @@ async def list_conversations(
     if include_total:
         total = await ConversationService.count_conversations(
             user_id=current_user.auth0_user_id,
-            agent_id=agent_id,
+            agent_id=resolved_agent_id,
             attention_status=attention_status,
             attention_user_id=current_user.auth0_user_id,
         )

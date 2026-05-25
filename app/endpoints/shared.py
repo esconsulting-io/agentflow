@@ -1407,20 +1407,39 @@ def get_agent_registry():
     )
 
 
-async def get_agent_by_id(agent_id: str) -> Agent:
-    """Get agent by ID or raise HTTPException."""
+async def get_agent_by_reference(agent_ref: str) -> Agent:
+    """Get an agent by canonical DB id or stable agent name."""
     try:
-        validated_agent_id = _validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+        validated_agent_ref = _validate_exact_non_empty_string(agent_ref, "agent_id", required=True)
     except ValueError:
         raise HTTPException(status_code=400, detail="Agent ID is required") from None
-    assert validated_agent_id is not None
+    assert validated_agent_ref is not None
 
     registry = get_agent_registry()
 
-    agent = await registry.get_agent_by_id(validated_agent_id)
+    agent = await registry.get_agent_by_id(validated_agent_ref)
     if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
+        agent = await registry.get_agent_by_name(validated_agent_ref)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{validated_agent_ref}' not found")
     return agent
+
+
+async def resolve_agent_db_id(agent_ref: str) -> str:
+    """Resolve a DB id or stable agent name into the canonical DB id."""
+    agent = await get_agent_by_reference(agent_ref)
+    db_agent_id = getattr(agent, "_db_agent_id", None)
+    if not isinstance(db_agent_id, str) or not db_agent_id or db_agent_id != db_agent_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Agent database id must be available before conversation persistence.",
+        )
+    return db_agent_id
+
+
+async def get_agent_by_id(agent_id: str) -> Agent:
+    """Get agent by ID or stable agent name and raise HTTPException when missing."""
+    return await get_agent_by_reference(agent_id)
 
 
 async def require_main_agent(*, detail: str = "MainAgent not available") -> Agent:
