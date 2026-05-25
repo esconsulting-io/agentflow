@@ -875,9 +875,9 @@ async def get_usage_metrics(
 
             UNION ALL
 
-            SELECT user_id
+            SELECT owner_user_id AS user_id
             FROM conversations
-            WHERE user_id IS NOT NULL
+            WHERE owner_user_id IS NOT NULL
               AND created_at >= :legacy_since
         ) active_user_rows
         """
@@ -1104,9 +1104,9 @@ async def get_usage_metrics(
 
             SELECT
                 to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
-                user_id
+                owner_user_id AS user_id
             FROM conversations
-            WHERE user_id IS NOT NULL
+            WHERE owner_user_id IS NOT NULL
               AND created_at >= :legacy_since
         ) active_user_rows
         GROUP BY day
