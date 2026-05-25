@@ -562,6 +562,44 @@ class MemoryBlockData(BaseModel):
     updated_at: datetime
 
 
+class WikiPageData(BaseModel):
+    """Full user-owned wiki page content."""
+
+    owner_user_id: str
+    path: str
+    content: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class WikiPageSummaryData(BaseModel):
+    """Lightweight wiki page metadata used for prompt maps and listings."""
+
+    owner_user_id: str
+    path: str
+    size_chars: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class WikiDirectorySummaryData(BaseModel):
+    """Top-level wiki directory metadata used for compact prompt maps."""
+
+    name: str
+    page_count: int
+
+
+class WikiTreeEntryData(BaseModel):
+    """Immediate child directory or page in the user-owned wiki tree."""
+
+    kind: str
+    path: str
+    page_count: int | None = None
+    size_chars: int | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ArtifactData(BaseModel):
     """Data structure for artifact records.
 
@@ -1033,6 +1071,63 @@ class DatabaseInterface(ABC):
         """Rank conversations by part-level FTS for the recall tool layer."""
         pass
 
+    # Memory operations
+    @abstractmethod
+    async def get_memory_block(
+        self,
+        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
+        block_type: str,
+    ) -> MemoryBlockData | None:
+        """Get a memory block by its composite key."""
+        pass
+
+    @abstractmethod
+    async def upsert_memory_block(
+        self,
+        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
+        block_type: str,
+        content: str,
+        *,
+        expected_updated_at: datetime | None = None,
+        check_cas: bool = False,
+    ) -> MemoryBlockData | None:
+        """Create or update a memory block, optionally guarded by updated_at CAS."""
+        pass
+
+    @abstractmethod
+    async def cas_update_memory_blocks_atomic(
+        self,
+        owner_user_id: str,
+        updates: list[tuple[str, str, str, str, datetime | None]],
+    ) -> list[MemoryBlockData] | None:
+        """CAS-update multiple memory blocks in a single transaction."""
+        pass
+
+    @abstractmethod
+    async def list_memory_blocks(
+        self,
+        owner_user_id: str,
+        subject_type: str | None = None,
+        subject_id: str | None = None,
+    ) -> list[MemoryBlockData]:
+        """List memory blocks for a user, optionally filtered by subject scope."""
+        pass
+
+    @abstractmethod
+    async def delete_memory_block(
+        self,
+        owner_user_id: str,
+        subject_type: str,
+        subject_id: str,
+        block_type: str,
+    ) -> bool:
+        """Delete a memory block."""
+        pass
+
     @abstractmethod
     async def recall_archival_blocks(
         self,
@@ -1052,6 +1147,89 @@ class DatabaseInterface(ABC):
         Returns ``None`` when the user has zero archival blocks stored; an
         empty list means "blocks exist but nothing cleared ``min_score``" so
         the tool surface can distinguish "no data" from "no match".
+        """
+        pass
+
+    # Wiki operations
+    @abstractmethod
+    async def get_wiki_page(self, owner_user_id: str, path: str) -> WikiPageData | None:
+        """Get a user-owned wiki page by path."""
+        pass
+
+    @abstractmethod
+    async def count_wiki_pages(self, owner_user_id: str) -> int:
+        """Count wiki pages owned by a user."""
+        pass
+
+    @abstractmethod
+    async def list_wiki_page_summaries(
+        self,
+        owner_user_id: str,
+        *,
+        prefix: str | None = None,
+        limit: int,
+    ) -> list[WikiPageSummaryData]:
+        """List lightweight wiki page metadata, optionally narrowed by path prefix."""
+        pass
+
+    @abstractmethod
+    async def list_wiki_directory_summaries(
+        self,
+        owner_user_id: str,
+        *,
+        limit: int,
+    ) -> list[WikiDirectorySummaryData]:
+        """List top-level wiki directory page counts."""
+        pass
+
+    @abstractmethod
+    async def list_wiki_tree_entries(
+        self,
+        owner_user_id: str,
+        *,
+        prefix: str | None = None,
+        limit: int,
+    ) -> list[WikiTreeEntryData]:
+        """List immediate child directories and pages under a wiki prefix."""
+        pass
+
+    @abstractmethod
+    async def search_wiki_page_candidates(
+        self,
+        owner_user_id: str,
+        query: str,
+        *,
+        prefix: str | None = None,
+        limit: int,
+    ) -> list[WikiPageData]:
+        """Return bounded wiki pages whose path or content contains query."""
+        pass
+
+    @abstractmethod
+    async def upsert_wiki_page(
+        self,
+        owner_user_id: str,
+        path: str,
+        content: str,
+        *,
+        expected_updated_at: datetime | None = None,
+        check_cas: bool = False,
+    ) -> WikiPageData | None:
+        """Create or update a wiki page, optionally guarded by updated_at CAS."""
+        pass
+
+    @abstractmethod
+    async def delete_wiki_page(
+        self,
+        owner_user_id: str,
+        path: str,
+        *,
+        expected_updated_at: datetime,
+    ) -> bool | None:
+        """Delete a wiki page.
+
+        Returns True when deleted, False when missing, and None when the
+        expected_updated_at CAS check fails.
         """
         pass
 

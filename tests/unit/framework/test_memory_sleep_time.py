@@ -216,6 +216,7 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time.asyncio, "sleep", _no_sleep)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", AsyncMock())
 
     def _noop_set_full_context(**_kwargs):
         return None
@@ -225,6 +226,58 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
 
     monkeypatch.setattr("framework.context.tool_context.set_full_context", _noop_set_full_context)
     monkeypatch.setattr("framework.database.connection.set_current_tenant", _noop_set_current_tenant)
+
+
+@pytest.mark.asyncio
+async def test_schedule_invokes_wiki_curation_after_memory_review(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    wiki_mock = AsyncMock()
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_mock)
+
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    async def _fake_get_block(user_id, block_type, *, scope="user", agent_id=None):  # noqa: ARG001
+        return _block("old core" if block_type == "core" else "- old archival")
+
+    llm_mock = AsyncMock(return_value=_llm_response({"unchanged": True, "core": "", "archival": ""}))
+
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.get_memory_block", new=_fake_get_block),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
+        schedule_memory_creation("conv-wiki", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    wiki_mock.assert_awaited_once()
+    assert wiki_mock.await_args.kwargs["user_id"] == "u1"
+    assert "msg 0" in wiki_mock.await_args.kwargs["conversation_text"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    wiki_mock = AsyncMock()
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_mock)
+    _suppressed_conversations["conv-suppressed-wiki"] = True
+
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-suppressed-wiki", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    wiki_mock.assert_awaited_once()
+    assert "conv-suppressed-wiki" not in _suppressed_conversations
 
 
 @pytest.mark.asyncio

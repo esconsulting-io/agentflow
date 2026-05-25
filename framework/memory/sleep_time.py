@@ -40,7 +40,7 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
 # Substantive part count at last creation, per conversation (LRU-bounded).
 _last_creation_count: OrderedDict[str, int] = OrderedDict()
-# Conversations where the agent explicitly wrote memory via the update_memory tool.
+# Conversations where the agent explicitly wrote Core/Archival memory via the update_memory tool.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
@@ -374,10 +374,9 @@ def schedule_memory_creation(
             _outcome("skipped_superseded")
             return
 
-        if conversation_id in _suppressed_conversations:
+        memory_suppressed = conversation_id in _suppressed_conversations
+        if memory_suppressed:
             _suppressed_conversations.pop(conversation_id, None)
-            _outcome("skipped_suppressed")
-            return
 
         try:
             from framework.context.tool_context import set_full_context
@@ -406,7 +405,9 @@ def schedule_memory_creation(
 
             conversation_text = _format_parts(parts)
 
-            if agent_id:
+            if memory_suppressed:
+                _outcome("skipped_suppressed")
+            elif agent_id:
                 await _create_with_agent_scope(
                     conversation_id=conversation_id,
                     user_id=user_id,
@@ -424,6 +425,12 @@ def schedule_memory_creation(
                     substantive_count=substantive_count,
                     outcome=_outcome,
                 )
+
+            await _run_wiki_curation(
+                user_id=user_id,
+                conversation_text=conversation_text,
+                outcome=_outcome,
+            )
         except (ValueError, TypeError, RuntimeError) as e:
             _outcome("error", level=logging.WARNING, error=repr(str(e)))
 
@@ -566,6 +573,17 @@ def _section_from_block(
     )
 
 
+async def _run_wiki_curation(
+    *,
+    user_id: str,
+    conversation_text: str,
+    outcome: Any,
+) -> None:
+    from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
+
+    await run_sleep_time_wiki_curation(user_id=user_id, conversation_text=conversation_text, outcome=outcome)
+
+
 async def _create_user_only(
     *,
     conversation_id: str,
@@ -680,12 +698,10 @@ def _format_parts(parts: list[Any]) -> str:
             or not part.content
         ):
             continue
-        if getattr(part, "status", None) in _FILTERED_PART_STATUSES:
-            continue
         display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
         started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)
-        if hasattr(started_at, "isoformat"):
+        if isinstance(started_at, datetime):
             started_at = started_at.isoformat()
-        label = f"{display_type} [{started_at}]" if started_at else display_type
+        label = f"{display_type} [{started_at}]" if isinstance(started_at, str) and started_at else display_type
         lines.append(f"{label}: {part.content[:500]}")
     return "\n".join(lines[-20:])

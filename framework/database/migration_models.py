@@ -638,6 +638,19 @@ class SkillFile(Base):
     __table_args__ = (Index("idx_skill_files_skill", "skill_id"),)
 
 
+class WikiPage(Base):
+    """User-owned markdown page in the agent wiki memory surface."""
+
+    __tablename__ = "wiki_pages"
+    __mapper_args__ = {"eager_defaults": True}
+
+    owner_user_id = Column(String(255), primary_key=True)
+    path = Column(String(500), primary_key=True)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class ArtifactModel(Base):
     """Artifact catalog row (LLM-emitted artifact types).
 

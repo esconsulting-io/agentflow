@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.context.tool_context import clear_context, set_full_context
+from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
+from framework.prompts.block_registry import PromptBlockEmpty
+from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
+from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def _summary(path: str) -> WikiPageSummaryData:
+    return WikiPageSummaryData(
+        owner_user_id="u1",
+        path=path,
+        size_chars=10,
+        created_at=datetime(2026, 5, 24, 12, 0, 0),
+        updated_at=datetime(2026, 5, 24, 12, 0, 0),
+    )
+
+
+def _directory(name: str, page_count: int) -> WikiDirectorySummaryData:
+    return WikiDirectorySummaryData(name=name, page_count=page_count)
+
+
+@pytest.fixture(autouse=True)
+def _context():
+    clear_context()
+    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="agent-main")
+    yield
+    clear_context()
+
+
+async def test_available_wiki_raises_empty_without_user_context() -> None:
+    clear_context()
+    with pytest.raises(PromptBlockEmpty):
+        await available_wiki_prompt.render()
+
+
+async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
+    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent")
+
+
+async def test_available_wiki_renders_empty_map() -> None:
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+    ):
+        rendered = await available_wiki_prompt.render()
+
+    assert "<page_count>0</page_count>" in rendered
+    assert '<top_level_directories limit="40" truncated="false" />' in rendered
+    assert '<root_pages limit="20" truncated="false" />' in rendered
+    assert 'truncated="false"' in rendered
+    assert "organized like a folder tree" in rendered
+    assert "Use attachments, search_attachments, and read_file for raw evidence" in rendered
+    assert "<maintenance_policy>" in rendered
+    assert "Confluence-style notebook" in rendered
+    assert "small atomic facts or preferences that belong in Core/Archival memory" in rendered
+    assert "Read before updating or deleting" in rendered
+    assert "delete_wiki only for obsolete" in rendered
+
+
+async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
+    summaries = [
+        _summary("home.md"),
+        _summary("projects/acme.md"),
+        _summary("projects/zephyr.md"),
+        _summary("topics/memory.md"),
+    ]
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=4)),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_page_summaries",
+            new=AsyncMock(return_value=summaries),
+        ) as mock_pages,
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_directory_summaries",
+            new=AsyncMock(return_value=[_directory("projects", 2), _directory("topics", 1)]),
+        ) as mock_directories,
+    ):
+        rendered = await available_wiki_prompt.render()
+
+    mock_pages.assert_awaited_once_with("u1", limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS)
+    mock_directories.assert_awaited_once_with(
+        "u1",
+        limit=available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS,
+    )
+    assert '<directory name="projects" pages="2" />' in rendered
+    assert '<directory name="topics" pages="1" />' in rendered
+    assert '<page path="home.md"' in rendered
+    assert '<page path="projects/acme.md"' not in rendered
+    assert "updated_at=" not in rendered
+
+
+async def test_available_wiki_truncates_root_pages_with_notice() -> None:
+    summaries = [_summary(f"root-page-{i:03d}.md") for i in range(21)]
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=21)),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=summaries)),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_directory_summaries",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        rendered = await available_wiki_prompt.render()
+
+    assert 'truncated="true"' in rendered
+    assert 'path="root-page-019.md"' in rendered
+    assert 'path="root-page-020.md"' not in rendered
+    assert "Use load_wiki(action='list') to inspect root pages." in rendered
+
+
+async def test_available_wiki_truncates_directories_at_40_with_notice() -> None:
+    directories = [_directory(f"domain-{i:02d}", 1) for i in range(41)]
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=41)),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_directory_summaries",
+            new=AsyncMock(return_value=directories),
+        ),
+    ):
+        rendered = await available_wiki_prompt.render()
+
+    assert '<top_level_directories limit="40" truncated="true">' in rendered
+    assert 'name="domain-39"' in rendered
+    assert 'name="domain-40"' not in rendered
+    assert "Use load_wiki(action='list') to inspect the wiki root." in rendered

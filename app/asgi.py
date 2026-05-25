@@ -48,6 +48,7 @@ from app.endpoints import (
     universal_attachments_router,
     usage_router,
     vapi_webhook_router,
+    wiki_router,
 )
 from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
@@ -490,6 +491,7 @@ _V1_ROUTERS = (
     tenant_settings_router,
     universal_attachments_router,
     usage_router,
+    wiki_router,
 )
 
 _INTERNAL_ROUTERS = (
