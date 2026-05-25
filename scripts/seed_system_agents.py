@@ -17,10 +17,35 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import asyncio
 import os
+from urllib.parse import urlparse
 
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _resolve_tenant_name(database_url: str) -> str | None:
+    tenant_name = os.environ.get("TENANT")
+    if tenant_name:
+        return tenant_name
+    return (urlparse(database_url).path or "").lstrip("/") or None
+
+
+async def _bootstrap_system_data(database_url: str):
+    from framework.database.connection import get_database, tenant_context
+
+    tenant_name = _resolve_tenant_name(database_url)
+    if not tenant_name:
+        raise RuntimeError("TENANT is required or DATABASE_URL must include a database name")
+
+    async with tenant_context(tenant_name):
+        db = await get_database()
+        if not db:
+            raise RuntimeError("Failed to connect to database")
+
+        from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+
+        return await bootstrap_tenant(db)
 
 
 async def main():
@@ -34,7 +59,6 @@ async def main():
         sys.exit(1)
 
     from agents import register_agent_implementations
-    from framework.database.connection import get_database
 
     register_agent_implementations()
 
@@ -43,14 +67,11 @@ async def main():
     import_internal_capability_modules()
     import_tool_modules("tools")
 
-    db = await get_database()
-    if not db:
-        logger.error("Failed to connect to database")
+    try:
+        result = await _bootstrap_system_data(database_url)
+    except (RuntimeError, ValueError, OSError) as exc:
+        logger.error(f"Bootstrap failed: {exc}")
         sys.exit(1)
-
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-
-    result = await bootstrap_tenant(db)
 
     logger.info(
         f"Bootstrap complete: {result.agents_upserted} agents upserted, "
