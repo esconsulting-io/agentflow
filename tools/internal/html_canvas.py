@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
@@ -176,6 +176,7 @@ async def _llm_json(
         reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
         model_use_case="tool",
+        request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )
     content = completion.choices[0].message.content if completion and completion.choices else ""
     parsed = safe_json_loads(content, fallback=None, context="html_canvas_generation")

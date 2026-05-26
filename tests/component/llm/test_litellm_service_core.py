@@ -75,6 +75,45 @@ async def test_create_chat_completion_requires_model(service):
 
 
 @pytest.mark.asyncio
+async def test_create_chat_completion_forwards_per_call_request_timeout(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=False,
+            request_timeout=240,
+        )
+
+    assert mock_litellm.acompletion.call_args.kwargs["timeout"] == 240
+
+
+@pytest.mark.parametrize("request_timeout", [True, False, 0, -1, float("nan"), float("inf")])
+def test_resolve_request_timeout_rejects_invalid_values(request_timeout):
+    from framework.llm.litellm_service import _resolve_request_timeout
+
+    with pytest.raises(ValueError, match="positive finite number"):
+        _resolve_request_timeout(60, request_timeout)
+
+
+@pytest.mark.asyncio
 async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iteration(service):
     async def _fake_stream():
         if False:

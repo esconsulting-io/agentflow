@@ -35,6 +35,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from agents.jedi_agent import JediAgent
+from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.cancellation import OperationCancelled
@@ -285,6 +286,7 @@ async def _cast_council(
                 max_tokens=1200,
                 tenant_id=tenant_id,
                 model_use_case="tool",
+                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
             )
             content = response.choices[0].message.content or ""
             payload = json.loads(content)
@@ -602,6 +604,7 @@ async def _stream_synthesis(
                 max_tokens=1200,
                 tenant_id=tenant_id,
                 model_use_case="tool",
+                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
             )
             async for chunk in stream:
                 try:

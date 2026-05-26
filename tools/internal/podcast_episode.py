@@ -15,6 +15,7 @@ import warnings
 import httpx
 from pydantic import Field
 
+from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
 from framework.attachments import ingest_bytes
@@ -444,6 +445,7 @@ async def _generate_script(
             tenant_id=get_tenant_id(),
             model_use_case="tool",
             allow_model_policy_fallback=False,
+            request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         )
     except TenantModelPolicyError as exc:
         raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc

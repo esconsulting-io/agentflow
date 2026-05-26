@@ -33,6 +33,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "unpriced-model"
+    svc.request_timeout = 60
     svc.enable_cost_tracking = True
 
     async def _identity(_tenant_id, model, **_kwargs):
@@ -133,6 +134,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o-mini"
+    svc.request_timeout = 60
     svc.enable_cost_tracking = True
 
     async def _byo_remap(_tenant_id, _model, **_kwargs):

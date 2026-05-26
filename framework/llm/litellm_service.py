@@ -39,6 +39,7 @@ import contextlib
 import copy
 from datetime import datetime, timezone
 import inspect
+import math
 import os
 import time
 from types import SimpleNamespace
@@ -1166,6 +1167,19 @@ def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
     normalized = dict(params)
     normalized["temperature"] = normalize_temperature_for_model(model_name, normalized.get("temperature"))
     return normalized
+
+
+def _resolve_request_timeout(default_timeout: int | float, request_timeout: int | float | None) -> float:
+    timeout = default_timeout if request_timeout is None else request_timeout
+    if isinstance(timeout, bool):
+        raise ValueError("request_timeout must be a positive finite number of seconds")
+    try:
+        resolved = float(timeout)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("request_timeout must be a positive finite number of seconds") from exc
+    if not math.isfinite(resolved) or resolved <= 0:
+        raise ValueError("request_timeout must be a positive finite number of seconds")
+    return resolved
 
 
 class InvalidPreviousResponseIdError(RuntimeError):
@@ -2454,6 +2468,7 @@ class LiteLLMService:
         model_use_case: str = "chat",
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
+        request_timeout: int | float | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -2468,6 +2483,7 @@ class LiteLLMService:
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
         target_model = model or self.default_model
+        effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
 
         if not target_model:
             raise ValueError(
@@ -2546,7 +2562,7 @@ class LiteLLMService:
             "messages": cache_tagged_messages,
             "temperature": temperature,
             "stream": stream,
-            "timeout": self.request_timeout,
+            "timeout": effective_request_timeout,
         }
         if stream:
             # Keep litellm's own stream read bounded too; AgentFlow also wraps
@@ -2624,7 +2640,7 @@ class LiteLLMService:
         logger.info(
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s "
             f"with temperature {litellm_params.get('temperature', 'default')}"
-            f"{reasoning_info}{tools_info}{tool_choice_info}"
+            f"{reasoning_info}{tools_info}{tool_choice_info}, timeout={effective_request_timeout:g}s"
         )
 
         _llm_span_tags = {
@@ -3463,6 +3479,7 @@ class LiteLLMService:
         model_use_case: str = "chat",
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
+        request_timeout: int | float | None = None,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for all providers.
@@ -3479,6 +3496,7 @@ class LiteLLMService:
         - Output keys: response_id, reasoning_summary
         """
         target_model = model or self.default_model
+        effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
         if not target_model:
             raise ValueError("Model must be specified")
 
@@ -3536,6 +3554,7 @@ class LiteLLMService:
                 model_use_case=model_use_case,
                 allow_model_policy_fallback=allow_model_policy_fallback,
                 require_vision_model=require_vision_model,
+                request_timeout=effective_request_timeout,
             )
 
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
@@ -3607,7 +3626,7 @@ class LiteLLMService:
             "model": target_model,
             "input": api_input,
             "stream": stream,
-            "timeout": self.request_timeout,
+            "timeout": effective_request_timeout,
         }
 
         if temperature is not None:

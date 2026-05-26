@@ -169,6 +169,54 @@ async def test_happy_path_council_size_2_rounds_1():
         assert turn["argument"].startswith("Turn argument from model")
 
 
+async def test_jedi_council_llm_calls_use_long_tool_request_timeout():
+    from tools.internal import jedi_council as jedi_module
+
+    captured_calls: list[dict[str, Any]] = []
+    casting = {
+        "cast": [
+            {"name": "Master Yoda", "pov": "risk-first", "model": "anthropic/claude-opus-4-6"},
+            {"name": "Master Windu", "pov": "pragmatic", "model": "openai/gpt-5.5"},
+        ]
+    }
+    casting_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(casting)))])
+
+    async def _synthesis_stream():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="Ship it."))])
+
+    async def create_chat_completion(**kwargs):
+        captured_calls.append(kwargs)
+        if kwargs.get("stream"):
+            return _synthesis_stream()
+        return casting_response
+
+    llm_service = SimpleNamespace(create_chat_completion=create_chat_completion)
+    cast = await jedi_module._cast_council(llm_service, "Should we ship?", 2, _TENANT)
+
+    artifact_content = {"cast": cast, "turns": [], "synthesis": ""}
+    with patch.object(jedi_module, "_update_artifact", new=AsyncMock(return_value=_make_artifact(artifact_content))):
+        synthesis_updates = [
+            item
+            async for item in jedi_module._stream_synthesis(
+                llm_service,
+                "Should we ship?",
+                cast,
+                [],
+                _TENANT,
+                _ART_ID,
+                _MSG_ID,
+                artifact_content,
+            )
+        ]
+
+    assert cast == casting["cast"]
+    assert synthesis_updates[-1]["synthesis_text"] == "Ship it."
+    assert [call["request_timeout"] for call in captured_calls] == [
+        jedi_module.LLM_LONG_TOOL_REQUEST_TIMEOUT,
+        jedi_module.LLM_LONG_TOOL_REQUEST_TIMEOUT,
+    ]
+
+
 async def test_error_delta_uses_persisted_error_content():
     update_calls: list[dict[str, Any]] = []
 

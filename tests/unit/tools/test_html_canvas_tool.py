@@ -126,6 +126,34 @@ async def test_canvas_tools_reject_blank_briefs_before_creating_artifact() -> No
     create_artifact.assert_not_awaited()
 
 
+async def test_canvas_llm_generation_uses_long_tool_request_timeout() -> None:
+    captured: dict[str, object] = {}
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content='{"title":"Canvas","html":"<!doctype html><html><body>Canvas</body></html>"}'
+                )
+            )
+        ]
+    )
+
+    class FakeLLMService:
+        async def create_chat_completion(self, **kwargs: object) -> object:
+            captured.update(kwargs)
+            return response
+
+    with patch.object(html_canvas_module.ServiceRegistry, "get", return_value=FakeLLMService()):
+        result = await html_canvas_module._llm_json(
+            prompt="Create a canvas",
+            response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
+            kwargs={},
+        )
+
+    assert result["title"] == "Canvas"
+    assert captured["request_timeout"] == html_canvas_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
+
+
 async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
     created_artifact = SimpleNamespace(id="art_html_canvas_1")
     update_state = AsyncMock()

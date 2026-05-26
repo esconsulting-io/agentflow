@@ -340,13 +340,19 @@ class TestAutoResolveTenantId:
     def _budget_spy(tenant_id, context=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
-    async def test_auto_resolve_from_context_var_chat(self):
-        """create_chat_completion auto-resolves tenant_id from ContextVar."""
+    @staticmethod
+    def _make_litellm_service():
         from framework.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4-mini"
+        svc.request_timeout = 60
         svc.enable_cost_tracking = True
+        return svc
+
+    async def test_auto_resolve_from_context_var_chat(self):
+        """create_chat_completion auto-resolves tenant_id from ContextVar."""
+        svc = self._make_litellm_service()
         current_tenant_id.set("ctx-tenant-42")
 
         with (
@@ -369,11 +375,7 @@ class TestAutoResolveTenantId:
 
     async def test_auto_resolve_from_context_var_response(self):
         """create_response auto-resolves tenant_id from ContextVar."""
-        from framework.llm.litellm_service import LiteLLMService
-
-        svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-5.4-mini"
-        svc.enable_cost_tracking = True
+        svc = self._make_litellm_service()
         current_tenant_id.set("ctx-tenant-99")
 
         with (
@@ -401,11 +403,7 @@ class TestAutoResolveTenantId:
 
     async def test_explicit_tenant_id_used_as_is(self):
         """When tenant_id is explicitly provided, ContextVar is NOT consulted."""
-        from framework.llm.litellm_service import LiteLLMService
-
-        svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-5.4-mini"
-        svc.enable_cost_tracking = True
+        svc = self._make_litellm_service()
         current_tenant_id.set("ctx-should-be-ignored")
 
         with (
@@ -428,11 +426,7 @@ class TestAutoResolveTenantId:
 
     async def test_no_tenant_context_resolves_none(self):
         """When both tenant_id param and ContextVar are None, budget receives None."""
-        from framework.llm.litellm_service import LiteLLMService
-
-        svc = LiteLLMService.__new__(LiteLLMService)
-        svc.default_model = "openai/gpt-5.4-mini"
-        svc.enable_cost_tracking = True
+        svc = self._make_litellm_service()
         # ContextVar is None by default (cleared in fixture)
 
         with (

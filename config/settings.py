@@ -116,6 +116,12 @@ DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
 DEFAULT_LLM_TIMEOUT = 300  # 5 minutes — total budget for an LLM turn
 
+# Long-running artifact tools have larger tool-level execution budgets but still
+# use the shared LiteLLM service underneath. Keep the global provider request
+# timeout short for normal chat while letting those tools opt into a larger
+# per-request window.
+LLM_LONG_TOOL_REQUEST_TIMEOUT = float(os.getenv("LLM_LONG_TOOL_REQUEST_TIMEOUT", "240"))
+
 # Idle timeout applied to the gap *between* streamed chunks, after the first
 # chunk has arrived. ``DEFAULT_LLM_TIMEOUT`` only bounds stream *opening* (the
 # ``asyncio.wait_for`` around ``create_response``); once the provider starts

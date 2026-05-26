@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -215,6 +216,54 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
 
     assert captured_generate["script_model"] == "openai/gpt-5.4-mini"
     assert captured_generate["allow_model_policy_fallback"] is False
+
+
+async def test_generate_script_uses_long_tool_request_timeout(monkeypatch):
+    captured_kwargs: dict[str, object] = {}
+    script_payload = {
+        "title": "Renewal Briefing",
+        "description": "A quick account recap.",
+        "source_summary": "Built from account notes.",
+        "hosts": ["Maya", "Noah"],
+        "script": [
+            {"speaker": "A", "text": "Here is the setup."},
+            {"speaker": "B", "text": "Here is the next move."},
+        ],
+        "ai_disclosure": "AI-generated audio.",
+    }
+
+    async def create_chat_completion(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(script_payload)))])
+
+    monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
+
+    with (
+        patch.object(
+            podcast_module.ServiceRegistry,
+            "get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch.object(
+            podcast_module,
+            "resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4.3")),
+        ),
+    ):
+        generated = await podcast_module._generate_script(
+            brief="Make a podcast",
+            source_context=None,
+            title=None,
+            duration_minutes=2,
+            style_instruction=None,
+            script_model="xai/grok-4.3",
+            allow_model_policy_fallback=False,
+            voice_a_id="ara",
+            voice_b_id="rex",
+        )
+
+    assert generated["title"] == "Renewal Briefing"
+    assert captured_kwargs["request_timeout"] == podcast_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
 
 
 async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypatch):

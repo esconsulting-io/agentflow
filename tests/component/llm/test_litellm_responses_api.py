@@ -751,12 +751,14 @@ class TestCreateResponse:
                 temperature=0.7,
                 stream=True,
                 response_metadata=meta,
+                request_timeout=240,
             )
             chunks = []
             async for chunk in stream:
                 chunks.append(chunk)
 
             mock_litellm.aresponses.assert_called_once()
+            assert mock_litellm.aresponses.call_args.kwargs["timeout"] == 240
             assert any(
                 getattr(c.choices[0].delta, "content", None) == "ok"
                 for c in chunks
