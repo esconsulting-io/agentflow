@@ -12,7 +12,10 @@ import json
 
 import pytest
 
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.history_rebuilder import (
+    build_sub_agent_scoped_history,
+    build_sub_agent_scoped_history_with_seq_map,
+)
 from framework.database.base import ConversationPartData
 
 pytestmark = pytest.mark.unit
@@ -174,6 +177,21 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     final = history[3]
     assert final["content"] == "Found 2 results."
     assert "tool_calls" not in final
+
+
+def test_rebuild_with_seq_map_tracks_history_message_source_rows():
+    parts = [
+        _user_part(1, "search for X"),
+        _agent_text_part(2, "Searching..."),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "X"}),
+        _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": ["a", "b"]}),
+        _agent_text_part(5, "Found 2 results.", final=True),
+    ]
+
+    history, seq_map = build_sub_agent_scoped_history_with_seq_map(parts)
+
+    assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
+    assert seq_map == [1, 2, 4, 5]
 
 
 def test_rebuild_multi_iteration_with_multiple_tool_calls_per_iteration():

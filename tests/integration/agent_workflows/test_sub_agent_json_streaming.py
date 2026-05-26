@@ -335,7 +335,7 @@ class TestSubAgentJSONStreaming:
             root_call_id=None,
             stream=True,
             verbose=True,
-            conversation_id="tool_test",
+            conversation_id=None,
             message_id="tool_test",
             conversation_history=[],
         )

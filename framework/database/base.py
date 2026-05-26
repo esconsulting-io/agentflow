@@ -725,6 +725,27 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def set_scoped_conversation_metadata(
+        self,
+        conversation_id: str,
+        collection_key: str,
+        scope_key: str,
+        value: dict[str, Any],
+    ) -> None:
+        """Atomically set metadata[collection_key][scope_key] on a conversation."""
+        pass
+
+    @abstractmethod
+    async def clear_scoped_conversation_metadata(
+        self,
+        conversation_id: str,
+        collection_key: str,
+        scope_key: str,
+    ) -> None:
+        """Atomically remove metadata[collection_key][scope_key] from a conversation."""
+        pass
+
+    @abstractmethod
     async def compare_and_set_memory_checkpoint(
         self,
         conversation_id: str,
@@ -735,6 +756,22 @@ class DatabaseInterface(ABC):
 
         Returns True if the checkpoint was written, False if the compare
         condition failed (a concurrent writer already advanced the checkpoint).
+        """
+        pass
+
+    @abstractmethod
+    async def compare_and_set_scoped_memory_checkpoint(
+        self,
+        conversation_id: str,
+        scope_key: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """Atomically compare-and-set one scoped memory checkpoint.
+
+        Returns True if the checkpoint was written, False if the compare
+        condition failed (a concurrent writer already advanced that scoped
+        checkpoint).
         """
         pass
 

@@ -5,6 +5,7 @@ Conversation service for managing conversations, messages, and chat history.
 import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+import hashlib
 from typing import Any
 import uuid
 
@@ -86,6 +87,18 @@ class ConversationService:
     DEFAULT_SEQ_BLOCK_SIZE = 65536
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
     LAST_RESPONSE_ID_METADATA_KEY = "llm_last_response_id"
+    SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY = "llm_scoped_memory_checkpoints"
+    SCOPED_LAST_RESPONSE_IDS_METADATA_KEY = "llm_scoped_last_response_ids"
+
+    @staticmethod
+    def scoped_state_key(scope: str) -> str:
+        """Return a stable metadata key for agent-scoped accelerator state."""
+        return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _validate_scope_key(scope_key: str) -> None:
+        if not isinstance(scope_key, str) or not scope_key or scope_key != scope_key.strip():
+            raise ValueError("scope_key must be a non-empty canonical string")
 
     @staticmethod
     def _normalize_last_response_provider(provider: str | None) -> str | None:
@@ -105,6 +118,14 @@ class ConversationService:
         if provider is None or not isinstance(response_id, str) or not response_id.strip():
             return None
         return provider, response_id.strip()
+
+    @staticmethod
+    def _get_scoped_metadata_value(metadata: Mapping[str, Any], collection_key: str, scope_key: str) -> Any:
+        ConversationService._validate_scope_key(scope_key)
+        collection = metadata.get(collection_key)
+        if not isinstance(collection, dict):
+            return None
+        return collection.get(scope_key)
 
     @staticmethod
     async def create_conversation(
@@ -1127,7 +1148,11 @@ class ConversationService:
         return await db.mark_conversation_parts_replaced(
             conversation_id,
             from_seq,
-            clear_metadata_keys=(ConversationService.LAST_RESPONSE_ID_METADATA_KEY,),
+            clear_metadata_keys=(
+                ConversationService.LAST_RESPONSE_ID_METADATA_KEY,
+                ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
+                ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
+            ),
         )
 
     @staticmethod
@@ -1180,6 +1205,20 @@ class ConversationService:
         return checkpoint if isinstance(checkpoint, dict) else None
 
     @staticmethod
+    async def get_scoped_memory_checkpoint(conversation_id: str, scope_key: str) -> dict[str, Any] | None:
+        """Get the LLM memory checkpoint for a scoped agent conversation history."""
+        ConversationService._validate_scope_key(scope_key)
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            return None
+        checkpoint = ConversationService._get_scoped_metadata_value(
+            conversation.metadata,
+            ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
+            scope_key,
+        )
+        return checkpoint if isinstance(checkpoint, dict) else None
+
+    @staticmethod
     async def set_memory_checkpoint(conversation_id: str, checkpoint: dict[str, Any]) -> None:
         """Persist the LLM memory checkpoint for a conversation."""
         await ConversationService.update_conversation(
@@ -1208,6 +1247,27 @@ class ConversationService:
         )
 
     @staticmethod
+    async def compare_and_set_scoped_memory_checkpoint(
+        conversation_id: str,
+        scope_key: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """
+        Optimistic compare-and-set for scoped memory checkpoint persistence.
+
+        Returns True if checkpoint was written, False if compare condition failed.
+        """
+        ConversationService._validate_scope_key(scope_key)
+        db = await get_database()
+        return await db.compare_and_set_scoped_memory_checkpoint(
+            conversation_id=conversation_id,
+            scope_key=scope_key,
+            checkpoint=checkpoint,
+            expected_updated_at=expected_updated_at,
+        )
+
+    @staticmethod
     async def get_last_response_id(
         conversation_id: str,
         provider: str | None = None,
@@ -1218,6 +1278,32 @@ class ConversationService:
             return None
         state = ConversationService._deserialize_last_response_state(
             conversation.metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        )
+        if state is None:
+            return None
+        stored_provider, response_id = state
+        requested_provider = ConversationService._normalize_last_response_provider(provider)
+        if requested_provider is not None and stored_provider != requested_provider:
+            return None
+        return response_id
+
+    @staticmethod
+    async def get_scoped_last_response_id(
+        conversation_id: str,
+        scope_key: str,
+        provider: str | None = None,
+    ) -> str | None:
+        """Get the last persisted Responses API response_id for a scoped agent history."""
+        ConversationService._validate_scope_key(scope_key)
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation:
+            return None
+        state = ConversationService._deserialize_last_response_state(
+            ConversationService._get_scoped_metadata_value(
+                conversation.metadata,
+                ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
+                scope_key,
+            )
         )
         if state is None:
             return None
@@ -1250,9 +1336,45 @@ class ConversationService:
         )
 
     @staticmethod
+    async def set_scoped_last_response_id(
+        conversation_id: str,
+        scope_key: str,
+        response_id: str,
+        provider: str,
+    ) -> None:
+        """Persist the latest Responses API response_id for a scoped agent history."""
+        ConversationService._validate_scope_key(scope_key)
+        if not isinstance(response_id, str) or not response_id.strip():
+            raise ValueError("response_id must be a non-empty string")
+        normalized_provider = ConversationService._normalize_last_response_provider(provider)
+        if normalized_provider is None:
+            raise ValueError("provider must be one of: openai, xai")
+        db = await get_database()
+        await db.set_scoped_conversation_metadata(
+            conversation_id=conversation_id,
+            collection_key=ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
+            scope_key=scope_key,
+            value={
+                "provider": normalized_provider,
+                "response_id": response_id.strip(),
+            },
+        )
+
+    @staticmethod
     async def clear_last_response_id(conversation_id: str) -> None:
         """Clear the persisted Responses API response_id for a conversation."""
         await ConversationService.update_conversation(
             conversation_id,
             metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: None},
+        )
+
+    @staticmethod
+    async def clear_scoped_last_response_id(conversation_id: str, scope_key: str) -> None:
+        """Clear the persisted Responses API response_id for a scoped agent history."""
+        ConversationService._validate_scope_key(scope_key)
+        db = await get_database()
+        await db.clear_scoped_conversation_metadata(
+            conversation_id=conversation_id,
+            collection_key=ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
+            scope_key=scope_key,
         )

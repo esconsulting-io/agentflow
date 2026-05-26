@@ -57,6 +57,18 @@ logger = get_logger()
 MAX_SUB_AGENT_DEPTH = 4
 
 
+class SubAgentSetupPersistenceError(RuntimeError):
+    """Raised when a sub-agent cannot be durably recorded before dispatch."""
+
+    def __init__(self, operations: list[str]) -> None:
+        self.operations = operations
+        operation_list = ", ".join(operations) or "sub-agent setup"
+        super().__init__(
+            "Sub-agent setup persistence failed "
+            f"({operation_list}); delegated work was not started because it could not be durably recorded."
+        )
+
+
 def _sub_agent_model_override(model: Any, *, source: str, tool_name: str) -> str | None:
     if model is None:
         return None
@@ -124,6 +136,7 @@ class _ToolCallBatch:
     tool_results: dict[str, dict[str, Any]]
     tool_request_part_seqs: dict[str, int]
     tool_response_part_seqs: dict[str, int]
+    history_cutoff_seq: int
     completed_count: int
     expected_tools: int
 
@@ -298,12 +311,14 @@ class ToolExecutor:
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
         agent_id: str | None = None,
+        agent_state_scope_key: str | None = None,
         allowed_tool_names: set[str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
         self.agent_name = agent_name
         self.agent_id = agent_id
+        self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
         # One ToolExecutor per Agent._do() run. The sub-agent scoped-history
         # rebuild is an O(parts) parse of the whole growing transcript that
@@ -313,7 +328,7 @@ class ToolExecutor:
         # increasing before_seq values cannot grow the memo without bound.
         # The pre-eviction parse is cached; ``evict_stale_tool_results`` still
         # runs per delegation on a private copy.
-        self._sub_agent_scoped_history_memo: dict[str, tuple[int, list[dict[str, Any]]]] = {}
+        self._sub_agent_scoped_history_memo: dict[str, tuple[int, list[dict[str, Any]], list[int | None] | None]] = {}
 
     async def execute(
         self,
@@ -418,6 +433,7 @@ class ToolExecutor:
             tool_results={},
             tool_request_part_seqs={},
             tool_response_part_seqs={},
+            history_cutoff_seq=context.seq_counter,
             completed_count=0,
             expected_tools=len(tool_calls),
         )
@@ -600,6 +616,7 @@ class ToolExecutor:
             else None
         )
         is_sub_agent = bool(context.parent_call_id)
+        checkpoint_scope_key = self.agent_state_scope_key if is_sub_agent else None
         # Proactive compaction is folded into this single pass. The preceding
         # LLM turn (the one that emitted these tool calls) wrote the
         # provider-reported ``context_usage_percentage`` to the context. When
@@ -628,7 +645,8 @@ class ToolExecutor:
                 context.conversation_history or [],
                 conversation_id=context.conversation_id,
                 seq_map=context.conversation_history_seq_map,
-                persist_checkpoint=not is_sub_agent,
+                persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
+                checkpoint_scope_key=checkpoint_scope_key,
                 force_refresh_summary=proactive_compaction,
                 parent_call_id=context.call_id if is_sub_agent else None,
                 root_call_id=context.root_call_id,
@@ -800,6 +818,7 @@ class ToolExecutor:
         final_result: Any = None
         runner = None
         display_metadata: dict[str, Any] | None = None
+        tool_request_seq: int | None = None
         terminal_part_seq: int | None = None
         cached_summary: dict | None = None
         tool_blocking: bool = True
@@ -808,6 +827,29 @@ class ToolExecutor:
         tool_llmobs_tags: dict[str, str] = {}
         terminal_error_result: dict[str, Any] | None = None
         execution_part_started = False
+        _start_part_coro = None
+        sub_agent_setup_task: asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None = None
+
+        async def _await_sub_agent_setup(*, raise_on_error: bool = False) -> None:
+            nonlocal execution_part_started, _start_part_coro, sub_agent_setup_task
+            if sub_agent_setup_task is None:
+                return
+            setup_errors: list[tuple[str, BaseException]] = []
+            try:
+                setup_start_ok, setup_errors = await sub_agent_setup_task
+                execution_part_started = execution_part_started or setup_start_ok
+                for operation, error in setup_errors:
+                    _record_context_error(context, operation, error)
+            except Exception as e:  # noqa: BLE001 — setup writes must not wedge queue finalization
+                _record_context_error(context, "sub-agent deferred DB setup", e)
+                setup_errors = [("sub-agent deferred DB setup", e)]
+            finally:
+                sub_agent_setup_task = None
+                _start_part_coro = None
+            if setup_errors and raise_on_error:
+                raise SubAgentSetupPersistenceError([operation for operation, _error in setup_errors]) from (
+                    setup_errors[0][1]
+                )
 
         try:
             # Defense-in-depth: ``execute()`` already filters malformed calls
@@ -908,11 +950,10 @@ class ToolExecutor:
                     return
 
             # Record execution start in database
-            _start_part_coro = None
             if context.conversation_id:
                 try:
-                    tool_seq = context.next_seq()
-                    batch.tool_request_part_seqs[tool_call_id] = tool_seq
+                    tool_request_seq = context.next_seq()
+                    batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
                     part_type = request_part_type_for_kind("sub_agent" if is_sub_agent else "tool")
                     _start_part_coro = ExecutionService.start_execution_part(
                         call_id=tool_call_id,
@@ -923,13 +964,10 @@ class ToolExecutor:
                         parent_call_id=context.call_id,
                         root_call_id=context.root_call_id,
                         display_metadata=display_metadata,
-                        seq=tool_seq,
+                        seq=tool_request_seq,
                         status="queued" if not tool_blocking else "running",
                     )
-                    if is_sub_agent:
-                        # Defer the await — sub-agent path runs the persistence call in parallel below.
-                        pass
-                    else:
+                    if not is_sub_agent:
                         # Persistence-before-execution: synthetic conversation
                         # ids (direct executor tests, internal callers) are
                         # recorded as errors but do not suppress execution.
@@ -955,100 +993,87 @@ class ToolExecutor:
                 sub_agent = tool_obj
                 # Write the delegated query as a user part inside the sub-agent scope
                 delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
-                # Capture seq values synchronously before any async work so
-                # the history read uses a consistent snapshot.
-                current_seq = context.seq_counter  # capture before next_seq() advances it
+                # Cut history off before the current sub-agent request. Its
+                # start row is now persisted concurrently. Use the parent tool
+                # batch's starting seq so parallel sibling delegations from the
+                # same assistant turn cannot see each other's half-written
+                # delegated query as prior sub-agent memory.
+                history_before_seq = batch.history_cutoff_seq
                 delegated_query_seq = context.next_seq()
 
-                # Run the independent DB operations in parallel:
-                # start_execution_part (write), record_delegated_query (write),
-                # and — only on a memo miss — read the replay-version-guarded
-                # scoped history cache. A prior delegation to the same
-                # sub-agent at the same before_seq within this run already
-                # parsed the transcript; reuse it instead of re-reading the
-                # whole growing history on the critical path.
+                # Overlap durable setup writes with the scoped-history read.
+                # Blocking sub-agents still await those writes before their
+                # runner starts emitting, preserving replay integrity without
+                # putting the history rebuild behind setup I/O.
                 scoped_history: list[dict[str, Any]] = []
-                if context.conversation_id:
+                scoped_history_seq_map: list[int | None] | None = None
+                conversation_id = context.conversation_id
+                if conversation_id:
                     memo_entry = self._sub_agent_scoped_history_memo.get(tool_name)
-                    memoized_history = (
-                        memo_entry[1] if memo_entry is not None and memo_entry[0] == current_seq else None
-                    )
-                    _gather_coros: list[Any] = []
+                    memoized_history: list[dict[str, Any]] | None = None
+                    memoized_seq_map: list[int | None] | None = None
+                    if memo_entry is not None and memo_entry[0] == history_before_seq:
+                        memoized_history = memo_entry[1]
+                        memoized_seq_map = memo_entry[2]
 
-                    # 1. start_execution_part (deferred from above)
-                    if _start_part_coro is not None:
-                        _gather_coros.append(_start_part_coro)
-
-                    # 2. record_delegated_query
-                    _gather_coros.append(
-                        ExecutionService.record_delegated_query(
-                            conversation_id=context.conversation_id,
-                            parent_call_id=tool_call_id,
-                            root_call_id=context.root_call_id,
-                            content=delegated_query,
-                            seq=delegated_query_seq,
-                        )
-                    )
-
-                    # 3. get_sub_agent_history (skipped entirely on a memo hit)
-                    history_coro_present = memoized_history is None
-                    if history_coro_present:
-                        _gather_coros.append(
-                            get_sub_agent_scoped_history_cached(
-                                conversation_id=context.conversation_id,
-                                tool_name=tool_name,
-                                before_seq=current_seq,
+                    async def _persist_sub_agent_setup() -> tuple[bool, list[tuple[str, BaseException]]]:
+                        write_coros: list[tuple[str, Any]] = []
+                        if _start_part_coro is not None:
+                            write_coros.append(("ExecutionService.start_execution_part", _start_part_coro))
+                        write_coros.append(
+                            (
+                                "ExecutionService.record_delegated_query",
+                                ExecutionService.record_delegated_query(
+                                    conversation_id=conversation_id,
+                                    parent_call_id=tool_call_id,
+                                    root_call_id=context.root_call_id,
+                                    content=delegated_query,
+                                    seq=delegated_query_seq,
+                                ),
                             )
                         )
+                        results = await asyncio.gather(
+                            *(coro for _label, coro in write_coros),
+                            return_exceptions=True,
+                        )
+                        start_ok = execution_part_started
+                        errors: list[tuple[str, BaseException]] = []
+                        for (label, _coro), result in zip(write_coros, results, strict=False):
+                            if isinstance(result, BaseException):
+                                errors.append((label, result))
+                            elif label == "ExecutionService.start_execution_part":
+                                start_ok = True
+                        return start_ok, errors
 
-                    try:
-                        results = await asyncio.gather(*_gather_coros, return_exceptions=True)
-                        start_result_index = 0 if _start_part_coro is not None else None
-                        if start_result_index is not None:
-                            start_result = results[start_result_index]
-                            if isinstance(start_result, BaseException):
-                                _record_context_error(
-                                    context,
-                                    "ExecutionService.start_execution_part",
-                                    start_result,
+                    sub_agent_setup_task = asyncio.create_task(_persist_sub_agent_setup())
+
+                    if memoized_history is None:
+                        try:
+                            history_result = await get_sub_agent_scoped_history_cached(
+                                conversation_id=conversation_id,
+                                tool_name=tool_name,
+                                before_seq=history_before_seq,
+                                include_seq_map=True,
+                            )
+                            memoized_history, memoized_seq_map = history_result
+                            existing_memo = self._sub_agent_scoped_history_memo.get(tool_name)
+                            if existing_memo is None or history_before_seq >= existing_memo[0]:
+                                self._sub_agent_scoped_history_memo[tool_name] = (
+                                    history_before_seq,
+                                    memoized_history,
+                                    memoized_seq_map,
                                 )
-                            else:
-                                execution_part_started = True
+                        except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
+                            _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
 
-                        # On a memo hit the parse is already cached; otherwise
-                        # the history result is the last gathered coroutine.
-                        if history_coro_present:
-                            history_result = results[-1]
-                            if isinstance(history_result, BaseException):
-                                _record_context_error(context, "get_sub_agent_scoped_history_cached", history_result)
-                            else:
-                                memoized_history = history_result or []
-                                existing_memo = self._sub_agent_scoped_history_memo.get(tool_name)
-                                if existing_memo is None or current_seq >= existing_memo[0]:
-                                    self._sub_agent_scoped_history_memo[tool_name] = (
-                                        current_seq,
-                                        memoized_history,
-                                    )
-
-                        if memoized_history is not None:
-                            # The sub-agent's _do() appends to the list it
-                            # receives and evict_stale_tool_results rewrites
-                            # entries in place — hand each delegation a private
-                            # copy so the cached parse stays pristine.
-                            scoped_history = copy.deepcopy(memoized_history)
-                            evict_stale_tool_results(scoped_history, conversation_id=context.conversation_id)
-
-                        # Log non-fatal errors from the remaining setup writes.
-                        # The history coro (when present) is the last result and
-                        # is already handled above; start_execution_part too.
-                        write_results = results[:-1] if history_coro_present else results
-                        for i, res in enumerate(write_results):
-                            if start_result_index is not None and i == start_result_index:
-                                continue
-                            if isinstance(res, BaseException):
-                                _record_context_error(context, "ExecutionService.record_delegated_query", res)
-                    except (ValueError, TypeError, RuntimeError) as e:
-                        _record_context_error(context, "sub-agent DB setup gather", e)
+                    if memoized_history is not None:
+                        # The sub-agent's _do() appends to the list it
+                        # receives and evict_stale_tool_results rewrites
+                        # entries in place — hand each delegation a private
+                        # copy so the cached parse stays pristine.
+                        scoped_history = copy.deepcopy(memoized_history)
+                        scoped_history_seq_map = list(memoized_seq_map) if memoized_seq_map is not None else None
+                        evict_stale_tool_results(scoped_history, conversation_id=conversation_id)
 
                 # The model control is intentionally hidden from the LLM-facing
                 # sub-agent schema. Honor only user/request-level defaults or
@@ -1082,6 +1107,7 @@ class ToolExecutor:
                 )
 
                 if not tool_blocking:
+                    await _await_sub_agent_setup(raise_on_error=True)
                     logger.info(
                         f"Dispatching non-blocking sub-agent '{tool_name}' "
                         f"(call_id={tool_call_id}, depth={context.depth})",
@@ -1103,6 +1129,7 @@ class ToolExecutor:
                         display_metadata=display_metadata,
                         extra_config={
                             "scoped_history": scoped_history,
+                            "scoped_history_seq_map": scoped_history_seq_map,
                             "initial_seq": context.seq_counter,
                             "model": sa_model_override,
                             "temperature": sa_temperature_override,
@@ -1114,6 +1141,7 @@ class ToolExecutor:
                     )
                     return
                 else:
+                    await _await_sub_agent_setup(raise_on_error=True)
                     runner = sub_agent.execute_as_tool(
                         message=raw_args,
                         call_id=tool_call_id,
@@ -1124,6 +1152,7 @@ class ToolExecutor:
                         conversation_id=context.conversation_id,
                         message_id=context.message_id,
                         conversation_history=scoped_history,
+                        conversation_history_seq_map=scoped_history_seq_map,
                         initial_seq=context.seq_counter,
                         model=sa_model_override,
                         temperature=sa_temperature_override,
@@ -1436,6 +1465,16 @@ class ToolExecutor:
                 except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
                     logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
                 tool_llmobs_handle.close()
+
+            await _await_sub_agent_setup()
+            if _start_part_coro is not None:
+                try:
+                    await _start_part_coro
+                    execution_part_started = True
+                except Exception as e:  # noqa: BLE001 — start persistence errors are surfaced through tool output
+                    _record_context_error(context, "ExecutionService.start_execution_part", e)
+                finally:
+                    _start_part_coro = None
 
             if context.conversation_id and tool_call_id and execution_part_started:
                 try:

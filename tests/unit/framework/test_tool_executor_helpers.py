@@ -455,6 +455,7 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         tool_results={},
         tool_request_part_seqs={},
         tool_response_part_seqs={},
+        history_cutoff_seq=0,
         completed_count=0,
         expected_tools=3,
     )
@@ -469,6 +470,7 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         tool_results={},
         tool_request_part_seqs={},
         tool_response_part_seqs={},
+        history_cutoff_seq=0,
         completed_count=0,
         expected_tools=3,
     )

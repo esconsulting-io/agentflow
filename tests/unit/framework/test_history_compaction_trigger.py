@@ -55,6 +55,7 @@ class _CapturingMemoryManager:
         conversation_id=None,
         seq_map=None,
         persist_checkpoint=True,
+        checkpoint_scope_key=None,
         force_refresh_summary=False,
         parent_call_id=None,
         root_call_id=None,
@@ -68,6 +69,7 @@ class _CapturingMemoryManager:
                 "conversation_id": conversation_id,
                 "seq_map": list(seq_map) if isinstance(seq_map, list) else None,
                 "persist_checkpoint": persist_checkpoint,
+                "checkpoint_scope_key": checkpoint_scope_key,
                 "force_refresh_summary": force_refresh_summary,
                 "parent_call_id": parent_call_id,
                 "root_call_id": root_call_id,
@@ -159,11 +161,13 @@ async def _drain_executor(
     context: ExecutionContext,
     *,
     model: str | None = None,
+    agent_state_scope_key: str | None = None,
 ) -> list[Event]:
     executor = ToolExecutor(
         tool_manager=_EchoToolManager(),  # type: ignore[arg-type]
         memory_manager=memory,  # type: ignore[arg-type]
         agent_name="TestAgent",
+        agent_state_scope_key=agent_state_scope_key,
     )
     events: list[Event] = []
     async for ev in executor.execute(tool_calls=[_tool_call()], context=context, model=model):
@@ -253,17 +257,18 @@ async def test_execute_model_override_takes_precedence_over_context_model():
 
 @pytest.mark.asyncio
 async def test_sub_agent_scoping_preserved_over_threshold():
-    """Sub-agent tool turn over threshold: ``persist_checkpoint=False`` and
-    the compaction event is scoped under the sub-agent's call_id."""
+    """Sub-agent tool turn over threshold persists to its scoped checkpoint
+    and scopes the compaction event under the sub-agent's call_id."""
     memory = _CapturingMemoryManager()
     context = _make_context(usage_pct=92.0, parent_call_id="parent_call_xyz")
 
-    await _drain_executor(memory, context)
+    await _drain_executor(memory, context, agent_state_scope_key="scope_sub_agent")
 
     assert len(memory.calls) == 1
     call = memory.calls[0]
     assert call["force_refresh_summary"] is True
-    assert call["persist_checkpoint"] is False
+    assert call["persist_checkpoint"] is True
+    assert call["checkpoint_scope_key"] == "scope_sub_agent"
     assert call["parent_call_id"] == context.call_id
     assert call["root_call_id"] == context.root_call_id
 

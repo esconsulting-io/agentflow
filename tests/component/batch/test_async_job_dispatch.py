@@ -275,6 +275,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         parent_call_id="parent_2",
         root_call_id="root_2",
         scoped_history=scoped_history,
+        scoped_history_seq_map=None,
         initial_seq=77,
         model=None,
         temperature=None,

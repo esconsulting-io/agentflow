@@ -17,12 +17,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.history_rebuilder import (
+    build_sub_agent_scoped_history,
+    build_sub_agent_scoped_history_with_seq_map,
+)
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
 from framework.database.base import ConversationPartData
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
@@ -218,11 +221,14 @@ class TestInitialSeqPropagation:
     async def test_tool_executor_blocking_sub_agent_passes_initial_seq(self):
         """ToolExecutor blocking path must pass parent seq to sub-agent.run()."""
 
+        setup_order: list[str] = []
+
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
+                setup_order.append("sub_agent")
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
                 SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
@@ -264,22 +270,27 @@ class TestInitialSeqPropagation:
                 },
             }
         ]
+        get_history = AsyncMock(return_value=([], []))
+
+        async def _start_execution_part(**_kwargs):
+            await asyncio.sleep(0.01)
+            setup_order.append("start")
+
+        async def _record_delegated_query(**_kwargs):
+            setup_order.append("delegated")
 
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
-                new_callable=AsyncMock,
-                return_value=[],
+                get_history,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
+                _start_execution_part,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
-                new_callable=AsyncMock,
-                return_value=None,
+                _record_delegated_query,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.complete_execution_part",
@@ -301,11 +312,14 @@ class TestInitialSeqPropagation:
 
         expected_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
         assert SeqCapturingSub.captured_initial_seq == expected_initial_seq
+        assert get_history.await_args.kwargs["before_seq"] == parent_seq_before
         assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
         assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
         assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") == "high"
+        assert setup_order[-1] == "sub_agent"
+        assert set(setup_order[:2]) == {"start", "delegated"}
 
     @pytest.mark.asyncio
     async def test_tool_executor_non_blocking_passes_initial_seq_to_batch_job(self):
@@ -352,22 +366,32 @@ class TestInitialSeqPropagation:
                 },
             }
         ]
+        setup_order: list[str] = []
 
+        async def _start_execution_part(**_kwargs):
+            await asyncio.sleep(0.01)
+            setup_order.append("start")
+
+        async def _record_delegated_query(**_kwargs):
+            setup_order.append("delegated")
+
+        async def _create_job(**_kwargs):
+            setup_order.append("create_job")
+
+        create_job_mock = AsyncMock(side_effect=_create_job)
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
-                return_value=[],
+                return_value=([], []),
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
+                _start_execution_part,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
-                new_callable=AsyncMock,
-                return_value=None,
+                _record_delegated_query,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.complete_execution_part",
@@ -381,9 +405,8 @@ class TestInitialSeqPropagation:
             ),
             patch(
                 "framework.agents.tool_executor.create_job",
-                new_callable=AsyncMock,
-                return_value=None,
-            ) as create_job_mock,
+                create_job_mock,
+            ),
         ):
             async for _ in executor.execute(
                 tool_calls=tool_calls,
@@ -409,6 +432,161 @@ class TestInitialSeqPropagation:
         assert payload["reasoning_effort"] == "medium"
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
+        assert len(setup_order) == 3
+        assert setup_order[-1] == "create_job"
+        assert set(setup_order[:2]) == {"start", "delegated"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blocking", [True, False])
+    async def test_tool_executor_sub_agent_setup_failure_blocks_dispatch(self, blocking):
+        """Sub-agents must not start when their scoped setup cannot be recorded."""
+
+        class DispatchCapturingSub(SubAgent):
+            run_count = 0
+
+            async def _do(self, _input, context, **_kwargs):
+                DispatchCapturingSub.run_count += 1
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content={"final_response": "should not run", "tool_calls": []},
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+
+        master = Agent(name=f"MasterSetupFailure{blocking}")
+        sub = DispatchCapturingSub(name=f"SetupFailureSub{blocking}", description="test")
+        master.register_sub_agent(sub)
+
+        context = ExecutionContext(
+            call_id=build_call_id("parent_setup_failure"),
+            stream=True,
+            verbose=False,
+            conversation_id="conv_tool_executor_setup_failure",
+            message_id="m1",
+            conversation_history=[],
+        )
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        tool_calls = [
+            {
+                "id": "call_setup_failure_sub_agent",
+                "type": "function",
+                "function": {
+                    "name": sub.name,
+                    "arguments": f'{{"message":"hello","blocking":{str(blocking).lower()}}}',
+                },
+            }
+        ]
+        create_job_mock = AsyncMock()
+
+        with (
+            patch(
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                new_callable=AsyncMock,
+                return_value=([], []),
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("delegated query write failed"),
+            ),
+            patch("framework.agents.tool_executor.create_job", create_job_mock),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+        ):
+            events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+        assert DispatchCapturingSub.run_count == 0
+        create_job_mock.assert_not_awaited()
+        error_events = [event for event in events if event.type == EventType.ERROR]
+        assert error_events
+        assert error_events[0].content["error_type"] == "SubAgentSetupPersistenceError"
+
+    @pytest.mark.asyncio
+    async def test_parallel_sub_agent_calls_share_parent_batch_history_cutoff(self):
+        """Sibling delegations from one assistant tool batch must not enter each other's scoped history."""
+
+        class NoopSub(SubAgent):
+            async def _do(self, _input, context, **_kwargs):
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content={"final_response": "ok", "tool_calls": []},
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+
+        master = Agent(name="MasterParallelCutoff")
+        sub = NoopSub(name="ParallelCutoffSub", description="test")
+        master.register_sub_agent(sub)
+
+        context = ExecutionContext(
+            call_id=build_call_id("parent_parallel_cutoff"),
+            stream=True,
+            verbose=False,
+            conversation_id="conv_parallel_cutoff",
+            message_id="m1",
+            conversation_history=[],
+        )
+        for _ in range(90):
+            context.next_seq()
+        parent_seq_before = context.seq_counter
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        tool_calls = [
+            {
+                "id": "parallel_sub_1",
+                "type": "function",
+                "function": {"name": "ParallelCutoffSub", "arguments": '{"message":"first","blocking":true}'},
+            },
+            {
+                "id": "parallel_sub_2",
+                "type": "function",
+                "function": {"name": "ParallelCutoffSub", "arguments": '{"message":"second","blocking":true}'},
+            },
+        ]
+        seen_before_seq: list[int] = []
+
+        async def _get_history(**kwargs):
+            seen_before_seq.append(kwargs["before_seq"])
+            await asyncio.sleep(0)
+            return [], []
+
+        with (
+            patch("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", _get_history),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+                pass
+
+        assert seen_before_seq
+        assert set(seen_before_seq) == {parent_seq_before}
 
     @pytest.mark.asyncio
     async def test_process_sub_agent_job_forwards_initial_seq_to_sub_agent_run(self):
@@ -556,7 +734,7 @@ class TestScopedHistoryMemoization:
             agent_name=master.name,
         )
 
-        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
+        get_history = AsyncMock(return_value=build_sub_agent_scoped_history_with_seq_map(prior_parts))
 
         def _fresh_context(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -643,7 +821,7 @@ class TestScopedHistoryMemoization:
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
-        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
+        get_history = AsyncMock(return_value=build_sub_agent_scoped_history_with_seq_map(prior_parts))
 
         def _ctx(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -690,7 +868,7 @@ class TestScopedHistoryMemoization:
         last_before_seq = get_history.await_args_list[-1].kwargs["before_seq"]
         assert len(executor._sub_agent_scoped_history_memo) == 1
         assert executor._sub_agent_scoped_history_memo == {
-            "MemoSub2": (last_before_seq, _RecordingSub.received_histories[-1])
+            "MemoSub2": (last_before_seq, _RecordingSub.received_histories[-1], [5, 7])
         }
 
     @pytest.mark.asyncio
@@ -713,7 +891,7 @@ class TestScopedHistoryMemoization:
             seen_before_seq.append(before_seq)
             if len(seen_before_seq) == 1:
                 await asyncio.sleep(0.05)
-            return build_sub_agent_scoped_history(
+            return build_sub_agent_scoped_history_with_seq_map(
                 [
                     _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
                     _make_part("agent_text", f"A {before_seq}", seq=7, parent_call_id="inv1", call_id="inv1"),
@@ -762,8 +940,9 @@ class TestScopedHistoryMemoization:
 
         latest_seq = max(seen_before_seq)
         assert len(executor._sub_agent_scoped_history_memo) == 1
-        memo_seq, memoized_history = executor._sub_agent_scoped_history_memo["MemoSubRace"]
+        memo_seq, memoized_history, memoized_seq_map = executor._sub_agent_scoped_history_memo["MemoSubRace"]
         assert memo_seq == latest_seq
+        assert memoized_seq_map == [5, 7]
         assert memoized_history[0]["content"] == f"Q {latest_seq}"
 
     @pytest.mark.asyncio
@@ -780,7 +959,7 @@ class TestScopedHistoryMemoization:
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
-        get_history = AsyncMock(return_value=[])
+        get_history = AsyncMock(return_value=([], []))
 
         def _ctx() -> ExecutionContext:
             ctx = ExecutionContext(
@@ -824,4 +1003,4 @@ class TestScopedHistoryMemoization:
         assert get_history.await_count == 1
         assert _RecordingSub.received_histories == [[], []]
         before_seq = get_history.await_args.kwargs["before_seq"]
-        assert executor._sub_agent_scoped_history_memo == {"MemoSubEmpty": (before_seq, [])}
+        assert executor._sub_agent_scoped_history_memo == {"MemoSubEmpty": (before_seq, [], [])}

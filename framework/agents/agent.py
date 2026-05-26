@@ -619,6 +619,15 @@ class Agent(PromptMixin, Executable):
         """
         return self._sub_agent_ids.copy()
 
+    def _scoped_agent_state_key(self, context: ExecutionContext) -> str | None:
+        """Metadata scope key for sub-agent response chaining and checkpoints."""
+        if not context.conversation_id or not context.parent_call_id:
+            return None
+        identity = self._db_agent_id or self.config.id or self.name
+        # Scoped transcript rebuilds filter by sub-agent tool name, so include
+        # the name to invalidate accelerators if an agent is renamed.
+        return ConversationService.scoped_state_key(f"sub_agent:{identity}:{self.name}")
+
     @property
     def tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
@@ -646,13 +655,16 @@ class Agent(PromptMixin, Executable):
         sub_agent = cast("SubAgent", entry)
 
         # Build scoped sub-agent memory if no explicit history provided
+        conversation_history_seq_map: list[int | None] | None = None
         if conversation_history is None and context.conversation_id:
             try:
-                conversation_history = await get_sub_agent_scoped_history_cached(
+                scoped_history_result = await get_sub_agent_scoped_history_cached(
                     conversation_id=context.conversation_id,
                     tool_name=agent_name,
                     before_seq=context.seq_counter,
+                    include_seq_map=True,
                 )
+                conversation_history, conversation_history_seq_map = scoped_history_result
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     f"Failed to load scoped sub-agent history for conversation "
@@ -680,6 +692,7 @@ class Agent(PromptMixin, Executable):
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
                 conversation_history=conversation_history or [],
+                conversation_history_seq_map=conversation_history_seq_map,
                 initial_seq=context.seq_counter,
                 request_context=request_context,
                 cancellation_token=context.cancellation_token,
@@ -771,7 +784,11 @@ class Agent(PromptMixin, Executable):
         target_model = llm_config["model"]
 
         tool_choice = "auto" if tools else "none"
-        chain = response_chain or ResponseChainManager(context=context, provider=_resolve_provider(target_model))
+        chain = response_chain or ResponseChainManager(
+            context=context,
+            provider=_resolve_provider(target_model),
+            scope_key=self._scoped_agent_state_key(context),
+        )
         response_metadata: ResponseMetadata = chain.prepare_metadata()  # type: ignore[assignment]
 
         # Interactive chat uses the priority service tier (TTFT optimised);
@@ -1655,10 +1672,15 @@ class Agent(PromptMixin, Executable):
         # the tool-executor's compaction call) can size the per-call token
         # ceiling without re-resolving overrides.
         context.active_model = current_model
-        response_chain = ResponseChainManager(context=context, provider=_resolve_provider(current_model))
+        scoped_state_key = self._scoped_agent_state_key(context)
+        response_chain = ResponseChainManager(
+            context=context,
+            provider=_resolve_provider(current_model),
+            scope_key=scoped_state_key,
+        )
 
         # Seed from endpoint-preloaded row so response_chain.load() can skip its DB lookup.
-        if preloaded_last_response is not None:
+        if preloaded_last_response is not None and scoped_state_key is None:
             preloaded_provider, preloaded_response_id = preloaded_last_response
             if (
                 isinstance(preloaded_provider, str)
@@ -1684,6 +1706,7 @@ class Agent(PromptMixin, Executable):
         pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
 
         is_sub_agent_call = bool(context.parent_call_id)
+        checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
 
         async def _manage_memory():
             return await self.memory_manager.manage_conversation_history(
@@ -1691,7 +1714,8 @@ class Agent(PromptMixin, Executable):
                 conversation_id=context.conversation_id,
                 seq_map=history_seq_map,
                 allow_background_cold_start=allow_background_cold_start_summary,
-                persist_checkpoint=not is_sub_agent_call,
+                persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
+                checkpoint_scope_key=checkpoint_scope_key,
                 parent_call_id=context.call_id if is_sub_agent_call else None,
                 root_call_id=context.root_call_id,
             )
@@ -1738,6 +1762,7 @@ class Agent(PromptMixin, Executable):
             memory_manager=self.memory_manager,
             agent_name=self.name,
             agent_id=self._db_agent_id,
+            agent_state_scope_key=scoped_state_key,
             allowed_tool_names=self._tool_names_from_definitions(cached_tools),
         )
 

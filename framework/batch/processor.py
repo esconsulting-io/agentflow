@@ -678,6 +678,9 @@ async def process_async_job(
                 scoped_history = []
             if not isinstance(scoped_history, list):
                 raise ValueError("scoped_history must be a list when provided")
+            scoped_history_seq_map = request_payload.get("scoped_history_seq_map")
+            if scoped_history_seq_map is not None and not isinstance(scoped_history_seq_map, list):
+                raise ValueError("scoped_history_seq_map must be a list when provided")
             await process_sub_agent_job(
                 job_id=job_id,
                 sub_agent=sub_agent,
@@ -689,6 +692,7 @@ async def process_async_job(
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 scoped_history=scoped_history,
+                scoped_history_seq_map=scoped_history_seq_map,
                 initial_seq=request_payload.get("initial_seq"),
                 model=request_payload.get("model"),
                 temperature=request_payload.get("temperature"),
@@ -947,11 +951,13 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         seq=start_seq + 1,
     )
 
-    scoped_history = await get_sub_agent_scoped_history_cached(
+    scoped_history_result = await get_sub_agent_scoped_history_cached(
         conversation_id=conversation_id,
         tool_name=sub_agent_name,
         before_seq=start_seq,
+        include_seq_map=True,
     )
+    scoped_history, scoped_history_seq_map = scoped_history_result
 
     part_completed = False
     try:
@@ -966,6 +972,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             conversation_id=conversation_id,
             message_id=delegated_part.id,
             conversation_history=scoped_history,
+            conversation_history_seq_map=scoped_history_seq_map,
             initial_seq=start_seq + 2,
             selected_tools=[],
             enable_planning=False,
@@ -1564,6 +1571,7 @@ async def process_sub_agent_job(
     parent_call_id: str,
     root_call_id: str | None,
     scoped_history: list[dict[str, Any]],
+    scoped_history_seq_map: list[int | None] | None = None,
     initial_seq: int | None = None,
     model: str | None = None,
     temperature: float | None = None,
@@ -1592,6 +1600,7 @@ async def process_sub_agent_job(
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=scoped_history,
+            conversation_history_seq_map=scoped_history_seq_map,
             initial_seq=initial_seq,
             model=model,
             temperature=temperature,

@@ -12,7 +12,7 @@ import asyncio
 import copy
 from datetime import datetime
 import json
-from typing import Any
+from typing import Any, Literal, overload
 
 from pydantic import ValidationError
 
@@ -279,11 +279,33 @@ async def _get_conversation_replay_version(conversation_id: str) -> int | None:
     return value if isinstance(value, int) else None
 
 
+@overload
 async def get_sub_agent_scoped_history_cached(
     conversation_id: str,
     tool_name: str,
     before_seq: int,
-) -> list[dict[str, Any]]:
+    *,
+    include_seq_map: Literal[True],
+) -> tuple[list[dict[str, Any]], list[int | None]]: ...
+
+
+@overload
+async def get_sub_agent_scoped_history_cached(
+    conversation_id: str,
+    tool_name: str,
+    before_seq: int,
+    *,
+    include_seq_map: Literal[False] = False,
+) -> list[dict[str, Any]]: ...
+
+
+async def get_sub_agent_scoped_history_cached(
+    conversation_id: str,
+    tool_name: str,
+    before_seq: int,
+    *,
+    include_seq_map: bool = False,
+) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
     """Return rebuilt sub-agent history using a replay-version-guarded cache."""
     initial_replay_version = await _get_conversation_replay_version(conversation_id)
     cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, before_seq)
@@ -295,29 +317,43 @@ async def get_sub_agent_scoped_history_cached(
             snapshot = None
         if isinstance(snapshot, dict):
             cached_history = snapshot.get("history")
+            cached_seq_map = snapshot.get("seq_map")
             cached_replay_version = snapshot.get("replay_version")
             if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
-                return copy.deepcopy(cached_history)
+                if include_seq_map:
+                    if isinstance(cached_seq_map, list) and len(cached_seq_map) == len(cached_history):
+                        return copy.deepcopy(cached_history), list(cached_seq_map)
+                else:
+                    return copy.deepcopy(cached_history)
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
     )
-    history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
+    if include_seq_map:
+        history, seq_map = (
+            await asyncio.to_thread(build_sub_agent_scoped_history_with_seq_map, parts) if parts else ([], [])
+        )
+    else:
+        history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
+        seq_map = None
 
     if initial_replay_version is not None:
         final_replay_version = await _get_conversation_replay_version(conversation_id)
         if final_replay_version == initial_replay_version:
-            await _sub_agent_history_cache.set(
-                cache_key,
-                {
-                    "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
-                    "replay_version": final_replay_version,
-                    "history": copy.deepcopy(history),
-                },
-            )
+            payload: dict[str, Any] = {
+                "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
+                "replay_version": final_replay_version,
+                "history": copy.deepcopy(history),
+            }
+            if seq_map is not None:
+                payload["seq_map"] = list(seq_map)
+            await _sub_agent_history_cache.set(cache_key, payload)
 
+    if include_seq_map:
+        assert seq_map is not None
+        return history, seq_map
     return history
 
 
@@ -931,8 +967,16 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     ``reasoning_content`` field, mirroring how live turns build the
     assistant_msg in ``ToolExecutor`` (see tool_executor.py:341-349).
     """
+    history, _seq_map = build_sub_agent_scoped_history_with_seq_map(parts)
+    return history
+
+
+def build_sub_agent_scoped_history_with_seq_map(
+    parts: list[Any] | None,
+) -> tuple[list[dict[str, Any]], list[int | None]]:
+    """Rebuild sub-agent history plus per-message conversation part seqs."""
     if not parts:
-        return []
+        return [], []
 
     # Index tool_response rows by call_id for matching against the
     # tool_request rows in the same iteration.
@@ -942,6 +986,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             responses_by_call_id[part.call_id] = part
 
     history: list[dict[str, Any]] = []
+    seq_map: list[int | None] = []
     # Buffer for the iteration currently being assembled. ``pending_reasoning``
     # accumulates reasoning rows that come BEFORE the agent_text row of the
     # iteration they belong to (the persistence order is reasoning → text);
@@ -949,20 +994,26 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     # plus ``pending_tool_calls`` are flushed when we see the NEXT agent_text
     # (signal of a new iteration starting) or run out of parts.
     pending_assistant: dict[str, Any] | None = None
-    pending_tool_calls: list[dict[str, Any]] = []
+    pending_assistant_seq: int | None = None
+    pending_tool_calls: list[tuple[dict[str, Any], int | None]] = []
     pending_reasoning: str | None = None
 
     def _flush_assistant() -> None:
-        nonlocal pending_assistant, pending_tool_calls
+        nonlocal pending_assistant, pending_assistant_seq, pending_tool_calls
         if pending_assistant is None and not pending_tool_calls:
             return
         assistant_msg: dict[str, Any] = (
             dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
         )
         if pending_tool_calls:
-            assistant_msg["tool_calls"] = pending_tool_calls
+            assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
         history.append(assistant_msg)
-        for tool_call in pending_tool_calls:
+        seq_map.append(
+            pending_assistant_seq
+            if pending_assistant_seq is not None
+            else (pending_tool_calls[0][1] if pending_tool_calls else None)
+        )
+        for tool_call, request_seq in pending_tool_calls:
             call_id = tool_call.get("id")
             response = responses_by_call_id.get(call_id) if call_id else None
             if response is not None:
@@ -974,6 +1025,8 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                         "content": format_tool_response_content(response),
                     }
                 )
+                response_seq = getattr(response, "seq", None)
+                seq_map.append(response_seq if isinstance(response_seq, int) else None)
                 continue
             # Synthesize a placeholder tool message so the chat-completion
             # contract is satisfied: each ``tool_calls`` entry on an
@@ -989,7 +1042,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                     "content": "Tool execution was interrupted before completion.",
                 }
             )
+            seq_map.append(request_seq)
         pending_assistant = None
+        pending_assistant_seq = None
         pending_tool_calls = []
 
     for part in parts:
@@ -998,6 +1053,8 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             pending_reasoning = None  # orphaned reasoning before a user turn — drop
             if part.content:
                 history.append({"role": "user", "content": part.content})
+                part_seq = getattr(part, "seq", None)
+                seq_map.append(part_seq if isinstance(part_seq, int) else None)
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:
@@ -1008,6 +1065,8 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # assistant + tool messages.
             _flush_assistant()
             pending_assistant = {"role": "assistant", "content": part.content or ""}
+            part_seq = getattr(part, "seq", None)
+            pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
             # Reasoning rows persisted before this agent_text belong to
             # this iteration — attach now and clear the buffer.
             if pending_reasoning:
@@ -1025,14 +1084,15 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
         if part.part_type == "tool_request":
             tool_call = tool_call_from_request_part(part)
             if tool_call is not None:
-                pending_tool_calls.append(tool_call)
+                part_seq = getattr(part, "seq", None)
+                pending_tool_calls.append((tool_call, part_seq if isinstance(part_seq, int) else None))
             continue
         # tool_response is consumed during ``_flush_assistant``; other part
         # types (system_event, sub_agent_request, etc.) aren't meaningful
         # to a sub-agent's own LLM history.
 
     _flush_assistant()
-    return history
+    return history, seq_map
 
 
 def history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:

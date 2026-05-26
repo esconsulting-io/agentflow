@@ -308,6 +308,7 @@ class ConversationMemoryManager:
         conversation_id: str | None = None,
         seq_map: list[int | None] | None = None,
         persist_checkpoint: bool = True,
+        checkpoint_scope_key: str | None = None,
         force_refresh_summary: bool = False,
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
@@ -326,9 +327,10 @@ class ConversationMemoryManager:
             seq_map: Per-message DB sequence numbers (same length as history).
                      Required for checkpoint persistence. If None, summarization
                      still works but checkpoints are not read or written.
-            persist_checkpoint: Whether to persist checkpoint updates. Sub-agent
-                callers pass False so the parent conversation's checkpoint is
-                not overwritten by sub-agent compaction passes.
+            persist_checkpoint: Whether to persist checkpoint updates.
+            checkpoint_scope_key: Optional scoped checkpoint key. Sub-agent
+                callers pass this so their compacted histories do not overwrite
+                the parent conversation's root checkpoint.
             force_refresh_summary: Rebuild summary from scratch.
             allow_background_cold_start: Opt-in flag for the background-first
                 summarization path. When True AND we have a persistable
@@ -365,12 +367,14 @@ class ConversationMemoryManager:
             return history
 
         if conversation_id and seq_map and persist_checkpoint:
-            async with self._get_conversation_lock(conversation_id):
+            lock_key = f"{conversation_id}:{checkpoint_scope_key}" if checkpoint_scope_key else conversation_id
+            async with self._get_conversation_lock(lock_key):
                 return await self._manage_history_core(
                     history=history,
                     conversation_id=conversation_id,
                     seq_map=seq_map,
                     persist_checkpoint=True,
+                    checkpoint_scope_key=checkpoint_scope_key,
                     force_refresh_summary=force_refresh_summary,
                     allow_background_cold_start=allow_background_cold_start,
                     summarize_even_if_under_limit=summarize_even_if_under_limit,
@@ -386,6 +390,7 @@ class ConversationMemoryManager:
             conversation_id=conversation_id,
             seq_map=seq_map,
             persist_checkpoint=persist_checkpoint,
+            checkpoint_scope_key=checkpoint_scope_key,
             force_refresh_summary=force_refresh_summary,
             allow_background_cold_start=allow_background_cold_start,
             summarize_even_if_under_limit=summarize_even_if_under_limit,
@@ -514,6 +519,7 @@ class ConversationMemoryManager:
         conversation_id: str | None,
         seq_map: list[int | None] | None,
         persist_checkpoint: bool,
+        checkpoint_scope_key: str | None,
         force_refresh_summary: bool,
         allow_background_cold_start: bool = False,
         summarize_even_if_under_limit: bool = False,
@@ -616,7 +622,11 @@ class ConversationMemoryManager:
         target_covered_seq = body_seqs[target_covered_count - 1] if body_seqs else 0
         can_persist = bool(conversation_id and seq_map and persist_checkpoint)
 
-        existing_checkpoint = await self._load_checkpoint(conversation_id) if can_persist else None
+        existing_checkpoint = (
+            await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
+            if can_persist
+            else None
+        )
 
         # Background summarization path: if a stale checkpoint exists, return
         # immediately with the stale summary + recent messages and schedule
@@ -644,6 +654,7 @@ class ConversationMemoryManager:
                         target_covered_seq=target_covered_seq,
                         existing_checkpoint=existing_checkpoint,
                         conversation_id=conversation_id,
+                        checkpoint_scope_key=checkpoint_scope_key,
                         parent_call_id=parent_call_id,
                         root_call_id=root_call_id,
                         trigger_reason=trigger_reason,
@@ -689,6 +700,7 @@ class ConversationMemoryManager:
                 target_covered_seq=target_covered_seq,
                 existing_checkpoint=None,
                 conversation_id=conversation_id,
+                checkpoint_scope_key=checkpoint_scope_key,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 trigger_reason=trigger_reason,
@@ -753,12 +765,13 @@ class ConversationMemoryManager:
                 conversation_id=conversation_id,
                 checkpoint=checkpoint,
                 previous=existing_checkpoint,
+                checkpoint_scope_key=checkpoint_scope_key,
             )
 
-        # Surface the compaction event on the timeline. Decoupled from
-        # checkpoint persistence so sub-agent compactions (which intentionally
-        # skip checkpoint writes) still produce a visible event nested under
-        # the sub-agent container.
+        # Surface the compaction event on the timeline. Root compactions also
+        # update the conversation-level lookup context; scoped sub-agent
+        # compactions keep that state isolated but still produce a nested
+        # visibility event.
         if conversation_id and compacted_count > 0:
             await self._record_compaction_event(
                 conversation_id=conversation_id,
@@ -780,6 +793,7 @@ class ConversationMemoryManager:
         target_covered_seq: int,
         existing_checkpoint: MemoryCheckpoint | None,
         conversation_id: str,
+        checkpoint_scope_key: str | None = None,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         trigger_reason: str | None = None,
@@ -818,6 +832,7 @@ class ConversationMemoryManager:
                         conversation_id=conversation_id,
                         checkpoint=checkpoint,
                         previous=existing_checkpoint,
+                        checkpoint_scope_key=checkpoint_scope_key,
                     )
                     if compacted_count > 0:
                         await self._record_compaction_event(
@@ -830,7 +845,7 @@ class ConversationMemoryManager:
                         )
                     logger.info(
                         "Background summarization completed",
-                        data={"conversation_id": conversation_id},
+                        data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
                     )
             except (RuntimeError, ValueError, OSError) as e:
                 logger.warning(
@@ -926,20 +941,28 @@ class ConversationMemoryManager:
             summary_model=DEFAULT_AGENT_LLM_MODEL,
         )
 
-    async def _load_checkpoint(self, conversation_id: str | None) -> MemoryCheckpoint | None:
+    async def _load_checkpoint(
+        self,
+        conversation_id: str | None,
+        *,
+        checkpoint_scope_key: str | None = None,
+    ) -> MemoryCheckpoint | None:
         if not conversation_id:
             return None
         try:
             from framework.services.conversation_service import ConversationService
 
-            raw = await ConversationService.get_memory_checkpoint(conversation_id)
+            if checkpoint_scope_key:
+                raw = await ConversationService.get_scoped_memory_checkpoint(conversation_id, checkpoint_scope_key)
+            else:
+                raw = await ConversationService.get_memory_checkpoint(conversation_id)
             if not isinstance(raw, dict):
                 return None
             return MemoryCheckpoint.model_validate(raw)
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to load memory checkpoint",
-                data={"conversation_id": conversation_id, "error": str(e)},
+                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key, "error": str(e)},
             )
             return None
 
@@ -949,6 +972,7 @@ class ConversationMemoryManager:
         conversation_id: str,
         checkpoint: MemoryCheckpoint,
         previous: MemoryCheckpoint | None,
+        checkpoint_scope_key: str | None = None,
     ) -> None:
         if previous and (
             previous.covered_until_seq == checkpoint.covered_until_seq
@@ -962,32 +986,40 @@ class ConversationMemoryManager:
             prior_covered_seq = previous.covered_until_seq if previous else -1
             expected_updated_at = previous.updated_at if previous else None
             for _attempt in range(self.MAX_CHECKPOINT_CAS_RETRIES):
-                updated = await ConversationService.compare_and_set_memory_checkpoint(
-                    conversation_id=conversation_id,
-                    checkpoint=checkpoint.model_dump(),
-                    expected_updated_at=expected_updated_at,
-                )
+                if checkpoint_scope_key:
+                    updated = await ConversationService.compare_and_set_scoped_memory_checkpoint(
+                        conversation_id=conversation_id,
+                        scope_key=checkpoint_scope_key,
+                        checkpoint=checkpoint.model_dump(),
+                        expected_updated_at=expected_updated_at,
+                    )
+                else:
+                    updated = await ConversationService.compare_and_set_memory_checkpoint(
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint.model_dump(),
+                        expected_updated_at=expected_updated_at,
+                    )
                 if updated:
-                    if checkpoint.covered_until_seq > prior_covered_seq:
+                    if checkpoint_scope_key is None and checkpoint.covered_until_seq > prior_covered_seq:
                         await self._write_compaction_context(
                             conversation_id,
                             checkpoint.covered_until_seq,
                         )
                     return
 
-                latest = await self._load_checkpoint(conversation_id)
+                latest = await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
                 if latest and latest.covered_until_seq >= checkpoint.covered_until_seq:
                     return
                 expected_updated_at = latest.updated_at if latest else None
 
             logger.warning(
                 "Failed to persist memory checkpoint after retries",
-                data={"conversation_id": conversation_id},
+                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
             )
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to persist memory checkpoint",
-                data={"conversation_id": conversation_id, "error": str(e)},
+                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key, "error": str(e)},
             )
 
     @staticmethod

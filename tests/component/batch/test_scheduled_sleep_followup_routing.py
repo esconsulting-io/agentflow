@@ -196,7 +196,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
         ),
         patch(
             "framework.batch.processor.get_sub_agent_scoped_history_cached",
-            new=AsyncMock(return_value=[]),
+            new=AsyncMock(return_value=([], [])),
         ),
         patch(
             "framework.batch.processor._consume_background_runner_events",

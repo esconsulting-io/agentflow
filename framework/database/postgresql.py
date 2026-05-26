@@ -576,6 +576,96 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
             raise
 
+    async def set_scoped_conversation_metadata(
+        self,
+        conversation_id: str,
+        collection_key: str,
+        scope_key: str,
+        value: dict[str, Any],
+    ) -> None:
+        """Atomically set metadata[collection_key][scope_key] on a conversation."""
+        value_json = json.dumps(value)
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET extra_metadata = (
+                        COALESCE(extra_metadata::jsonb, '{}'::jsonb)
+                        || jsonb_build_object(
+                            CAST(:collection_key AS text),
+                            COALESCE(
+                                extra_metadata::jsonb -> CAST(:collection_key AS text),
+                                '{}'::jsonb
+                            )
+                            || jsonb_build_object(CAST(:scope_key AS text), CAST(:value_json AS jsonb))
+                        )
+                    )::jsonb,
+                    updated_at = :updated_at
+                    WHERE id = :conversation_id
+                    """
+                )
+                await session.execute(
+                    stmt,
+                    {
+                        "conversation_id": conversation_id,
+                        "collection_key": collection_key,
+                        "scope_key": scope_key,
+                        "value_json": value_json,
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to set scoped conversation metadata for conversation_id={conversation_id}: {e}",
+                exc_info=True,
+            )
+            raise
+
+    async def clear_scoped_conversation_metadata(
+        self,
+        conversation_id: str,
+        collection_key: str,
+        scope_key: str,
+    ) -> None:
+        """Atomically remove metadata[collection_key][scope_key] from a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET extra_metadata = (
+                        COALESCE(extra_metadata::jsonb, '{}'::jsonb)
+                        || jsonb_build_object(
+                            CAST(:collection_key AS text),
+                            COALESCE(
+                                extra_metadata::jsonb -> CAST(:collection_key AS text),
+                                '{}'::jsonb
+                            ) - CAST(:scope_key AS text)
+                        )
+                    )::jsonb,
+                    updated_at = :updated_at
+                    WHERE id = :conversation_id
+                    """
+                )
+                await session.execute(
+                    stmt,
+                    {
+                        "conversation_id": conversation_id,
+                        "collection_key": collection_key,
+                        "scope_key": scope_key,
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to clear scoped conversation metadata for conversation_id={conversation_id}: {e}",
+                exc_info=True,
+            )
+            raise
+
     async def compare_and_set_memory_checkpoint(
         self,
         conversation_id: str,
@@ -602,10 +692,21 @@ class PostgreSQLDatabase(DatabaseInterface):
                     updated_at = :updated_at
                     WHERE id = :conversation_id
                       AND (
-                        :expected_updated_at IS NULL
-                        OR COALESCE(
-                            extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
-                        ) = :expected_updated_at
+                        (
+                            :expected_updated_at IS NULL
+                            AND COALESCE(
+                                jsonb_typeof(
+                                    COALESCE(extra_metadata::jsonb, '{}'::jsonb) -> 'llm_memory_checkpoint'
+                                ),
+                                'null'
+                            ) = 'null'
+                        )
+                        OR (
+                            :expected_updated_at IS NOT NULL
+                            AND COALESCE(
+                                extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
+                            ) = :expected_updated_at
+                        )
                       )
                     RETURNING id
                     """
@@ -624,6 +725,79 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return row is not None
         except SQLAlchemyError as e:
             logger.error(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}: {e}")
+            raise
+
+    async def compare_and_set_scoped_memory_checkpoint(
+        self,
+        conversation_id: str,
+        scope_key: str,
+        checkpoint: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """
+        Atomically compare-and-set one scoped memory checkpoint inside conversation metadata.
+        """
+        checkpoint_json = json.dumps(checkpoint)
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET extra_metadata = (
+                        COALESCE(extra_metadata::jsonb, '{}'::jsonb)
+                        || jsonb_build_object(
+                            'llm_scoped_memory_checkpoints',
+                            COALESCE(
+                                extra_metadata::jsonb -> 'llm_scoped_memory_checkpoints',
+                                '{}'::jsonb
+                            )
+                            || jsonb_build_object(CAST(:scope_key AS text), CAST(:checkpoint_json AS jsonb))
+                        )
+                    )::jsonb,
+                    updated_at = :updated_at
+                    WHERE id = :conversation_id
+                      AND (
+                        (
+                            :expected_updated_at IS NULL
+                            AND COALESCE(
+                                jsonb_typeof(
+                                    COALESCE(
+                                        extra_metadata::jsonb -> 'llm_scoped_memory_checkpoints',
+                                        '{}'::jsonb
+                                    ) -> CAST(:scope_key AS text)
+                                ),
+                                'null'
+                            ) = 'null'
+                        )
+                        OR (
+                            :expected_updated_at IS NOT NULL
+                            AND COALESCE(
+                                extra_metadata::jsonb
+                                    -> 'llm_scoped_memory_checkpoints'
+                                    -> CAST(:scope_key AS text)
+                                    ->> 'updated_at',
+                                ''
+                            ) = :expected_updated_at
+                        )
+                      )
+                    RETURNING id
+                    """
+                )
+                result = await session.execute(
+                    stmt,
+                    {
+                        "conversation_id": conversation_id,
+                        "scope_key": scope_key,
+                        "checkpoint_json": checkpoint_json,
+                        "expected_updated_at": expected_updated_at,
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                row = result.first()
+                await session.commit()
+                return row is not None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}: {e}")
             raise
 
     async def list_conversations(
@@ -1734,8 +1908,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get parts from previous invocations of a named sub-agent in a conversation.
 
         Finds all prior sub_agent parts with the given tool_name, then loads
-        all children (parts whose parent_call_id is one of those sub-agent call_ids),
-        ordered by seq. Used to construct scoped sub-agent memory.
+        children before the same seq cutoff (parts whose parent_call_id is one of
+        those sub-agent call_ids), ordered by seq. Used to construct scoped
+        sub-agent memory.
         """
         try:
             async with self.async_session_factory() as session:
@@ -1771,6 +1946,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ConversationPart.conversation_id == conversation_id,
                         active_parts_filter(),
                         ConversationPart.parent_call_id.in_(prior_call_ids),
+                        ConversationPart.seq < before_seq,
                     )
                     .order_by(
                         ConversationPart.seq,

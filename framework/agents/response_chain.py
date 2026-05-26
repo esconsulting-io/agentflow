@@ -19,6 +19,10 @@ logger = get_logger()
 
 # Providers that support native response_id chaining.
 _CHAINABLE_PROVIDERS = frozenset({"openai", "xai"})
+_LAST_RESPONSE_ID_METRIC = "last_response_id"
+_LAST_RESPONSE_PROVIDER_METRIC = "last_response_provider"
+_SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX = "scoped_last_response_id"
+_SCOPED_LAST_RESPONSE_PROVIDER_METRIC_PREFIX = "scoped_last_response_provider"
 
 
 def _resolve_provider(model: str | None) -> str | None:
@@ -42,13 +46,93 @@ class ResponseChainManager:
         self,
         context: ExecutionContext,
         provider: str | None,
+        scope_key: str | None = None,
     ):
         self._context = context
         self._provider = provider
+        self._scope_key = scope_key
 
     @cached_property
     def _is_root(self) -> bool:
         return bool(self._context.conversation_id and not self._context.parent_call_id)
+
+    @cached_property
+    def _is_scoped(self) -> bool:
+        return bool(self._context.conversation_id and self._context.parent_call_id and self._scope_key)
+
+    @cached_property
+    def _can_persist(self) -> bool:
+        return self._is_root or self._is_scoped
+
+    def _log_data(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"conversation_id": self._context.conversation_id}
+        if self._scope_key:
+            data["response_chain_scope"] = self._scope_key
+        return data
+
+    @cached_property
+    def _response_metric_keys(self) -> tuple[str, str]:
+        if self._is_scoped and self._scope_key:
+            return (
+                f"{_SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX}:{self._scope_key}",
+                f"{_SCOPED_LAST_RESPONSE_PROVIDER_METRIC_PREFIX}:{self._scope_key}",
+            )
+        return _LAST_RESPONSE_ID_METRIC, _LAST_RESPONSE_PROVIDER_METRIC
+
+    def _set_response_metrics(self, response_id: str) -> None:
+        id_key, provider_key = self._response_metric_keys
+        self._context.add_custom_metric(id_key, response_id)
+        self._context.add_custom_metric(provider_key, self._provider)
+
+    def _clear_response_metrics(self) -> None:
+        id_key, provider_key = self._response_metric_keys
+        self._context.custom_metrics.pop(id_key, None)
+        self._context.custom_metrics.pop(provider_key, None)
+
+    async def _get_persisted_id(self) -> str | None:
+        if not self._context.conversation_id:
+            return None
+        scope_key = self._scope_key
+        if self._is_scoped and scope_key:
+            return await ConversationService.get_scoped_last_response_id(
+                self._context.conversation_id,
+                scope_key,
+                provider=self._provider,
+            )
+        return await ConversationService.get_last_response_id(
+            self._context.conversation_id,
+            provider=self._provider,
+        )
+
+    async def _set_persisted_id(self, response_id: str) -> None:
+        if not self._context.conversation_id or not self._provider:
+            return
+        scope_key = self._scope_key
+        if self._is_scoped and scope_key:
+            await ConversationService.set_scoped_last_response_id(
+                self._context.conversation_id,
+                scope_key,
+                response_id,
+                self._provider,
+            )
+            return
+        await ConversationService.set_last_response_id(
+            self._context.conversation_id,
+            response_id,
+            self._provider,
+        )
+
+    async def _clear_persisted_id(self) -> None:
+        if not self._context.conversation_id:
+            return
+        scope_key = self._scope_key
+        if self._is_scoped and scope_key:
+            await ConversationService.clear_scoped_last_response_id(
+                self._context.conversation_id,
+                scope_key,
+            )
+            return
+        await ConversationService.clear_last_response_id(self._context.conversation_id)
 
     # -- Load ------------------------------------------------------------------
 
@@ -71,44 +155,40 @@ class ResponseChainManager:
                 layer has already loaded the conversation row for checkpoint
                 windowing and can pass the cached value through.
         """
-        if not self._provider or not self._is_root:
+        if not self._provider or not self._can_persist:
             return
 
         ctx = self._context
-        existing_id = ctx.custom_metrics.get("last_response_id")
-        existing_provider = ctx.custom_metrics.get("last_response_provider")
+        id_key, provider_key = self._response_metric_keys
+        existing_id = ctx.custom_metrics.get(id_key)
+        existing_provider = ctx.custom_metrics.get(provider_key)
         has_match = isinstance(existing_id, str) and existing_id.strip() and existing_provider == self._provider
 
-        if not has_match and not prechecked:
+        if not has_match and not (prechecked and self._is_root):
             try:
-                persisted_id = await ConversationService.get_last_response_id(
-                    ctx.conversation_id,
-                    provider=self._provider,
-                )
+                persisted_id = await self._get_persisted_id()
                 if persisted_id:
-                    ctx.add_custom_metric("last_response_id", persisted_id)
-                    ctx.add_custom_metric("last_response_provider", self._provider)
+                    self._set_response_metrics(persisted_id)
                     has_match = True
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     "Failed to load last_response_id",
-                    data={"conversation_id": ctx.conversation_id, "error": str(e)},
+                    data={**self._log_data(), "error": str(e)},
                 )
 
         if has_match and history_has_interrupted_turn:
             logger.info(
                 "Clearing previous_response_id before starting a new user turn because history contains an "
                 "interrupted tool turn",
-                data={"conversation_id": ctx.conversation_id},
+                data=self._log_data(),
             )
-            ctx.custom_metrics.pop("last_response_id", None)
-            ctx.custom_metrics.pop("last_response_provider", None)
+            self._clear_response_metrics()
             try:
-                await ConversationService.clear_last_response_id(ctx.conversation_id)
+                await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     "Failed to clear interrupted last_response_id",
-                    data={"conversation_id": ctx.conversation_id, "error": str(e)},
+                    data={**self._log_data(), "error": str(e)},
                 )
 
     # -- Prepare ---------------------------------------------------------------
@@ -123,8 +203,9 @@ class ResponseChainManager:
             return metadata
 
         ctx = self._context
-        last_id = ctx.custom_metrics.get("last_response_id")
-        last_provider = ctx.custom_metrics.get("last_response_provider")
+        id_key, provider_key = self._response_metric_keys
+        last_id = ctx.custom_metrics.get(id_key)
+        last_provider = ctx.custom_metrics.get(provider_key)
         if last_provider == self._provider and isinstance(last_id, str) and last_id.strip():
             metadata["previous_response_id"] = last_id.strip()
         return metadata
@@ -136,34 +217,27 @@ class ResponseChainManager:
         if not self._provider:
             return
 
-        ctx = self._context
         resp_id = response_metadata.get("response_id")
 
         if resp_id:
-            ctx.add_custom_metric("last_response_id", resp_id)
-            ctx.add_custom_metric("last_response_provider", self._provider)
-            if self._is_root:
+            self._set_response_metrics(resp_id)
+            if self._can_persist:
                 try:
-                    await ConversationService.set_last_response_id(
-                        ctx.conversation_id,
-                        resp_id,
-                        self._provider,
-                    )
+                    await self._set_persisted_id(resp_id)
                 except (ConnectionError, RuntimeError, OSError) as e:
                     logger.warning(
                         "Failed to persist last_response_id",
-                        data={"conversation_id": ctx.conversation_id, "error": str(e)},
+                        data={**self._log_data(), "error": str(e)},
                     )
         else:
-            ctx.custom_metrics.pop("last_response_id", None)
-            ctx.custom_metrics.pop("last_response_provider", None)
-            if self._is_root:
+            self._clear_response_metrics()
+            if self._can_persist:
                 try:
-                    await ConversationService.clear_last_response_id(ctx.conversation_id)
+                    await self._clear_persisted_id()
                 except (ConnectionError, RuntimeError, OSError) as e:
                     logger.warning(
                         "Failed to clear last_response_id",
-                        data={"conversation_id": ctx.conversation_id, "error": str(e)},
+                        data={**self._log_data(), "error": str(e)},
                     )
 
     # -- Error recovery --------------------------------------------------------
@@ -176,16 +250,16 @@ class ResponseChainManager:
             data={
                 "previous_response_id": getattr(error, "previous_response_id", "?"),
                 "conversation_id": ctx.conversation_id,
+                "response_chain_scope": self._scope_key,
                 "model": getattr(error, "model", "?"),
             },
         )
-        ctx.custom_metrics.pop("last_response_id", None)
-        ctx.custom_metrics.pop("last_response_provider", None)
-        if self._is_root:
+        self._clear_response_metrics()
+        if self._can_persist:
             try:
-                await ConversationService.clear_last_response_id(ctx.conversation_id)
+                await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as clear_error:
                 logger.warning(
                     "Failed to clear stale last_response_id",
-                    data={"conversation_id": ctx.conversation_id, "error": str(clear_error)},
+                    data={**self._log_data(), "error": str(clear_error)},
                 )

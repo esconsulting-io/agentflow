@@ -2407,7 +2407,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         return None
 
     async def _mock_get_sub_agent_history(*_args, **_kwargs):
-        return []
+        return [], []
 
     async def _mock_get_status(*_args, **_kwargs):
         return {"status": "running"}
