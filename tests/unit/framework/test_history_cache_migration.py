@@ -41,7 +41,9 @@ def _isolate_history_cache(monkeypatch):
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
 
     fresh = SharedCache(cache_name="history_migration_test", ttl_sec=60)
+    fresh_sub_agent = SharedCache(cache_name="sub_agent_history_migration_test", ttl_sec=60)
     monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
+    monkeypatch.setattr(history_rebuilder, "_sub_agent_history_cache", fresh_sub_agent)
     yield fresh
 
 
@@ -53,6 +55,31 @@ def _part(seq: int, part_type: str = "user", content: str = "msg", call_id: str 
         content=content,
         call_id=call_id,
         parent_call_id=None,
+        tool_name=None,
+        input_data=None,
+        output_data=None,
+        error_info=None,
+        extra_metadata=None,
+        enrichment_data={},
+        status=None,
+    )
+
+
+def _sub_agent_part(
+    seq: int,
+    part_type: str,
+    content: str,
+    *,
+    call_id: str | None = None,
+    parent_call_id: str = "sub_call_1",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=f"sp{seq}",
+        seq=seq,
+        part_type=part_type,
+        content=content,
+        call_id=call_id,
+        parent_call_id=parent_call_id,
         tool_name=None,
         input_data=None,
         output_data=None,
@@ -142,6 +169,117 @@ async def test_rebuild_invalidates_same_seq_cache_when_replay_version_changes(mo
     assert first[0]["content"] == "stale"
     assert second[0]["content"] == "fresh"
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
+    ]
+    get_history = AsyncMock(return_value=parts)
+    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=1))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+        second = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    assert first == second
+    assert first == [
+        {"role": "user", "content": "delegated question"},
+        {"role": "assistant", "content": "delegated answer"},
+    ]
+    assert get_history.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
+    ]
+    get_history = AsyncMock(return_value=parts)
+    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=1))
+    real_to_thread = history_rebuilder.asyncio.to_thread
+    to_thread_targets: list[str] = []
+
+    async def _recording_to_thread(func, /, *args, **kwargs):
+        to_thread_targets.append(getattr(func, "__name__", repr(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+        patch("framework.agents.history_rebuilder.asyncio.to_thread", _recording_to_thread),
+    ):
+        result = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-offload",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    assert result == [
+        {"role": "user", "content": "delegated question"},
+        {"role": "assistant", "content": "delegated answer"},
+    ]
+    assert to_thread_targets == ["build_sub_agent_scoped_history"]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_scoped_history_invalidates_on_replay_version_change(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    stale_parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "stale answer", call_id="sub_call_1"),
+    ]
+    fresh_parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "fresh answer", call_id="sub_call_1"),
+    ]
+    get_history = AsyncMock(side_effect=[stale_parts, fresh_parts])
+    get_conversation = AsyncMock(
+        side_effect=[
+            SimpleNamespace(replay_version=1),
+            SimpleNamespace(replay_version=1),
+            SimpleNamespace(replay_version=2),
+            SimpleNamespace(replay_version=2),
+        ]
+    )
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+        second = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    assert first[-1]["content"] == "stale answer"
+    assert second[-1]["content"] == "fresh answer"
+    assert get_history.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -2429,7 +2429,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         _noop_exec_service,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+        "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
         _mock_get_sub_agent_history,
     )
     monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)

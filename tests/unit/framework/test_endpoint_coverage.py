@@ -5,11 +5,14 @@ Focuses on real validation behavior: rejected fields, model override
 validation, and required field enforcement.
 """
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from pydantic import ValidationError
 import pytest
 
+import app.endpoints.execution as execution_endpoint
 from app.endpoints.execution import _apply_user_setting_defaults
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
@@ -161,6 +164,34 @@ class TestRemovedFieldsRejected:
                 {"model": {"selectedModel": "null"}},
                 include_model=True,
             )
+
+    @pytest.mark.asyncio
+    async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):
+        """A dynamic block timeout must not drop already-loaded DB static blocks."""
+        db_rows = [
+            {"name": "dynamic_override", "type": "dynamic", "agents": ["OtherAgent"], "enabled": False},
+            {"name": "static_other", "type": "static", "agents": ["OtherAgent"], "enabled": True},
+            {"name": "static_agent", "type": "static", "agents": ["Agent"], "enabled": True},
+            {"name": "disabled_static_agent", "type": "static", "agents": ["Agent"], "enabled": False},
+        ]
+        agent = SimpleNamespace(name="Agent", _db_agent_id="agent-db-id")
+
+        async def _never_finishes(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(execution_endpoint, "build_registered_prompt_blocks", _never_finishes)
+        monkeypatch.setattr(execution_endpoint, "_GATHER_TIMEOUT_CONTEXT_BLOCKS", 0.001)
+
+        snapshot, rows = await execution_endpoint._build_prompt_block_sources_for_agent(
+            agent,
+            prompt_configs={},
+            preload_only=False,
+            label="test_prompt_blocks",
+            db_prompt_blocks=db_rows,
+        )
+
+        assert snapshot is None
+        assert rows == [db_rows[0], db_rows[2], db_rows[3]]
 
     def test_memory_policy_is_strict_and_bounded(self):
         request = BaseAgentRequest(
@@ -592,6 +623,7 @@ class TestSupportedModels:
         supported_models = get_supported_model_ids()
 
         assert "openai/gpt-5.5" in supported_models
+        assert "openai/gpt-5.5-mini" in supported_models
         assert "openai/gpt-5.4" in supported_models
         assert "openai/gpt-5.4-mini" in supported_models
         assert "gemini/gemini-2.5-flash" in supported_models

@@ -17,7 +17,7 @@ import uuid
 
 import aiohttp
 
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.batch.job_store import (
     count_item_statuses,
     get_pending_items,
@@ -947,12 +947,11 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         seq=start_seq + 1,
     )
 
-    prior_parts = await ConversationService.get_sub_agent_history(
+    scoped_history = await get_sub_agent_scoped_history_cached(
         conversation_id=conversation_id,
         tool_name=sub_agent_name,
         before_seq=start_seq,
     )
-    scoped_history = build_sub_agent_scoped_history(prior_parts)
 
     part_completed = False
     try:

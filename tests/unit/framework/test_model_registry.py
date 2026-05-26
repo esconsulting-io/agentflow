@@ -39,6 +39,15 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     }
 
 
+def test_gpt_55_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
+    spec = get_model_spec("openai/gpt-5.5-mini")
+
+    assert spec is not None
+    assert spec.context_window == 400_000
+    assert spec.max_tokens == 128_000
+    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
+
+
 def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
 

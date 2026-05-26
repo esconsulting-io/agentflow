@@ -694,6 +694,20 @@ class ConversationPart(Base):
         Index("idx_cp_status", "status"),
         Index("idx_cp_started_at", "started_at"),
         Index("idx_cp_conversation_tool_type", "conversation_id", "tool_name", "part_type"),
+        Index(
+            "idx_cp_active_sub_agent_history",
+            "conversation_id",
+            "tool_name",
+            "seq",
+            postgresql_where=sa.text("replaced_at IS NULL AND part_type = 'sub_agent_request'"),
+        ),
+        Index(
+            "idx_cp_active_parent_children_seq",
+            "conversation_id",
+            "parent_call_id",
+            "seq",
+            postgresql_where=sa.text("replaced_at IS NULL AND parent_call_id IS NOT NULL"),
+        ),
         Index("idx_conversation_parts_fts", "content_tsvector", postgresql_using="gin"),
     )
 

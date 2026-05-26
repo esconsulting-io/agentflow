@@ -110,7 +110,12 @@ from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
-from framework.prompts.db_blocks import build_registered_prompt_blocks, dynamic_prompt_block_overrides
+from framework.prompts.db_blocks import (
+    build_registered_prompt_blocks,
+    dynamic_prompt_block_overrides,
+    filter_db_prompt_blocks_for_agent,
+    load_db_prompt_blocks,
+)
 from framework.prompts.runtime_blocks import (
     add_system_blocks_to_request_context,
     add_user_blocks_to_request_context,
@@ -226,6 +231,108 @@ async def _gather_or_cancel(tasks: list[asyncio.Task[Any]]) -> list[Any]:
     except (asyncio.CancelledError, Exception):
         await _cancel_and_drain_tasks(tasks)
         raise
+
+
+def _prompt_config_for_agent(prompt_configs: Any, agent: Any) -> dict[str, Any] | None:
+    if not isinstance(prompt_configs, dict):
+        return None
+    agent_id = getattr(agent, "_db_agent_id", None)
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    config = prompt_configs.get(agent_id)
+    return config if isinstance(config, dict) else None
+
+
+async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
+    try:
+        sub_agent_ids = list(parent_agent.list_sub_agent_ids())
+    except AttributeError:
+        return []
+    if not sub_agent_ids:
+        return []
+
+    results = await _with_timeout(
+        asyncio.gather(
+            *(parent_agent.get_sub_agent(sub_agent_id) for sub_agent_id in sub_agent_ids),
+            return_exceptions=True,
+        ),
+        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+        [],
+        "sub_agent_prompt_block_agent_load",
+    )
+    loaded: list[tuple[str, Any]] = []
+    for sub_agent_id, result in zip(sub_agent_ids, results, strict=False):
+        if isinstance(result, BaseException):
+            logger.warning(f"Could not preload prompt blocks for sub-agent {sub_agent_id!r}: {result}")
+            continue
+        if result is not None:
+            loaded.append((sub_agent_id, result))
+    return loaded
+
+
+async def _build_prompt_block_sources_for_agent(
+    agent: Any,
+    *,
+    prompt_configs: Any,
+    preload_only: bool,
+    label: str,
+    db_prompt_blocks: list[dict[str, Any]] | None = None,
+) -> tuple[Any, list[dict[str, Any]]]:
+    if getattr(agent, "_db_agent_id", None):
+        set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
+    prompt_config = None if preload_only else _prompt_config_for_agent(prompt_configs, agent)
+    fallback_db_prompt_blocks = (
+        filter_db_prompt_blocks_for_agent(db_prompt_blocks, agent.name, include_disabled=True)
+        if db_prompt_blocks is not None
+        else []
+    )
+    try:
+        build_kwargs: dict[str, Any] = {
+            "registry": prompt_block_registry,
+            "preload_only": preload_only,
+            "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
+        }
+        if db_prompt_blocks is not None:
+            build_kwargs["db_prompt_blocks"] = db_prompt_blocks
+        return await _with_timeout(
+            build_registered_prompt_blocks(agent.name, **build_kwargs),
+            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            (None, fallback_db_prompt_blocks),
+            label,
+        )
+    except Exception as exc:  # noqa: BLE001 - prompt blocks are non-critical pre-LLM context
+        logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
+        return None, fallback_db_prompt_blocks
+
+
+async def _build_sub_agent_prompt_block_sources(
+    parent_agent: Any,
+    *,
+    prompt_configs: Any,
+    db_prompt_blocks: list[dict[str, Any]] | None = None,
+) -> list[tuple[Any, str, Any]]:
+    sub_agents = await _load_child_sub_agents(parent_agent)
+    if not sub_agents:
+        return []
+
+    tasks = [
+        asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs=prompt_configs,
+                preload_only=False,
+                label=f"sub_agent_prompt_blocks:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+            )
+        )
+        for sub_agent_id, sub_agent in sub_agents
+    ]
+    results = await asyncio.gather(*tasks)
+    return [
+        (sub_agent, sub_agent_id, snapshot)
+        for (sub_agent_id, sub_agent), (snapshot, _db_prompt_blocks) in zip(sub_agents, results, strict=False)
+    ]
 
 
 async def _init_authenticated_request(
@@ -1721,12 +1828,34 @@ async def preload_context(
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    await _with_timeout(
-        build_registered_prompt_blocks(MAIN_AGENT_NAME, registry=prompt_block_registry, preload_only=True),
+    all_db_prompt_blocks = await _with_timeout(
+        load_db_prompt_blocks(None, include_disabled=True),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-        None,
-        "preload_context_blocks",
+        [],
+        "preload_context_prompt_block_rows",
     )
+    root_task = asyncio.create_task(
+        _build_prompt_block_sources_for_agent(
+            agent,
+            prompt_configs={},
+            preload_only=True,
+            label="preload_context_blocks:MainAgent",
+            db_prompt_blocks=all_db_prompt_blocks,
+        )
+    )
+    sub_agent_tasks = [
+        asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs={},
+                preload_only=True,
+                label=f"preload_context_blocks:{sub_agent.name}",
+                db_prompt_blocks=all_db_prompt_blocks,
+            )
+        )
+        for sub_agent_id, sub_agent in await _load_child_sub_agents(agent)
+    ]
+    await asyncio.gather(root_task, *sub_agent_tasks)
     return {"status": "ok"}
 
 
@@ -2135,18 +2264,39 @@ async def chat_with_agent(
             conversation_recall_task,
             user_profile_task,
         ]
-        prompt_configs = await _load_prompt_configs_or_cancel(current_user.auth0_user_id, pre_llm_tasks)
-        prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
-        prompt_blocks_task = asyncio.create_task(
+        all_db_prompt_blocks_task = asyncio.create_task(
             _with_timeout(
-                build_registered_prompt_blocks(
-                    agent.name,
-                    registry=prompt_block_registry,
-                    prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+                load_db_prompt_blocks(None, include_disabled=True),
+                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                [],
+                "prompt_block_rows",
+            )
+        )
+        prompt_configs = await _load_prompt_configs_or_cancel(
+            current_user.auth0_user_id,
+            [*pre_llm_tasks, all_db_prompt_blocks_task],
+        )
+        prompt_config = _prompt_config_for_agent(prompt_configs, agent)
+        all_db_prompt_blocks = await all_db_prompt_blocks_task
+        prompt_blocks_task = asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                agent,
+                prompt_configs=prompt_configs,
+                preload_only=False,
+                label="prompt_blocks",
+                db_prompt_blocks=all_db_prompt_blocks,
+            )
+        )
+        sub_agent_prompt_blocks_task = asyncio.create_task(
+            _with_timeout(
+                _build_sub_agent_prompt_block_sources(
+                    agent,
+                    prompt_configs=prompt_configs,
+                    db_prompt_blocks=all_db_prompt_blocks,
                 ),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                (None, []),
-                "prompt_blocks",
+                [],
+                "sub_agent_prompt_blocks",
             )
         )
 
@@ -2156,6 +2306,7 @@ async def chat_with_agent(
             all_entities,
             kb_results,
             prompt_block_sources,
+            sub_agent_prompt_block_sources,
             archival_recall_results,
             conversation_recall_matches,
             user_profile,
@@ -2166,6 +2317,7 @@ async def chat_with_agent(
                 context_refs_task,
                 kb_search_task,
                 prompt_blocks_task,
+                sub_agent_prompt_blocks_task,
                 archival_recall_task,
                 conversation_recall_task,
                 user_profile_task,
@@ -2180,6 +2332,9 @@ async def chat_with_agent(
         ) = conv_history_result  # type: ignore[misc]
         is_system_chat_run = _is_system_chat_origin(conversation_origin_type)
         context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+        context_snapshot_map = build_context_snapshot_map(agent, id, context_blocks_snapshot)
+        for sub_agent, sub_agent_id, sub_snapshot in sub_agent_prompt_block_sources:
+            context_snapshot_map.update(build_context_snapshot_map(sub_agent, sub_agent_id, sub_snapshot))
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -2236,7 +2391,7 @@ async def chat_with_agent(
         )
         if request.memory_policy:
             request_context["memory_policy"] = request.memory_policy.model_dump()
-        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+        prompt_block_overrides = dynamic_prompt_block_overrides(all_db_prompt_blocks)
         if prompt_block_overrides:
             request_context["_prompt_block_overrides"] = prompt_block_overrides
 
@@ -2267,7 +2422,7 @@ async def chat_with_agent(
         )
         # Snapshot for the _prepare_request_context cache.
         # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
-        request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
+        request_context["_context_snapshots"] = context_snapshot_map
 
         initial_seq = await _reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
@@ -3184,18 +3339,27 @@ async def run_sub_agent_directly(
             conversation_recall_task,
             user_profile_task,
         ]
-        prompt_configs = await _load_prompt_configs_or_cancel(current_user.auth0_user_id, pre_llm_tasks)
-        prompt_config = prompt_configs.get(sub_agent_db_id) if isinstance(prompt_configs, dict) else None
-        prompt_blocks_task = asyncio.create_task(
+        all_db_prompt_blocks_task = asyncio.create_task(
             _with_timeout(
-                build_registered_prompt_blocks(
-                    sub_agent.name,
-                    registry=prompt_block_registry,
-                    prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-                ),
+                load_db_prompt_blocks(None, include_disabled=True),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                (None, []),
-                "direct_sub_agent prompt_blocks",
+                [],
+                "direct_sub_agent prompt_block_rows",
+            )
+        )
+        prompt_configs = await _load_prompt_configs_or_cancel(
+            current_user.auth0_user_id,
+            [*pre_llm_tasks, all_db_prompt_blocks_task],
+        )
+        prompt_config = _prompt_config_for_agent(prompt_configs, sub_agent)
+        all_db_prompt_blocks = await all_db_prompt_blocks_task
+        prompt_blocks_task = asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs=prompt_configs,
+                preload_only=False,
+                label="direct_sub_agent prompt_blocks",
+                db_prompt_blocks=all_db_prompt_blocks,
             )
         )
 

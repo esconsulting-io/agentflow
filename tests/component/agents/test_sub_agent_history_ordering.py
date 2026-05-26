@@ -267,7 +267,7 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=[],
             ),
@@ -355,7 +355,7 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=[],
             ),
@@ -556,21 +556,7 @@ class TestScopedHistoryMemoization:
             agent_name=master.name,
         )
 
-        real_rebuild = build_sub_agent_scoped_history
-        rebuild_calls: list[int] = []
-
-        def _counting_rebuild(parts):
-            rebuild_calls.append(1)
-            return real_rebuild(parts)
-
-        real_to_thread = asyncio.to_thread
-        to_thread_targets: list[str] = []
-
-        async def _recording_to_thread(func, /, *args, **kwargs):
-            to_thread_targets.append(getattr(func, "__name__", repr(func)))
-            return await real_to_thread(func, *args, **kwargs)
-
-        get_history = AsyncMock(return_value=prior_parts)
+        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
 
         def _fresh_context(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -587,14 +573,9 @@ class TestScopedHistoryMemoization:
 
         with (
             patch(
-                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
-            patch(
-                "framework.agents.tool_executor.build_sub_agent_scoped_history",
-                staticmethod(_counting_rebuild),
-            ),
-            patch("framework.agents.tool_executor.asyncio.to_thread", _recording_to_thread),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
@@ -622,12 +603,8 @@ class TestScopedHistoryMemoization:
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub", "c2"), context=ctx2):
                 pass
 
-        # DB history read happened exactly once (skipped on the memo hit).
+        # Scoped history lookup happened exactly once (skipped on the memo hit).
         assert get_history.await_count == 1
-        # The O(parts) rebuild ran at most once for the repeated delegation.
-        assert sum(rebuild_calls) == 1
-        # The single rebuild was offloaded off the event loop.
-        assert to_thread_targets.count("_counting_rebuild") == 1
         # Both delegations received the scoped history (same content)...
         assert len(_RecordingSub.received_histories) == 2
         first, second = _RecordingSub.received_histories
@@ -666,7 +643,7 @@ class TestScopedHistoryMemoization:
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
-        get_history = AsyncMock(return_value=prior_parts)
+        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
 
         def _ctx(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -683,7 +660,7 @@ class TestScopedHistoryMemoization:
 
         with (
             patch(
-                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(
@@ -736,10 +713,12 @@ class TestScopedHistoryMemoization:
             seen_before_seq.append(before_seq)
             if len(seen_before_seq) == 1:
                 await asyncio.sleep(0.05)
-            return [
-                _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
-                _make_part("agent_text", f"A {before_seq}", seq=7, parent_call_id="inv1", call_id="inv1"),
-            ]
+            return build_sub_agent_scoped_history(
+                [
+                    _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
+                    _make_part("agent_text", f"A {before_seq}", seq=7, parent_call_id="inv1", call_id="inv1"),
+                ]
+            )
 
         def _ctx(seq_start: int, call_id: str) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -762,7 +741,7 @@ class TestScopedHistoryMemoization:
                 pass
 
         with (
-            patch("framework.agents.tool_executor.ConversationService.get_sub_agent_history", _get_history),
+            patch("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", _get_history),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
@@ -818,7 +797,7 @@ class TestScopedHistoryMemoization:
 
         with (
             patch(
-                "framework.agents.tool_executor.ConversationService.get_sub_agent_history",
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(

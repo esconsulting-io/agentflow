@@ -38,7 +38,7 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.history_rebuilder import (
-    build_sub_agent_scoped_history,
+    get_sub_agent_scoped_history_cached,
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
 )
@@ -648,13 +648,11 @@ class Agent(PromptMixin, Executable):
         # Build scoped sub-agent memory if no explicit history provided
         if conversation_history is None and context.conversation_id:
             try:
-                prior_parts = await ConversationService.get_sub_agent_history(
+                conversation_history = await get_sub_agent_scoped_history_cached(
                     conversation_id=context.conversation_id,
                     tool_name=agent_name,
                     before_seq=context.seq_counter,
                 )
-                if prior_parts:
-                    conversation_history = build_sub_agent_scoped_history(prior_parts)
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     f"Failed to load scoped sub-agent history for conversation "

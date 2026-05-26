@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.models.agent_models import AgentConfig
 from framework.services.subagent_service import SubAgentService
 
@@ -138,3 +139,19 @@ async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
         await SubAgentService.update_sub_agent("user_child", {"llm_config": {"model": "null"}})
 
     assert fake_database.updates == []
+
+
+async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        implementation_type="user",
+        llm_config={**DEFAULT_TOOL_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2},
+    )
+
+    await SubAgentService.update_sub_agent("user_child", {"llm_config": {"temperature": 0.8}})
+
+    _, updates = fake_database.updates[0]
+    assert updates["llm_config"]["model"] == "xai/grok-4"
+    assert updates["llm_config"]["temperature"] == 0.8
+    assert updates["llm_config"]["max_tokens"] == DEFAULT_TOOL_LLM_CONFIG["max_tokens"]

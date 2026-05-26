@@ -52,6 +52,22 @@ def test_prompt_block_is_preloadable_respects_dynamic_metadata_override():
     assert prompt_block_is_preloadable(turn_reg, {"scope": "conversation", "mode": "cached"})
 
 
+def test_filter_db_prompt_blocks_for_agent_preserves_dynamic_overrides():
+    rows = [
+        {"name": "dynamic_global", "type": "dynamic", "agents": ["OtherAgent"], "enabled": True},
+        {"name": "static_other", "type": "static", "agents": ["OtherAgent"], "enabled": True},
+        {"name": "static_agent", "type": "static", "agents": ["Agent"], "enabled": True},
+        {"name": "disabled_static", "type": "static", "agents": ["Agent"], "enabled": False},
+    ]
+
+    assert db_blocks.filter_db_prompt_blocks_for_agent(rows, "Agent", include_disabled=True) == [
+        rows[0],
+        rows[2],
+        rows[3],
+    ]
+    assert db_blocks.filter_db_prompt_blocks_for_agent(rows, "Agent") == [rows[2]]
+
+
 @pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_preload_only_builds_preloadable_blocks(monkeypatch):
     registry = PromptBlockRegistry()
@@ -163,6 +179,30 @@ async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is
 
     assert context_blocks == {}
     assert db_rows == []
+
+
+@pytest.mark.asyncio
+async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkeypatch):
+    registry = PromptBlockRegistry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    registry._register(PromptBlockRegistration(name="shared_context", agents=["Agent"], builder=_builder("shared")))
+
+    async def _unexpected_load(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("preloaded db rows should avoid another DB load")
+
+    monkeypatch.setattr(db_blocks, "load_db_prompt_blocks", _unexpected_load)
+
+    context_blocks, db_rows = await db_blocks.build_registered_prompt_blocks(
+        "Agent",
+        registry=registry,
+        db_prompt_blocks=[
+            {"name": "shared_context", "type": "dynamic", "agents": ["Agent"], "enabled": True},
+            {"name": "static_other", "type": "static", "agents": ["OtherAgent"], "enabled": True},
+        ],
+    )
+
+    assert context_blocks == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}
+    assert db_rows == [{"name": "shared_context", "type": "dynamic", "agents": ["Agent"], "enabled": True}]
 
 
 @pytest.mark.asyncio

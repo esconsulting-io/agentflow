@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy import text
 
+from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
@@ -79,7 +80,7 @@ class SubAgentService:
             implementation_type="user",
             tool_count=len(tool_assignments) if tool_assignments else 0,
             sub_agent_count=0,
-            llm_config=llm_config or {},
+            llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
             system_prompt=system_prompt,
             custom_instructions=custom_instructions,
             additional_context=None,
@@ -159,7 +160,11 @@ class SubAgentService:
             if llm_config is None:
                 updates.pop("llm_config")
             else:
-                updates["llm_config"] = normalize_llm_config(llm_config)
+                incoming_llm_config = normalize_llm_config(llm_config)
+                updates["llm_config"] = normalize_llm_config(
+                    {**agent.llm_config, **incoming_llm_config},
+                    defaults=DEFAULT_TOOL_LLM_CONFIG,
+                )
 
         if "icon_color" in updates or "animation_type" in updates:
             current_metadata = dict(updates.get("metadata") or agent.metadata or {})

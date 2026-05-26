@@ -4,7 +4,7 @@ Settings service for application and user settings.
 
 from typing import Any, Final
 
-from config.settings import settings as app_settings
+from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL, settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -57,10 +57,10 @@ DEFAULT_SETTINGS = {
         "presencePenaltyOverride": None,
     },
     "model": {
-        "selectedModel": "openai/gpt-5.4",
+        "selectedModel": DEFAULT_AGENT_LLM_MODEL,
         "pinnedDefaultModel": None,
-        "backgroundModel": "openai/gpt-5.4-mini",
-        "subAgentModel": "openai/gpt-5.4-mini",
+        "backgroundModel": DEFAULT_TOOL_LLM_MODEL,
+        "subAgentModel": DEFAULT_TOOL_LLM_MODEL,
         "subAgentReasoningEffort": "none",
     },
     "tools": {"selectedTools": []},

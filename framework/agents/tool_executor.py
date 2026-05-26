@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ValidationError
 
 from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -36,7 +36,6 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import request_part_type_for_kind
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -963,11 +962,11 @@ class ToolExecutor:
 
                 # Run the independent DB operations in parallel:
                 # start_execution_part (write), record_delegated_query (write),
-                # and — only on a memo miss — get_sub_agent_history (read using
-                # the pre-captured current_seq). A prior delegation to the same
+                # and — only on a memo miss — read the replay-version-guarded
+                # scoped history cache. A prior delegation to the same
                 # sub-agent at the same before_seq within this run already
-                # parsed the transcript; reuse it instead of re-reading and
-                # re-parsing the whole growing history on the critical path.
+                # parsed the transcript; reuse it instead of re-reading the
+                # whole growing history on the critical path.
                 scoped_history: list[dict[str, Any]] = []
                 if context.conversation_id:
                     memo_entry = self._sub_agent_scoped_history_memo.get(tool_name)
@@ -995,7 +994,7 @@ class ToolExecutor:
                     history_coro_present = memoized_history is None
                     if history_coro_present:
                         _gather_coros.append(
-                            ConversationService.get_sub_agent_history(
+                            get_sub_agent_scoped_history_cached(
                                 conversation_id=context.conversation_id,
                                 tool_name=tool_name,
                                 before_seq=current_seq,
@@ -1021,19 +1020,9 @@ class ToolExecutor:
                         if history_coro_present:
                             history_result = results[-1]
                             if isinstance(history_result, BaseException):
-                                _record_context_error(
-                                    context, "ConversationService.get_sub_agent_history", history_result
-                                )
+                                _record_context_error(context, "get_sub_agent_scoped_history_cached", history_result)
                             else:
-                                if history_result:
-                                    # ``build_sub_agent_scoped_history`` is a pure
-                                    # O(parts) CPU pass; keep it off the event loop
-                                    # so it never blocks the sub-agent's first token.
-                                    memoized_history = await asyncio.to_thread(
-                                        build_sub_agent_scoped_history, history_result
-                                    )
-                                else:
-                                    memoized_history = []
+                                memoized_history = history_result or []
                                 existing_memo = self._sub_agent_scoped_history_memo.get(tool_name)
                                 if existing_memo is None or current_seq >= existing_memo[0]:
                                     self._sub_agent_scoped_history_memo[tool_name] = (

@@ -8,6 +8,8 @@ and readability.  The public interface is the module-level ``rebuild()``
 coroutine which Agent delegates to.
 """
 
+import asyncio
+import copy
 from datetime import datetime
 import json
 from typing import Any
@@ -61,9 +63,15 @@ logger = get_logger()
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
 _HISTORY_CACHE_SCHEMA_VERSION = 2
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 1
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
+    ttl_sec=_HISTORY_CACHE_TTL_SEC,
+    max_local_entries=_HISTORY_CACHE_MAX_SIZE,
+)
+_sub_agent_history_cache = SharedCache(
+    cache_name="sub_agent_history",
     ttl_sec=_HISTORY_CACHE_TTL_SEC,
     max_local_entries=_HISTORY_CACHE_MAX_SIZE,
 )
@@ -82,6 +90,11 @@ def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
     tenant = get_current_tenant() or ""
     tz = (user_timezone or "UTC").strip() or "UTC"
     return f"{tenant}:{conversation_id}:tz:{tz}"
+
+
+def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, before_seq: int) -> str:
+    tenant = get_current_tenant() or ""
+    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:before:{before_seq}"
 
 
 def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
@@ -264,6 +277,48 @@ async def _get_conversation_replay_version(conversation_id: str) -> int | None:
         return None
     value = getattr(conversation, "replay_version", None)
     return value if isinstance(value, int) else None
+
+
+async def get_sub_agent_scoped_history_cached(
+    conversation_id: str,
+    tool_name: str,
+    before_seq: int,
+) -> list[dict[str, Any]]:
+    """Return rebuilt sub-agent history using a replay-version-guarded cache."""
+    initial_replay_version = await _get_conversation_replay_version(conversation_id)
+    cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, before_seq)
+
+    if initial_replay_version is not None:
+        snapshot = await _sub_agent_history_cache.get(cache_key)
+        if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
+            await _sub_agent_history_cache.delete(cache_key)
+            snapshot = None
+        if isinstance(snapshot, dict):
+            cached_history = snapshot.get("history")
+            cached_replay_version = snapshot.get("replay_version")
+            if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
+                return copy.deepcopy(cached_history)
+
+    parts = await ConversationService.get_sub_agent_history(
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+        before_seq=before_seq,
+    )
+    history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
+
+    if initial_replay_version is not None:
+        final_replay_version = await _get_conversation_replay_version(conversation_id)
+        if final_replay_version == initial_replay_version:
+            await _sub_agent_history_cache.set(
+                cache_key,
+                {
+                    "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
+                    "replay_version": final_replay_version,
+                    "history": copy.deepcopy(history),
+                },
+            )
+
+    return history
 
 
 def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:

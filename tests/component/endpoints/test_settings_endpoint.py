@@ -53,7 +53,7 @@ def test_get_settings_returns_merged_settings():
 
 def test_get_settings_propagates_service_error_as_500():
     app = _build_test_app(_test_user)
-    client = TestClient(app)
+    client = TestClient(app, raise_server_exceptions=False)
 
     mock_svc = AsyncMock()
     mock_svc.get_settings = AsyncMock(side_effect=RuntimeError("settings backend unavailable"))

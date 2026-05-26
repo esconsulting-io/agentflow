@@ -37,6 +37,32 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
     return data
 
 
+def _block_targets_agent(block: dict[str, Any], agent_name: str | None) -> bool:
+    if agent_name is None:
+        return True
+    agents = block.get("agents")
+    return not agents or (isinstance(agents, list) and agent_name in agents)
+
+
+def filter_db_prompt_blocks_for_agent(
+    blocks: list[dict[str, Any]],
+    agent_name: str | None,
+    *,
+    include_disabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Apply the same agent/enablement filtering as ``load_db_prompt_blocks`` to preloaded rows."""
+    filtered: list[dict[str, Any]] = []
+    for block in blocks:
+        if not include_disabled and block.get("enabled") is False:
+            continue
+        if include_disabled and agent_name is not None and block.get("type") == "dynamic":
+            filtered.append(block)
+            continue
+        if _block_targets_agent(block, agent_name):
+            filtered.append(block)
+    return filtered
+
+
 async def load_db_prompt_blocks(
     agent_name: str | None = None,
     *,
@@ -46,9 +72,8 @@ async def load_db_prompt_blocks(
     try:
         db = await get_database()
         rows = await db.list_prompt_blocks(agent_name=None if include_disabled else agent_name)
-        if include_disabled and agent_name is not None:
-            rows = [row for row in rows if row.type == "dynamic" or not row.agents or agent_name in row.agents]
-        return [prompt_block_data_to_dict(row, include_body=True) for row in rows if include_disabled or row.enabled]
+        blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
+        return filter_db_prompt_blocks_for_agent(blocks, agent_name, include_disabled=include_disabled)
     except Exception as exc:  # noqa: BLE001 - prompt block DB rows are non-critical context
         logger.warning(f"Failed to load DB-backed prompt blocks for agent {agent_name!r}: {exc}")
         return []
@@ -69,10 +94,18 @@ async def build_registered_prompt_blocks(
     preload_only: bool = False,
     names: list[str] | None = None,
     prompt_config: dict[str, Any] | None = None,
+    db_prompt_blocks: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
-    db_prompt_blocks = await load_db_prompt_blocks(agent_name, include_disabled=True)
-    metadata_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+    if db_prompt_blocks is None:
+        agent_db_prompt_blocks = await load_db_prompt_blocks(agent_name, include_disabled=True)
+    else:
+        agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+            db_prompt_blocks,
+            agent_name,
+            include_disabled=True,
+        )
+    metadata_overrides = dynamic_prompt_block_overrides(agent_db_prompt_blocks)
     if preload_only:
         names = [
             reg.name
@@ -82,7 +115,7 @@ async def build_registered_prompt_blocks(
             )
         ]
         if not names:
-            return {}, db_prompt_blocks
+            return {}, agent_db_prompt_blocks
     elif names is None and prompt_config is not None:
         names = configured_dynamic_block_names(
             agent_name,
@@ -96,12 +129,13 @@ async def build_registered_prompt_blocks(
         names=names,
         metadata_overrides=metadata_overrides,
     )
-    return context_blocks, db_prompt_blocks
+    return context_blocks, agent_db_prompt_blocks
 
 
 __all__ = [
     "build_registered_prompt_blocks",
     "dynamic_prompt_block_overrides",
+    "filter_db_prompt_blocks_for_agent",
     "load_db_prompt_blocks",
     "prompt_block_data_to_dict",
 ]

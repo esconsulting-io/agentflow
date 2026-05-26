@@ -8,6 +8,7 @@ actual LLM calls.
 from pydantic import BaseModel, Field
 import pytest
 
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 import framework
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
@@ -82,6 +83,17 @@ class TestSubAgentCapabilityParameters:
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
         assert sub.config.enable_planning is False
+        assert sub.config.llm_config["model"] == DEFAULT_TOOL_LLM_MODEL
+
+    def test_sub_agent_partial_llm_config_preserves_tool_model_default(self):
+        @sub_agent(name="PartialLlmConfigSubAgent", parents=["MainAgent"], llm_config={"temperature": 0.7})
+        class PartialLlmConfigSubAgent(SubAgent):
+            pass
+
+        sub = PartialLlmConfigSubAgent()
+
+        assert sub.config.llm_config["model"] == DEFAULT_TOOL_LLM_MODEL
+        assert sub.config.llm_config["temperature"] == 0.7
 
     def test_sub_agent_tool_registration_preserves_approval_config(self):
         """Test that sub-agent tool registration reads class-level approval config."""
