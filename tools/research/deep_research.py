@@ -162,18 +162,94 @@ class ResearchState:
 
 
 def _tool_progress(phase: str, status: str, state: ResearchState, **extra: Any) -> ToolProgress:
-    return ToolProgress(
-        phase=phase,
-        status=status,
-        query=state.query,
-        iteration=state.iterations_completed,
-        max_iterations=state.max_iterations,
-        quality_score=state.current_quality_score,
-        quality_threshold=state.quality_threshold,
-        sources_found=len(state.all_findings),
-        knowledge_gaps_count=len(state.knowledge_gaps),
-        **extra,
-    )
+    payload = {
+        "phase": phase,
+        "status": status,
+        "query": state.query,
+        "iteration": state.iterations_completed,
+        "max_iterations": state.max_iterations,
+        "progress_percent": _phase_progress_percent(phase, state, extra),
+        "sources_found": len(state.all_findings),
+        "total_findings": len(state.all_findings),
+        "recent_queries": _recent_search_queries(state),
+        "latest_sources": _latest_source_previews(state),
+    }
+    payload.update(extra)
+    return ToolProgress(**payload)
+
+
+def _phase_progress_percent(phase: str, state: ResearchState, extra: dict[str, Any]) -> int:
+    explicit = extra.get("progress_percent")
+    if isinstance(explicit, (int, float)) and isfinite(float(explicit)):
+        return _clamp_percent(float(explicit))
+
+    fixed_progress = {
+        "starting": 3,
+        "planning": 8,
+        "planning_complete": 15,
+        "planning_fallback": 15,
+        "synthesizing": 94,
+    }
+    if phase in fixed_progress:
+        return fixed_progress[phase]
+
+    iteration = max(state.iterations_completed, 1)
+    max_iterations = max(state.max_iterations, 1)
+    span = 74.0 / max_iterations
+    base = 18.0 + (iteration - 1) * span
+    phase_offsets = {
+        "iteration_start": 2,
+        "queries_generated": 8,
+        "searching": 14,
+        "search_result_received": 22,
+        "iteration_search_complete": 35,
+        "gap_analysis": 44,
+        "gap_analysis_complete": 52,
+        "gap_analysis_fallback": 52,
+        "quality_assessment": 58,
+        "quality_assessment_complete": 66,
+        "quality_assessment_fallback": 66,
+    }
+    offset = phase_offsets.get(phase)
+    if offset is None:
+        return _clamp_percent(base)
+
+    if phase == "search_result_received":
+        completed_queries = extra.get("completed_queries")
+        total_queries = extra.get("total_queries")
+        if isinstance(completed_queries, int) and isinstance(total_queries, int) and total_queries > 0:
+            offset = 14 + (18 * completed_queries / total_queries)
+
+    return _clamp_percent(min(base + offset, base + span - 2, 98))
+
+
+def _clamp_percent(value: float) -> int:
+    return max(0, min(100, round(value)))
+
+
+def _recent_search_queries(state: ResearchState, *, limit: int = MAX_RECENT_QUERIES) -> list[str]:
+    queries: list[str] = []
+    seen: set[str] = set()
+    for query in reversed(state.search_queries_tried):
+        if query in seen:
+            continue
+        seen.add(query)
+        queries.append(query)
+        if len(queries) >= limit:
+            break
+    return list(reversed(queries))
+
+
+def _latest_source_previews(state: ResearchState, *, limit: int = MAX_RECENT_FINDINGS) -> list[dict[str, Any]]:
+    previews: list[dict[str, Any]] = []
+    for finding in reversed(state.all_findings):
+        preview = _source_preview_from_finding(finding)
+        if not preview:
+            continue
+        previews.append(preview)
+        if len(previews) >= limit:
+            break
+    return previews
 
 
 def _normalize_search_queries(values: Any, fallback: str, *, limit: int | None = None) -> list[str]:
@@ -262,6 +338,63 @@ def _source_title_for_finding(finding: dict[str, Any]) -> str:
     return ""
 
 
+def _source_preview_from_finding(finding: dict[str, Any]) -> dict[str, Any]:
+    url = _first_source_url(finding)
+    title = _source_title_for_finding(finding)
+    if not url and not title:
+        return {}
+    return {
+        "title": title or url,
+        "url": url,
+        "query": finding.get("search_query", ""),
+        "rank": finding.get("result_rank", 0),
+        "iteration": finding.get("iteration", 0),
+    }
+
+
+def _source_previews_from_search_results(
+    search_query: str,
+    search_results: dict[str, Any],
+    *,
+    limit: int = MAX_RECENT_FINDINGS,
+) -> list[dict[str, Any]]:
+    raw_results = search_results.get("results")
+    if not isinstance(raw_results, list):
+        return []
+
+    previews: list[dict[str, Any]] = []
+    for rank, result in enumerate(raw_results, start=1):
+        if not isinstance(result, dict):
+            continue
+        metadata = result.get("metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        if metadata.get("source_type") == "ai_synthesis":
+            continue
+
+        urls = _extract_result_urls(result.get("content", ""), metadata)
+        title = ""
+        if isinstance(metadata.get("source_title"), str):
+            title = metadata["source_title"]
+        search_result = metadata.get("search_result")
+        if not title and isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
+            title = search_result["title"]
+        if not urls and not title:
+            continue
+
+        result_rank = metadata.get("result_rank", rank)
+        previews.append(
+            {
+                "title": title or urls[0],
+                "url": urls[0] if urls else "",
+                "query": search_query,
+                "rank": result_rank,
+            }
+        )
+        if len(previews) >= limit:
+            break
+    return previews
+
+
 def _dedupe_urls_for_result(content: Any, metadata: dict[str, Any]) -> list[str]:
     if metadata.get("source_type") == "ai_synthesis":
         return []
@@ -276,6 +409,18 @@ def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
     if url:
         return f"Source {index + 1}: {label} - {url} (Rank: {rank})"
     return f"Source {index + 1}: {label} (Rank: {rank})"
+
+
+async def _run_search_query(search_query: str, sources_per_iteration: int) -> tuple[str, dict[str, Any] | Exception]:
+    try:
+        result = await search_web_text(
+            query=search_query,
+            num_results=sources_per_iteration,
+            include_metadata=True,
+        )
+        return search_query, result
+    except Exception as exc:  # noqa: BLE001 - stream the failed search as a per-query progress update.
+        return search_query, exc
 
 
 @tool(
@@ -387,7 +532,7 @@ async def deep_research(
     try:
         yield _tool_progress(
             phase="starting",
-            status="Preparing research plan",
+            status="Preparing research",
             state=state,
         )
 
@@ -396,7 +541,7 @@ async def deep_research(
             logger.info("Starting planning phase...")
             yield _tool_progress(
                 phase="planning",
-                status="Generating research strategy",
+                status="Planning research",
                 state=state,
             )
             try:
@@ -405,7 +550,7 @@ async def deep_research(
                 logger.info(f"Research strategy developed with {strategies_count} search approaches")
                 yield _tool_progress(
                     phase="planning_complete",
-                    status=f"Generated {strategies_count} search strategies",
+                    status="Research plan ready",
                     state=state,
                     search_strategies=state.research_plan.get("search_strategies", []),
                     information_areas=state.research_plan.get("information_areas", []),
@@ -415,7 +560,7 @@ async def deep_research(
                 state.research_plan = None
                 yield _tool_progress(
                     phase="planning_fallback",
-                    status="Planning failed; using fallback search strategy",
+                    status="Preparing research",
                     state=state,
                     error=str(e),
                 )
@@ -428,7 +573,7 @@ async def deep_research(
             logger.info(f"Starting iteration {state.iterations_completed}/{max_iterations}")
             yield _tool_progress(
                 phase="iteration_start",
-                status=f"Starting research iteration {state.iterations_completed}",
+                status="Researching",
                 state=state,
             )
 
@@ -458,28 +603,57 @@ async def deep_research(
             logger.info(f"Generated {len(search_queries)} search queries: {search_queries}")
             yield _tool_progress(
                 phase="queries_generated",
-                status=f"Generated {len(search_queries)} search queries",
+                status="Preparing searches",
                 state=state,
                 search_queries=search_queries,
             )
 
-            # Execute searches in parallel for this iteration
-            # Prepare all search tasks
-            search_tasks = []
+            # Execute searches in parallel for this iteration.
             limited_queries = search_queries
 
-            for _i, search_query in enumerate(limited_queries):
-                logger.info(f"Preparing search task for: {search_query}")
-                task = search_web_text(
-                    query=search_query,
-                    num_results=sources_per_iteration,
-                    include_metadata=True,
-                )
-                search_tasks.append((search_query, task))
-
             # Execute all searches in parallel
-            logger.info(f"Starting {len(search_tasks)} parallel searches for iteration {state.iterations_completed}")
-            all_search_results = await asyncio.gather(*[task for _, task in search_tasks], return_exceptions=True)
+            logger.info(f"Starting {len(limited_queries)} parallel searches for iteration {state.iterations_completed}")
+            yield _tool_progress(
+                phase="searching",
+                status="Searching the web",
+                state=state,
+                active_queries=limited_queries,
+                search_queries=limited_queries,
+            )
+            completed_search_results: dict[str, dict[str, Any] | Exception] = {}
+            search_coroutines = [
+                _run_search_query(search_query, sources_per_iteration) for search_query in limited_queries
+            ]
+            for completed_count, completed_search in enumerate(asyncio.as_completed(search_coroutines), start=1):
+                search_query, search_results = await completed_search
+                completed_search_results[search_query] = search_results
+                if isinstance(search_results, Exception):
+                    logger.warning(f"Search failed for query '{search_query}': {search_results}")
+                    yield _tool_progress(
+                        phase="search_result_received",
+                        status="Search finished",
+                        state=state,
+                        active_query=search_query,
+                        completed_queries=completed_count,
+                        total_queries=len(limited_queries),
+                        query_results_count=0,
+                    )
+                    continue
+
+                raw_results = search_results.get("results")
+                query_results_count = len(raw_results) if isinstance(raw_results, list) else 0
+                query_source_previews = _source_previews_from_search_results(search_query, search_results)
+                yield _tool_progress(
+                    phase="search_result_received",
+                    status=f"Found {query_results_count} sources",
+                    state=state,
+                    active_query=search_query,
+                    completed_queries=completed_count,
+                    total_queries=len(limited_queries),
+                    query_results_count=query_results_count,
+                    source_urls=[source["url"] for source in query_source_previews if source.get("url")],
+                    latest_sources=query_source_previews or _latest_source_previews(state),
+                )
             logger.info(f"Completed parallel searches for iteration {state.iterations_completed}")
 
             # Track URLs across all results to avoid duplicates
@@ -496,18 +670,12 @@ async def deep_research(
             iteration_source_urls = []
             iteration_total_word_count = 0
 
-            for _i, (search_query, search_results) in enumerate(
-                zip(
-                    [query for query, _ in search_tasks],
-                    all_search_results,
-                    strict=False,
-                )
-            ):
+            for search_query in limited_queries:
+                search_results = completed_search_results.get(search_query)
                 state.search_queries_tried.append(search_query)
 
                 # Handle search exceptions
-                if isinstance(search_results, Exception):
-                    logger.warning(f"Search failed for query '{search_query}': {search_results}")
+                if isinstance(search_results, Exception) or search_results is None:
                     continue
 
                 query_results_count = 0
@@ -596,23 +764,9 @@ async def deep_research(
                 f"{len(limited_queries)} queries"
             )
 
-            # Create rich completion message with overall iteration details
-            completion_message = (
-                f"Found {iteration_results_count} unique sources across {len(limited_queries)} parallel searches"
-            )
-            if iteration_source_urls:
-                unique_urls = list(dict.fromkeys(iteration_source_urls))  # Remove duplicates while preserving order
-                if len(unique_urls) <= 3:
-                    completion_message += f" from: {', '.join(unique_urls)}"
-                else:
-                    completion_message += f" from {len(unique_urls)} websites"
-                    # Add top domains for preview
-                    domains = [url.split("/")[2] if "/" in url else url for url in unique_urls[:3]]
-                    completion_message += f" including {', '.join(domains)}"
-
             yield _tool_progress(
                 phase="iteration_search_complete",
-                status=completion_message,
+                status=f"Found {iteration_results_count} sources",
                 state=state,
                 search_queries=limited_queries,
                 iteration_results_count=iteration_results_count,
@@ -624,7 +778,7 @@ async def deep_research(
             try:
                 yield _tool_progress(
                     phase="gap_analysis",
-                    status="Analyzing knowledge gaps",
+                    status="Reviewing results",
                     state=state,
                     total_findings=len(state.all_findings),
                 )
@@ -637,10 +791,8 @@ async def deep_research(
                 logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
                 yield _tool_progress(
                     phase="gap_analysis_complete",
-                    status=f"Identified {len(state.knowledge_gaps)} knowledge gaps",
+                    status="Reviewed results",
                     state=state,
-                    knowledge_gaps=state.knowledge_gaps,
-                    assessment_notes=gap_analysis.get("assessment_notes"),
                 )
             except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Gap analysis failed: {e}")
@@ -651,7 +803,7 @@ async def deep_research(
                 state.current_quality_score = unique_findings_score + iteration_progress
                 yield _tool_progress(
                     phase="gap_analysis_fallback",
-                    status="Gap analysis failed; using fallback quality estimate",
+                    status="Reviewed available results",
                     state=state,
                     error=str(e),
                 )
@@ -661,7 +813,7 @@ async def deep_research(
                 try:
                     yield _tool_progress(
                         phase="quality_assessment",
-                        status="Assessing research completeness",
+                        status="Checking whether more research is needed",
                         state=state,
                     )
                     completion_assessment = await _quality_assessment_phase(
@@ -676,13 +828,9 @@ async def deep_research(
                     logger.info(f"Quality assessment: {state.current_quality_score:.1%} quality, {completion_label}")
                     yield _tool_progress(
                         phase="quality_assessment_complete",
-                        status=f"Quality {state.current_quality_score:.0%}; {completion_label}",
+                        status=("Research looks complete" if is_complete else "Continuing research"),
                         state=state,
                         is_complete=is_complete,
-                        coverage_score=completion_assessment.get("coverage_score"),
-                        depth_score=completion_assessment.get("depth_score"),
-                        reliability_score=completion_assessment.get("reliability_score"),
-                        assessment_reasoning=completion_assessment.get("assessment_reasoning"),
                     )
                 except (RuntimeError, ValueError, KeyError) as e:
                     logger.warning(f"Quality assessment failed: {e}")
@@ -690,7 +838,7 @@ async def deep_research(
                     is_complete = state.current_quality_score >= quality_threshold
                     yield _tool_progress(
                         phase="quality_assessment_fallback",
-                        status="Quality assessment failed; using current score",
+                        status=("Research looks complete" if is_complete else "Continuing research"),
                         state=state,
                         is_complete=is_complete,
                         error=str(e),
@@ -712,7 +860,7 @@ async def deep_research(
         logger.info(f"Starting synthesis phase with {len(state.all_findings)} findings...")
         yield _tool_progress(
             phase="synthesizing",
-            status=f"Synthesizing {len(state.all_findings)} findings",
+            status="Writing summary",
             state=state,
             total_findings=len(state.all_findings),
         )
@@ -786,6 +934,14 @@ async def deep_research(
         # Convert to JSON-serializable format and yield
         logger.info(
             f"Research completed: {len(research_outcome.summary)} character summary, {len(state.all_findings)} sources"
+        )
+        yield _tool_progress(
+            phase="complete",
+            status="Research complete",
+            state=state,
+            progress_percent=100,
+            synthesis_chars=len(research_outcome.summary),
+            total_findings=len(state.all_findings),
         )
         yield {"type": "deep_research_result", **research_outcome.model_dump(mode="json", exclude_none=True)}
 

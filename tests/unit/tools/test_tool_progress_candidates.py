@@ -353,8 +353,29 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
     assert deep_research_module.deep_research.get().show_in_panel is True
     assert chunks[0]["type"] == "tool_progress"
     assert chunks[0]["phase"] == "starting"
-    assert "iteration_search_complete" in [chunk.get("phase") for chunk in chunks]
-    assert "synthesizing" in [chunk.get("phase") for chunk in chunks]
+    phases = [chunk.get("phase") for chunk in chunks]
+    assert "searching" in phases
+    assert "search_result_received" in phases
+    assert "iteration_search_complete" in phases
+    assert "synthesizing" in phases
+    assert "complete" in phases
+    progress_statuses = [chunk.get("status", "") for chunk in chunks if chunk.get("type") == "tool_progress"]
+    assert not any("knowledge gap" in status.lower() for status in progress_statuses)
+    assert not any("quality" in status.lower() for status in progress_statuses)
+    search_progress = next(chunk for chunk in chunks if chunk.get("phase") == "search_result_received")
+    assert search_progress["progress_percent"] > chunks[0]["progress_percent"]
+    assert "quality_score" not in search_progress
+    assert "knowledge_gaps" not in search_progress
+    assert search_progress["latest_sources"] == [
+        {
+            "title": "Progress docs",
+            "url": "https://example.com/progress",
+            "query": "agentflow live progress",
+            "rank": 1,
+        }
+    ]
+    complete_progress = next(chunk for chunk in chunks if chunk.get("phase") == "complete")
+    assert complete_progress["progress_percent"] == 100
     assert chunks[-1]["type"] == "deep_research_result"
     assert chunks[-1]["summary"] == "AgentFlow now supports live tool progress."
     assert chunks[-1]["sources"][0]["source_url"] == "https://example.com/progress"
