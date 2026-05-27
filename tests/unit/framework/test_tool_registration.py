@@ -7,6 +7,7 @@ testing patterns from the unified utilities and correct Tool/Registry APIs.
 
 import asyncio
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -294,6 +295,45 @@ class TestGlobalToolRegistry:
         assert manager.get_tool("same_name") is first
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
+
+    @pytest.mark.asyncio
+    async def test_tool_manager_list_agents_returns_empty_when_registry_unavailable(self):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
+        class _UnavailableRegistry:
+            async def list_active_agents(self):
+                raise AgentRegistryUnavailable("registry offline", operation="list_active_agents")
+
+        manager = ToolManager(agent_name="MainAgent")
+
+        assert await manager.list_agents(agent_registry=_UnavailableRegistry()) == []
+
+    @pytest.mark.asyncio
+    async def test_tool_manager_list_agents_filters_regular_exceptions_from_gather(self):
+        class _FailingRegistry:
+            async def list_active_agents(self):
+                return [SimpleNamespace(id="sub-agent-id")]
+
+            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
+                raise RuntimeError("load failed")
+
+        manager = ToolManager(agent_name="MainAgent")
+
+        assert await manager.list_agents(agent_registry=_FailingRegistry()) == []
+
+    @pytest.mark.asyncio
+    async def test_tool_manager_list_agents_preserves_cancellation_from_gather(self):
+        class _CancellingRegistry:
+            async def list_active_agents(self):
+                return [SimpleNamespace(id="sub-agent-id")]
+
+            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
+                raise asyncio.CancelledError()
+
+        manager = ToolManager(agent_name="MainAgent")
+
+        with pytest.raises(asyncio.CancelledError):
+            await manager.list_agents(agent_registry=_CancellingRegistry())
 
     def test_get_openai_tools_returns_stable_cached_identity_without_deepcopy(self):
         """Repeated calls return the same cached object (no per-turn deepcopy).

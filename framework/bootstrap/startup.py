@@ -11,12 +11,16 @@ Startup is split into two phases:
    on first request.
 """
 
+from dataclasses import dataclass
 import os
 import re
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME, NON_PRODUCTION_ENVIRONMENTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -26,6 +30,24 @@ logger = get_logger()
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
+
+
+@dataclass(frozen=True)
+class StartupTenantReadiness:
+    ready: bool
+    reason: str | None = None
+    agent_count: int | None = None
+    main_agent_id: str | None = None
+
+    def as_dict(self) -> dict[str, bool | int | str]:
+        payload: dict[str, bool | int | str] = {"ready": self.ready}
+        if self.reason is not None:
+            payload["reason"] = self.reason
+        if self.agent_count is not None:
+            payload["agent_count"] = self.agent_count
+        if self.main_agent_id is not None:
+            payload["main_agent_id"] = self.main_agent_id
+        return payload
 
 
 def _env_flag(name: str) -> bool | None:
@@ -73,8 +95,7 @@ class Application:
         self.main_agent = None
         self.llm_service = None
         self._initialized = False
-        self._startup_tenant: str | None = None
-        self._startup_tenants: list[str] = []  # Track tenants pre-warmed at startup
+        self._startup_tenant_readiness: dict[str, StartupTenantReadiness] = {}
 
     async def startup(self) -> None:
         """
@@ -144,7 +165,16 @@ class Application:
             )
 
         self._initialized = True
-        logger.info("AgentFlow startup completed successfully")
+        unready_tenants = [
+            tenant for tenant, readiness in self._startup_tenant_readiness.items() if not readiness.ready
+        ]
+        if unready_tenants:
+            logger.warning(
+                "AgentFlow startup completed with unready startup tenants: "
+                f"{', '.join(sorted(unready_tenants))}. /ready will return 503 until this replica is restarted cleanly."
+            )
+        else:
+            logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
 
     @staticmethod
@@ -179,8 +209,22 @@ class Application:
             "AURORA_USERNAME, and AURORA_PASSWORD. For local/docs-only startup, set AGENTFLOW_ALLOW_NO_DATABASE=true."
         )
 
+    def _record_tenant_unready(self, tenant_name: str, reason: str) -> None:
+        self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(ready=False, reason=reason)
+
+    def _record_tenant_ready(self, tenant_name: str, *, agent_count: int, main_agent_id: str) -> None:
+        self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(
+            ready=True,
+            agent_count=agent_count,
+            main_agent_id=main_agent_id,
+        )
+
+    def startup_tenant_readiness(self) -> dict[str, dict[str, bool | int | str]]:
+        """Return readiness details for tenants explicitly pre-warmed at startup."""
+        return {tenant: readiness.as_dict() for tenant, readiness in self._startup_tenant_readiness.items()}
+
     async def _prewarm_tenant(self, tenant_name: str) -> None:
-        """Pre-warm caches for a specific tenant. Non-fatal — failures are logged.
+        """Pre-warm caches for a specific tenant and record readiness.
 
         Uses ``tenant_context`` so the ContextVar is reset before this returns.
         Background tasks spawned later in the lifespan (``_run_expired_cache_cleanup``,
@@ -188,19 +232,19 @@ class Application:
         ``asyncio.create_task(...)``; a leaked tenant here pollutes every
         background loop that asserts a clean baseline between iterations.
         """
-        self._startup_tenant = tenant_name
-        self._startup_tenants.append(tenant_name)
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:
             async with tenant_context(tenant_name):
                 self.db = await get_database()
                 if not self.db:
-                    logger.error("Failed to connect to database during pre-warming — continuing with lazy loading")
+                    self._record_tenant_unready(tenant_name, "database unavailable")
+                    logger.error("Failed to connect to database during pre-warming")
                     return
 
                 if not await self.db.health_check():
-                    logger.error("Database health check failed during pre-warming — continuing with lazy loading")
+                    self._record_tenant_unready(tenant_name, "database health check failed")
+                    logger.error("Database health check failed during pre-warming")
                     return
 
                 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -222,7 +266,7 @@ class Application:
                     user_tool_count = len(tenant_state.list_user_tools())
                     logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
                 except (ImportError, RuntimeError, ValueError) as e:
-                    logger.warning(f"Error pre-warming tenant tool state: {e}")
+                    raise RuntimeError(f"Error pre-warming tenant tool state: {e}") from e
 
                 self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
@@ -230,11 +274,18 @@ class Application:
                     logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
                     tool_count = len(self.main_agent.get_tools())
                     logger.debug(f"Main agent loaded with {tool_count} tools")
+                    self._record_tenant_ready(
+                        tenant_name,
+                        agent_count=agent_count,
+                        main_agent_id=self.main_agent._db_agent_id,
+                    )
                 else:
-                    logger.warning("Main agent 'MainAgent' not found during pre-warming — will load lazily")
+                    self._record_tenant_unready(tenant_name, "MainAgent not found during pre-warming")
+                    logger.warning("Main agent 'MainAgent' not found during pre-warming")
 
-        except (ImportError, RuntimeError, ValueError, OSError) as e:
-            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e} — continuing with lazy loading")
+        except (AgentRegistryUnavailable, ImportError, RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
+            self._record_tenant_unready(tenant_name, str(e))
+            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}")
 
     async def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""

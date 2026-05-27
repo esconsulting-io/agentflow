@@ -84,6 +84,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
+from framework.llm.service_tier import service_tier_for_model
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -1324,49 +1325,6 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
-# OpenAI/xAI service_tier controls (auto|default|flex|priority).
-# Tunable per call pattern via env: AGENTFLOW_CHAT_SERVICE_TIER for
-# interactive turns (favour TTFT), AGENTFLOW_BACKGROUND_SERVICE_TIER for
-# non-interactive (favour cost). Unset defaults to provider default.
-# Non-OpenAI/xAI providers drop the field via LiteLLM drop_params.
-_VALID_SERVICE_TIERS: frozenset[str] = frozenset({"auto", "default", "flex", "priority"})
-
-
-def _resolve_service_tier(env_var: str) -> str | None:
-    """Read and validate a service_tier env var, returning the value when
-    set to a recognised tier, else None (provider default applies).
-
-    Unknown values log a warn-once message and fall through to None so
-    misconfigured deployments don't silently break every LLM call.
-    """
-    raw = os.environ.get(env_var, "").strip().lower()
-    if not raw:
-        return None
-    if raw in _VALID_SERVICE_TIERS:
-        return raw
-    global _LOGGED_INVALID_SERVICE_TIERS
-    if env_var not in _LOGGED_INVALID_SERVICE_TIERS:
-        logger.warning(
-            f"{env_var}={raw!r} is not a supported service_tier "
-            f"(valid: {sorted(_VALID_SERVICE_TIERS)}); leaving provider default"
-        )
-        _LOGGED_INVALID_SERVICE_TIERS.add(env_var)
-    return None
-
-
-_LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
-
-
-def get_chat_service_tier() -> str | None:
-    """Return the configured ``service_tier`` for interactive chat calls."""
-    return _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
-
-
-def get_background_service_tier() -> str | None:
-    """Return the configured ``service_tier`` for background / capability LLM calls."""
-    return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
-
-
 # Anthropic prompt-cache TTL: 5m default, 1h via opt-in. 1h costs ~25%
 # more on writes but offsets after ~4 hits — interactive sessions with
 # multi-minute pauses benefit. Toggle via ANTHROPIC_CACHE_TTL.
@@ -2602,12 +2560,9 @@ class LiteLLMService:
         if seed is not None:
             litellm_params["seed"] = seed
 
-        # OpenAI chat-completions ``service_tier``: auto | default | flex
-        # | priority. Only forwarded when set so other providers see the
-        # default. ``drop_params=True`` strips it for providers that don't
-        # understand the field.
-        if service_tier is not None:
-            litellm_params["service_tier"] = service_tier
+        effective_service_tier = service_tier_for_model(service_tier, target_model)
+        if effective_service_tier is not None:
+            litellm_params["service_tier"] = effective_service_tier
 
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
@@ -3684,15 +3639,9 @@ class LiteLLMService:
         if text_params:
             params["text"] = text_params
 
-        # OpenAI/xAI Responses API tier control. ``service_tier`` accepts
-        # ``auto`` (default), ``default``, ``flex`` (cheaper, slower — good
-        # for background jobs), or ``priority`` (higher capacity, higher
-        # cost — good for interactive chat). Only forwarded when explicitly
-        # set so non-OpenAI providers don't receive an unsupported field
-        # (LiteLLM's ``drop_params=True`` would strip it anyway, but skipping
-        # the write avoids the translation layer entirely).
-        if service_tier is not None:
-            params["service_tier"] = service_tier
+        effective_service_tier = service_tier_for_model(service_tier, target_model)
+        if effective_service_tier is not None:
+            params["service_tier"] = effective_service_tier
 
         # ``store`` controls whether OpenAI retains the response for
         # ``previous_response_id`` chaining. Omit it by default so provider

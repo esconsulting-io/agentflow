@@ -19,14 +19,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.llm import litellm_service
-from framework.llm.litellm_service import (
-    LiteLLMService,
+from framework.llm import service_tier as service_tier_module
+from framework.llm.litellm_service import LiteLLMService
+from framework.llm.response_formats import strict_json_schema
+from framework.llm.service_tier import (
     _resolve_service_tier,
     get_background_service_tier,
     get_chat_service_tier,
+    service_tier_for_model,
 )
-from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 
 pytestmark = pytest.mark.unit
@@ -34,9 +35,11 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def _reset_warn_once():
-    litellm_service._LOGGED_INVALID_SERVICE_TIERS.clear()
+    service_tier_module._LOGGED_INVALID_SERVICE_TIERS.clear()
+    service_tier_module._LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.clear()
     yield
-    litellm_service._LOGGED_INVALID_SERVICE_TIERS.clear()
+    service_tier_module._LOGGED_INVALID_SERVICE_TIERS.clear()
+    service_tier_module._LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.clear()
 
 
 @pytest.fixture()
@@ -57,10 +60,10 @@ def test_resolve_service_tier_accepts_valid_values(monkeypatch, value):
     assert _resolve_service_tier("TEST_TIER") == value
 
 
-@pytest.mark.parametrize("value", ["AUTO", "Priority", "  flex  "])
-def test_resolve_service_tier_case_and_whitespace_insensitive(monkeypatch, value):
+@pytest.mark.parametrize("value", ["AUTO", "Priority", " flex "])
+def test_resolve_service_tier_rejects_non_canonical_values(monkeypatch, value):
     monkeypatch.setenv("TEST_TIER", value)
-    assert _resolve_service_tier("TEST_TIER") == value.strip().lower()
+    assert _resolve_service_tier("TEST_TIER") is None
 
 
 def test_resolve_service_tier_unset_returns_none(_clear_tier_env):
@@ -70,7 +73,7 @@ def test_resolve_service_tier_unset_returns_none(_clear_tier_env):
 def test_resolve_service_tier_invalid_value_returns_none_and_warns_once(monkeypatch):
     monkeypatch.setenv("TEST_TIER", "turbo")
     assert _resolve_service_tier("TEST_TIER") is None
-    assert "TEST_TIER" in litellm_service._LOGGED_INVALID_SERVICE_TIERS
+    assert "TEST_TIER" in service_tier_module._LOGGED_INVALID_SERVICE_TIERS
 
     # Subsequent reads still return None but do not re-warn.
     assert _resolve_service_tier("TEST_TIER") is None
@@ -89,6 +92,12 @@ def test_get_background_service_tier_reads_background_env(monkeypatch):
 def test_get_service_tier_returns_none_when_unset(_clear_tier_env):
     assert get_chat_service_tier() is None
     assert get_background_service_tier() is None
+
+
+def test_service_tier_for_model_uses_provider_capability():
+    assert service_tier_for_model("priority", "openai/gpt-5.4") == "priority"
+    assert service_tier_for_model("flex", "xai/grok-4") == "flex"
+    assert service_tier_for_model("priority", "anthropic/claude-sonnet-4-20250514") is None
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +290,24 @@ async def test_create_chat_completion_forwards_service_tier():
         )
 
     assert captured_kwargs.get("service_tier") == "flex"
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_omits_service_tier_for_unsupported_provider():
+    svc = _make_service()
+
+    captured_kwargs: dict = {}
+
+    with _patched_chat_completion(captured_kwargs):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-sonnet-4-20250514",
+            temperature=0.7,
+            stream=False,
+            service_tier="priority",
+        )
+
+    assert "service_tier" not in captured_kwargs
 
 
 @pytest.mark.asyncio

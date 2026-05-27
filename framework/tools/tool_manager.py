@@ -7,6 +7,7 @@ import copy
 import re
 from typing import TYPE_CHECKING, Any
 
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
@@ -190,14 +191,16 @@ class ToolManager:
                     *(agent_registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
                     return_exceptions=True,
                 )
-                sub_agents = [
-                    agent
-                    for agent in loaded_agents
-                    if not isinstance(agent, Exception)
-                    and agent is not None
-                    and getattr(agent, "name", None) != self.agent_name
-                ]
-            except (ValueError, TypeError, RuntimeError) as e:
+                sub_agents = []
+                for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
+                    if isinstance(agent, BaseException):
+                        if not isinstance(agent, Exception):
+                            raise agent
+                        logger.warning(f"Skipping sub-agent '{cfg.id}' for '{self.agent_name}': {agent}")
+                        continue
+                    if agent is not None and getattr(agent, "name", None) != self.agent_name:
+                        sub_agents.append(agent)
+            except (AgentRegistryUnavailable, ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Failed to load sub-agent list for '{self.agent_name}': {e}", exc_info=True)
                 sub_agents = []
 

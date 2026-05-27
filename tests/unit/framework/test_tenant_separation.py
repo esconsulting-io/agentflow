@@ -117,6 +117,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.asyncio
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
+        from framework.agents.registry_errors import TenantRegistryUnavailable
         from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 
         db = AsyncMock()
@@ -133,10 +134,12 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
             ),
-            pytest.raises(TenantBootstrapError),
+            pytest.raises(TenantRegistryUnavailable) as exc_info,
         ):
             await registry._ensure_tenant_initialized()
 
+        assert exc_info.value.__cause__ is bootstrap_error
+        assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
         db.list_agents.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
@@ -144,6 +147,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.asyncio
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
         """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
+        from framework.agents.registry_errors import TenantRegistryUnavailable
+
         db = AsyncMock()
         db.list_agents = AsyncMock(return_value=[])
         bootstrap_error = RuntimeError("tenant scope missing")
@@ -158,10 +163,12 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
             ),
-            pytest.raises(RuntimeError, match="tenant scope missing"),
+            pytest.raises(TenantRegistryUnavailable) as exc_info,
         ):
             await registry._ensure_tenant_initialized()
 
+        assert exc_info.value.__cause__ is bootstrap_error
+        assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
         db.list_agents.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
@@ -512,7 +519,7 @@ class TestTenantAgnosticStartup:
 
             assert app.is_initialized()
             assert app.main_agent is None
-            assert app._startup_tenant is None
+            assert app.startup_tenant_readiness() == {}
             assert app.registry is not None
 
     @pytest.mark.asyncio

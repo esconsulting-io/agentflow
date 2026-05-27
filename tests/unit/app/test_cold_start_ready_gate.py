@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.models.agent_models import AgentConfig
 
@@ -40,6 +42,11 @@ class _FakeDB:
 
     async def get_agent(self, agent_id: str):
         if agent_id != self._config.id:
+            return None
+        return self._config
+
+    async def get_agent_by_name(self, name: str):
+        if name != self._config.name:
             return None
         return self._config
 
@@ -157,7 +164,9 @@ class TestChangeDrivenAgentCache:
         assert "agent-x" not in registry._cache.get("tenant_a", {})
 
     @pytest.mark.asyncio
-    async def test_get_agent_by_id_handles_database_lookup_errors(self, registry, monkeypatch):
+    async def test_get_agent_by_id_propagates_database_lookup_errors(self, registry, monkeypatch):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
         async def broken_get_database():
             raise RuntimeError("tenant db unavailable")
 
@@ -165,7 +174,126 @@ class TestChangeDrivenAgentCache:
         monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
         registry._name_to_id_cache["tenant_a"] = {}
 
+        with pytest.raises(AgentRegistryUnavailable) as exc_info:
+            await registry.get_agent_by_id("agent-x")
+
+        assert exc_info.value.to_details() == {
+            "tenant": "tenant_a",
+            "operation": "get_agent_by_id",
+            "agent_id": "agent-x",
+        }
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_id_returns_none_only_for_missing_agent_row(self, registry, monkeypatch):
+        from framework.agents.agent_factory import AgentNotFoundError
+
+        db = _FakeDB(_make_config("other", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_get_database():
+            return db
+
+        async def missing_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            raise AgentNotFoundError(f"Agent {agent_id} not found in database")
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", missing_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            _noop_bootstrap,
+        )
+
         assert await registry.get_agent_by_id("agent-x") is None
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_id_propagates_agent_build_invariant_errors(self, registry, monkeypatch):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
+        db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_get_database():
+            return db
+
+        async def broken_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            raise ValueError("Invariant violation: missing implementation")
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", broken_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            _noop_bootstrap,
+        )
+
+        with pytest.raises(AgentRegistryUnavailable):
+            await registry.get_agent_by_id("agent-x")
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_name_propagates_missing_database(self, registry, monkeypatch):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
+        async def fake_get_database():
+            return None
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        registry._name_to_id_cache["tenant_a"] = {}
+
+        with pytest.raises(AgentRegistryUnavailable) as exc_info:
+            await registry.get_agent_by_name("MainAgent")
+
+        assert exc_info.value.to_details() == {
+            "tenant": "tenant_a",
+            "operation": "get_agent_by_name",
+            "agent_name": "MainAgent",
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_agent_id", [None, "", " agent-x "])
+    async def test_get_agent_by_name_rejects_rows_without_exact_ids(self, registry, monkeypatch, invalid_agent_id):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
+        class _BadNameDB(_FakeDB):
+            async def get_agent_by_name(self, name: str):  # noqa: ARG002
+                return SimpleNamespace(id=invalid_agent_id, name="MainAgent")
+
+        db = _BadNameDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        registry._name_to_id_cache["tenant_a"] = {}
+
+        with pytest.raises(AgentRegistryUnavailable) as exc_info:
+            await registry.get_agent_by_name("MainAgent")
+
+        assert exc_info.value.to_details() == {
+            "tenant": "tenant_a",
+            "operation": "get_agent_by_name",
+            "agent_name": "MainAgent",
+        }
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_name_drops_stale_name_cache_entries(self, registry, monkeypatch):
+        from framework.agents.agent_factory import AgentNotFoundError
+
+        db = _FakeDB(_make_config("other", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_get_database():
+            return db
+
+        async def missing_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            raise AgentNotFoundError(f"Agent {agent_id} not found in database")
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", missing_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
+
+        assert await registry.get_agent_by_name("DiamondAgent") is None
+        assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]
 
 
 # ===========================================================================
@@ -174,11 +302,15 @@ class TestChangeDrivenAgentCache:
 
 
 class _App:
-    def __init__(self, initialized: bool):
+    def __init__(self, initialized: bool, tenant_readiness: dict | None = None):
         self._initialized = initialized
+        self._tenant_readiness = tenant_readiness or {}
 
     def is_initialized(self) -> bool:
         return self._initialized
+
+    def startup_tenant_readiness(self):
+        return self._tenant_readiness
 
 
 class TestReadinessGatedOnAppInit:
@@ -223,3 +355,53 @@ class TestReadinessGatedOnAppInit:
         resp = await readiness_check()
         assert resp.status_code == 503
         assert json.loads(resp.body) == {"ready": False, "reason": "database unavailable"}
+
+    @pytest.mark.asyncio
+    async def test_initialized_but_db_health_raises_sqlalchemy_error_is_not_ready(self, monkeypatch):
+        from app.asgi import app, readiness_check
+
+        async def db_down():
+            raise SQLAlchemyError("connection pool unavailable")
+
+        monkeypatch.setattr("framework.database.connection.health_check_database", db_down)
+        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+
+        resp = await readiness_check()
+        assert resp.status_code == 503
+        assert json.loads(resp.body) == {"ready": False, "reason": "database unavailable"}
+
+    @pytest.mark.asyncio
+    async def test_initialized_but_startup_tenant_unready_is_not_ready(self, monkeypatch):
+        from app.asgi import app, readiness_check
+
+        async def db_ok():
+            return True
+
+        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr(
+            app.state,
+            "application",
+            _App(
+                initialized=True,
+                tenant_readiness={
+                    "acme": {
+                        "ready": False,
+                        "reason": "Tenant bootstrap failed",
+                    }
+                },
+            ),
+            raising=False,
+        )
+
+        resp = await readiness_check()
+        assert resp.status_code == 503
+        assert json.loads(resp.body) == {
+            "ready": False,
+            "reason": "startup tenant unavailable",
+            "tenants": {
+                "acme": {
+                    "ready": False,
+                    "reason": "Tenant bootstrap failed",
+                }
+            },
+        }

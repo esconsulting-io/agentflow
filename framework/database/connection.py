@@ -12,7 +12,7 @@ import os
 import re
 
 from sqlalchemy.engine.url import URL, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
 from framework.database.base import DatabaseConfig, DatabaseInterface
@@ -34,6 +34,7 @@ _tenant_init_locks_guard = asyncio.Lock()
 _healthcheck_database_instance: DatabaseInterface | None = None
 _healthcheck_database_lock = asyncio.Lock()
 MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
+_DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
 
 
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -261,14 +262,14 @@ async def close_database() -> None:
         for tenant_name, db in list(_tenant_database_instances.items()):
             try:
                 await db.close()
-            except (ConnectionError, RuntimeError, OSError) as e:
+            except _DATABASE_CONNECTIVITY_ERRORS as e:
                 logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
         _tenant_database_instances.clear()
         logger.info("Tenant database connections closed")
     if _healthcheck_database_instance is not None:
         try:
             await _healthcheck_database_instance.close()
-        except (ConnectionError, RuntimeError, OSError) as e:
+        except _DATABASE_CONNECTIVITY_ERRORS as e:
             logger.warning(f"Failed closing readiness database connection: {e}")
         _healthcheck_database_instance = None
         logger.info("Readiness database connection closed")
@@ -299,11 +300,11 @@ async def health_check_database() -> bool:
     try:
         db = await get_database()
         return await db.health_check()
-    except (ConnectionError, RuntimeError, OSError) as e:
+    except _DATABASE_CONNECTIVITY_ERRORS as e:
         if isinstance(e, RuntimeError) and "Tenant is required" in str(e):
             try:
                 return await _health_check_unscoped_database()
-            except (ConnectionError, RuntimeError, OSError) as fallback_error:
+            except _DATABASE_CONNECTIVITY_ERRORS as fallback_error:
                 logger.error(f"Database health check failed: {fallback_error}")
                 return False
         logger.error(f"Database health check failed: {e}")

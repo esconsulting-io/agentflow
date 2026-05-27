@@ -95,7 +95,7 @@ class ConversationTitleService:
 
             # Title generation is a background / non-interactive LLM call,
             # so use the cheaper ``flex`` service tier when configured.
-            from framework.llm.litellm_service import get_background_service_tier
+            from framework.llm.service_tier import get_background_service_tier
 
             response = await self.llm_service.create_chat_completion(
                 messages=messages,

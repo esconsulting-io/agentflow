@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database import connection as connection_module
 from framework.database.connection import (
@@ -346,6 +347,16 @@ async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bou
     assert instances[0].initialized is True
     assert instances[0].health_checks == 1
     assert make_url(instances[0].config.connection_string).database == "postgres"
+
+
+@pytest.mark.asyncio
+async def test_health_check_database_reports_sqlalchemy_failures_unhealthy(monkeypatch):
+    async def broken_get_database():
+        raise SQLAlchemyError("connection pool unavailable")
+
+    monkeypatch.setattr(connection_module, "get_database", broken_get_database)
+
+    assert await connection_module.health_check_database() is False
 
 
 # ---------------------------------------------------------------------------

@@ -16,3 +16,7 @@ class HealthResponse(BaseModel):
 class ReadinessResponse(BaseModel):
     ready: bool = Field(..., description="Whether this replica should receive traffic.")
     reason: str | None = Field(None, description="Reason readiness failed, when not ready.")
+    tenants: dict[str, dict[str, bool | int | str]] | None = Field(
+        None,
+        description="Configured startup tenant readiness details, when tenant pre-warm is enabled.",
+    )

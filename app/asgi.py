@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import (
     activity_router,
@@ -65,6 +66,7 @@ from app.middleware.tracing_middleware import TracingMiddleware
 from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.services.tenant_llm_service import TenantModelPolicyError
@@ -241,6 +243,22 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
             status_code=422,
             detail=exc.errors(),
             details=exc.errors(),
+        ),
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(AgentRegistryUnavailable)
+async def agent_registry_unavailable_handler(request: Request, exc: AgentRegistryUnavailable):
+    response = JSONResponse(
+        status_code=503,
+        content=_api_error_content(
+            request,
+            status_code=503,
+            detail=str(exc),
+            code="agent_registry_unavailable",
+            message="Agent registry unavailable",
+            details=exc.to_details(),
         ),
     )
     return _attach_cors_headers(request, response)
@@ -562,9 +580,25 @@ async def readiness_check():
 
     try:
         db_ok = await health_check_database()
-    except (RuntimeError, OSError):
+    except (ConnectionError, RuntimeError, OSError, SQLAlchemyError):
         db_ok = False
 
-    if db_ok:
-        return JSONResponse(content={"ready": True}, status_code=200)
-    return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+    if not db_ok:
+        return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+
+    tenant_readiness = application.startup_tenant_readiness()
+    unready_tenants = {tenant: state for tenant, state in tenant_readiness.items() if state["ready"] is not True}
+    if unready_tenants:
+        return JSONResponse(
+            content={
+                "ready": False,
+                "reason": "startup tenant unavailable",
+                "tenants": tenant_readiness,
+            },
+            status_code=503,
+        )
+
+    content: dict[str, object] = {"ready": True}
+    if tenant_readiness:
+        content["tenants"] = tenant_readiness
+    return JSONResponse(content=content, status_code=200)

@@ -19,6 +19,10 @@ from framework.registry import tool_registry
 logger = logging.getLogger(__name__)
 
 
+class AgentNotFoundError(ValueError):
+    """Raised when an agent row is absent from the tenant database."""
+
+
 class AgentFactory:
     """
     Factory for creating agent instances from database records.
@@ -104,7 +108,9 @@ class AgentFactory:
             Configured agent instance
 
         Raises:
-            ValueError: If agent not found or no implementation available
+            AgentNotFoundError: If the agent row is absent from the tenant database
+            ValueError: If no implementation is available or the agent graph is invalid
+            RuntimeError: If the database is unavailable
         """
         agent_id = str(agent_id)
         loading_path = _loading_path or ()
@@ -171,12 +177,12 @@ class AgentFactory:
         """
         db = await get_database()
         if not db:
-            raise ValueError("Database not configured. Cannot create agent from database.")
+            raise RuntimeError("Database not configured. Cannot create agent from database.")
 
         # Fetch agent record
         agent_data = await db.get_agent(agent_id)
         if not agent_data:
-            raise ValueError(f"Agent {agent_id} not found in database")
+            raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
         # Check implementation type: 'system' (code-defined) or 'user' (UI-created)
         implementation_type = getattr(agent_data, "implementation_type", "system")

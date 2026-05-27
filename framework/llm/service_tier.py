@@ -1,0 +1,65 @@
+"""Provider-aware service tier policy for LLM calls."""
+
+from __future__ import annotations
+
+import os
+from typing import Literal, cast
+
+from framework.llm.model_registry import get_model_provider
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+ServiceTier = Literal["auto", "default", "flex", "priority"]
+
+_VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "flex", "priority"})
+_SERVICE_TIER_PROVIDERS = frozenset({"openai", "xai"})
+_LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
+_LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()
+
+
+def _resolve_service_tier(env_var: str) -> ServiceTier | None:
+    """Read and validate an AgentFlow service tier env var."""
+    raw = os.environ.get(env_var)
+    if raw is None or raw == "":
+        return None
+    if raw in _VALID_SERVICE_TIERS:
+        return cast(ServiceTier, raw)
+    if env_var not in _LOGGED_INVALID_SERVICE_TIERS:
+        logger.warning(
+            f"{env_var}={raw!r} is not a supported service_tier "
+            f"(valid: {sorted(_VALID_SERVICE_TIERS)}); leaving provider default"
+        )
+        _LOGGED_INVALID_SERVICE_TIERS.add(env_var)
+    return None
+
+
+def get_chat_service_tier() -> ServiceTier | None:
+    """Return the configured service tier for interactive chat calls."""
+    return _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
+
+
+def get_background_service_tier() -> ServiceTier | None:
+    """Return the configured service tier for background and capability calls."""
+    return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
+
+
+def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier | None:
+    """Return the provider-compatible service tier for a resolved model."""
+    if service_tier is None:
+        return None
+    if service_tier not in _VALID_SERVICE_TIERS:
+        raise ValueError(f"Unsupported service_tier {service_tier!r}; valid values: {sorted(_VALID_SERVICE_TIERS)}")
+
+    provider = get_model_provider(model, default=None)
+    if provider in _SERVICE_TIER_PROVIDERS:
+        return cast(ServiceTier, service_tier)
+
+    provider_key = provider or "unknown"
+    if provider_key not in _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS:
+        logger.warning(
+            f"service_tier={service_tier!r} is configured but provider {provider_key!r} "
+            "does not support AgentFlow service tiers; leaving provider default"
+        )
+        _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key)
+    return None

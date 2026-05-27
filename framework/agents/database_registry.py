@@ -14,13 +14,22 @@ from datetime import datetime
 import logging
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
+from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
+from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
 
 logger = logging.getLogger(__name__)
+
+_DATABASE_UNAVAILABLE_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+
+
+def _is_exact_non_empty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
 
 
 class DatabaseBackedRegistry:
@@ -75,10 +84,40 @@ class DatabaseBackedRegistry:
     def _cache_agent_name(self, tenant_key: str, agent: Any) -> None:
         name = getattr(agent, "name", None)
         agent_id = getattr(agent, "id", None)
-        if not isinstance(name, str) or not name.strip() or not isinstance(agent_id, str) or not agent_id.strip():
+        if not _is_exact_non_empty_string(name) or not _is_exact_non_empty_string(agent_id):
             logger.warning(f"Skipping invalid agent row while building registry cache for tenant '{tenant_key}'")
             return
         self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
+
+    async def _require_database(
+        self,
+        *,
+        operation: str,
+        message: str,
+        tenant_initialization: bool = False,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+    ) -> Any:
+        error_cls = TenantRegistryUnavailable if tenant_initialization else AgentRegistryUnavailable
+        try:
+            db = await get_database()
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            raise error_cls(
+                message,
+                tenant_key=self._tenant_key(),
+                operation=operation,
+                agent_id=agent_id,
+                agent_name=agent_name,
+            ) from exc
+        if not db:
+            raise error_cls(
+                message,
+                tenant_key=self._tenant_key(),
+                operation=operation,
+                agent_id=agent_id,
+                agent_name=agent_name,
+            )
+        return db
 
     async def _ensure_tenant_initialized(self) -> None:
         """
@@ -100,9 +139,11 @@ class DatabaseBackedRegistry:
             if tenant_key in self._name_to_id_cache:
                 return
 
-            db = await get_database()
-            if not db:
-                raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
+            db = await self._require_database(
+                operation="initialize_tenant",
+                message="Agent registry tenant initialization failed because the database is unavailable.",
+                tenant_initialization=True,
+            )
 
             if tenant_key not in self._bootstrapped_tenants:
                 from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
@@ -110,12 +151,20 @@ class DatabaseBackedRegistry:
                 try:
                     await bootstrap_tenant(db)
                     self._bootstrapped_tenants.add(tenant_key)
-                except TenantBootstrapError:
+                except TenantBootstrapError as exc:
                     logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
-                    raise
-                except Exception as e:
-                    logger.error(f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {e}")
-                    raise
+                    raise TenantRegistryUnavailable(
+                        str(exc),
+                        tenant_key=tenant_key,
+                        operation="bootstrap_tenant",
+                    ) from exc
+                except _DATABASE_UNAVAILABLE_ERRORS as exc:
+                    logger.error(f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {exc}")
+                    raise TenantRegistryUnavailable(
+                        "Agent registry tenant initialization failed during tenant bootstrap.",
+                        tenant_key=tenant_key,
+                        operation="bootstrap_tenant",
+                    ) from exc
 
             try:
                 agents = await db.list_agents()
@@ -125,9 +174,13 @@ class DatabaseBackedRegistry:
 
                 agent_count = len(self._name_to_id_cache[tenant_key])
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
-            except Exception as e:
-                logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {e}")
-                raise
+            except _DATABASE_UNAVAILABLE_ERRORS as exc:
+                logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {exc}")
+                raise TenantRegistryUnavailable(
+                    "Agent registry tenant initialization failed while loading agent names.",
+                    tenant_key=tenant_key,
+                    operation="load_agent_names",
+                ) from exc
 
     async def initialize(self) -> None:
         """
@@ -137,13 +190,13 @@ class DatabaseBackedRegistry:
         This pre-warms the cache for the startup tenant.
 
         Raises:
-            RuntimeError: If database is not configured
+            TenantRegistryUnavailable: If database is unavailable or not configured
         """
-        self._db = await get_database()
-
-        if not self._db:
-            raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
-
+        self._db = await self._require_database(
+            operation="initialize",
+            message="Agent registry initialization failed because the database is unavailable.",
+            tenant_initialization=True,
+        )
         await self._ensure_tenant_initialized()
 
     def is_initialized(self) -> bool:
@@ -163,17 +216,18 @@ class DatabaseBackedRegistry:
             Agent instance or None if not found
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot build the agent
         """
         await self._ensure_tenant_initialized()
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
+        db = await self._require_database(
+            operation="get_agent_by_id",
+            message="Agent registry could not load the requested agent.",
+            agent_id=agent_id,
+        )
 
         try:
-            db = await get_database()
-            if not db:
-                raise RuntimeError("Database not configured. DatabaseBackedRegistry requires DATABASE_URL to be set.")
-
             if use_cache and self._cache_enabled and agent_id in tenant_cache:
                 # One PK row read decides freshness. The expensive recursive
                 # rebuild only runs on a real config change. Sub-agent/KB
@@ -206,12 +260,25 @@ class DatabaseBackedRegistry:
 
             return agent
 
-        except ValueError as e:
+        except AgentNotFoundError as e:
             logger.warning(f"Agent {agent_id} not found: {e}")
             return None
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error loading agent {agent_id}: {e}")
-            return None
+        except ValueError as exc:
+            logger.error(f"Error building agent {agent_id}: {exc}")
+            raise AgentRegistryUnavailable(
+                "Agent registry could not build the requested agent.",
+                tenant_key=tenant_key,
+                operation="get_agent_by_id",
+                agent_id=agent_id,
+            ) from exc
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            logger.error(f"Error loading agent {agent_id}: {exc}")
+            raise AgentRegistryUnavailable(
+                "Agent registry could not load the requested agent.",
+                tenant_key=tenant_key,
+                operation="get_agent_by_id",
+                agent_id=agent_id,
+            ) from exc
 
     async def get_agent_by_name(self, name: str, use_cache: bool = True) -> Agent | None:
         """
@@ -225,7 +292,7 @@ class DatabaseBackedRegistry:
             Agent instance or None if not found
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot look up the agent
         """
         await self._ensure_tenant_initialized()
         tenant_key = self._tenant_key()
@@ -236,24 +303,41 @@ class DatabaseBackedRegistry:
 
         if not agent_id:
             # Try database in case name cache is stale
+            db = await self._require_database(
+                operation="get_agent_by_name",
+                message="Agent registry could not look up the requested agent name.",
+                agent_name=name,
+            )
             try:
-                db = await get_database()
                 agent_data = await db.get_agent_by_name(name)
-                if agent_data:
-                    agent_id = getattr(agent_data, "id", None)
-                    if not isinstance(agent_id, str) or not agent_id.strip():
-                        logger.warning(f"Agent with name '{name}' has no valid id")
-                        return None
-                    self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
-                else:
-                    logger.debug(f"Agent with name '{name}' not found in database")
-                    return None
-            except (ConnectionError, RuntimeError, OSError) as e:
-                logger.error(f"Error looking up agent by name '{name}': {e}")
+            except _DATABASE_UNAVAILABLE_ERRORS as exc:
+                logger.error(f"Error looking up agent by name '{name}': {exc}")
+                raise AgentRegistryUnavailable(
+                    "Agent registry could not look up the requested agent name.",
+                    tenant_key=tenant_key,
+                    operation="get_agent_by_name",
+                    agent_name=name,
+                ) from exc
+
+            if agent_data:
+                agent_id = getattr(agent_data, "id", None)
+                if not _is_exact_non_empty_string(agent_id):
+                    raise AgentRegistryUnavailable(
+                        "Agent registry found an agent row without a valid id.",
+                        tenant_key=tenant_key,
+                        operation="get_agent_by_name",
+                        agent_name=name,
+                    )
+                self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
+            else:
+                logger.debug(f"Agent with name '{name}' not found in database")
                 return None
 
         # Now get by ID
-        return await self.get_agent_by_id(agent_id, use_cache=use_cache)
+        agent = await self.get_agent_by_id(agent_id, use_cache=use_cache)
+        if agent is None:
+            tenant_name_cache.pop(name, None)
+        return agent
 
     async def list_active_agents(self, include_system_agents: bool = True) -> list[AgentConfig]:
         """
@@ -269,17 +353,30 @@ class DatabaseBackedRegistry:
             List of active agent configurations
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot load active agents
         """
         await self._ensure_tenant_initialized()
 
-        db = await get_database()
-        all_agents = await db.list_agents(limit=None, active_only=True)
+        db = await self._require_database(
+            operation="list_active_agents",
+            message="Agent registry could not list active agents.",
+        )
+        try:
+            all_agents = await db.list_agents(limit=None, active_only=True)
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            raise AgentRegistryUnavailable(
+                "Agent registry could not list active agents.",
+                tenant_key=self._tenant_key(),
+                operation="list_active_agents",
+            ) from exc
 
         if include_system_agents:
             if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
-                raise RuntimeError(
+                raise AgentRegistryUnavailable(
                     f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
+                    f" Tenant '{self._tenant_key()}' is not ready.",
+                    tenant_key=self._tenant_key(),
+                    operation="list_active_agents",
                 )
             return all_agents
 
@@ -309,7 +406,8 @@ class DatabaseBackedRegistry:
 
         if agent_id:
             tenant_cache.pop(agent_id, None)
-            await self.refresh_name_cache()
+            if tenant_key in self._name_to_id_cache:
+                await self.refresh_name_cache()
             logger.debug(f"Invalidated cache for agent {agent_id} (tenant: {tenant_key})")
         else:
             self._cache.pop(tenant_key, None)
@@ -323,12 +421,15 @@ class DatabaseBackedRegistry:
         This should be called after agents are created, updated, or deleted.
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot refresh the cache
         """
         tenant_key = self._tenant_key()
+        db = await self._require_database(
+            operation="refresh_name_cache",
+            message="Agent registry could not refresh the agent name cache.",
+        )
 
         try:
-            db = await get_database()
             agents = await db.list_agents()
             self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
@@ -336,8 +437,13 @@ class DatabaseBackedRegistry:
             logger.info(
                 f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
             )
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error refreshing name cache: {e}")
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            logger.error(f"Error refreshing name cache: {exc}")
+            raise AgentRegistryUnavailable(
+                "Agent registry could not refresh the agent name cache.",
+                tenant_key=tenant_key,
+                operation="refresh_name_cache",
+            ) from exc
 
     async def get_agent_count(self) -> int:
         """
@@ -347,16 +453,23 @@ class DatabaseBackedRegistry:
             Number of agents
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot count agents
         """
         await self._ensure_tenant_initialized()
 
+        db = await self._require_database(
+            operation="get_agent_count",
+            message="Agent registry could not count agents.",
+        )
         try:
-            db = await get_database()
             return await db.count_agents()
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error getting agent count: {e}")
-            return 0
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            logger.error(f"Error getting agent count: {exc}")
+            raise AgentRegistryUnavailable(
+                "Agent registry could not count agents.",
+                tenant_key=self._tenant_key(),
+                operation="get_agent_count",
+            ) from exc
 
     async def search_agents(self, query: str, limit: int = 20) -> list[AgentConfig]:
         """
@@ -370,16 +483,23 @@ class DatabaseBackedRegistry:
             List of matching agent configurations
 
         Raises:
-            RuntimeError: If registry not initialized for current tenant
+            AgentRegistryUnavailable: If registry infrastructure cannot search agents
         """
         await self._ensure_tenant_initialized()
 
+        db = await self._require_database(
+            operation="search_agents",
+            message="Agent registry could not search agents.",
+        )
         try:
-            db = await get_database()
             return await db.search_agents(query, limit=limit)
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Error searching agents: {e}")
-            return []
+        except _DATABASE_UNAVAILABLE_ERRORS as exc:
+            logger.error(f"Error searching agents: {exc}")
+            raise AgentRegistryUnavailable(
+                "Agent registry could not search agents.",
+                tenant_key=self._tenant_key(),
+                operation="search_agents",
+            ) from exc
 
     def get_cache_stats(self) -> dict[str, Any]:
         """

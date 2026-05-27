@@ -797,7 +797,7 @@ class Agent(PromptMixin, Executable):
 
         # Interactive chat uses the configured chat service tier;
         # background/capability calls use get_background_service_tier() instead.
-        from framework.llm.litellm_service import get_chat_service_tier
+        from framework.llm.service_tier import get_chat_service_tier
 
         create_response_kwargs = {
             "messages": working_messages,
