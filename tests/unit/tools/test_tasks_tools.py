@@ -25,6 +25,9 @@ def test_task_tool_schemas_expose_bounds() -> None:
     create_schema = tasks_tools.create_task.get().input_schema_openai
     assert create_schema["properties"]["name"]["maxLength"] == tasks_tools.MAX_TASK_NAME_CHARS
 
+    toggle_tool = tasks_tools.toggle_task.get()
+    assert "Only close out a task when the work is fully done" in toggle_tool.description
+
 
 @pytest.mark.asyncio
 async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatch):

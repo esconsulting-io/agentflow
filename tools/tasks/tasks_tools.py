@@ -739,7 +739,11 @@ async def delete_task(uuid: TaskId) -> dict[str, Any]:
     agent="TasksAgent",
     name="toggle_task",
     label="Toggle Task Complete",
-    description="Toggle task completion status between completed and incomplete. Returns the updated task.",
+    description=(
+        "Toggle task completion status between complete and incomplete when appropriate. Be sure to keep this up "
+        "to date as you work through tasks. Only close out a task when the work is fully done. Returns the updated "
+        "task."
+    ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="check_circle",
@@ -750,7 +754,8 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
     Toggle task completion state.
 
     If the task is incomplete it becomes completed; if completed it becomes
-    incomplete. Use when the user asks to mark done/undone.
+    incomplete. Use when appropriate, keep task status current as you work,
+    and only close out a task when the work is fully done.
     """
     uuid = _require_id(uuid, field_name="uuid", tool_name="toggle_task")
     return await execute_graphql(
