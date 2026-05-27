@@ -20,7 +20,7 @@ from config.settings import (
 )
 from framework.llm.model_registry import normalize_llm_config
 from framework.models.core_models import BaseAgentInfo
-from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_voice
+from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_verbosity, normalize_voice
 
 
 class StepStatus(str, Enum):
@@ -87,6 +87,7 @@ class AgentConfig(BaseAgentInfo):
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_PERSONALIZATION["voice"]
     style: str = DEFAULT_PERSONALIZATION["style"]
+    verbosity: str = DEFAULT_PERSONALIZATION["verbosity"]
 
     # LLM generation parameters (agent-specific defaults)
     reasoning_effort: str | None = None  # Default reasoning effort for this agent (minimal, low, medium, high)
@@ -122,6 +123,7 @@ class AgentConfig(BaseAgentInfo):
         self.llm_config = {**DEFAULT_AGENT_LLM_CONFIG, **self.llm_config}
         self.voice = normalize_voice(self.voice)
         self.style = normalize_style(self.style)
+        self.verbosity = normalize_verbosity(self.verbosity)
         self.__pydantic_fields_set__ = explicitly_set_fields
 
     @classmethod

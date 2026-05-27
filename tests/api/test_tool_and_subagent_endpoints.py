@@ -219,9 +219,13 @@ class OverrideCapturingSubAgent(SubAgent):
     def __init__(self):
         super().__init__(name="OverrideMini", description="Capture forwarded overrides")
 
-    async def execute_as_tool(self, *args, voice=None, style=None, **kwargs):  # type: ignore[override]
-        OverrideCapturingSubAgent.captured_tool_overrides = {"voice": voice, "style": style}
-        async for event in super().execute_as_tool(*args, voice=voice, style=style, **kwargs):
+    async def execute_as_tool(self, *args, voice=None, style=None, verbosity=None, **kwargs):  # type: ignore[override]
+        OverrideCapturingSubAgent.captured_tool_overrides = {
+            "voice": voice,
+            "style": style,
+            "verbosity": verbosity,
+        }
+        async for event in super().execute_as_tool(*args, voice=voice, style=style, verbosity=verbosity, **kwargs):
             yield event
 
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
@@ -1297,6 +1301,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
             "reasoning_effort": "medium",
             "voice": "friendly",
             "style": "balanced",
+            "verbosity": "low",
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
@@ -1310,7 +1315,12 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty") == 0.1
     assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty") == -0.2
     assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
-    assert OverrideCapturingSubAgent.captured_tool_overrides == {"voice": "friendly", "style": "balanced"}
+    assert OverrideCapturingSubAgent.captured_kwargs.get("verbosity") == "low"
+    assert OverrideCapturingSubAgent.captured_tool_overrides == {
+        "voice": "friendly",
+        "style": "balanced",
+        "verbosity": "low",
+    }
 
 
 @pytest.mark.asyncio

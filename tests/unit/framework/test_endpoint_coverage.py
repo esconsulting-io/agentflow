@@ -96,12 +96,24 @@ class TestRemovedFieldsRejected:
             message="Run sub-agent",
             conversation_id="conv-123",
             message_id="msg-456",
-            voice="Friendly",
-            style="step_by_step",
+            voice="friendly",
+            style="step-by-step",
+            verbosity="high",
         )
 
         assert request.voice == "friendly"
         assert request.style == "step-by-step"
+        assert request.verbosity == "high"
+
+    def test_sub_agent_request_rejects_non_canonical_response_preferences(self):
+        with pytest.raises(ValidationError, match="voice must be one of"):
+            SubAgentCallRequest(message="Run sub-agent", voice="Friendly")
+
+        with pytest.raises(ValidationError, match="style must be one of"):
+            SubAgentCallRequest(message="Run sub-agent", style="step_by_step")
+
+        with pytest.raises(ValidationError, match="verbosity must be one of"):
+            SubAgentCallRequest(message="Run sub-agent", verbosity="HIGH")
 
     def test_chat_request_accepts_conversation_capability_toggles(self):
         """Capabilities are conversation-specific request overrides."""

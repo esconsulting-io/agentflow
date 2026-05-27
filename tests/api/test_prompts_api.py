@@ -85,6 +85,7 @@ class FakeAgent:
             {"role": "system", "content": f"{self.name} base prompt"},
             {"role": "system", "content": f"voice={personalization.get('voice', 'default')}"},
             {"role": "system", "content": f"style={personalization.get('style', 'default')}"},
+            {"role": "system", "content": f"verbosity={personalization.get('verbosity', 'medium')}"},
             {"role": "system", "content": f"user={request_context.get('user_name', '')}"},
             {"role": "system", "content": f"blocks={','.join(configured_blocks)}"},
             {"role": "system", "content": runtime_block_text},
@@ -123,6 +124,7 @@ class InMemorySettingsService:
             "personalization": {
                 "voice": "friendly",
                 "style": "balanced",
+                "verbosity": "medium",
                 "customInstructions": "Prefer concise, structured answers.",
                 "aboutUser": "Prompt Tester",
             }
@@ -886,9 +888,10 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert "PromptAgent base prompt" in data["system_prompt"]
     assert "voice=default" in data["system_prompt"]
     assert "style=default" in data["system_prompt"]
+    assert "verbosity=medium" in data["system_prompt"]
     assert "user=Prompt Tester" in data["system_prompt"]
     assert f"blocks=role,{CUSTOM_INSTRUCTIONS_BLOCK_ID}" in data["system_prompt"]
-    assert len(data["messages"]) == 7
+    assert len(data["messages"]) == 8
     assert data["messages"][-1]["role"] == "user"
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<system_context>" in data["messages"][-1]["content"]

@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -36,6 +36,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
 from framework.services.tenant_external_api_key_service import (
     get_external_api_key_provider_options,
@@ -152,11 +153,17 @@ class LLMChatRequest(BaseModel):
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
+    verbosity: str | None = None
     stop: list[str] | None = None
     seed: int | None = None
 
     # Reasoning controls
     reasoning_effort: str | None = None  # e.g., "none" | "low" | "medium" | "high" | "xhigh"
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
 
 
 class LLMChatResponse(BaseModel):
@@ -229,6 +236,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
             top_p=request.top_p,
             frequency_penalty=request.frequency_penalty,
             presence_penalty=request.presence_penalty,
+            verbosity=request.verbosity,
             stop=request.stop,
             seed=request.seed,
             reasoning_effort=reasoning_effort,
@@ -290,6 +298,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
             top_p=request.top_p,
             frequency_penalty=request.frequency_penalty,
             presence_penalty=request.presence_penalty,
+            verbosity=request.verbosity,
             stop=request.stop,
             seed=request.seed,
             reasoning_effort=reasoning_effort,

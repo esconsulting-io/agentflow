@@ -36,6 +36,7 @@ def test_agent_bootstrap_persists_capability_flags():
     assert agent_data["enable_reflection"] is True
     assert agent_data["voice"] == "default"
     assert agent_data["style"] == "default"
+    assert agent_data["verbosity"] == "medium"
 
 
 def test_agent_bootstrap_persists_response_defaults():
@@ -45,11 +46,13 @@ def test_agent_bootstrap_persists_response_defaults():
             "description": "test",
             "voice": "friendly",
             "style": "balanced",
+            "verbosity": "low",
         },
     )
 
     assert agent_data["voice"] == "friendly"
     assert agent_data["style"] == "balanced"
+    assert agent_data["verbosity"] == "low"
 
 
 def test_agent_bootstrap_persists_display_label_metadata():

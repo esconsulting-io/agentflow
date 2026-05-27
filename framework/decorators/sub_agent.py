@@ -19,6 +19,7 @@ from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.llm.model_registry import normalize_llm_config
 from framework.models.agent_models import AgentConfig
+from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 
 
 def sub_agent(
@@ -45,6 +46,7 @@ def sub_agent(
     enable_planning: bool = False,
     voice: str | None = None,
     style: str | None = None,
+    verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
     custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
@@ -119,6 +121,7 @@ def sub_agent(
             max_reflection_attempts=max_reflection_attempts,
             voice=voice,
             style=style,
+            verbosity=verbosity,
             agent_id=agent_id,
         )
 

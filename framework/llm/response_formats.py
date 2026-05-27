@@ -26,3 +26,27 @@ def strict_json_schema(
             },
         },
     }
+
+
+def to_responses_text_format(response_format: dict[str, Any]) -> dict[str, Any]:
+    """Convert chat-completions response_format into Responses API text.format."""
+    if response_format.get("type") != "json_schema":
+        return response_format
+
+    json_schema = response_format.get("json_schema")
+    if not isinstance(json_schema, dict):
+        raise ValueError("response_format.json_schema must be an object")
+    name = json_schema.get("name")
+    schema = json_schema.get("schema")
+    strict = json_schema.get("strict", False)
+    if not isinstance(name, str) or not isinstance(schema, dict):
+        raise ValueError("response_format.json_schema requires string name and object schema")
+    if not isinstance(strict, bool):
+        raise ValueError("response_format.json_schema.strict must be a boolean")
+
+    return {
+        "type": "json_schema",
+        "name": name,
+        "schema": schema,
+        "strict": strict,
+    }

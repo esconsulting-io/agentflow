@@ -11,6 +11,7 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
     map_reasoning_effort_for_model,
+    map_text_verbosity_for_model,
     normalize_llm_config,
     normalize_supported_model_id,
 )
@@ -37,6 +38,7 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
         "cached": 0.001,
         "cache_write": 0.01,
     }
+    assert spec.supported_text_verbosity == ("low", "medium", "high")
 
 
 def test_gpt_55_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
@@ -50,6 +52,17 @@ def test_gpt_55_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
 
 def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
+
+
+def test_text_verbosity_maps_only_for_supported_models() -> None:
+    assert map_text_verbosity_for_model("low", "openai/gpt-5.4-mini") == "low"
+    assert map_text_verbosity_for_model("high", "anthropic/claude-sonnet-4-20250514") is None
+
+    with pytest.raises(ValueError, match="verbosity='LOW' is invalid"):
+        map_text_verbosity_for_model("LOW", "openai/gpt-5.4-mini")
+
+    with pytest.raises(ValueError, match="verbosity='max' is invalid"):
+        map_text_verbosity_for_model("max", "openai/gpt-5.4-mini")
 
 
 def test_gpt_54_keeps_current_long_context_pricing() -> None:

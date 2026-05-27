@@ -222,6 +222,7 @@ class Agent(PromptMixin, Executable):
         presence_penalty: float | None = None,
         voice: str | None = None,
         style: str | None = None,
+        verbosity: str | None = None,
         system_prompt: str | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
@@ -252,6 +253,7 @@ class Agent(PromptMixin, Executable):
             presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             voice: Default response voice for this agent
             style: Default response structure for this agent
+            verbosity: Default response length/detail level for this agent
             system_prompt: Custom system prompt
             enable_planning: Enable planning capabilities
             enable_reflection: Enable reflection capabilities
@@ -276,6 +278,7 @@ class Agent(PromptMixin, Executable):
             "presence_penalty": presence_penalty,
             "voice": voice,
             "style": style,
+            "verbosity": verbosity,
             "system_prompt": system_prompt,
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
@@ -744,6 +747,7 @@ class Agent(PromptMixin, Executable):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
@@ -791,7 +795,7 @@ class Agent(PromptMixin, Executable):
         )
         response_metadata: ResponseMetadata = chain.prepare_metadata()  # type: ignore[assignment]
 
-        # Interactive chat uses the priority service tier (TTFT optimised);
+        # Interactive chat uses the configured chat service tier;
         # background/capability calls use get_background_service_tier() instead.
         from framework.llm.litellm_service import get_chat_service_tier
 
@@ -807,6 +811,7 @@ class Agent(PromptMixin, Executable):
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
+            "verbosity": verbosity if verbosity is not None else self.config.verbosity,
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
             "response_metadata": response_metadata,
@@ -1212,6 +1217,7 @@ class Agent(PromptMixin, Executable):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
@@ -1316,6 +1322,7 @@ class Agent(PromptMixin, Executable):
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                verbosity=verbosity,
                 reasoning_effort=reasoning_effort,
                 reasoning_summary=reasoning_summary,
                 selected_tools=selected_tools,
@@ -1474,6 +1481,7 @@ class Agent(PromptMixin, Executable):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         enable_planning: bool | None = None,
@@ -1540,6 +1548,7 @@ class Agent(PromptMixin, Executable):
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
+            verbosity=verbosity,
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
             enable_planning=enable_planning,
@@ -1603,6 +1612,7 @@ class Agent(PromptMixin, Executable):
         top_p: float | None,
         frequency_penalty: float | None,
         presence_penalty: float | None,
+        verbosity: str | None,
         reasoning_effort: str | None,
         reasoning_summary: str | None,
         enable_planning: bool | None,
@@ -1773,6 +1783,7 @@ class Agent(PromptMixin, Executable):
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
+            "verbosity": verbosity if verbosity is not None else self.config.verbosity,
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
             "request_context": request_context,

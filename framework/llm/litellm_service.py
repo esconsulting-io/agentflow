@@ -79,8 +79,10 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     map_reasoning_effort_for_model,
+    map_text_verbosity_for_model,
     normalize_temperature_for_model,
 )
+from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -2459,6 +2461,7 @@ class LiteLLMService:
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
@@ -2580,6 +2583,10 @@ class LiteLLMService:
 
         if response_format:
             litellm_params["response_format"] = response_format
+
+        mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
+        if mapped_verbosity is not None:
+            litellm_params["verbosity"] = mapped_verbosity
 
         # Generation controls (only include if provided)
         if max_tokens is not None:
@@ -3462,11 +3469,12 @@ class LiteLLMService:
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
-        response_format: dict[str, Any] | None = None,  # noqa: ARG002
+        response_format: dict[str, Any] | None = None,
         max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
@@ -3545,6 +3553,7 @@ class LiteLLMService:
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                verbosity=verbosity,
                 stop=stop,
                 seed=seed,
                 context=context,
@@ -3665,6 +3674,15 @@ class LiteLLMService:
             params["stop"] = stop
         if seed is not None:
             params["seed"] = seed
+
+        text_params: dict[str, Any] = {}
+        if response_format is not None:
+            text_params["format"] = to_responses_text_format(response_format)
+        mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
+        if mapped_verbosity is not None:
+            text_params["verbosity"] = mapped_verbosity
+        if text_params:
+            params["text"] = text_params
 
         # OpenAI/xAI Responses API tier control. ``service_tier`` accepts
         # ``auto`` (default), ``default``, ``flex`` (cheaper, slower — good
@@ -4089,6 +4107,7 @@ class LiteLLMService:
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        verbosity: str | None = None,
         stop: list[str] | None = None,
         seed: int | None = None,
         reasoning_effort: str | None = None,
@@ -4139,6 +4158,7 @@ class LiteLLMService:
                         top_p=top_p,
                         frequency_penalty=frequency_penalty,
                         presence_penalty=presence_penalty,
+                        verbosity=verbosity,
                         stop=stop,
                         seed=seed,
                         reasoning_effort=reasoning_effort,

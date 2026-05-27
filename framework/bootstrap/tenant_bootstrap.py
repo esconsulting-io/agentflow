@@ -92,6 +92,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "is_active": True,
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
+        "verbosity": config.get("verbosity", "medium"),
         "enable_planning": config.get("enable_planning", False),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),

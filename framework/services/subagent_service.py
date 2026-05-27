@@ -13,6 +13,7 @@ from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.services.knowledge_base_assignments import (
     reconcile_agent_knowledge_bases,
     validate_knowledge_base_ids,
@@ -41,6 +42,7 @@ class SubAgentService:
         enable_reflection: bool = False,
         voice: str = "default",
         style: str = "default",
+        verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
         custom_instructions: str | None = None,
         tool_assignments: list[str] | None = None,
         knowledge_bases: list[str] | None = None,
@@ -87,6 +89,7 @@ class SubAgentService:
             max_turns=10,
             voice=voice,
             style=style,
+            verbosity=verbosity,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
             max_reflection_attempts=3,

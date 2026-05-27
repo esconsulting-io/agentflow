@@ -35,7 +35,13 @@ def test_get_settings_returns_merged_settings():
     client = TestClient(app)
 
     merged = {
-        "personalization": {"voice": "friendly", "style": "concise", "aboutUser": "", "customInstructions": ""},
+        "personalization": {
+            "voice": "friendly",
+            "style": "balanced",
+            "verbosity": "low",
+            "aboutUser": "",
+            "customInstructions": "",
+        },
         "model": {"subAgentModel": "openai/gpt-5.4-mini"},
     }
     mock_svc = AsyncMock()
@@ -132,3 +138,51 @@ def test_update_settings_allows_null_nullable_model_settings():
     assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
         "model": {"pinnedDefaultModel": None, "subAgentModel": None}
     }
+
+
+def test_update_settings_validates_personalization_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    merged = {"personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}}
+    mock_svc = AsyncMock()
+    mock_svc.update_user_settings = AsyncMock(return_value=merged)
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch(
+            "/settings",
+            json={"settings": {"personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}}},
+        )
+
+    assert response.status_code == 200
+    assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
+        "personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}
+    }
+
+
+def test_update_settings_rejects_invalid_personalization_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    mock_svc = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch("/settings", json={"settings": {"personalization": {"verbosity": "LOW"}}})
+
+    assert response.status_code == 422
+    assert "settings.personalization.verbosity must be one of" in response.text
+    mock_svc.update_user_settings.assert_not_called()
+
+
+def test_update_settings_rejects_legacy_personalization_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    mock_svc = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch("/settings", json={"settings": {"personalization": {"baseStyleTone": "friendly"}}})
+
+    assert response.status_code == 422
+    assert "Unsupported personalization setting" in response.text
+    mock_svc.update_user_settings.assert_not_called()

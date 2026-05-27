@@ -475,6 +475,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     assert metadata.config["agent_id"] == "agent_db_1"
     assert metadata.config["tool_call_id"] == "tool_call_2"
     assert metadata.config["raw_args"] == '{"query":"test","blocking":false}'
+    assert "verbosity" not in metadata.config
 
     start_kwargs = start_part.await_args.kwargs
     assert start_kwargs["call_id"] == "tool_call_2"

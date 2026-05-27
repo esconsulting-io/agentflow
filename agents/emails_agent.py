@@ -54,7 +54,7 @@ EMAILS_ROLE = (
     icon="gmail",
     icon_type="custom",
     label="Email",
-    style="concise",
+    verbosity="low",
 )
 class EmailsAgent(SubAgent):
     """Handles email search, threads, and composition."""

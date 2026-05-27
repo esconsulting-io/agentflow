@@ -102,6 +102,18 @@ class _VoiceStyleHandoffInput(BaseModel):
     account_id: int
     voice: str
     style: str
+    verbosity: str
+
+
+class _ControlCollisionHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int
+    model: str
+    temperature: float
+    reasoning_effort: str
+    blocking: bool
+    verbosity: str
 
 
 class _TypedHandoffSubAgent(SubAgent):
@@ -127,9 +139,11 @@ class _CaptureInputSubAgent(SubAgent):
     def __init__(self, name: str = "CaptureInput"):
         super().__init__(name=name, description="Captures validated handoff input")
         self.input_text: str | None = None
+        self.run_kwargs: dict[str, object] = {}
 
     async def run(self, input: str, **kwargs):  # type: ignore[override]
         self.input_text = input
+        self.run_kwargs = kwargs
         yield Event.end(
             call_id=str(kwargs["call_id"]),
             result=input,
@@ -140,6 +154,10 @@ class _CaptureInputSubAgent(SubAgent):
 
 class _VoiceStyleCaptureInputSubAgent(_CaptureInputSubAgent):
     _sub_agent_input_model = _VoiceStyleHandoffInput
+
+
+class _ControlCollisionCaptureInputSubAgent(_CaptureInputSubAgent):
+    _sub_agent_input_model = _ControlCollisionHandoffInput
 
 
 def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
@@ -285,8 +303,6 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
         call_id=build_call_id("dispatch_parent"),
         stream=True,
         verbose=True,
-        conversation_id="c_dispatch",
-        message_id="m_dispatch",
         conversation_history=[],
     )
 
@@ -318,7 +334,13 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             "function": {
                 "name": "ReasoningOverrideSub",
                 "arguments": json.dumps(
-                    {"message": "go", "reasoning_effort": "high", "voice": "friendly", "style": "balanced"}
+                    {
+                        "message": "go",
+                        "reasoning_effort": "high",
+                        "voice": "friendly",
+                        "style": "balanced",
+                        "verbosity": "low",
+                    }
                 ),
             },
         }
@@ -349,9 +371,14 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
 
     assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
     assert sub.run_kwargs["reasoning_effort"] == "high"
+    assert sub.run_kwargs["verbosity"] == "low"
     request_context = sub.run_kwargs.get("request_context")
     assert isinstance(request_context, dict)
-    assert request_context["_agent_response_preferences"] == {"voice": "friendly", "style": "balanced"}
+    assert request_context["_agent_response_preferences"] == {
+        "voice": "friendly",
+        "style": "balanced",
+        "verbosity": "low",
+    }
 
 
 @pytest.mark.asyncio
@@ -561,12 +588,16 @@ def test_voice_style_handoff_fields_remain_payload_when_custom_model_owns_them()
         "account_id": 123,
         "voice": "customer",
         "style": "informal",
+        "verbosity": "business-detail",
         "blocking": True,
     }
 
     delegated_input = sub._extract_message_from_tool_input(json.dumps(payload))
 
-    assert delegated_input == ('Structured input:\n{"account_id": 123, "style": "informal", "voice": "customer"}')
+    assert delegated_input == (
+        'Structured input:\n{"account_id": 123, "style": "informal", '
+        '"verbosity": "business-detail", "voice": "customer"}'
+    )
 
 
 @pytest.mark.asyncio
@@ -580,9 +611,50 @@ async def test_direct_execute_as_tool_preserves_custom_voice_style_payload_field
             account_id=123,
             voice="customer",
             style="informal",
+            verbosity="business-detail",
         )
     ]
 
     assert events
     assert isinstance(sub.input_text, str)
-    assert json.loads(sub.input_text) == {"account_id": 123, "voice": "customer", "style": "informal"}
+    assert json.loads(sub.input_text) == {
+        "account_id": 123,
+        "voice": "customer",
+        "style": "informal",
+        "verbosity": "business-detail",
+    }
+    assert sub.run_kwargs["verbosity"] is None
+
+
+@pytest.mark.asyncio
+async def test_direct_execute_as_tool_preserves_custom_control_collision_payload_fields():
+    sub = _ControlCollisionCaptureInputSubAgent(name="ControlCollisionDirectSub")
+
+    events = [
+        event
+        async for event in sub.execute_as_tool(
+            message=None,
+            account_id=123,
+            model="business-model",
+            temperature=0.7,
+            reasoning_effort="business-effort",
+            blocking=True,
+            verbosity="business-detail",
+        )
+    ]
+
+    assert events
+    assert isinstance(sub.input_text, str)
+    assert json.loads(sub.input_text) == {
+        "account_id": 123,
+        "model": "business-model",
+        "temperature": 0.7,
+        "reasoning_effort": "business-effort",
+        "blocking": True,
+        "verbosity": "business-detail",
+    }
+    assert sub.run_kwargs["model"] is None
+    assert sub.run_kwargs["temperature"] is None
+    assert sub.run_kwargs["reasoning_effort"] is None
+    assert sub.run_kwargs["blocking"] is True
+    assert sub.run_kwargs["verbosity"] is None

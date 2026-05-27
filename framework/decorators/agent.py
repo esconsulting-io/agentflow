@@ -33,6 +33,7 @@ def agent(
     enable_planning: bool = False,
     voice: str | None = None,
     style: str | None = None,
+    verbosity: str | None = None,
     custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
@@ -97,6 +98,7 @@ def agent(
             max_reflection_attempts=max_reflection_attempts,
             voice=voice,
             style=style,
+            verbosity=verbosity,
             agent_id=agent_id,
         )
 

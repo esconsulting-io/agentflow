@@ -28,7 +28,7 @@ from framework.database.base import (
 )
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
-from framework.personalization import normalize_style, normalize_voice
+from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
 from framework.prompts.configuration import normalize_prompt_custom_instructions
 from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
@@ -843,6 +843,7 @@ class BaseAgentRequest(BaseModel):
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
     max_turns: int | None = None
+    verbosity: str | None = None
 
     # Vision options
     image_detail: Literal["low", "high", "auto"] = "auto"
@@ -960,6 +961,11 @@ class BaseAgentRequest(BaseModel):
         """Keep client-provided page/selection context bounded before prompt rendering."""
         return _validate_session_context(v)
 
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_override(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
+
 
 class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
@@ -999,13 +1005,13 @@ class SubAgentCallRequest(BaseAgentRequest):
 
     @field_validator("voice")
     @classmethod
-    def normalize_voice_override(cls, value: str | None) -> str | None:
-        return normalize_voice(value) if value is not None else None
+    def validate_voice_override(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
 
     @field_validator("style")
     @classmethod
-    def normalize_style_override(cls, value: str | None) -> str | None:
-        return normalize_style(value) if value is not None else None
+    def validate_style_override(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
 
 
 class CapabilityRequest(BaseModel):
@@ -1231,6 +1237,7 @@ class AgentConfigResponse(BaseModel):
     max_turns: int
     voice: str
     style: str
+    verbosity: str
     enable_planning: bool
     enable_reflection: bool
     max_reflection_attempts: int
@@ -1255,6 +1262,7 @@ class AgentConfigUpdate(BaseModel):
     max_turns: int | None = None
     voice: str | None = None
     style: str | None = None
+    verbosity: str | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
@@ -1262,13 +1270,18 @@ class AgentConfigUpdate(BaseModel):
 
     @field_validator("voice")
     @classmethod
-    def normalize_voice_setting(cls, value: str | None) -> str | None:
-        return normalize_voice(value) if value is not None else None
+    def validate_voice_setting(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
 
     @field_validator("style")
     @classmethod
-    def normalize_style_setting(cls, value: str | None) -> str | None:
-        return normalize_style(value) if value is not None else None
+    def validate_style_setting(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
 
     @field_validator("llm_config")
     @classmethod

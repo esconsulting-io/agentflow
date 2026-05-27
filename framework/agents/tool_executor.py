@@ -1099,6 +1099,9 @@ class ToolExecutor:
                 sa_temperature_override = sa_temperature if sa_temperature is not None else self._temperature_override
                 sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
                 sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
+                sa_verbosity_override = (
+                    tool_args.get("verbosity") if "verbosity" in sub_agent_control_field_names else None
+                )
 
                 logger.debug(
                     f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
@@ -1136,6 +1139,7 @@ class ToolExecutor:
                             "reasoning_effort": sa_reasoning_effort,
                             "voice": sa_voice_override,
                             "style": sa_style_override,
+                            "verbosity": sa_verbosity_override,
                         },
                         existing_job_checked=True,
                     )
@@ -1163,6 +1167,7 @@ class ToolExecutor:
                         reasoning_effort=sa_reasoning_effort,
                         voice=sa_voice_override,
                         style=sa_style_override,
+                        verbosity=sa_verbosity_override,
                         request_context=self._request_context,
                         cancellation_token=context.cancellation_token,
                         depth=context.depth + 1,

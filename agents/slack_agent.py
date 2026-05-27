@@ -24,7 +24,7 @@ SLACK_ROLE = (
     icon="slack",
     icon_type="custom",
     label="Slack",
-    style="concise",
+    verbosity="low",
 )
 class SlackAgent(Agent):
     """Handles Slack thread interpretation and response drafting."""

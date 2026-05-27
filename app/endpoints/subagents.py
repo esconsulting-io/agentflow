@@ -21,7 +21,7 @@ from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.personalization import normalize_style, normalize_voice
+from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import (
@@ -63,19 +63,25 @@ class SubAgentCreateRequest(BaseModel):
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
+    verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
 
     @field_validator("voice")
     @classmethod
-    def normalize_voice_setting(cls, value: str) -> str:
-        return normalize_voice(value)
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
 
     @field_validator("style")
     @classmethod
-    def normalize_style_setting(cls, value: str) -> str:
-        return normalize_style(value)
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
 
     @field_validator("llm_config")
     @classmethod
@@ -98,19 +104,25 @@ class SubAgentUpdateRequest(BaseModel):
     enable_reflection: bool | None = None
     voice: str | None = None
     style: str | None = None
+    verbosity: str | None = None
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
 
     @field_validator("voice")
     @classmethod
-    def normalize_voice_setting(cls, value: str | None) -> str | None:
-        return normalize_voice(value) if value is not None else None
+    def validate_voice_setting(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
 
     @field_validator("style")
     @classmethod
-    def normalize_style_setting(cls, value: str | None) -> str | None:
-        return normalize_style(value) if value is not None else None
+    def validate_style_setting(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
 
     @field_validator("llm_config")
     @classmethod
@@ -143,6 +155,7 @@ class SubAgentResponse(BaseModel):
     enable_reflection: bool
     voice: str
     style: str
+    verbosity: str
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
     created_at: str
@@ -191,6 +204,7 @@ async def _build_sub_agent_response(
         enable_reflection=agent.enable_reflection,
         voice=agent.voice,
         style=agent.style,
+        verbosity=agent.verbosity,
         tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
         knowledge_bases=kb_ids,
         created_at=agent.created_at.isoformat(),
@@ -295,6 +309,7 @@ async def create_sub_agent(
             enable_reflection=request.enable_reflection,
             voice=request.voice,
             style=request.style,
+            verbosity=request.verbosity,
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
             knowledge_bases=request.knowledge_bases,
@@ -363,6 +378,7 @@ async def get_sub_agent_config(
         "max_turns": sub_config.max_turns,
         "voice": sub_config.voice,
         "style": sub_config.style,
+        "verbosity": sub_config.verbosity,
         "enable_planning": sub_config.enable_planning,
         "enable_reflection": sub_config.enable_reflection,
         "max_reflection_attempts": sub_config.max_reflection_attempts,

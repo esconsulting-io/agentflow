@@ -59,6 +59,7 @@ def build_agent_config_kwargs(
     max_reflection_attempts: int | None,
     voice: str | None,
     style: str | None,
+    verbosity: str | None,
     agent_id: str | None,
 ) -> dict[str, Any]:
     """Assemble ``AgentConfig`` kwargs from decorator inputs.
@@ -89,6 +90,7 @@ def build_agent_config_kwargs(
         "max_reflection_attempts": max_reflection_attempts,
         "voice": voice,
         "style": style,
+        "verbosity": verbosity,
         "id": agent_id,
     }
     for name, value in optional_values.items():

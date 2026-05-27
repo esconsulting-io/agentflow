@@ -13,11 +13,10 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.personalization import (
-    DEFAULT_PERSONALIZATION,
     normalize_style,
+    normalize_verbosity,
     normalize_voice,
-    style_label_and_description,
-    voice_label,
+    response_preference_lines,
 )
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.configuration import static_block_ids_with_custom_instructions
@@ -177,20 +176,21 @@ class PromptMixin:
 
         voice = normalize_voice((overrides or {}).get("voice", self.config.voice))
         style = normalize_style((overrides or {}).get("style", self.config.style))
-        has_voice = voice != DEFAULT_PERSONALIZATION["voice"]
-        style_details = style_label_and_description(style)
-        if not has_voice and style_details is None:
+        verbosity = normalize_verbosity((overrides or {}).get("verbosity", self.config.verbosity))
+        preference_lines = response_preference_lines(
+            voice=voice,
+            style=style,
+            verbosity=verbosity,
+            include_default_verbosity="verbosity" in self.config.model_fields_set,
+        )
+        if not preference_lines:
             return None
 
         lines = [
             "<response_preferences>",
             "Follow these response defaults naturally and silently. Do not mention them explicitly.",
         ]
-        if has_voice:
-            lines.append(f"Voice: {voice_label(voice)}")
-        if style_details is not None:
-            label, description = style_details
-            lines.append(f"Style: {label} - {description}")
+        lines.extend(preference_lines)
         lines.append("</response_preferences>")
         return "\n".join(lines)
 

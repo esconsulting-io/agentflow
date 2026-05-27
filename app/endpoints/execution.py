@@ -376,6 +376,23 @@ def _apply_user_setting_defaults(
             request.reasoning_summary = settings_summary
 
 
+def _apply_main_agent_personalization(
+    request: Any,
+    personalization_data: dict[str, str] | None,
+) -> dict[str, str] | None:
+    """Keep prompt personalization and provider-native text verbosity aligned."""
+    if personalization_data is None:
+        return None
+
+    aligned = dict(personalization_data)
+    request_verbosity = getattr(request, "verbosity", None)
+    if request_verbosity is None:
+        request.verbosity = aligned["verbosity"]
+    else:
+        aligned["verbosity"] = request_verbosity
+    return aligned
+
+
 async def _persist_user_message(
     *,
     conversation_id: str,
@@ -529,7 +546,7 @@ def _build_runtime_kwargs(
         if request.reasoning_summary is not None:
             kwargs["reasoning_summary"] = request.reasoning_summary
 
-    for field in ("voice", "style"):
+    for field in ("voice", "style", "verbosity"):
         value = getattr(request, field, None)
         if value is not None:
             kwargs[field] = value
@@ -784,6 +801,16 @@ class ConversationResolveResult(NamedTuple):
     conversation: ConversationData
 
 
+class ChatRunPreparation(NamedTuple):
+    agent_input: Any
+    request_context: dict[str, Any]
+    conversation_history: Any
+    conversation_history_seq_map: Any
+    preloaded_last_response: tuple[str, str] | None
+    is_system_chat_run: bool
+    initial_seq: int
+
+
 async def _resolve_or_create_conversation(
     *,
     requested_conversation_id: str | None,
@@ -944,6 +971,410 @@ def _resolve_checkpoint_window(
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Checkpoint window check failed: {e}")
         return None, None
+
+
+async def _rebuild_chat_history_for_request(
+    *,
+    request: BaseAgentRequest,
+    agent: Any,
+    conversation: ConversationData,
+    conversation_id: str,
+    is_new_conversation: bool,
+    origin_type: str,
+    current_user: Auth0User,
+) -> tuple[Any, Any, tuple[str, str] | None, str | None]:
+    """Rebuild history and handle regenerate-replaced-at cascades."""
+    checkpoint_invalidated = False
+    regenerate_after_user_part_id = request.regenerate_after_user_part_id
+    if regenerate_after_user_part_id:
+        if is_new_conversation:
+            raise HTTPException(
+                status_code=404,
+                detail="Cannot regenerate in a new conversation: the target user message does not exist.",
+            )
+        target_part = await ConversationService.get_conversation_part(regenerate_after_user_part_id)
+        if target_part is None or target_part.conversation_id != conversation_id:
+            raise HTTPException(
+                status_code=404,
+                detail=(f"Regenerate target part not found: {regenerate_after_user_part_id}"),
+            )
+        if target_part.part_type != "user":
+            raise HTTPException(
+                status_code=400,
+                detail="Regenerate target must be a user message.",
+            )
+        if target_part.replaced_at is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Regenerate target has already been replaced.",
+            )
+
+        # Flip the cancel token on any in-flight run for this conversation BEFORE
+        # the cascade, so the prior turn stops streaming into rows being replaced.
+        cancelled_root_call_ids = await cancel_active_runs_for_conversation(
+            conversation_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
+        if cancelled_root_call_ids:
+            logger.info(
+                "Regenerate cancelled in-flight runs before cascade",
+                data={
+                    "conversation_id": conversation_id,
+                    "cancelled_root_call_ids": cancelled_root_call_ids,
+                },
+            )
+
+        replaced_count = await ConversationService.mark_parts_replaced_from_seq(
+            conversation_id=conversation_id,
+            from_seq=target_part.seq,
+        )
+        logger.info(
+            "Regenerate marked conversation parts replaced",
+            data={
+                "conversation_id": conversation_id,
+                "from_seq": target_part.seq,
+                "rows_replaced": replaced_count,
+                "target_part_id": target_part.id,
+            },
+        )
+        # The request lock keys on (conversation_id, message_id), so two regenerates
+        # with different message_ids can run in parallel. The loser sees no rows
+        # replaced and must bail before persisting under a superseded ancestor.
+        if replaced_count == 0:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Regenerate target was concurrently replaced by another request; reload the conversation and retry."
+                ),
+            )
+
+        checkpoint_raw = conversation.metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
+        if isinstance(covered_until, int) and target_part.seq <= covered_until:
+            await ConversationService.invalidate_memory_checkpoint(conversation_id)
+            checkpoint_invalidated = True
+
+    preloaded_last_response: tuple[str, str] | None = None
+    conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
+    # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
+    # rewritten metadata, and the cached response id may point at a replaced turn.
+    if not regenerate_after_user_part_id:
+        raw_state = conversation.metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
+
+    if not is_new_conversation:
+        from framework.agents.agent import Agent
+
+        if checkpoint_invalidated:
+            checkpoint_min_seq, summary_text = None, None
+        else:
+            checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+                agent,
+                conversation,
+            )
+
+        try:
+            history, seq_map = await Agent._rebuild_llm_history_from_parts(
+                conversation_id,
+                parent_call_id=None,
+                include_seq_map=True,
+                min_seq=checkpoint_min_seq,
+                user_timezone=request.client_timezone,
+            )
+            if summary_text and history is not None:
+                summary_msg = {
+                    "role": "user",
+                    "content": conversation_summary_event(summary_text),
+                }
+                history.insert(0, summary_msg)
+                if seq_map is not None:
+                    seq_map.insert(0, None)
+            return history, seq_map, preloaded_last_response, conversation_origin_type
+        except ValueError as e:
+            logger.warning(
+                f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
+            )
+
+    return [], None, preloaded_last_response, conversation_origin_type
+
+
+async def _prepare_agent_chat_run(
+    *,
+    request: BaseAgentRequest,
+    current_user: Auth0User,
+    agent: Any,
+    request_agent_id: str,
+    agent_db_id: str,
+    user_settings: dict[str, Any],
+    allowed_kb_ids: Any,
+    conversation: ConversationData,
+    conversation_id: str,
+    message_id: str,
+    is_new_conversation: bool,
+    origin_type: str,
+) -> ChatRunPreparation:
+    """Gather turn context, build agent input, and persist the user message."""
+    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+    history_task = asyncio.create_task(
+        _rebuild_chat_history_for_request(
+            request=request,
+            agent=agent,
+            conversation=conversation,
+            conversation_id=conversation_id,
+            is_new_conversation=is_new_conversation,
+            origin_type=origin_type,
+            current_user=current_user,
+        )
+    )
+
+    async def _search_kb_with_authorized_history():
+        """Start KB search as soon as access-checked history is available."""
+        conversation_history, _, _, _ = await asyncio.shield(history_task)
+        return await _with_timeout(
+            _search_knowledge_bases_best_effort(
+                request,
+                allowed_kb_ids,
+                conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
+                failure_label="Knowledge base search",
+            ),
+            _GATHER_TIMEOUT_KB_SEARCH,
+            None,
+            "kb_search",
+        )
+
+    kb_search_awaitable = (
+        _search_kb_with_authorized_history()
+        if defer_kb_search_until_history
+        else _with_timeout(
+            _search_knowledge_bases_best_effort(
+                request,
+                allowed_kb_ids,
+                conversation_history_for_rewrite=None,
+                failure_label="Knowledge base search",
+            ),
+            _GATHER_TIMEOUT_KB_SEARCH,
+            None,
+            "kb_search",
+        )
+    )
+    file_contents_task = asyncio.create_task(
+        gather_authorized_attachment_contents(request.attachment_ids, current_user)
+    )
+    context_refs_task = asyncio.create_task(
+        _with_timeout(
+            _resolve_context_refs_best_effort(
+                request.context_refs,
+                failure_label="Context reference resolution",
+            ),
+            _GATHER_TIMEOUT_CONTEXT_REFS,
+            [],
+            "context_refs",
+        )
+    )
+    kb_search_task = asyncio.create_task(kb_search_awaitable)
+    archival_recall_task = asyncio.create_task(
+        recall_archival_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            message=request.message,
+            agent_id=agent_db_id,
+            timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
+            label="chat archival_recall",
+        )
+    )
+    conversation_recall_task = asyncio.create_task(
+        recall_conversations_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            agent_id=agent_db_id,
+            query=request.message,
+            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+            label="chat conversation_recall",
+        )
+    )
+    user_profile_task = asyncio.create_task(
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile")
+    )
+    pre_llm_tasks = [
+        history_task,
+        file_contents_task,
+        context_refs_task,
+        kb_search_task,
+        archival_recall_task,
+        conversation_recall_task,
+        user_profile_task,
+    ]
+    all_db_prompt_blocks_task = asyncio.create_task(
+        _with_timeout(
+            load_db_prompt_blocks(None, include_disabled=True),
+            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            [],
+            "prompt_block_rows",
+        )
+    )
+    prompt_configs = await _load_prompt_configs_or_cancel(
+        current_user.auth0_user_id,
+        [*pre_llm_tasks, all_db_prompt_blocks_task],
+    )
+    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
+    all_db_prompt_blocks = await all_db_prompt_blocks_task
+    prompt_blocks_task = asyncio.create_task(
+        _build_prompt_block_sources_for_agent(
+            agent,
+            prompt_configs=prompt_configs,
+            preload_only=False,
+            label="prompt_blocks",
+            db_prompt_blocks=all_db_prompt_blocks,
+        )
+    )
+    sub_agent_prompt_blocks_task = asyncio.create_task(
+        _with_timeout(
+            _build_sub_agent_prompt_block_sources(
+                agent,
+                prompt_configs=prompt_configs,
+                db_prompt_blocks=all_db_prompt_blocks,
+            ),
+            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            [],
+            "sub_agent_prompt_blocks",
+        )
+    )
+
+    (
+        conv_history_result,
+        file_contents,
+        all_entities,
+        kb_results,
+        prompt_block_sources,
+        sub_agent_prompt_block_sources,
+        archival_recall_results,
+        conversation_recall_matches,
+        user_profile,
+    ) = await _gather_or_cancel(
+        [
+            history_task,
+            file_contents_task,
+            context_refs_task,
+            kb_search_task,
+            prompt_blocks_task,
+            sub_agent_prompt_blocks_task,
+            archival_recall_task,
+            conversation_recall_task,
+            user_profile_task,
+        ]
+    )
+
+    (
+        conversation_history,
+        conversation_history_seq_map,
+        preloaded_last_response,
+        conversation_origin_type,
+    ) = conv_history_result  # type: ignore[misc]
+    is_system_chat_run = _is_system_chat_origin(conversation_origin_type)
+    context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+    context_snapshot_map = build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot)
+    for sub_agent, sub_agent_id, sub_snapshot in sub_agent_prompt_block_sources:
+        context_snapshot_map.update(build_context_snapshot_map(sub_agent, sub_agent_id, sub_snapshot))
+
+    if request.attachment_ids and not file_contents:
+        raise HTTPException(status_code=400, detail="No valid attachments found")
+
+    llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
+        request,
+        kb_results=kb_results,
+        file_contents=file_contents,
+        all_entities=all_entities,
+    )
+
+    if request.memory_policy is not None and conversation_recall_matches:
+        conversation_recall_body = await format_conversation_recall_best_effort(
+            conversation_recall_matches,
+            max_total_chars=request.memory_policy.conversation_max_chars,
+            max_matches=request.memory_policy.conversation_limit,
+            timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
+            label="chat format_conversation_recall",
+        )
+    else:
+        conversation_recall_body = None
+
+    memory_reminder_blocks: list[str] = []
+    enrichment_data = _inject_memory_reminders(
+        archival_recall_results,
+        conversation_recall_body,
+        memory_reminder_blocks,
+        enrichment_data,
+    )
+
+    agent_input = build_user_content(
+        enriched_text=llm_input,
+        file_contents=file_contents,
+        model=request.model,
+        image_detail=request.image_detail,
+        has_images=has_images,
+    )
+    request_context = _build_request_context(
+        current_user=current_user,
+        agent_name=agent.name,
+        user_settings=user_settings,
+        client_timezone=request.client_timezone,
+        user_profile=user_profile,
+        prompt_configs=prompt_configs,
+        session_context=request.session_context,
+    )
+    if request.memory_policy:
+        request_context["memory_policy"] = request.memory_policy.model_dump()
+    prompt_block_overrides = dynamic_prompt_block_overrides(all_db_prompt_blocks)
+    if prompt_block_overrides:
+        request_context["_prompt_block_overrides"] = prompt_block_overrides
+
+    prompt_block_payloads = list(db_prompt_blocks or [])
+    if request.prompt_blocks:
+        prompt_block_payloads.extend(
+            await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
+        )
+    runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+    registered_prompt_groups = route_configured_registered_prompt_blocks(
+        context_blocks_snapshot,
+        agent_name=agent.name,
+        prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+        prompt_block_overrides=prompt_block_overrides,
+    )
+    add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
+    add_user_blocks_to_request_context(
+        request_context,
+        prefixes=runtime_prompt_groups.sorted_user_prefixes(),
+        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
+    )
+    persisted_turn_input = _build_persisted_turn_input(
+        agent_input,
+        request_context=request_context,
+        runtime_prompt_groups=runtime_prompt_groups,
+        registered_prompt_groups=registered_prompt_groups,
+        reminder_blocks=memory_reminder_blocks,
+    )
+    # Snapshot for the _prepare_request_context cache.
+    # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
+    request_context["_context_snapshots"] = context_snapshot_map
+
+    initial_seq = await _reserve_seq_and_persist_user_message(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        content=request.message,
+        log_label="agent",
+        enrichment_data=enrichment_data,
+        turn_input=persisted_turn_input,
+        attachment_ids=request.attachment_ids,
+    )
+    return ChatRunPreparation(
+        agent_input=agent_input,
+        request_context=request_context,
+        conversation_history=conversation_history,
+        conversation_history_seq_map=conversation_history_seq_map,
+        preloaded_last_response=preloaded_last_response,
+        is_system_chat_run=is_system_chat_run,
+        initial_seq=initial_seq,
+    )
 
 
 async def _persist_error_assistant_message(
@@ -1870,7 +2301,7 @@ async def chat_with_agent(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-):
+) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
     User tokens propagate to downstream tools; machine principals run
@@ -1943,6 +2374,7 @@ async def chat_with_agent(
         # Personalization needs to be set before the parallel gather below
         # — dynamic blocks read it during prompt assembly.
         personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
+        personalization_data = _apply_main_agent_personalization(request, personalization_data)
         if personalization_data is not None:
             set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
@@ -2026,415 +2458,27 @@ async def chat_with_agent(
                 _execution_handed_off = True
                 return existing_response
 
-        async def _rebuild_history():
-            """Rebuild history; handle regenerate-replaced-at cascades.
-
-            Uses the memory checkpoint to window the parts query: only
-            parts newer than ``covered_until_seq`` load, with the
-            checkpoint summary prepended. Extracts Responses-API
-            ``last_response_id`` from conversation metadata so
-            Agent._do() can seed ResponseChainManager without a second
-            DB round-trip.
-
-            When ``request.regenerate_after_user_part_id`` is set, the
-            target user message and every part at or above its seq are
-            cascade-marked as replaced before history is rebuilt, and
-            the LLM memory checkpoint is invalidated when it covers the
-            replaced range. Active-view readers filter ``replaced_at IS
-            NULL`` so the rebuilt history reflects only the surviving
-            turns.
-            """
-            is_new = is_new_conversation
-            checkpoint_invalidated = False
-            if request.regenerate_after_user_part_id:
-                if is_new:
-                    raise HTTPException(
-                        status_code=404,
-                        detail="Cannot regenerate in a new conversation: the target user message does not exist.",
-                    )
-                target_part = await ConversationService.get_conversation_part(
-                    request.regenerate_after_user_part_id,
-                )
-                if target_part is None or target_part.conversation_id != conversation_id:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=(f"Regenerate target part not found: {request.regenerate_after_user_part_id}"),
-                    )
-                if target_part.part_type != "user":
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Regenerate target must be a user message.",
-                    )
-                if target_part.replaced_at is not None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Regenerate target has already been replaced.",
-                    )
-
-                # Flip the cancel token on any in-flight run for this
-                # conversation BEFORE we cascade-mark its rows replaced,
-                # so the prior turn's tools stop firing side effects and
-                # its assistant text stops streaming into rows the cascade
-                # is about to mark replaced_at.
-                cancelled_root_call_ids = await cancel_active_runs_for_conversation(
-                    conversation_id,
-                    tenant=current_user.tenant_name,
-                    user_id=current_user.auth0_user_id,
-                )
-                if cancelled_root_call_ids:
-                    logger.info(
-                        "Regenerate cancelled in-flight runs before cascade",
-                        data={
-                            "conversation_id": conversation_id,
-                            "cancelled_root_call_ids": cancelled_root_call_ids,
-                        },
-                    )
-
-                replaced_count = await ConversationService.mark_parts_replaced_from_seq(
-                    conversation_id=conversation_id,
-                    from_seq=target_part.seq,
-                )
-                logger.info(
-                    "Regenerate marked conversation parts replaced",
-                    data={
-                        "conversation_id": conversation_id,
-                        "from_seq": target_part.seq,
-                        "rows_replaced": replaced_count,
-                        "target_part_id": target_part.id,
-                    },
-                )
-                # The per-conversation request lock keys on (conversation_id,
-                # message_id), so two regenerates on the same conversation
-                # with different message_ids run in parallel. Both can pass
-                # the ``replaced_at is not None`` check above; only the
-                # winner of the cascade UPDATE actually marks rows. The
-                # loser sees ``replaced_count == 0`` and must bail before
-                # persisting a new turn under the now-superseded ancestor.
-                if replaced_count == 0:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            "Regenerate target was concurrently replaced by another request; "
-                            "reload the conversation and retry."
-                        ),
-                    )
-
-                checkpoint_raw = conversation.metadata.get(
-                    ConversationService.MEMORY_CHECKPOINT_METADATA_KEY,
-                )
-                covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
-                if isinstance(covered_until, int) and target_part.seq <= covered_until:
-                    await ConversationService.invalidate_memory_checkpoint(conversation_id)
-                    checkpoint_invalidated = True
-
-            preloaded_last_response: tuple[str, str] | None = None
-            conversation_origin_type = origin_type
-            if conversation is not None:
-                conv_meta = getattr(conversation, "metadata", None) or {}
-                conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
-                # On the regenerate path, ``invalidate_memory_checkpoint``
-                # may have just rewritten ``conversations.metadata``, so
-                # the local conversation row holds stale data. The cached
-                # ``LAST_RESPONSE_ID_METADATA_KEY`` can also point at a
-                # response_id whose turn was just cascade-replaced —
-                # seeding ResponseChainManager from it would chain a new
-                # LLM call off superseded context. Skip the preload here
-                # and let Agent._do() resolve the chain fresh. The
-                # ``conversation_origin_type`` read above is unaffected:
-                # origin is fixed at conversation creation and is not mutated
-                # by regenerate.
-                if not request.regenerate_after_user_part_id:
-                    raw_state = conv_meta.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
-                    deserialized = ConversationService._deserialize_last_response_state(raw_state)
-                    if deserialized is not None:
-                        preloaded_last_response = deserialized
-
-            if not is_new:
-                from framework.agents.agent import Agent
-
-                if checkpoint_invalidated:
-                    checkpoint_min_seq, summary_text = None, None
-                else:
-                    checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
-                        agent,
-                        conversation,
-                    )
-
-                try:
-                    history, seq_map = await Agent._rebuild_llm_history_from_parts(
-                        conversation_id,
-                        parent_call_id=None,
-                        include_seq_map=True,
-                        min_seq=checkpoint_min_seq,
-                        user_timezone=getattr(request, "client_timezone", None),
-                    )
-                    if summary_text and history is not None:
-                        summary_msg = {
-                            "role": "user",
-                            "content": conversation_summary_event(summary_text),
-                        }
-                        history.insert(0, summary_msg)
-                        if seq_map is not None:
-                            seq_map.insert(0, None)
-                    return history, seq_map, preloaded_last_response, conversation_origin_type
-                except ValueError as e:
-                    logger.warning(
-                        f"Skipping canonical history for conversation {conversation_id!r} "
-                        f"due to integrity validation: {e}"
-                    )
-            return [], None, preloaded_last_response, conversation_origin_type
-
-        defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-        history_task = asyncio.create_task(_rebuild_history())
-
-        async def _search_kb_with_authorized_history():
-            """Start KB search as soon as access-checked history is available."""
-            conversation_history, _, _, _ = await asyncio.shield(history_task)
-            return await _with_timeout(
-                _search_knowledge_bases_best_effort(
-                    request,
-                    allowed_kb_ids,
-                    conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
-                    failure_label="Knowledge base search",
-                ),
-                _GATHER_TIMEOUT_KB_SEARCH,
-                None,
-                "kb_search",
-            )
-
-        kb_search_awaitable = (
-            _search_kb_with_authorized_history()
-            if defer_kb_search_until_history
-            else _with_timeout(
-                _search_knowledge_bases_best_effort(
-                    request,
-                    allowed_kb_ids,
-                    conversation_history_for_rewrite=None,
-                    failure_label="Knowledge base search",
-                ),
-                _GATHER_TIMEOUT_KB_SEARCH,
-                None,
-                "kb_search",
-            )
+        prepared_run = await _prepare_agent_chat_run(
+            request=request,
+            current_user=current_user,
+            agent=agent,
+            request_agent_id=id,
+            agent_db_id=agent_db_id,
+            user_settings=user_settings,
+            allowed_kb_ids=allowed_kb_ids,
+            conversation=conversation,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            is_new_conversation=is_new_conversation,
+            origin_type=origin_type,
         )
-        file_contents_task = asyncio.create_task(
-            gather_authorized_attachment_contents(request.attachment_ids, current_user)
-        )
-        context_refs_task = asyncio.create_task(
-            _with_timeout(
-                _resolve_context_refs_best_effort(
-                    request.context_refs,
-                    failure_label="Context reference resolution",
-                ),
-                _GATHER_TIMEOUT_CONTEXT_REFS,
-                [],
-                "context_refs",
-            )
-        )
-        kb_search_task = asyncio.create_task(kb_search_awaitable)
-        archival_recall_task = asyncio.create_task(
-            recall_archival_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                message=request.message,
-                agent_id=agent_db_id,
-                timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
-                label="chat archival_recall",
-            )
-        )
-        conversation_recall_task = asyncio.create_task(
-            recall_conversations_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                agent_id=agent_db_id,
-                query=request.message,
-                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-                label="chat conversation_recall",
-            )
-        )
-        user_profile_task = asyncio.create_task(
-            _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile")
-        )
-        pre_llm_tasks = [
-            history_task,
-            file_contents_task,
-            context_refs_task,
-            kb_search_task,
-            archival_recall_task,
-            conversation_recall_task,
-            user_profile_task,
-        ]
-        all_db_prompt_blocks_task = asyncio.create_task(
-            _with_timeout(
-                load_db_prompt_blocks(None, include_disabled=True),
-                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                [],
-                "prompt_block_rows",
-            )
-        )
-        prompt_configs = await _load_prompt_configs_or_cancel(
-            current_user.auth0_user_id,
-            [*pre_llm_tasks, all_db_prompt_blocks_task],
-        )
-        prompt_config = _prompt_config_for_agent(prompt_configs, agent)
-        all_db_prompt_blocks = await all_db_prompt_blocks_task
-        prompt_blocks_task = asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                agent,
-                prompt_configs=prompt_configs,
-                preload_only=False,
-                label="prompt_blocks",
-                db_prompt_blocks=all_db_prompt_blocks,
-            )
-        )
-        sub_agent_prompt_blocks_task = asyncio.create_task(
-            _with_timeout(
-                _build_sub_agent_prompt_block_sources(
-                    agent,
-                    prompt_configs=prompt_configs,
-                    db_prompt_blocks=all_db_prompt_blocks,
-                ),
-                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                [],
-                "sub_agent_prompt_blocks",
-            )
-        )
-
-        (
-            conv_history_result,
-            file_contents,
-            all_entities,
-            kb_results,
-            prompt_block_sources,
-            sub_agent_prompt_block_sources,
-            archival_recall_results,
-            conversation_recall_matches,
-            user_profile,
-        ) = await _gather_or_cancel(
-            [
-                history_task,
-                file_contents_task,
-                context_refs_task,
-                kb_search_task,
-                prompt_blocks_task,
-                sub_agent_prompt_blocks_task,
-                archival_recall_task,
-                conversation_recall_task,
-                user_profile_task,
-            ]
-        )
-
-        (
-            conversation_history,
-            conversation_history_seq_map,
-            preloaded_last_response,
-            conversation_origin_type,
-        ) = conv_history_result  # type: ignore[misc]
-        is_system_chat_run = _is_system_chat_origin(conversation_origin_type)
-        context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
-        context_snapshot_map = build_context_snapshot_map(agent, id, context_blocks_snapshot)
-        for sub_agent, sub_agent_id, sub_snapshot in sub_agent_prompt_block_sources:
-            context_snapshot_map.update(build_context_snapshot_map(sub_agent, sub_agent_id, sub_snapshot))
-
-        if request.attachment_ids and not file_contents:
-            raise HTTPException(status_code=400, detail="No valid attachments found")
-
-        llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
-            request,
-            kb_results=kb_results,
-            file_contents=file_contents,
-            all_entities=all_entities,
-        )
-
-        if request.memory_policy is not None and conversation_recall_matches:
-            conversation_recall_body = await format_conversation_recall_best_effort(
-                conversation_recall_matches,
-                max_total_chars=request.memory_policy.conversation_max_chars,
-                max_matches=request.memory_policy.conversation_limit,
-                timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
-                label="chat format_conversation_recall",
-            )
-        else:
-            conversation_recall_body = None
-
-        memory_reminder_blocks: list[str] = []
-        enrichment_data = _inject_memory_reminders(
-            archival_recall_results,
-            conversation_recall_body,
-            memory_reminder_blocks,
-            enrichment_data,
-        )
-
-        # Final user content: enriched text for normal messages,
-        # structured content-parts (text + image URLs) for vision.
-        agent_input = build_user_content(
-            enriched_text=llm_input,
-            file_contents=file_contents,
-            model=request.model,
-            image_detail=request.image_detail,
-            has_images=has_images,
-        )
+        _persisted_conversation_id = conversation_id
 
         kwargs = _build_runtime_kwargs(
             request,
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        request_context = _build_request_context(
-            current_user=current_user,
-            agent_name=agent.name,
-            user_settings=user_settings,
-            client_timezone=request.client_timezone,
-            user_profile=user_profile,
-            prompt_configs=prompt_configs,
-            session_context=request.session_context,
-        )
-        if request.memory_policy:
-            request_context["memory_policy"] = request.memory_policy.model_dump()
-        prompt_block_overrides = dynamic_prompt_block_overrides(all_db_prompt_blocks)
-        if prompt_block_overrides:
-            request_context["_prompt_block_overrides"] = prompt_block_overrides
-
-        prompt_block_payloads = list(db_prompt_blocks or [])
-        if request.prompt_blocks:
-            prompt_block_payloads.extend(
-                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
-            )
-        runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
-        registered_prompt_groups = route_configured_registered_prompt_blocks(
-            context_blocks_snapshot,
-            agent_name=agent.name,
-            prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-            prompt_block_overrides=prompt_block_overrides,
-        )
-        add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
-        add_user_blocks_to_request_context(
-            request_context,
-            prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
-        )
-        persisted_turn_input = _build_persisted_turn_input(
-            agent_input,
-            request_context=request_context,
-            runtime_prompt_groups=runtime_prompt_groups,
-            registered_prompt_groups=registered_prompt_groups,
-            reminder_blocks=memory_reminder_blocks,
-        )
-        # Snapshot for the _prepare_request_context cache.
-        # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
-        request_context["_context_snapshots"] = context_snapshot_map
-
-        initial_seq = await _reserve_seq_and_persist_user_message(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=request.message,
-            log_label="agent",
-            enrichment_data=enrichment_data,
-            turn_input=persisted_turn_input,
-            attachment_ids=request.attachment_ids,
-        )
-        _persisted_conversation_id = conversation_id
-
         runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(runtime_call_id)
         _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
@@ -2448,7 +2492,7 @@ async def chat_with_agent(
             client_call_id=request.call_id,
         )
         event_generator = agent.run(
-            input=agent_input,
+            input=prepared_run.agent_input,
             stream=request.stream,
             verbose=request.verbose,
             call_id=runtime_call_id,
@@ -2456,15 +2500,15 @@ async def chat_with_agent(
             # Pass the persisted user message part ID so downstream tools can
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
-            conversation_history=conversation_history,
-            conversation_history_seq_map=conversation_history_seq_map,
+            conversation_history=prepared_run.conversation_history,
+            conversation_history_seq_map=prepared_run.conversation_history_seq_map,
             capability_query=request.message,
-            request_context=request_context,
-            initial_seq=initial_seq,
+            request_context=prepared_run.request_context,
+            initial_seq=prepared_run.initial_seq,
             history_preloaded=True,
             # Skip ResponseChainManager's DB lookup — already loaded the
             # conversation row above for checkpoint windowing.
-            preloaded_last_response=preloaded_last_response,
+            preloaded_last_response=prepared_run.preloaded_last_response,
             last_response_prechecked=True,
             allow_background_cold_start_summary=False,
             **kwargs,
@@ -2473,7 +2517,7 @@ async def chat_with_agent(
         # Return response
         if request.stream:
             try:
-                if not is_system_chat_run and _conversation_needs_auto_title(conversation):
+                if not prepared_run.is_system_chat_run and _conversation_needs_auto_title(conversation):
                     fire_and_forget(
                         _generate_title_background(conversation_id, request.message),
                         description="generate conversation title",
@@ -2503,7 +2547,7 @@ async def chat_with_agent(
                         request_lock_owner_token=_request_lock_owner_token,
                         conversation_run_id=_conversation_run_id,
                         in_progress_marker_id=_in_progress_marker_id,
-                        schedule_memory=not is_system_chat_run,
+                        schedule_memory=not prepared_run.is_system_chat_run,
                     )
                     _conversation_run_finalized = True
 
@@ -2544,7 +2588,7 @@ async def chat_with_agent(
             )
             _conversation_run_finalized = True
             _execution_handed_off = True
-            if not is_system_chat_run and _conversation_needs_auto_title(conversation):
+            if not prepared_run.is_system_chat_run and _conversation_needs_auto_title(conversation):
                 fire_and_forget(
                     _generate_title_background(conversation_id, request.message),
                     description="generate conversation title",
@@ -2553,7 +2597,7 @@ async def chat_with_agent(
             # memory processing on a successful run. Failed/errored runs
             # leave the memory tier untouched so a partial or broken turn
             # doesn't seed misleading recollections.
-            if final_status == "completed" and not is_system_chat_run:
+            if final_status == "completed" and not prepared_run.is_system_chat_run:
                 schedule_memory_creation(
                     conversation_id,
                     current_user.auth0_user_id,

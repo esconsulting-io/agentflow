@@ -362,7 +362,9 @@ class TestInitialSeqPropagation:
                 "type": "function",
                 "function": {
                     "name": "CaptureSubNonBlocking",
-                    "arguments": ('{"message":"hello","blocking":false,"voice":"friendly","style":"balanced"}'),
+                    "arguments": (
+                        '{"message":"hello","blocking":false,"voice":"friendly","style":"balanced","verbosity":"low"}'
+                    ),
                 },
             }
         ]
@@ -432,6 +434,7 @@ class TestInitialSeqPropagation:
         assert payload["reasoning_effort"] == "medium"
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
+        assert payload["verbosity"] == "low"
         assert len(setup_order) == 3
         assert setup_order[-1] == "create_job"
         assert set(setup_order[:2]) == {"start", "delegated"}
@@ -639,7 +642,8 @@ class TestInitialSeqPropagation:
                 presence_penalty=-0.2,
                 reasoning_effort="low",
                 voice="professional",
-                style="concise",
+                style="step-by-step",
+                verbosity="high",
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
@@ -648,11 +652,13 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"
+        assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"
         request_context = SeqCapturingBatchSub.captured_kwargs.get("request_context")
         assert isinstance(request_context, dict)
         assert request_context["_agent_response_preferences"] == {
             "voice": "professional",
-            "style": "concise",
+            "style": "step-by-step",
+            "verbosity": "high",
         }
 
 

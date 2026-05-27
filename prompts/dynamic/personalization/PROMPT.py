@@ -9,12 +9,11 @@ from __future__ import annotations
 
 from config.settings import MAIN_AGENT_NAME
 from framework.personalization import (
-    DEFAULT_PERSONALIZATION,
     normalize_style,
+    normalize_verbosity,
     normalize_voice,
     personalization_cache_scope_key,
-    style_label_and_description,
-    voice_label,
+    response_preference_lines,
 )
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
@@ -39,18 +38,17 @@ async def render() -> str:
     if not isinstance(data, dict):
         raise PromptBlockEmpty()
 
-    voice = normalize_voice(data.get("voice", data.get("baseStyleTone")))
+    voice = normalize_voice(data.get("voice"))
     style = normalize_style(data.get("style"))
+    verbosity = normalize_verbosity(data.get("verbosity"))
     about_user = data.get("aboutUser")
     custom_instructions = data.get("customInstructions")
 
     about_user = about_user.strip() if isinstance(about_user, str) else ""
     custom_instructions = custom_instructions.strip() if isinstance(custom_instructions, str) else ""
 
-    has_voice = voice != DEFAULT_PERSONALIZATION["voice"]
-    style_details = style_label_and_description(style)
-    has_style = style_details is not None
-    has_preferences = bool(custom_instructions or has_voice or has_style)
+    preference_lines = response_preference_lines(voice=voice, style=style, verbosity=verbosity)
+    has_preferences = bool(custom_instructions or preference_lines)
 
     if not about_user and not has_preferences:
         raise PromptBlockEmpty()
@@ -88,12 +86,7 @@ async def render() -> str:
             ]
         )
 
-        if has_voice:
-            lines.append(f"Voice: {voice_label(voice)}")
-
-        if has_style and style_details is not None:
-            label, description = style_details
-            lines.append(f"Style: {label} - {description}")
+        lines.extend(preference_lines)
 
         if custom_instructions:
             lines.extend(["Custom instructions:", f"```{custom_instructions}```"])

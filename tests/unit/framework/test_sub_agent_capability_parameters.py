@@ -113,6 +113,24 @@ class TestSubAgentCapabilityParameters:
 
         assert "model" in sub.args_schema.model_fields
         assert "model" not in sub.input_schema_openai["properties"]
+        assert sub.input_schema_openai["properties"]["voice"]["anyOf"][0]["enum"] == [
+            "default",
+            "professional",
+            "friendly",
+            "candid",
+            "quirky",
+            "efficient",
+            "nerdy",
+            "cynical",
+        ]
+        assert sub.input_schema_openai["properties"]["style"]["anyOf"][0]["enum"] == [
+            "default",
+            "balanced",
+            "bullet-pointed",
+            "narrative",
+            "step-by-step",
+        ]
+        assert sub.input_schema_openai["properties"]["verbosity"]["anyOf"][0]["enum"] == ["low", "medium", "high"]
 
     def test_sub_agent_rejects_parent_agents_alias(self):
         """Sub-agent parent topology has exactly one spelling: parents."""
@@ -181,6 +199,7 @@ class TestSubAgentCapabilityParameters:
             "reasoning_effort",
             "voice",
             "style",
+            "verbosity",
             "blocking",
         }
         assert "message" not in schema["properties"]

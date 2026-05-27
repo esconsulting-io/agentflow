@@ -66,6 +66,7 @@ class Agent(Base):
     max_turns = Column(Integer, default=10, nullable=False)
     voice = Column(String(50), default="default", nullable=False)
     style = Column(String(50), default="default", nullable=False)
+    verbosity = Column(String(50), default="medium", nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=3, nullable=False)

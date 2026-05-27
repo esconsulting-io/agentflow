@@ -118,8 +118,10 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
                 "supportsStreaming": True,
                 "supportsTools": True,
                 "supportsReasoning": spec.supported_reasoning_efforts is not None,
+                "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             },
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+            "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
             "available": is_allowed,
             "byoAllowed": is_allowed,
         }

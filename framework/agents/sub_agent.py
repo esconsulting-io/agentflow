@@ -17,6 +17,7 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
 import copy
+from enum import Enum
 from functools import cached_property
 import json
 from typing import Any, cast
@@ -29,7 +30,14 @@ from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.personalization import STYLE_OPTIONS, VOICE_OPTIONS, normalize_style, normalize_voice
+from framework.personalization import (
+    STYLE_OPTIONS,
+    VERBOSITY_OPTIONS,
+    VOICE_OPTIONS,
+    validate_style,
+    validate_verbosity,
+    validate_voice,
+)
 from framework.tools.clean_validation import get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.kwargs_utils import build_call_id
@@ -37,8 +45,19 @@ from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
 
-_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset({"model", "temperature", "reasoning_effort", "blocking", "voice", "style"})
+_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
+    {"model", "temperature", "reasoning_effort", "blocking", "voice", "style", "verbosity"}
+)
 _LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model"})
+
+
+def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
+    return Enum(name, {option.replace("-", "_"): option for option in options}, type=str)
+
+
+_VOICE_OPTION_TYPE = _string_option_enum("SubAgentVoiceOption", VOICE_OPTIONS)
+_STYLE_OPTION_TYPE = _string_option_enum("SubAgentStyleOption", STYLE_OPTIONS)
+_VERBOSITY_OPTION_TYPE = _string_option_enum("SubAgentVerbosityOption", VERBOSITY_OPTIONS)
 
 
 def _sub_agent_progress_event(payload: Any, context: ExecutionContext) -> Event:
@@ -80,17 +99,26 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
             ),
         ),
         "voice": (
-            str | None,
+            _VOICE_OPTION_TYPE | None,
             Field(
                 default=None,
                 description=f"Override this sub-agent's response voice. Options: {', '.join(VOICE_OPTIONS)}.",
             ),
         ),
         "style": (
-            str | None,
+            _STYLE_OPTION_TYPE | None,
             Field(
                 default=None,
                 description=f"Override this sub-agent's response structure. Options: {', '.join(STYLE_OPTIONS)}.",
+            ),
+        ),
+        "verbosity": (
+            _VERBOSITY_OPTION_TYPE | None,
+            Field(
+                default=None,
+                description=(
+                    f"Override this sub-agent's response length/detail. Options: {', '.join(VERBOSITY_OPTIONS)}."
+                ),
             ),
         ),
         "blocking": (
@@ -163,8 +191,8 @@ class SubAgent(Agent):
         """Control fields for this sub-agent's tool schema.
 
         Custom handoff models own any colliding field names, so a payload field
-        named ``voice`` or ``style`` should remain structured business input
-        when the custom model declares it.
+        named ``voice``, ``style``, or ``verbosity`` should remain structured
+        business input when the custom model declares it.
         """
         custom_input_model = getattr(type(self), "_sub_agent_input_model", None)
         if custom_input_model is None:
@@ -273,11 +301,12 @@ class SubAgent(Agent):
         conversation_id: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
-        blocking: bool = True,
+        blocking: bool | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         voice: str | None = None,
         style: str | None = None,
+        verbosity: str | None = None,
         parent_call_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -314,8 +343,13 @@ class SubAgent(Agent):
                 a fresh token registered under the sub-agent's own
                 ``call_id`` would never receive the parent's cancel signal.
         """
+        active_control_fields = self.control_field_names
         if model is not None:
-            model = normalize_supported_model_id(model, field_name="sub-agent model override")
+            if "model" in active_control_fields:
+                model = normalize_supported_model_id(model, field_name="sub-agent model override")
+            else:
+                kwargs["model"] = model
+                model = None
         if call_id is None:
             call_id = build_call_id("sub_agent")
         if root_call_id is None and parent_call_id is not None:
@@ -327,12 +361,25 @@ class SubAgent(Agent):
         # tool-call wrapper) from accidentally leaking forwarded runtime
         # params (e.g. a stray `model=` typo as a positional kwarg) into
         # the LLM prompt.
-        active_control_fields = self.control_field_names
+        if temperature is not None and "temperature" not in active_control_fields:
+            kwargs["temperature"] = temperature
+            temperature = None
+        if reasoning_effort is not None and "reasoning_effort" not in active_control_fields:
+            kwargs["reasoning_effort"] = reasoning_effort
+            reasoning_effort = None
+        if blocking is not None and "blocking" not in active_control_fields:
+            kwargs["blocking"] = blocking
+            blocking = None
         payload_kwargs = {k: v for k, v in kwargs.items() if k not in active_control_fields}
         if voice is not None and "voice" not in active_control_fields:
             payload_kwargs["voice"] = voice
+            voice = None
         if style is not None and "style" not in active_control_fields:
             payload_kwargs["style"] = style
+            style = None
+        if verbosity is not None and "verbosity" not in active_control_fields:
+            payload_kwargs["verbosity"] = verbosity
+            verbosity = None
         if message is None:
             if not payload_kwargs:
                 raise ValueError(
@@ -345,9 +392,14 @@ class SubAgent(Agent):
         run_request_context = dict(request_context) if isinstance(request_context, dict) else {}
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
-            response_preference_overrides["voice"] = normalize_voice(voice)
+            voice = validate_voice(voice)
+            response_preference_overrides["voice"] = voice
         if style is not None and "style" in active_control_fields:
-            response_preference_overrides["style"] = normalize_style(style)
+            style = validate_style(style)
+            response_preference_overrides["style"] = style
+        if verbosity is not None and "verbosity" in active_control_fields:
+            verbosity = validate_verbosity(verbosity)
+            response_preference_overrides["verbosity"] = verbosity
         if response_preference_overrides:
             existing_preferences = run_request_context.get("_agent_response_preferences")
             merged_preferences = dict(existing_preferences) if isinstance(existing_preferences, dict) else {}
@@ -373,6 +425,7 @@ class SubAgent(Agent):
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
+            "verbosity": verbosity,
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
             "max_turns": max_turns,
@@ -380,7 +433,7 @@ class SubAgent(Agent):
             "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "request_context": run_request_context,
-            "blocking": blocking,
+            "blocking": blocking if blocking is not None else True,
             "cancellation_token": cancellation_token,
             "depth": depth,
         }

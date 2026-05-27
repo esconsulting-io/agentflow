@@ -3,6 +3,7 @@
 Covers:
 
 - ``service_tier`` and ``store`` plumbing through ``create_response``
+- Responses API ``text.format`` and ``text.verbosity`` plumbing
 - ``service_tier`` plumbing through ``create_chat_completion``
 - ``AGENTFLOW_CHAT_SERVICE_TIER`` / ``AGENTFLOW_BACKGROUND_SERVICE_TIER``
   env-var resolution with validation + warn-once fallback
@@ -11,6 +12,8 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +26,7 @@ from framework.llm.litellm_service import (
     get_background_service_tier,
     get_chat_service_tier,
 )
+from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 
 pytestmark = pytest.mark.unit
@@ -104,21 +108,11 @@ def _make_service() -> LiteLLMService:
     return svc
 
 
-async def _fake_aresponses_stream():
-    return iter(())
-
-
-@pytest.mark.asyncio
-async def test_create_response_forwards_service_tier_and_store():
-    svc = _make_service()
-
-    captured_params: dict = {}
-
+@contextlib.contextmanager
+def _patched_response_call(captured_params: dict) -> Iterator[None]:
     async def _fake_aresponses(**kwargs):
         captured_params.update(kwargs)
-        return iter(())  # empty stream
-
-    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+        return iter(())
 
     with (
         patch("framework.llm.litellm_service._litellm_any") as mock_litellm_any,
@@ -135,6 +129,47 @@ async def test_create_response_forwards_service_tier_and_store():
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
+        yield
+
+
+@contextlib.contextmanager
+def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    async def _fake_acompletion(**kwargs):
+        captured_kwargs.update(kwargs)
+        return fake_response
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+    ):
+        mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
+        yield
+
+
+@pytest.mark.asyncio
+async def test_create_response_forwards_service_tier_and_store():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    with _patched_response_call(captured_params):
         await svc.create_response(
             messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
             model="openai/gpt-5.4",
@@ -150,33 +185,62 @@ async def test_create_response_forwards_service_tier_and_store():
 
 
 @pytest.mark.asyncio
+async def test_create_response_maps_response_format_and_verbosity_to_text_param():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    response_format = {"type": "json_object"}
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    with _patched_response_call(captured_params):
+        await svc.create_response(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            context=context,
+            response_format=response_format,
+            verbosity="low",
+        )
+
+    assert captured_params["text"] == {"format": response_format, "verbosity": "low"}
+
+
+@pytest.mark.asyncio
+async def test_create_response_converts_chat_json_schema_to_responses_text_format():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    response_format = strict_json_schema("answer", {"answer": {"type": "string"}}, ["answer"])
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    with _patched_response_call(captured_params):
+        await svc.create_response(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            context=context,
+            response_format=response_format,
+        )
+
+    assert captured_params["text"]["format"] == {
+        "type": "json_schema",
+        "name": "answer",
+        "schema": response_format["json_schema"]["schema"],
+        "strict": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_create_response_omits_service_tier_and_store_when_none(monkeypatch):
     monkeypatch.delenv("LLM_RESPONSES_STORE", raising=False)
     svc = _make_service()
 
     captured_params: dict = {}
-
-    async def _fake_aresponses(**kwargs):
-        captured_params.update(kwargs)
-        return iter(())
-
     context = ExecutionContext(call_id="c1", conversation_id="conv-1")
 
-    with (
-        patch("framework.llm.litellm_service._litellm_any") as mock_litellm_any,
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llm_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
-    ):
-        mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
+    with _patched_response_call(captured_params):
         await svc.create_response(
             messages=[
                 {"role": "system", "content": "sys"},
@@ -206,31 +270,8 @@ async def test_create_chat_completion_forwards_service_tier():
     svc = _make_service()
 
     captured_kwargs: dict = {}
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-    )
 
-    async def _fake_acompletion(**kwargs):
-        captured_kwargs.update(kwargs)
-        return fake_response
-
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llm_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
-    ):
-        mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
+    with _patched_chat_completion(captured_kwargs):
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model="openai/gpt-5.4",
@@ -243,35 +284,30 @@ async def test_create_chat_completion_forwards_service_tier():
 
 
 @pytest.mark.asyncio
+async def test_create_chat_completion_forwards_supported_verbosity():
+    svc = _make_service()
+
+    captured_kwargs: dict = {}
+
+    with _patched_chat_completion(captured_kwargs):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=False,
+            verbosity="high",
+        )
+
+    assert captured_kwargs.get("verbosity") == "high"
+
+
+@pytest.mark.asyncio
 async def test_create_chat_completion_omits_service_tier_when_none():
     svc = _make_service()
 
     captured_kwargs: dict = {}
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-    )
 
-    async def _fake_acompletion(**kwargs):
-        captured_kwargs.update(kwargs)
-        return fake_response
-
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llm_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
-    ):
-        mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
+    with _patched_chat_completion(captured_kwargs):
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model="openai/gpt-5.4",

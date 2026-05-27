@@ -43,6 +43,11 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
+    # Provider-native text verbosity options, when the API exposes them.
+    supported_text_verbosity: tuple[str, ...] | None = None
+
+
+TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
 
 
 # LiteLLM route prefixes that map to a different application provider key.
@@ -67,6 +72,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
     ),
     "openai/gpt-5.5-mini": ModelSpec(
         "GPT-5.5 mini",
@@ -80,6 +86,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
     ),
     "openai/gpt-5.4": ModelSpec(
         "GPT-5.4",
@@ -95,6 +102,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
     ),
     "openai/gpt-5.4-mini": ModelSpec(
         "GPT-5.4 mini",
@@ -108,6 +116,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
     ),
     "openai/gpt-5.4-nano": ModelSpec(
         "GPT-5.4 nano",
@@ -121,6 +130,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
     ),
     # === Anthropic Claude 4+ ===
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
@@ -594,4 +604,32 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
         )
 
     # Unknown model — don't send reasoning_effort to avoid provider errors.
+    return None
+
+
+def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | None:
+    """
+    Validate provider-native text verbosity against model capabilities.
+
+    Returns the verbosity if supported, None if the model does not expose a
+    native text verbosity parameter, or raises ValueError when the caller
+    supplied an invalid option for a supporting model.
+    """
+    if verbosity is None:
+        return None
+
+    if verbosity not in TEXT_VERBOSITY_VALUES:
+        raise ValueError(f"verbosity='{verbosity}' is invalid. Supported values: {list(TEXT_VERBOSITY_VALUES)}")
+
+    spec = get_model_spec(model)
+    if spec and spec.supported_text_verbosity is not None:
+        if verbosity in spec.supported_text_verbosity:
+            return verbosity
+        raise ValueError(
+            f"verbosity='{verbosity}' is not supported by model '{model}'. "
+            f"Supported values: {spec.supported_text_verbosity}"
+        )
+
+    # Unknown/unsupported model — prompt fallback still applies, but don't send
+    # a provider-native parameter that may fail strict APIs.
     return None

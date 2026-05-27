@@ -33,7 +33,7 @@ TASKS_ROLE = (
     icon="clipboard-document-check",
     icon_type="heroicon",
     label="Tasks",
-    style="concise",
+    verbosity="low",
 )
 class TasksAgent(SubAgent):
     """Handles task listing, tracking, updates, and completion workflows."""

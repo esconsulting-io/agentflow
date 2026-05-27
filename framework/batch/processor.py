@@ -703,6 +703,7 @@ async def process_async_job(
                 reasoning_effort=request_payload.get("reasoning_effort"),
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
+                verbosity=request_payload.get("verbosity"),
                 request_context=request_context,
                 timeout_seconds=timeout_seconds,
             )
@@ -1582,6 +1583,7 @@ async def process_sub_agent_job(
     reasoning_effort: str | None = None,
     voice: str | None = None,
     style: str | None = None,
+    verbosity: str | None = None,
     request_context: dict[str, Any] | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
@@ -1611,6 +1613,7 @@ async def process_sub_agent_job(
             reasoning_effort=reasoning_effort,
             voice=voice,
             style=style,
+            verbosity=verbosity,
             request_context=request_context,
             cancellation_token=cancellation_token,
         )

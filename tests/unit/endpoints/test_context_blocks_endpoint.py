@@ -150,6 +150,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
             "personalization": {
                 "voice": "friendly",
                 "style": "balanced",
+                "verbosity": "medium",
                 "customInstructions": "Prefer examples.",
                 "aboutUser": "Sales leader",
             }
