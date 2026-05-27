@@ -189,6 +189,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     class _FakeConversation:
         id = "conv_test"
+        title = "Existing Conversation"
         metadata = {}
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
