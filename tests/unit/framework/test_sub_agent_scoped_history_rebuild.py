@@ -46,9 +46,8 @@ def _agent_text_part(
     final: bool = False,
     thinking_blocks: list[dict] | None = None,
 ) -> ConversationPartData:
-    extra: dict | None = None
+    extra: dict = {}
     if final or thinking_blocks:
-        extra = {}
         if final:
             extra["final_response"] = True
         if thinking_blocks:

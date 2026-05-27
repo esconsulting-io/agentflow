@@ -77,6 +77,11 @@ for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
 - **Real data tests**: use `RealTestDataFactory` for UUIDs, timestamps, content
 - **Complete workflow tests**: end-to-end processes that catch regressions
 - **State validation tests**: verify operations actually change system state
+- **Exact-contract tests**: when changing schemas, models, migrations, or service boundaries, include rejection tests
+  for malformed structured values. Prove bad values fail loudly instead of being normalized, coerced, clamped, or
+  silently defaulted into success.
+- **Boundary default tests**: when `None` means "omitted" for an optional field, test that path explicitly and also
+  test that non-object/non-scalar shapes are rejected where the contract requires them.
 
 ### Test Data Requirements
 ```python

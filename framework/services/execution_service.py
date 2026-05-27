@@ -12,6 +12,7 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
     ExecutionMetricData,
+    json_object_arg,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -29,16 +30,20 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 
-def _coerce_datetime(value: datetime | str | None) -> datetime | None:
+def _database_datetime(value: datetime | None, field_name: str) -> datetime | None:
     if value is None:
         return None
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
+    if not isinstance(value, datetime):
+        raise ValueError(f"{field_name} must be a datetime")
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _optional_seq_arg(seq: int | None) -> int | None:
+    if seq is None:
         return None
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+    if type(seq) is not int:
+        raise ValueError("seq must be an int")
+    return seq
 
 
 class ExecutionService:
@@ -120,8 +125,9 @@ class ExecutionService:
         input_data: dict[str, Any],
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
+        *,
+        seq: int,
         display_metadata: dict[str, Any] | None = None,
-        seq: int = 0,
         status: str = "running",
     ) -> ConversationPartData:
         """Write an execution request row to conversation_parts with the supplied status."""
@@ -143,7 +149,7 @@ class ExecutionService:
                 tool_name=tool_name,
                 input_data=input_data,
                 status=status,
-                display_metadata=display_metadata,
+                display_metadata=json_object_arg(display_metadata, "display_metadata"),
                 started_at=utc_now_naive(),
             )
         )
@@ -209,10 +215,11 @@ class ExecutionService:
             "status": status,
             "completed_at": completed_at,
         }
-        if isinstance(seq, int):
-            response_updates["seq"] = seq
+        response_seq = _optional_seq_arg(seq)
+        if response_seq is not None:
+            response_updates["seq"] = response_seq
         if extra_metadata is not None:
-            response_updates["extra_metadata"] = extra_metadata
+            response_updates["extra_metadata"] = json_object_arg(extra_metadata, "extra_metadata")
 
         return await db.complete_execution_part_atomic(
             request_part_id=part_id,
@@ -232,8 +239,8 @@ class ExecutionService:
         extra_metadata: dict[str, Any] | None = None,
         part_id: str | None = None,
         status: str | None = None,
-        started_at: datetime | str | None = None,
-        completed_at: datetime | str | None = None,
+        started_at: datetime | None = None,
+        completed_at: datetime | None = None,
     ) -> ConversationPartData:
         """Write a visible assistant text segment as a conversation_part."""
         db = await get_database()
@@ -248,9 +255,9 @@ class ExecutionService:
                 call_id=call_id,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                started_at=_coerce_datetime(started_at) or utc_now_naive(),
-                completed_at=_coerce_datetime(completed_at),
-                extra_metadata=extra_metadata,
+                started_at=_database_datetime(started_at, "started_at") or utc_now_naive(),
+                completed_at=_database_datetime(completed_at, "completed_at"),
+                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
                 status=status,
             )
         )
@@ -265,14 +272,14 @@ class ExecutionService:
         seq: int,
         extra_metadata: dict[str, Any] | None = None,
         part_id: str | None = None,
-        started_at: datetime | str | None = None,
-        completed_at: datetime | str | None = None,
+        started_at: datetime | None = None,
+        completed_at: datetime | None = None,
     ) -> ConversationPartData:
         """Write a reasoning-summary segment as a first-class conversation_part."""
         db = await get_database()
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
-        persisted_started_at = _coerce_datetime(started_at) or utc_now_naive()
-        persisted_completed_at = _coerce_datetime(completed_at)
+        persisted_started_at = _database_datetime(started_at, "started_at") or utc_now_naive()
+        persisted_completed_at = _database_datetime(completed_at, "completed_at")
         return await db.create_conversation_part(
             ConversationPartData(
                 id=generated_part_id,
@@ -285,7 +292,7 @@ class ExecutionService:
                 root_call_id=root_call_id,
                 started_at=persisted_started_at,
                 completed_at=persisted_completed_at,
-                extra_metadata=extra_metadata,
+                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
             )
         )
 
@@ -300,7 +307,7 @@ class ExecutionService:
         part_id: str,
         content: str = "",
         extra_metadata: dict[str, Any] | None = None,
-        started_at: datetime | str | None = None,
+        started_at: datetime | None = None,
     ) -> ConversationPartData:
         """Create the durable row for a streaming assistant message.
 
@@ -311,7 +318,7 @@ class ExecutionService:
             "content_type": "text",
             "stream_state": "streaming",
             "partial": True,
-            **(extra_metadata or {}),
+            **json_object_arg(extra_metadata, "extra_metadata"),
         }
         return await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
@@ -334,7 +341,7 @@ class ExecutionService:
         stream_state: str = "streaming",
         error_info: dict[str, Any] | None = None,
         extra_metadata: dict[str, Any] | None = None,
-        completed_at: datetime | str | None = None,
+        completed_at: datetime | None = None,
     ) -> ConversationPartData | None:
         """Update the durable streaming assistant row with the latest state."""
         db = await get_database()
@@ -342,7 +349,7 @@ class ExecutionService:
             "content_type": "text",
             "stream_state": stream_state,
             "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
-            **(extra_metadata or {}),
+            **json_object_arg(extra_metadata, "extra_metadata"),
         }
         updates: dict[str, Any] = {
             "content": content,
@@ -355,7 +362,7 @@ class ExecutionService:
             metadata["error_type"] = error_info.get("error_type")
             metadata["error_message"] = error_info.get("error_message")
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
-            updates["completed_at"] = _coerce_datetime(completed_at) or utc_now_naive()
+            updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_naive()
         return await db.update_conversation_part(part_id, updates, touch_conversation=True)
 
     @staticmethod
@@ -396,12 +403,11 @@ class ExecutionService:
 
         metadata: dict[str, Any] = {
             "interaction_event_type": event_type,
-            "interaction_payload": payload or {},
+            "interaction_payload": json_object_arg(payload, "payload"),
         }
         if background:
             metadata["background"] = True
-        if extra_metadata:
-            metadata.update(extra_metadata)
+        metadata.update(json_object_arg(extra_metadata, "extra_metadata"))
 
         db = await get_database()
         generated_part_id = part_id or f"interaction_{uuid.uuid4().hex[:12]}"

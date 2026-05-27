@@ -32,6 +32,7 @@ from framework.database.base import (
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
+    CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -96,20 +97,15 @@ from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 logger = get_logger()
 
 
-def _normalize_optional_scope_value(value: str | None) -> str | None:
-    """Strip and collapse empty-after-strip to ``None``.
-
-    The FTS raw SQL guards filters with ``CAST(:value AS TEXT) IS NULL``
-    while the ORM ``_conversation_list_filters`` uses Python truthiness
-    (``if value:``). Empty / whitespace-only strings must collapse to
-    ``None`` so both paths agree on "no filter" — otherwise the FTS step
-    would literally match rows with ``= ''`` while the ORM step would
-    disable the filter, making FTS strictly more restrictive.
-    """
-    if not isinstance(value, str):
+def _validate_optional_scope_filter(value: str | None, field_name: str) -> str | None:
+    """Validate optional scoped conversation-search filters."""
+    if value is None:
         return None
-    stripped = value.strip()
-    return stripped or None
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a non-empty string when provided")
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
+    return value
 
 
 def _escape_like_pattern(value: str) -> str:
@@ -204,6 +200,20 @@ class PostgreSQLDatabase(DatabaseInterface):
             column = self._FIELD_TO_COLUMN.get(key, key)
             if hasattr(db_obj, column):
                 setattr(db_obj, column, value)
+
+    @staticmethod
+    def _conversation_part_update_value(key: str, value: Any) -> Any:
+        if key in {"display_metadata", "extra_metadata"} and not isinstance(value, dict):
+            raise ValueError(f"Conversation part {key} must be a JSON object")
+        if key in {"completed_at", "started_at"} and value is not None and not isinstance(value, datetime):
+            raise ValueError(f"Conversation part {key} must be a datetime")
+        if key == "seq" and type(value) is not int:
+            raise ValueError("Conversation part seq must be an int")
+        if key == "duration_ms" and value is not None and type(value) is not int:
+            raise ValueError("Conversation part duration_ms must be an int")
+        if key == "status" and value is not None and value not in CONVERSATION_PART_STATUSES:
+            raise ValueError(f"Unsupported conversation part status: {value!r}")
+        return value
 
     @staticmethod
     def _active_attention_marker_exists(
@@ -386,15 +396,16 @@ class PostgreSQLDatabase(DatabaseInterface):
                 deduped_grants: dict[tuple[str, str], tuple[ConversationGrantData, str, str, str, str | None]] = {}
                 for grant in grants:
                     grant_source = validate_conversation_grant_source(grant.grant_source)
+                    is_owner_grant = (
+                        grant_source == CONVERSATION_OWNER_GRANT_SOURCE
+                        and grant.grantee_type == "user"
+                        and grant.grantee_id == conversation.owner_user_id
+                    )
                     grantee_type, grantee_id, access_level = validate_conversation_grant_values(
                         grant.grantee_type,
                         grant.grantee_id,
                         grant.access_level,
-                        allow_owner_grant=(
-                            grant_source == CONVERSATION_OWNER_GRANT_SOURCE
-                            and grant.grantee_type.strip().lower() == "user"
-                            and grant.grantee_id.strip() == conversation.owner_user_id
-                        ),
+                        allow_owner_grant=is_owner_grant,
                     )
                     grant_key = (grantee_type, grantee_id)
                     existing = deduped_grants.get(grant_key)
@@ -421,7 +432,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         )
                     )
                 for ref in dedupe_conversation_context_refs(conversation.context_refs):
-                    relationship = ref.relationship or "related"
+                    relationship = ref.relationship
                     session.add(
                         ConversationContextRef(
                             id=ref.id
@@ -990,7 +1001,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         desired_refs = dedupe_conversation_context_refs(refs)
         desired_by_key: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
         for ref in desired_refs:
-            relationship = ref.relationship or "related"
+            relationship = ref.relationship
             desired_by_key[(ref.ref_system, ref.ref_type, ref.ref_id, relationship)] = ref.model_copy(
                 update={"conversation_id": conversation_id, "relationship": relationship}
             )
@@ -1060,8 +1071,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
             raise
 
-    async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
+    async def reserve_conversation_part_seq_block(self, conversation_id: str, block_size: int) -> int:
         """Atomically reserve a contiguous seq block for a conversation."""
+        if type(block_size) is not int:
+            raise ValueError("block_size must be an integer")
         if block_size <= 0:
             raise ValueError("block_size must be > 0")
         try:
@@ -1069,15 +1082,14 @@ class PostgreSQLDatabase(DatabaseInterface):
                 stmt = text(
                     """
                     UPDATE conversations
-                    SET next_seq = next_seq + :block_size,
-                        updated_at = now()
+                    SET next_conversation_part_seq = next_conversation_part_seq + :block_size
                     WHERE id = :conversation_id
-                    RETURNING next_seq - :block_size AS start_seq
+                    RETURNING next_conversation_part_seq - :block_size AS start_seq
                     """
                 )
                 result = await session.execute(
                     stmt,
-                    {"conversation_id": conversation_id, "block_size": int(block_size)},
+                    {"conversation_id": conversation_id, "block_size": block_size},
                 )
                 row = result.first()
                 if row is None:
@@ -1103,9 +1115,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     started_at=run.started_at,
                     updated_at=run.updated_at,
                     completed_at=run.completed_at,
-                    last_heartbeat_at=run.last_heartbeat_at,
                     error_info=run.error_info,
-                    extra_metadata=run.metadata or {},
+                    extra_metadata=run.metadata,
                 )
                 session.add(db_run)
                 await session.commit()
@@ -1230,7 +1241,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     source_type=marker.source_type,
                     source_id=marker.source_id,
                     severity=marker.severity,
-                    value=marker.value or {},
+                    value=marker.value,
                     created_at=marker.created_at,
                     updated_at=marker.updated_at,
                     resolved_at=marker.resolved_at,
@@ -1264,6 +1275,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_marker:
                     return None
 
+                if "value" in updates and not isinstance(updates["value"], dict):
+                    raise ValueError("Conversation marker value must be a JSON object")
                 self._apply_updates(db_marker, updates)
                 db_marker.updated_at = utc_now_naive()
                 if db_marker.state == "resolved" and db_marker.resolved_at is None:
@@ -1465,13 +1478,7 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 for key, value in updates.items():
                     if hasattr(db_part, key):
-                        if key in ["completed_at", "started_at"] and isinstance(value, str):
-                            try:
-                                parsed_dt = datetime.fromisoformat(value)
-                                value = parsed_dt.replace(tzinfo=None)
-                            except (ValueError, AttributeError):
-                                continue
-                        setattr(db_part, key, value)
+                        setattr(db_part, key, self._conversation_part_update_value(key, value))
 
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
                     db_part.completed_at = utc_now_naive()
@@ -1542,22 +1549,11 @@ class PostgreSQLDatabase(DatabaseInterface):
         with no matching response.
         """
 
-        def _coerce_update_value(key: str, value: Any) -> Any:
-            if key in ("completed_at", "started_at") and isinstance(value, str):
-                try:
-                    return datetime.fromisoformat(value).replace(tzinfo=None)
-                except (ValueError, AttributeError):
-                    return None
-            return value
-
         def _apply_part_updates(row: ConversationPart, updates: dict[str, Any]) -> None:
             for key, value in updates.items():
                 if not hasattr(row, key):
                     continue
-                value = _coerce_update_value(key, value)
-                if value is None and key in ("completed_at", "started_at"):
-                    continue
-                setattr(row, key, value)
+                setattr(row, key, self._conversation_part_update_value(key, value))
 
         try:
             async with self.async_session_factory() as session:
@@ -1569,55 +1565,75 @@ class PostgreSQLDatabase(DatabaseInterface):
                         f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
                     )
 
-                normalized_request_updates = dict(request_updates)
-                normalized_response_updates = dict(response_updates)
+                request_values = dict(request_updates)
+                response_values = dict(response_updates)
 
-                completed_at = normalized_response_updates.get("completed_at") or normalized_request_updates.get(
-                    "completed_at"
-                )
-                completed_at = _coerce_update_value("completed_at", completed_at) if completed_at is not None else None
-                if not isinstance(completed_at, datetime):
+                completed_at = response_values.get("completed_at") or request_values.get("completed_at")
+                if completed_at is None:
                     completed_at = utc_now_naive()
+                elif not isinstance(completed_at, datetime):
+                    raise ValueError("Execution completion completed_at must be a datetime")
 
-                if "completed_at" not in normalized_request_updates:
-                    normalized_request_updates["completed_at"] = completed_at
-                if "completed_at" not in normalized_response_updates:
-                    normalized_response_updates["completed_at"] = completed_at
+                if "completed_at" not in request_values:
+                    request_values["completed_at"] = completed_at
+                if "completed_at" not in response_values:
+                    response_values["completed_at"] = completed_at
 
-                duration_ms = normalized_response_updates.get(
-                    "duration_ms", normalized_request_updates.get("duration_ms")
-                )
+                duration_ms = response_values.get("duration_ms", request_values.get("duration_ms"))
                 if duration_ms is None and request_row.started_at:
                     duration_ms = int((completed_at - request_row.started_at).total_seconds() * 1000)
                 if duration_ms is not None:
-                    normalized_request_updates["duration_ms"] = duration_ms
-                    normalized_response_updates["duration_ms"] = duration_ms
-                if "seq" not in normalized_response_updates:
-                    normalized_response_updates["seq"] = request_row.seq
+                    request_values["duration_ms"] = duration_ms
+                    response_values["duration_ms"] = duration_ms
 
-                _apply_part_updates(request_row, normalized_request_updates)
-                terminal_status = normalized_request_updates.get("status") in ("completed", "failed", "cancelled")
+                response_row = await session.get(ConversationPart, response_part_id)
+                if "seq" in response_values:
+                    self._conversation_part_update_value("seq", response_values["seq"])
+                    response_seq = response_values["seq"]
+                else:
+                    response_seq = None
+                if response_row is None and response_seq is None:
+                    reserved_seq_result = await session.execute(
+                        text(
+                            """
+                            UPDATE conversations
+                            SET next_conversation_part_seq = next_conversation_part_seq + 1
+                            WHERE id = :conversation_id
+                            RETURNING next_conversation_part_seq - 1 AS seq
+                            """
+                        ),
+                        {"conversation_id": request_row.conversation_id},
+                    )
+                    reserved_seq_row = reserved_seq_result.first()
+                    if reserved_seq_row is None:
+                        raise ValueError(f"Conversation not found: {request_row.conversation_id}")
+                    response_seq = int(reserved_seq_row.seq)
+                    response_values["seq"] = response_seq
+
+                _apply_part_updates(request_row, request_values)
+                terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
                 if terminal_status and request_row.completed_at is None:
                     request_row.completed_at = completed_at
 
-                response_terminal_status = normalized_response_updates.get("status") in (
+                response_terminal_status = response_values.get("status") in (
                     "completed",
                     "failed",
                     "cancelled",
                 )
-                response_row = await session.get(ConversationPart, response_part_id)
                 if response_row is not None:
-                    _apply_part_updates(response_row, normalized_response_updates)
+                    _apply_part_updates(response_row, response_values)
                     if request_row.replaced_at is not None and response_row.replaced_at is None:
                         response_row.replaced_at = request_row.replaced_at
                     if response_terminal_status and response_row.completed_at is None:
                         response_row.completed_at = completed_at
                 else:
+                    if not isinstance(response_seq, int):
+                        raise ValueError("Execution response seq must be an int")
                     response_row = ConversationPart(
                         id=response_part_id,
                         conversation_id=request_row.conversation_id,
                         part_type=response_part_type_for_request(request_row.part_type),
-                        seq=request_row.seq,
+                        seq=response_seq,
                         content=None,
                         enrichment_data=None,
                         call_id=request_row.call_id,
@@ -1627,17 +1643,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                         input_data=None,
                         output_data=None,
                         error_info=None,
-                        status=normalized_response_updates.get("status"),
+                        status=response_values.get("status"),
                         started_at=completed_at,
                         completed_at=None,
                         duration_ms=None,
                         replaced_at=request_row.replaced_at,
-                        display_metadata=None,
-                        extra_metadata=None,
+                        display_metadata={},
+                        extra_metadata={},
                         feedback=None,
                         feedback_updated_at=None,
                     )
-                    _apply_part_updates(response_row, normalized_response_updates)
+                    _apply_part_updates(response_row, response_values)
                     if response_terminal_status and response_row.completed_at is None:
                         _apply_part_updates(response_row, {"completed_at": completed_at})
                     session.add(response_row)
@@ -1650,7 +1666,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.execute(
                     text(
                         "UPDATE conversations "
-                        "SET updated_at = :now, replay_version = replay_version + 1 "
+                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                        "    replay_version = replay_version + 1 "
                         "WHERE id = :conversation_id"
                     ),
                     {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
@@ -2093,7 +2110,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             id=db_part.id,
             conversation_id=db_part.conversation_id,
             part_type=db_part.part_type,
-            seq=db_part.seq if db_part.seq is not None else 0,
+            seq=db_part.seq,
             content=db_part.content,
             enrichment_data=db_part.enrichment_data,
             call_id=db_part.call_id,
@@ -3791,37 +3808,30 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                # Empty-after-strip collapses to ``None`` so the FTS SQL
-                # ``CAST(:user_id AS TEXT) IS NULL`` guard mirrors the ORM's
-                # Python-truthiness check in ``_conversation_list_filters`` —
-                # otherwise the FTS step would literally match rows whose
-                # ``user_id`` is ``''`` (none) while the ORM step would
-                # disable the filter, yielding strictly fewer rows out of
-                # FTS than the wrapping hydrate would accept.
-                normalized_user_id = _normalize_optional_scope_value(user_id)
-                normalized_agent_id = _normalize_optional_scope_value(agent_id)
-                normalized_query = query.strip()
-                if not normalized_query:
+                scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
+                scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
+                search_text = query.strip()
+                if not search_text:
                     return []
 
                 ranked = await self._fts_rank_conversation_parts(
                     session,
-                    normalized_query,
+                    search_text,
                     limit=limit * 2,
-                    user_id=normalized_user_id,
-                    agent_id=normalized_agent_id,
+                    user_id=scoped_user_id,
+                    agent_id=scoped_agent_id,
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
                 )
                 ranked_ids = [row["conversation_id"] for row in ranked]
 
                 scope_filters = self._conversation_list_filters(
-                    user_id=normalized_user_id,
-                    agent_id=normalized_agent_id,
+                    user_id=scoped_user_id,
+                    agent_id=scoped_agent_id,
                     exclude_origin_type=exclude_origin_type,
                 )
 
-                escaped_title = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                escaped_title = search_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 title_match = Conversation.title.ilike(f"%{escaped_title}%", escape="\\")
 
                 # Score-ranked path: hydrate every FTS-ranked conversation that
@@ -3898,22 +3908,19 @@ class PostgreSQLDatabase(DatabaseInterface):
         Per-agent scoping is enforced via ``agent_id`` — both args are
         required (the recall path always knows the active agent).
         """
-        normalized_query = query.strip()
-        if not normalized_query:
+        search_text = query.strip()
+        if not search_text:
             return []
-        # Defensive normalization: callers should always pass real ids here,
-        # but if a blank string slipped through, collapsing to ``None`` keeps
-        # the FTS SQL guard and the ORM-truthiness filter in agreement.
-        normalized_user_id = _normalize_optional_scope_value(user_id)
-        normalized_agent_id = _normalize_optional_scope_value(agent_id)
+        scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
+        scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
         try:
             async with self.async_session_factory() as session:
                 ranked = await self._fts_rank_conversation_parts(
                     session,
-                    normalized_query,
+                    search_text,
                     limit=limit,
-                    user_id=normalized_user_id,
-                    agent_id=normalized_agent_id,
+                    user_id=scoped_user_id,
+                    agent_id=scoped_agent_id,
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
                 )
@@ -3923,8 +3930,8 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 conditions = [
                     *self._conversation_list_filters(
-                        user_id=normalized_user_id,
-                        agent_id=normalized_agent_id,
+                        user_id=scoped_user_id,
+                        agent_id=scoped_agent_id,
                         exclude_origin_type=exclude_origin_type,
                     ),
                     Conversation.id.in_(ranked_ids),
@@ -4647,7 +4654,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             started_at=db_run.started_at,
             updated_at=db_run.updated_at,
             completed_at=db_run.completed_at,
-            last_heartbeat_at=db_run.last_heartbeat_at,
             error_info=db_run.error_info,
             metadata=db_run.extra_metadata,
         )
@@ -4662,7 +4668,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             source_type=db_marker.source_type,
             source_id=db_marker.source_id,
             severity=db_marker.severity,
-            value=db_marker.value or {},
+            value=db_marker.value,
             created_at=db_marker.created_at,
             updated_at=db_marker.updated_at,
             resolved_at=db_marker.resolved_at,
@@ -5334,7 +5340,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not presence:
                     return None
 
-                normalized_query = query.strip()
+                search_text = query.strip()
 
                 result = await session.execute(
                     text(ARCHIVAL_RECALL_SQL),
@@ -5342,7 +5348,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "user_id": user_id,
                         "block_type": block_type,
                         "agent_subject_id": agent_subject_id,
-                        "query": normalized_query,
+                        "query": search_text,
                         "min_score": min_score,
                         "limit": limit,
                     },

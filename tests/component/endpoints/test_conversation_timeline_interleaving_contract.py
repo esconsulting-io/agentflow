@@ -42,10 +42,10 @@ def _part(
         status=status,
         input_data=input_data,
         output_data=output_data,
-        display_metadata=display_metadata,
+        display_metadata=display_metadata or {},
         started_at=started_at,
         completed_at=completed_at,
-        extra_metadata=extra_metadata,
+        extra_metadata=extra_metadata or {},
     )
 
 

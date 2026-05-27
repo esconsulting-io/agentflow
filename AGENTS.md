@@ -44,6 +44,9 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Mention icons**: Mention type icons render in `snc-spa` through `SIcon`; use supported SPA icon keys only. Default to `keyword-tag` and avoid unsupported Material aliases such as `alternate_email`, `business`, `mail`, or `forum`.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
+- **Exact contracts**: Structured values are not repair suggestions. Reject malformed IDs/enums/timestamps/numbers/JSON
+  objects at the boundary; avoid hidden `normalized_*` bags, `value or {}` defaults, broad coercion, compatibility
+  aliases, or passing `None` into strict model fields unless null has an explicit contract meaning.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `parents=` (names of parent agent(s) that can invoke this sub-agent). Base class is `SubAgent`, not `Agent`.
 

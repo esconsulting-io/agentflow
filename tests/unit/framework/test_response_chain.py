@@ -82,11 +82,21 @@ def test_prepare_metadata_empty_when_provider_is_none():
 
 def test_prepare_metadata_sets_previous_response_id_on_match():
     ctx = _make_root_context()
-    ctx.add_custom_metric("last_response_id", "resp_abc  ")  # trailing whitespace trimmed
+    ctx.add_custom_metric("last_response_id", "resp_abc")
     ctx.add_custom_metric("last_response_provider", "openai")
 
     manager = ResponseChainManager(context=ctx, provider="openai")
     assert manager.prepare_metadata() == {"previous_response_id": "resp_abc"}
+
+
+def test_prepare_metadata_rejects_malformed_response_id():
+    ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_abc  ")
+    ctx.add_custom_metric("last_response_provider", "openai")
+
+    manager = ResponseChainManager(context=ctx, provider="openai")
+    with pytest.raises(ValueError, match="last_response_id cannot include leading or trailing whitespace"):
+        manager.prepare_metadata()
 
 
 def test_prepare_metadata_skips_when_provider_mismatched():
@@ -150,6 +160,15 @@ async def test_record_persists_new_response_id_for_root_agent():
     mock_set.assert_awaited_once_with("conv_1", "resp_abc", "openai")
     assert ctx.custom_metrics["last_response_id"] == "resp_abc"
     assert ctx.custom_metrics["last_response_provider"] == "openai"
+
+
+@pytest.mark.asyncio
+async def test_record_rejects_malformed_response_id():
+    ctx = _make_root_context()
+    manager = ResponseChainManager(context=ctx, provider="openai")
+
+    with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
+        await manager.record({"response_id": "resp_abc "})
 
 
 @pytest.mark.asyncio

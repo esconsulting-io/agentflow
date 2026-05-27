@@ -568,7 +568,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
             call_id="t1",
             parent_call_id="a1",
             tool_name="fetchActivities",
-            status="processing",
+            status="running",
             input_data={"account_id": "001xx000", "blocking": False},
         ),
     ]
@@ -583,7 +583,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
     assert len(history) == 3
     assert history[2]["role"].value == "tool"
     pending_payload = json.loads(history[2]["content"])
-    assert pending_payload["status"] == "processing"
+    assert pending_payload["status"] == "running"
     assert pending_payload["mode"] == "non_blocking"
     assert pending_payload["tool_call_id"] == "t1"
 
@@ -743,14 +743,12 @@ async def test_rebuild_history_trailing_system_event():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_history_replays_legacy_system_context_parts():
-    """Legacy ``system_context`` rows must keep replaying after the public
-    part type was renamed to ``system_event``."""
+async def test_rebuild_history_replays_system_event_parts():
     parts = [
         _make_part("user", "Show me the report", 0),
         _make_part(
-            "system_context",
-            "<system_context><artifact_action>Legacy report viewed</artifact_action></system_context>",
+            "system_event",
+            "<system_context><artifact_action>Report viewed</artifact_action></system_context>",
             1,
         ),
         _make_part("agent_text", "Done.", 2, call_id="a1"),
@@ -765,4 +763,4 @@ async def test_rebuild_history_replays_legacy_system_context_parts():
 
     assert len(history) == 3
     assert history[1]["role"].value == "user"
-    assert "Legacy report viewed" in history[1]["content"]
+    assert "Report viewed" in history[1]["content"]

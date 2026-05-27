@@ -309,7 +309,7 @@ async def _mark_active_execution_children_cancelled(
     conversation_id = root_parts[0].conversation_id
     # Cancellation cares about runtime execution state, not UI visibility:
     # rows whose turn was just cascade-replaced by a regenerate may still
-    # be ``running`` / ``processing`` and need their cancel tokens flipped.
+    # be queued/running and need their cancel tokens flipped.
     all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
     cancelled_count = 0
 
@@ -318,7 +318,7 @@ async def _mark_active_execution_children_cancelled(
             continue
         if not is_execution_request_part_type(part.part_type):
             continue
-        if part.status not in {"queued", "running", "processing"}:
+        if part.status not in {"queued", "running"}:
             continue
         try:
             child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()

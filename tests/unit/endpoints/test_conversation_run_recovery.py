@@ -36,3 +36,12 @@ def test_terminal_conversation_run_is_not_stale() -> None:
     )
 
     assert conversations._is_stale_conversation_run(run) is False
+
+
+def test_waiting_for_user_conversation_run_is_not_stale() -> None:
+    run = _run(
+        status="waiting_for_user",
+        updated_at=utc_now_naive() - conversations.STALE_CONVERSATION_RUN_AFTER - timedelta(days=1),
+    )
+
+    assert conversations._is_stale_conversation_run(run) is False

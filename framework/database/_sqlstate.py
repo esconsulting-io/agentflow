@@ -36,3 +36,19 @@ def sqlstate(exc: DBAPIError) -> str | None:
         if isinstance(code, str) and code:
             return code
     return None
+
+
+def constraint_name(exc: DBAPIError) -> str | None:
+    """Extract the Postgres constraint name from a SQLAlchemy DBAPIError."""
+    orig = getattr(exc, "orig", None)
+    for candidate in (orig, getattr(orig, "__cause__", None)):
+        if candidate is None:
+            continue
+        name = getattr(candidate, "constraint_name", None)
+        if isinstance(name, str) and name:
+            return name
+        diag = getattr(candidate, "diag", None)
+        name = getattr(diag, "constraint_name", None)
+        if isinstance(name, str) and name:
+            return name
+    return None

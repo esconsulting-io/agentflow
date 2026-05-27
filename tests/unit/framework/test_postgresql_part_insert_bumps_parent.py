@@ -20,6 +20,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic import ValidationError
 import pytest
 from sqlalchemy.dialects import postgresql
 
@@ -33,7 +34,7 @@ class _FakePartRow:
     def __init__(self, *, part_id: str, conversation_id: str) -> None:
         self.id = part_id
         self.conversation_id = conversation_id
-        self.part_type = "agent"
+        self.part_type = "agent_reasoning"
         self.seq = 1
         self.content = "hi"
         self.enrichment_data = None
@@ -49,8 +50,8 @@ class _FakePartRow:
         self.completed_at = datetime(2026, 4, 26, 12, 0)
         self.duration_ms = 0
         self.replaced_at = None
-        self.display_metadata = None
-        self.extra_metadata = None
+        self.display_metadata = {}
+        self.extra_metadata = {}
         self.feedback = None
         self.feedback_updated_at = None
 
@@ -58,9 +59,13 @@ class _FakePartRow:
 class _CapturingSession:
     """Record every execute() call so tests can verify the parent bump fires."""
 
-    def __init__(self, captured: list[dict[str, Any]], part_row: _FakePartRow | None) -> None:
+    def __init__(
+        self,
+        captured: list[dict[str, Any]],
+        part_row: _FakePartRow | dict[str, _FakePartRow] | None,
+    ) -> None:
         self._captured = captured
-        self._part_row = part_row
+        self._part_rows = part_row if isinstance(part_row, dict) else ({part_row.id: part_row} if part_row else {})
 
     async def __aenter__(self):
         return self
@@ -74,10 +79,12 @@ class _CapturingSession:
 
     async def execute(self, stmt, params=None):
         self._captured.append({"op": "execute", "stmt": stmt, "params": params})
+        sql = str(stmt)
+        first_row = SimpleNamespace(seq=2) if "RETURNING next_conversation_part_seq - 1 AS seq" in sql else None
 
         class _Result:
             def first(_self):
-                return None
+                return first_row
 
             def scalar_one_or_none(_self):
                 return None
@@ -92,21 +99,34 @@ class _CapturingSession:
         return _Result()
 
     async def get(self, model, key):
-        if self._part_row is not None and self._part_row.id == key:
-            return self._part_row
-        return None
+        return self._part_rows.get(key)
 
     async def commit(self):
         self._captured.append({"op": "commit"})
 
 
 class _SessionFactory:
-    def __init__(self, captured: list[dict[str, Any]], part_row: _FakePartRow | None) -> None:
+    def __init__(
+        self,
+        captured: list[dict[str, Any]],
+        part_row: _FakePartRow | dict[str, _FakePartRow] | None,
+    ) -> None:
         self._captured = captured
         self._part_row = part_row
 
     def __call__(self):
         return _CapturingSession(self._captured, self._part_row)
+
+
+def test_conversation_part_data_rejects_non_integer_seq():
+    with pytest.raises(ValidationError):
+        ConversationPartData(
+            id="part_bad_seq",
+            conversation_id="conv_1",
+            part_type="user",
+            seq=True,
+            content="hi",
+        )
 
 
 class _SubAgentHistorySession:
@@ -160,6 +180,17 @@ def _replay_version_executes(captured: list[dict[str, Any]]) -> list[dict[str, A
         if "UPDATE conversations" in sql and "replay_version = replay_version + 1" in sql:
             bumps.append(entry)
     return bumps
+
+
+def _seq_reservation_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    reservations: list[dict[str, Any]] = []
+    for entry in captured:
+        if entry.get("op") != "execute":
+            continue
+        sql = str(entry["stmt"])
+        if "UPDATE conversations" in sql and "next_conversation_part_seq" in sql:
+            reservations.append(entry)
+    return reservations
 
 
 @pytest.mark.asyncio
@@ -351,7 +382,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     assert response_row.id == "call_1__response"
     assert response_row.conversation_id == "conv_atomic"
     assert response_row.part_type == "tool_response"
-    assert response_row.seq == request_row.seq
+    assert response_row.seq == 2
     assert response_row.call_id == request_row.call_id
     assert response_row.parent_call_id == request_row.parent_call_id
     assert response_row.root_call_id == request_row.root_call_id
@@ -362,11 +393,13 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_atomic"
     assert isinstance(bump["params"]["now"], datetime)
+    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in str(bump["stmt"])
     # Tool-completion path must not touch ``last_message_at`` — the column
     # only moves on user-visible parts (the conditional CASE expression is
     # specific to ``create_conversation_part`` + ``update_conversation_part``).
     assert "last_message_at" not in str(bump["stmt"])
     assert len(_replay_version_executes(captured)) == 1
+    assert len(_seq_reservation_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -382,21 +415,102 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
         request_part_id="call_replaced",
         response_part_id="call_replaced__response",
         request_updates={"status": "completed"},
-        response_updates={"status": "completed"},
+        response_updates={"status": "completed", "seq": 44},
     )
 
     added_rows = [entry["obj"] for entry in captured if entry.get("op") == "add"]
     assert len(added_rows) == 1
     response_row = added_rows[0]
     assert response_row.id == "call_replaced__response"
+    assert response_row.seq == 44
     assert response_row.replaced_at == request_row.replaced_at
+    assert len(_seq_reservation_executes(captured)) == 0
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_atomic_preserves_existing_response_seq_on_retry():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_retry", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    response_row = _FakePartRow(part_id="call_retry__response", conversation_id="conv_atomic")
+    response_row.part_type = "tool_response"
+    response_row.seq = 9
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(
+        captured,
+        {
+            request_row.id: request_row,
+            response_row.id: response_row,
+        },
+    )
+
+    await db.complete_execution_part_atomic(
+        request_part_id=request_row.id,
+        response_part_id=response_row.id,
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed"},
+    )
+
+    assert response_row.seq == 9
+    assert len(_seq_reservation_executes(captured)) == 0
+    assert not [entry for entry in captured if entry.get("op") == "add"]
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_atomic_rejects_bad_response_seq_on_retry():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_bad_seq", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    response_row = _FakePartRow(part_id="call_bad_seq__response", conversation_id="conv_atomic")
+    response_row.part_type = "tool_response"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(
+        captured,
+        {
+            request_row.id: request_row,
+            response_row.id: response_row,
+        },
+    )
+
+    with pytest.raises(ValueError, match="seq must be an int"):
+        await db.complete_execution_part_atomic(
+            request_part_id=request_row.id,
+            response_part_id=response_row.id,
+            request_updates={"status": "completed"},
+            response_updates={"status": "completed", "seq": None},
+        )
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_atomic_rejects_string_completed_at():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_bad_timestamp", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=request_row)
+
+    with pytest.raises(ValueError, match="completed_at must be a datetime"):
+        await db.complete_execution_part_atomic(
+            request_part_id=request_row.id,
+            response_part_id="call_bad_timestamp__response",
+            request_updates={"status": "completed", "completed_at": "2026-04-26T12:30:00"},
+            response_updates={"status": "completed"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_reserve_conversation_part_seq_block_rejects_non_integer_block_size():
+    db = make_postgresql_db()
+
+    with pytest.raises(ValueError, match="block_size must be an integer"):
+        await db.reserve_conversation_part_seq_block("conv_atomic", block_size=True)
 
 
 @pytest.mark.asyncio
 async def test_update_conversation_part_can_bump_parent_updated_at():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
-    # _FakePartRow defaults part_type to "agent" — neither user nor
+    # _FakePartRow defaults part_type to ``agent_reasoning`` — neither user nor
     # ``agent_text``, so visibility must resolve False.
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
@@ -433,7 +547,7 @@ async def test_update_conversation_part_visible_part_bumps_last_message_at():
     part_row = _FakePartRow(part_id="seg_visible", conversation_id="conv_update_visible")
     part_row.part_type = "agent_text"
     part_row.parent_call_id = None
-    part_row.extra_metadata = None
+    part_row.extra_metadata = {}
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
@@ -558,8 +672,8 @@ async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_me
     part_row = _FakePartRow(part_id="seg_moderated", conversation_id="conv_moderate")
     part_row.part_type = "agent_text"
     part_row.parent_call_id = None
-    # Pre-state: visible (extra_metadata is None / no suppression flags).
-    part_row.extra_metadata = None
+    # Pre-state: visible (no suppression flags).
+    part_row.extra_metadata = {}
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
@@ -589,7 +703,6 @@ async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_me
         pytest.param({"extra_metadata": {"ui_hidden": "false"}}, id="ui_hidden_false_string"),
         # Producer strips the flag entirely.
         pytest.param({"extra_metadata": {}}, id="extra_metadata_emptied"),
-        pytest.param({"extra_metadata": None}, id="extra_metadata_nulled"),
     ],
 )
 @pytest.mark.asyncio
@@ -630,30 +743,18 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
 
 
 @pytest.mark.asyncio
-async def test_update_conversation_part_with_none_extra_metadata_does_not_npe():
-    """Regression: the previous revision relied on ``getattr(part, 'extra_metadata', None)``
-    as a defensive guard. After dropping the guard for direct attribute
-    access, a part whose ``extra_metadata`` is ``None`` must still flow
-    through the visibility predicate without raising. Visible if the rest
-    of the predicate clears.
-    """
+async def test_update_conversation_part_rejects_none_extra_metadata():
     captured: list[dict[str, Any]] = []
     part_row = _FakePartRow(part_id="seg_none_meta", conversation_id="conv_none_meta")
     part_row.part_type = "agent_text"
     part_row.parent_call_id = None
-    part_row.extra_metadata = None
+    part_row.extra_metadata = {}
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
-        "seg_none_meta",
-        {"content": "finalized reply", "status": "completed"},
-        touch_conversation=True,
-    )
-
-    bumps = _bump_executes(captured)
-    assert len(bumps) == 1
-    # Visibility resolves True (top-level agent_text, no suppression
-    # flags); the bump runs without an AttributeError on the None
-    # extra_metadata.
-    assert bumps[0]["params"]["is_visible"] is True
+    with pytest.raises(ValueError, match="extra_metadata must be a JSON object"):
+        await db.update_conversation_part(
+            "seg_none_meta",
+            {"extra_metadata": None},
+            touch_conversation=True,
+        )

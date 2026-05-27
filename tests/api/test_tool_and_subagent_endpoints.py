@@ -76,10 +76,7 @@ def test_registry(monkeypatch):
     async def _mock_get_settings_service():
         return _MockSettingsService()
 
-    async def _mock_get_max_seq(_conversation_id: str):
-        return 0
-
-    async def _mock_reserve_seq_block(_conversation_id: str, block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         _ = block_size
         return 0
 
@@ -144,8 +141,11 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_part", _mock_get_conversation_part)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_parts", _mock_get_conversation_parts)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "get_max_seq", _mock_get_max_seq)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(execution_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     try:
@@ -362,7 +362,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 5
 
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
@@ -374,7 +374,11 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
 
     InputCapturingSubAgent.captured_input = None
     InputCapturingSubAgent.captured_request_context = None
@@ -716,13 +720,17 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 17
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -800,7 +808,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 1
 
     # Capture the (user_id, agent_id) the recall paths see — the sub-agent's
@@ -819,7 +827,11 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
     monkeypatch.setattr(execution_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall)
 
@@ -896,7 +908,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 88
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -907,7 +919,11 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -956,7 +972,7 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
     add_user_message_part = AsyncMock(return_value=None)
-    reserve_seq_block = AsyncMock(return_value=88)
+    reserve_conversation_part_seq_block = AsyncMock(return_value=88)
 
     async def _mock_get_conversation(conversation_id: str):
         return types.SimpleNamespace(
@@ -973,7 +989,11 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        reserve_conversation_part_seq_block,
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -990,7 +1010,7 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
 
     assert resp.status_code == 409
     assert resp.json()["detail"] == "Conversation c_wrong_owner belongs to agent db-other-agent"
-    reserve_seq_block.assert_not_awaited()
+    reserve_conversation_part_seq_block.assert_not_awaited()
     add_user_message_part.assert_not_awaited()
 
 
@@ -1031,7 +1051,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 42
 
     monkeypatch.setattr(
@@ -1041,7 +1061,11 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
 
     SeqCapturingSubAgent.seen_initial_seq = None
     transport = ASGITransport(app=app)
@@ -1095,10 +1119,10 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 10
 
-    start_run = AsyncMock(return_value=("run-sub-cancel", "marker-sub-cancel"))
+    start_run = AsyncMock(return_value="run-sub-cancel")
     finish_run = AsyncMock(return_value=None)
     release_lock = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
@@ -1106,7 +1130,11 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
@@ -1134,9 +1162,6 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
 
     finish_run.assert_awaited_once_with(
         run_id="run-sub-cancel",
-        in_progress_marker_id="marker-sub-cancel",
-        conversation_id="c_sub_cancel",
-        user_id="auth0|test-user",
         status="cancelled",
         error_info={
             "error_type": "CancelledError",
@@ -1162,7 +1187,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    start_run = AsyncMock(return_value=("run-sub-stream-fail", "marker-sub-stream-fail"))
+    start_run = AsyncMock(return_value="run-sub-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
     release_sse_slot = Mock()
@@ -1203,9 +1228,6 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     release_sse_slot.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-sub-stream-fail",
-        in_progress_marker_id="marker-sub-stream-fail",
-        conversation_id="c_sub_stream_fail",
-        user_id="auth0|test-user",
         status="failed",
         error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
     )
@@ -1232,7 +1254,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     agent_id = test_registry.register(master)
 
     reserve_and_persist = AsyncMock(return_value=10)
-    start_run = AsyncMock(return_value=("run-sub-capacity", "marker-sub-capacity"))
+    start_run = AsyncMock(return_value="run-sub-capacity")
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
     monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
@@ -1278,13 +1300,17 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 11
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
 
     OverrideCapturingSubAgent.captured_kwargs = {}
     OverrideCapturingSubAgent.captured_tool_overrides = {}
@@ -1348,13 +1374,17 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 0
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
     NameOnlySalesforceSubAgent.captured_request_context = None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1495,7 +1525,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
             was_created=False, conversation=types.SimpleNamespace(id="conv-capacity")
         )
     )
-    start_run = AsyncMock(return_value=("run-tool-capacity", "marker-tool-capacity"))
+    start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
     monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
@@ -1647,7 +1677,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     master.register_tool(Tool(name="streaming_response_fail_tool", description="d", func=streaming_tool))
     agent_id = test_registry.register(master)
 
-    start_run = AsyncMock(return_value=("run-tool-stream-fail", "marker-tool-stream-fail"))
+    start_run = AsyncMock(return_value="run-tool-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
     release_sse_slot = Mock()
@@ -1680,9 +1710,6 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     release_sse_slot.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-tool-stream-fail",
-        in_progress_marker_id="marker-tool-stream-fail",
-        conversation_id="c_tool_stream_fail",
-        user_id="auth0|test-user",
         status="failed",
         error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
     )

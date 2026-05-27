@@ -967,7 +967,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             f"Invariant violation: sub-agent '{sub_agent_name}' missing instance after registration check."
         )
 
-    start_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
+    start_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
     root_call_id = build_call_id("scheduled_sleep_parent")
     sub_agent_call_id = build_call_id("scheduled_sleep_subagent")
 
@@ -1027,7 +1027,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         output_data = _coerce_output_data(sub_agent_result)
         is_error = isinstance(sub_agent_result, dict) and "error_message" in sub_agent_result
         if is_error:
-            terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+            terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
                 part_id=sub_agent_call_id,
                 output_data=output_data,
@@ -1042,7 +1042,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
                 f"sub_agent={sub_agent_name}): {sub_agent_result}"
             )
 
-        terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
+        terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
         await ExecutionService.complete_execution_part(
             part_id=sub_agent_call_id,
             output_data=output_data,
@@ -1072,7 +1072,9 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
     except Exception:
         if not part_completed:
             with contextlib.suppress(Exception):
-                terminal_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+                terminal_seq = await ConversationService.reserve_conversation_part_seq_block(
+                    conversation_id, block_size=1
+                )
                 await ExecutionService.complete_execution_part(
                     part_id=sub_agent_call_id,
                     output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
@@ -1140,7 +1142,7 @@ async def _persist_background_interaction_event(
 ) -> None:
     if event.type not in USER_INTERACTION_EVENT_TYPES:
         return
-    interaction_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    interaction_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     interaction_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
     await ExecutionService.record_interaction_event(
         conversation_id=conversation_id,
@@ -1409,7 +1411,7 @@ async def _finalize_background_job(
 
     if conversation_id:
         try:
-            response_seq = await ConversationService.reserve_seq_block(
+            response_seq = await ConversationService.reserve_conversation_part_seq_block(
                 conversation_id,
                 block_size=1,
             )

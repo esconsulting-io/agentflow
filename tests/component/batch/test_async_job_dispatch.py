@@ -273,7 +273,9 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
 async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(role, should_persist, monkeypatch):
     reserve_seq = AsyncMock(return_value=17)
     record_interaction = AsyncMock()
-    monkeypatch.setattr("framework.batch.processor.ConversationService.reserve_seq_block", reserve_seq)
+    monkeypatch.setattr(
+        "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block", reserve_seq
+    )
     monkeypatch.setattr("framework.batch.processor.ExecutionService.record_interaction_event", record_interaction)
 
     interaction = Event(

@@ -358,7 +358,7 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
     async def _get_database():
         return _FakeDB()
 
-    async def _reserve_seq_block(_conversation_id: str, block_size: int = 1):
+    async def _reserve_conversation_part_seq_block(_conversation_id: str, block_size: int = 1):
         assert block_size == 1
         return 42
 
@@ -366,8 +366,8 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
     monkeypatch.setattr("framework.database.connection.get_database", _get_database)
     monkeypatch.setattr("framework.services.conversation_service.get_database", _get_database)
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_seq_block",
-        _reserve_seq_block,
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        _reserve_conversation_part_seq_block,
     )
 
     try:

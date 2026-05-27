@@ -11,12 +11,14 @@ import uuid
 
 from sqlalchemy.exc import IntegrityError
 
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
     CONVERSATION_MARKER_SEVERITIES,
+    CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -31,6 +33,7 @@ from framework.database.base import (
     ConversationRecallMatch,
     ConversationRunData,
     dedupe_conversation_context_refs,
+    json_object_arg,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
@@ -69,12 +72,14 @@ def is_duplicate_conversation_part_error(exc: Exception) -> bool:
     """Return true when an exception chain points at an existing conversation part id."""
     cursor: Exception | None = exc
     while cursor is not None:
+        if (
+            isinstance(cursor, IntegrityError)
+            and sqlstate(cursor) == PG_UNIQUE_VIOLATION
+            and constraint_name(cursor) == "conversation_parts_pkey"
+        ):
+            return True
         message = str(cursor).lower()
-        if "duplicate key value violates unique constraint" in message and "conversation_parts" in message:
-            return True
         if "unique constraint failed: conversation_parts.id" in message:
-            return True
-        if "conversation_parts_pkey" in message:
             return True
         next_cause = cursor.__cause__
         cursor = next_cause if isinstance(next_cause, Exception) else None
@@ -101,23 +106,39 @@ class ConversationService:
             raise ValueError("scope_key must be a non-empty canonical string")
 
     @staticmethod
-    def _normalize_last_response_provider(provider: str | None) -> str | None:
-        if not isinstance(provider, str):
+    def _validate_last_response_provider(provider: Any) -> str:
+        if not isinstance(provider, str) or not provider:
+            raise ValueError("provider must be one of: openai, xai")
+        if provider != provider.strip():
+            raise ValueError("provider cannot include leading or trailing whitespace")
+        if provider not in ("openai", "xai"):
+            raise ValueError("provider must be one of: openai, xai")
+        return provider
+
+    @staticmethod
+    def _last_response_provider_filter(provider: str | None) -> str | None:
+        if provider is None:
             return None
-        normalized = provider.strip()
-        if normalized not in ("openai", "xai"):
-            return None
-        return normalized
+        return ConversationService._validate_last_response_provider(provider)
+
+    @staticmethod
+    def _validate_last_response_id(response_id: Any) -> str:
+        if not isinstance(response_id, str) or not response_id:
+            raise ValueError("response_id must be a non-empty string")
+        if response_id != response_id.strip():
+            raise ValueError("response_id cannot include leading or trailing whitespace")
+        return response_id
 
     @staticmethod
     def _deserialize_last_response_state(value: Any) -> tuple[str, str] | None:
         if not isinstance(value, dict):
             return None
-        provider = ConversationService._normalize_last_response_provider(value.get("provider"))
-        response_id = value.get("response_id")
-        if provider is None or not isinstance(response_id, str) or not response_id.strip():
+        try:
+            provider = ConversationService._validate_last_response_provider(value.get("provider"))
+            response_id = ConversationService._validate_last_response_id(value.get("response_id"))
+        except ValueError:
             return None
-        return provider, response_id.strip()
+        return provider, response_id
 
     @staticmethod
     def _get_scoped_metadata_value(metadata: Mapping[str, Any], collection_key: str, scope_key: str) -> Any:
@@ -152,7 +173,7 @@ class ConversationService:
             owner_user_id=owner_user_id,
             title=title or "New Conversation",
             agent_id=agent_id,
-            metadata=metadata or {},
+            metadata=json_object_arg(metadata, "metadata"),
             origin_type=origin_type,
             origin_id=origin_id,
             origin_metadata=origin_metadata,
@@ -203,10 +224,15 @@ class ConversationService:
                 unknown_fields = set(ref) - _CONTEXT_REF_INPUT_FIELDS
                 if unknown_fields:
                     raise ValueError(f"Conversation context ref contains unsupported keys: {sorted(unknown_fields)}")
+                ref_payload = dict(ref)
+                if ref_payload.get("metadata") is None:
+                    ref_payload.pop("metadata", None)
+                elif not isinstance(ref_payload["metadata"], dict):
+                    raise ValueError("Conversation context ref metadata must be a JSON object")
                 prepared.append(
                     ConversationContextRefData(
                         conversation_id=conversation_id,
-                        **dict(ref),
+                        **ref_payload,
                     )
                 )
                 continue
@@ -566,20 +592,11 @@ class ConversationService:
         return statuses.get(conversation_id)
 
     @staticmethod
-    async def get_max_seq(conversation_id: str) -> int:
-        """Reserve and return the next sequence number for a conversation.
-
-        This delegates to the same atomic sequence counter used by live execution,
-        avoiding non-deterministic scans of historical parts.
-        """
-        return await ConversationService.reserve_seq_block(conversation_id, block_size=1)
-
-    @staticmethod
-    async def reserve_seq_block(conversation_id: str, block_size: int | None = None) -> int:
+    async def reserve_conversation_part_seq_block(conversation_id: str, block_size: int | None = None) -> int:
         """Atomically reserve a contiguous seq block and return its starting seq."""
         db = await get_database()
-        size = block_size or ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-        return await db.reserve_conversation_seq_block(conversation_id, size)
+        size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
+        return await db.reserve_conversation_part_seq_block(conversation_id, size)
 
     # ── conversation_runs lifecycle methods ──
 
@@ -608,7 +625,7 @@ class ConversationService:
                 status=status,
                 started_at=now,
                 updated_at=now,
-                metadata=metadata or {},
+                metadata=json_object_arg(metadata, "metadata"),
             )
         )
 
@@ -631,7 +648,6 @@ class ConversationService:
         status: str | None = None,
         error_info: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
-        last_heartbeat_at: datetime | None = None,
     ) -> ConversationRunData | None:
         """Update a conversation run lifecycle row."""
         updates: dict[str, Any] = {}
@@ -643,13 +659,17 @@ class ConversationService:
         if error_info is not None:
             updates["error_info"] = error_info
         if metadata is not None:
-            updates["metadata"] = metadata
-        if last_heartbeat_at is not None:
-            updates["last_heartbeat_at"] = last_heartbeat_at
+            updates["metadata"] = json_object_arg(metadata, "metadata")
         if not updates:
             return await ConversationService.get_run(run_id)
         db = await get_database()
         return await db.update_conversation_run(run_id, updates)
+
+    @staticmethod
+    async def touch_run(run_id: str) -> ConversationRunData | None:
+        """Refresh a run's ``updated_at`` freshness signal."""
+        db = await get_database()
+        return await db.update_conversation_run(run_id, {})
 
     @staticmethod
     async def list_runs(
@@ -716,7 +736,8 @@ class ConversationService:
         marker_id: str | None = None,
     ) -> ConversationMarkerData:
         """Create a filterable conversation marker."""
-        ConversationService._validate_marker(kind=kind, state=state, severity=severity)
+        ConversationService._validate_marker(kind=kind, state=state, severity=severity, source_type=source_type)
+        marker_value = json_object_arg(value, "value")
         now = utc_now_naive()
         db = await get_database()
         return await db.create_conversation_marker(
@@ -729,7 +750,7 @@ class ConversationService:
                 source_type=source_type,
                 source_id=source_id,
                 severity=severity,
-                value=value or {},
+                value=marker_value,
                 created_at=now,
                 updated_at=now,
             )
@@ -763,7 +784,7 @@ class ConversationService:
         if severity is not None:
             updates["severity"] = severity
         if value is not None:
-            updates["value"] = value
+            updates["value"] = json_object_arg(value, "value")
         if resolved_at is not None:
             updates["resolved_at"] = resolved_at
         if clear_resolved_at:
@@ -840,11 +861,19 @@ class ConversationService:
         )
 
     @staticmethod
-    def _validate_marker(*, kind: str, state: str, severity: str | None) -> None:
+    def _validate_marker(
+        *,
+        kind: str,
+        state: str,
+        severity: str | None,
+        source_type: str | None = None,
+    ) -> None:
         if kind not in CONVERSATION_MARKER_KINDS:
             raise ValueError(f"Unsupported conversation marker kind: {kind}")
         if state not in CONVERSATION_MARKER_STATES:
             raise ValueError(f"Unsupported conversation marker state: {state}")
+        if source_type is not None and source_type not in CONVERSATION_MARKER_SOURCE_TYPES:
+            raise ValueError(f"Unsupported conversation marker source_type: {source_type}")
         if severity is not None and severity not in CONVERSATION_MARKER_SEVERITIES:
             raise ValueError(f"Unsupported conversation marker severity: {severity}")
 
@@ -881,7 +910,7 @@ class ConversationService:
                 enrichment_data=persisted_enrichment_data,
                 root_call_id=root_call_id,
                 parent_call_id=parent_call_id,
-                extra_metadata=extra_metadata,
+                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
                 started_at=utc_now_naive(),
             )
         )
@@ -899,7 +928,7 @@ class ConversationService:
         part_id: str | None = None,
     ) -> ConversationPartData:
         """Persist a parent-authored user turn inside a sub-agent execution scope."""
-        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         return await ConversationService.add_user_message_part(
             conversation_id=conversation_id,
             content=content,
@@ -941,18 +970,19 @@ class ConversationService:
         is ``<system_events>``.
         """
         db = await get_database()
+        metadata = json_object_arg(extra_metadata, "extra_metadata")
         existing = await db.update_conversation_part(
             part_id,
             {
                 "content": content,
-                "extra_metadata": extra_metadata,
+                "extra_metadata": metadata,
                 "completed_at": utc_now_naive(),
             },
             touch_conversation=True,
         )
         if existing:
             return existing
-        seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         try:
             return await db.create_conversation_part(
                 ConversationPartData(
@@ -961,7 +991,7 @@ class ConversationService:
                     part_type=SYSTEM_EVENT_PART_TYPE,
                     seq=seq,
                     content=content,
-                    extra_metadata=extra_metadata,
+                    extra_metadata=metadata,
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
                     started_at=utc_now_naive(),
@@ -972,7 +1002,7 @@ class ConversationService:
                 part_id,
                 {
                     "content": content,
-                    "extra_metadata": extra_metadata,
+                    "extra_metadata": metadata,
                     "completed_at": utc_now_naive(),
                 },
                 touch_conversation=True,
@@ -1282,7 +1312,7 @@ class ConversationService:
         if state is None:
             return None
         stored_provider, response_id = state
-        requested_provider = ConversationService._normalize_last_response_provider(provider)
+        requested_provider = ConversationService._last_response_provider_filter(provider)
         if requested_provider is not None and stored_provider != requested_provider:
             return None
         return response_id
@@ -1308,7 +1338,7 @@ class ConversationService:
         if state is None:
             return None
         stored_provider, response_id = state
-        requested_provider = ConversationService._normalize_last_response_provider(provider)
+        requested_provider = ConversationService._last_response_provider_filter(provider)
         if requested_provider is not None and stored_provider != requested_provider:
             return None
         return response_id
@@ -1320,17 +1350,14 @@ class ConversationService:
         provider: str,
     ) -> None:
         """Persist the latest Responses API response_id for a conversation."""
-        if not isinstance(response_id, str) or not response_id.strip():
-            raise ValueError("response_id must be a non-empty string")
-        normalized_provider = ConversationService._normalize_last_response_provider(provider)
-        if normalized_provider is None:
-            raise ValueError("provider must be one of: openai, xai")
+        response_id = ConversationService._validate_last_response_id(response_id)
+        provider = ConversationService._validate_last_response_provider(provider)
         await ConversationService.update_conversation(
             conversation_id,
             metadata={
                 ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-                    "provider": normalized_provider,
-                    "response_id": response_id.strip(),
+                    "provider": provider,
+                    "response_id": response_id,
                 }
             },
         )
@@ -1344,19 +1371,16 @@ class ConversationService:
     ) -> None:
         """Persist the latest Responses API response_id for a scoped agent history."""
         ConversationService._validate_scope_key(scope_key)
-        if not isinstance(response_id, str) or not response_id.strip():
-            raise ValueError("response_id must be a non-empty string")
-        normalized_provider = ConversationService._normalize_last_response_provider(provider)
-        if normalized_provider is None:
-            raise ValueError("provider must be one of: openai, xai")
+        response_id = ConversationService._validate_last_response_id(response_id)
+        provider = ConversationService._validate_last_response_provider(provider)
         db = await get_database()
         await db.set_scoped_conversation_metadata(
             conversation_id=conversation_id,
             collection_key=ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
             scope_key=scope_key,
             value={
-                "provider": normalized_provider,
-                "response_id": response_id.strip(),
+                "provider": provider,
+                "response_id": response_id,
             },
         )
 

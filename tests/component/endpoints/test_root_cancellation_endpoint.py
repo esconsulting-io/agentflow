@@ -63,7 +63,7 @@ class _FakeDb:
                 call_id="sub_call_1",
                 root_call_id="root_call_1",
                 part_type="sub_agent_request",
-                status="processing",
+                status="queued",
             ),
             SimpleNamespace(
                 id="tool_call_done",

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -26,6 +30,54 @@ class CollectingSink:
 async def _events(*events: Any):
     for event in events:
         yield event
+
+
+@pytest.mark.asyncio
+async def test_start_conversation_run_does_not_create_lifecycle_marker(monkeypatch) -> None:
+    create_run = AsyncMock(return_value=SimpleNamespace(id="run_123"))
+    create_marker = AsyncMock()
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_run", create_run)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
+
+    run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+        conversation_id="conv_123",
+        message_id="msg_123",
+        root_call_id="root_123",
+        user_id="auth0|u",
+        agent_id="agent_123",
+        stream=True,
+        origin_type="user_chat",
+    )
+
+    assert run_id == "run_123"
+    create_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypatch) -> None:
+    update_run = AsyncMock(return_value=None)
+    create_marker = AsyncMock()
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
+
+    await agent_chat_runtime.finish_conversation_run_best_effort(
+        run_id="run_123",
+        status="failed",
+        error_info={"error_type": "ToolError"},
+    )
+
+    update_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
+    create_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_touch_conversation_run_refreshes_run_timestamp(monkeypatch) -> None:
+    touch_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "touch_run", touch_run)
+
+    await agent_chat_runtime.touch_conversation_run_best_effort("run_123")
+
+    touch_run.assert_awaited_once_with("run_123")
 
 
 def test_error_info_from_event_preserves_explicit_empty_message() -> None:
@@ -212,7 +264,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         request_lock_key=("conv_123", "msg_123"),
         request_lock_owner_token="owner-token",
         conversation_run_id="run_123",
-        in_progress_marker_id="marker_123",
     )
 
     assert result.status == "completed"
@@ -226,6 +277,108 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(monkeypatch) -> None:
+    async def delayed_terminal_event():
+        await asyncio.sleep(0.02)
+        yield Event(EventType.END, call_id="root", content={"result": "ok"})
+
+    async def finish_run(**_kwargs: Any) -> None:
+        return None
+
+    async def release_lock(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def record_marker(**_kwargs: Any) -> None:
+        return None
+
+    touch_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "touch_run", touch_run)
+    monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
+    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
+    monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
+
+    await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=delayed_terminal_event(),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        request_lock_acquired=False,
+        request_lock_key=None,
+        request_lock_owner_token=None,
+        conversation_run_id="run_123",
+    )
+
+    assert touch_run.await_count >= 1
+    touch_run.assert_awaited_with("run_123")
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(monkeypatch) -> None:
+    touch_started = asyncio.Event()
+    touch_cancelled = asyncio.Event()
+    release_touch = asyncio.Event()
+    finalized: dict[str, Any] = {}
+
+    async def delayed_terminal_event():
+        await asyncio.sleep(0.02)
+        yield Event(EventType.END, call_id="root", content={"result": "ok"})
+
+    async def hung_touch_run(_run_id: str | None) -> None:
+        touch_started.set()
+        try:
+            await release_touch.wait()
+        except asyncio.CancelledError:
+            touch_cancelled.set()
+            await release_touch.wait()
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    async def release_lock(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def record_marker(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", hung_touch_run)
+    monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
+    monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
+    monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
+
+    result = await asyncio.wait_for(
+        agent_chat_runtime.consume_agent_chat_stream(
+            event_generator=delayed_terminal_event(),
+            sink=CollectingSink(),
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            tenant_name="tenant-a",
+            agent_id="agent_123",
+            root_call_id="root",
+            request_lock_acquired=False,
+            request_lock_key=None,
+            request_lock_owner_token=None,
+            conversation_run_id="run_123",
+        ),
+        timeout=0.2,
+    )
+    release_touch.set()
+    await asyncio.sleep(0)
+
+    assert result.status == "completed"
+    assert finalized["status"] == "completed"
+    assert touch_started.is_set()
+    assert touch_cancelled.is_set()
 
 
 @pytest.mark.asyncio
@@ -263,7 +416,6 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
         request_lock_key=None,
         request_lock_owner_token=None,
         conversation_run_id="run_123",
-        in_progress_marker_id="marker_123",
     )
 
     assert result.status == "completed"

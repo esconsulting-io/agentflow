@@ -143,8 +143,6 @@ def test_is_user_visible_part_excludes_sub_agent_scope() -> None:
         "sub_agent_request",
         "sub_agent_response",
         "system_event",
-        "system_context",
-        "system",
         None,
     ],
 )

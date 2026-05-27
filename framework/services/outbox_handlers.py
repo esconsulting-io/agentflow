@@ -37,13 +37,14 @@ exponential backoff handles transient faults.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, sqlstate
+from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_service import ExecutionService
@@ -61,10 +62,12 @@ def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str
     """
     code = sqlstate(exc)
     if code == PG_UNIQUE_VIOLATION:
-        # PK collision on caller-supplied part_id — a prior apply already
-        # committed this row. Idempotent success.
-        logger.debug(f"{handler} idempotent no-op (part_id={payload.get('part_id')!r})")
-        return True
+        if constraint_name(exc) == "conversation_parts_pkey":
+            # PK collision on caller-supplied part_id — a prior apply already
+            # committed this row. Idempotent success.
+            logger.debug(f"{handler} idempotent no-op (part_id={payload.get('part_id')!r})")
+            return True
+        return False
     if code == PG_FOREIGN_KEY_VIOLATION:
         # Referenced conversation row is gone. Retrying can't resurrect it;
         # drop the write so the outbox stops churning. Safe because
@@ -134,14 +137,37 @@ _LLM_USAGE_OPTIONAL_COLUMNS: tuple[str, ...] = (
 )
 
 
+def _outbox_datetime(value: Any, field_name: str) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Outbox {field_name} must be an ISO datetime string")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"Outbox {field_name} must be an ISO datetime string") from exc
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Outbox {field_name} must be a JSON object")
+    return value
+
+
 async def _complete_execution_part(payload: dict[str, Any]) -> None:
+    extra_metadata = None
+    if payload.get("extra_metadata") is not None:
+        extra_metadata = _outbox_json_object(payload["extra_metadata"], "extra_metadata")
     await ExecutionService.complete_execution_part(
         part_id=payload["part_id"],
         output_data=payload.get("output_data"),
         error_info=payload.get("error_info"),
         status=payload.get("status", "completed"),
         seq=payload.get("seq"),
-        extra_metadata=payload.get("extra_metadata"),
+        extra_metadata=extra_metadata,
     )
 
 
@@ -159,10 +185,10 @@ async def _record_agent_text_segment(payload: dict[str, Any]) -> None:
             root_call_id=payload.get("root_call_id"),
             content=payload["content"],
             seq=payload["seq"],
-            extra_metadata=payload.get("extra_metadata"),
+            extra_metadata=_outbox_json_object(payload.get("extra_metadata"), "extra_metadata"),
             part_id=payload.get("part_id"),
-            started_at=payload.get("started_at"),
-            completed_at=payload.get("completed_at"),
+            started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
         )
     except IntegrityError as exc:
         if not _absorb_integrity_error(exc, "record_agent_text_segment", payload):
@@ -180,7 +206,7 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any]) -> None:
     if seq is None:
         fallback = payload.get("fallback_content_seq")
         seq = max(fallback - 1, 0) if isinstance(fallback, int) else 0
-    extra_metadata = dict(payload.get("extra_metadata") or {})
+    extra_metadata = dict(_outbox_json_object(payload.get("extra_metadata"), "extra_metadata"))
     extra_metadata.setdefault("show_in_timeline", bool(payload.get("parent_call_id")))
     try:
         await ExecutionService.record_agent_reasoning_segment(
@@ -192,8 +218,8 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any]) -> None:
             seq=seq,
             extra_metadata=extra_metadata,
             part_id=payload.get("part_id"),
-            started_at=payload.get("started_at"),
-            completed_at=payload.get("completed_at"),
+            started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
         )
     except IntegrityError as exc:
         if not _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):

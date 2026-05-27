@@ -103,7 +103,7 @@ class Conversation(Base):
     owner_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     title = Column(String(500))
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
-    extra_metadata = Column(JSONB)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     origin_type = Column(String(64), nullable=True)
     origin_id = Column(String(255), nullable=True)
     origin_metadata = Column(JSONB, nullable=True)
@@ -115,6 +115,7 @@ class Conversation(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     replay_version = Column(BigInteger, nullable=False, server_default="0")
+    next_conversation_part_seq = Column(Integer, nullable=False, server_default="0")
 
     # Relationships
     agent = orm_relationship("Agent", back_populates="conversations")
@@ -147,6 +148,7 @@ class Conversation(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_conversations_extra_metadata_object"),
         CheckConstraint(
             "origin_type IS NULL OR origin_type IN ("
             "'user_chat', "
@@ -259,13 +261,17 @@ class ConversationContextRef(Base):
     ref_id = Column(String(255), nullable=False)
     relationship = Column(String(64), nullable=False, server_default="related")
     label = Column(String(255), nullable=True)
-    extra_metadata = Column(JSONB, nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     conversation = orm_relationship("Conversation", back_populates="conversation_context_refs")
 
     __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(extra_metadata) = 'object'",
+            name="check_conversation_context_refs_extra_metadata_object",
+        ),
         Index(
             "uq_conversation_context_refs_ref",
             "conversation_id",
@@ -446,13 +452,16 @@ class ConversationRun(Base):
     started_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     completed_at = Column(DateTime, nullable=True)
-    last_heartbeat_at = Column(DateTime, nullable=True)
     error_info = Column(JSONB, nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
 
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
     __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(extra_metadata) = 'object'",
+            name="check_conversation_runs_extra_metadata_object",
+        ),
         CheckConstraint(
             "status IN ('queued', 'running', 'waiting_for_user', 'completed', 'failed', 'cancelled')",
             name="check_conversation_run_status",
@@ -477,7 +486,7 @@ class ConversationRun(Base):
 
 
 class ConversationMarker(Base):
-    """Filterable inbox/action/read/status marker for a conversation."""
+    """Filterable inbox/action marker for a conversation."""
 
     __tablename__ = "conversation_markers"
     __mapper_args__ = {"eager_defaults": True}
@@ -490,7 +499,7 @@ class ConversationMarker(Base):
     source_type = Column(String(64), nullable=True)
     source_id = Column(String(255), nullable=True)
     severity = Column(String(32), nullable=True)
-    value = Column(JSONB, nullable=False, default=dict)
+    value = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     resolved_at = Column(DateTime, nullable=True)
@@ -498,27 +507,16 @@ class ConversationMarker(Base):
     conversation = orm_relationship("Conversation", back_populates="conversation_markers")
 
     __table_args__ = (
+        CheckConstraint("jsonb_typeof(value) = 'object'", name="check_conversation_markers_value_object"),
         CheckConstraint(
-            "kind IN ("
-            "'pinned', "
-            "'archived', "
-            "'muted', "
-            "'snoozed', "
-            "'dismissed', "
-            "'notification_level', "
-            "'needs_reply', "
-            "'needs_approval', "
-            "'needs_review', "
-            "'blocked', "
-            "'scheduled', "
-            "'failed', "
-            "'cancelled', "
-            "'in_progress', "
-            "'complete'"
-            ")",
+            "kind IN ('needs_approval', 'needs_reply', 'needs_review')",
             name="check_conversation_marker_kind",
         ),
         CheckConstraint("state IN ('active', 'resolved')", name="check_conversation_marker_state"),
+        CheckConstraint(
+            "source_type IS NULL OR source_type IN ('approval_request', 'question_request', 'artifact')",
+            name="check_conversation_marker_source_type",
+        ),
         CheckConstraint(
             "severity IS NULL OR severity IN ('info', 'warning', 'error')",
             name="check_conversation_marker_severity",
@@ -643,8 +641,8 @@ class ConversationPart(Base):
     # remain unfiltered so token spend and tool completions survive.
     replaced_at = Column(DateTime, nullable=True)
 
-    display_metadata = Column(JSONB)  # UI hints (icon, colors, animation)
-    extra_metadata = Column(JSONB)  # Catch-all (llm_params, sources, citations, etc.)
+    display_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
     feedback_updated_at = Column(DateTime)
 
@@ -654,9 +652,16 @@ class ConversationPart(Base):
     # Constraints and indexes
     __table_args__ = (
         CheckConstraint(
+            "jsonb_typeof(display_metadata) = 'object'",
+            name="check_conversation_parts_display_metadata_object",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(extra_metadata) = 'object'",
+            name="check_conversation_parts_extra_metadata_object",
+        ),
+        CheckConstraint(
             "part_type IN ("
             "'user', "
-            "'system', "
             "'agent_text', "
             "'agent_reasoning', "
             "'tool_request', "
@@ -686,7 +691,7 @@ class ConversationPart(Base):
         ),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="check_part_duration_positive"),
         Index("idx_cp_conversation_id", "conversation_id"),
-        Index("idx_cp_conversation_seq", "conversation_id", "seq"),
+        Index("idx_cp_conversation_seq", "conversation_id", "seq", unique=True),
         Index("idx_cp_parent_call_id", "parent_call_id"),
         Index("idx_cp_root_call_id", "root_call_id"),
         Index("idx_cp_call_id", "call_id"),

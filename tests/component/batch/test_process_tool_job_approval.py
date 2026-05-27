@@ -35,7 +35,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
     tool = ApprovalThenSuccessTool()
     seq_counter = {"value": 10}
 
-    async def _reserve_seq_block(_conversation_id: str, block_size: int = 1):
+    async def _reserve_conversation_part_seq_block(_conversation_id: str, block_size: int = 1):
         start = seq_counter["value"]
         seq_counter["value"] += block_size
         return start
@@ -48,8 +48,8 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.record_interaction_event", new=AsyncMock()) as record_event,
         patch(
-            "framework.batch.processor.ConversationService.reserve_seq_block",
-            new=AsyncMock(side_effect=_reserve_seq_block),
+            "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block",
+            new=AsyncMock(side_effect=_reserve_conversation_part_seq_block),
         ),
         patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):
@@ -89,7 +89,10 @@ async def test_process_tool_job_continues_when_interaction_projection_fails():
             "framework.batch.processor.ExecutionService.record_interaction_event",
             new=AsyncMock(side_effect=Exception("projection unavailable")),
         ),
-        patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(return_value=10)),
+        patch(
+            "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block",
+            new=AsyncMock(return_value=10),
+        ),
         patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):
         await process_tool_job(
@@ -122,7 +125,10 @@ async def test_process_tool_job_triggers_followup_when_display_label_lookup_fail
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch("framework.batch.processor.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch("framework.batch.processor.ExecutionService.record_interaction_event", new=AsyncMock()),
-        patch("framework.batch.processor.ConversationService.reserve_seq_block", new=AsyncMock(return_value=10)),
+        patch(
+            "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block",
+            new=AsyncMock(return_value=10),
+        ),
         patch("framework.batch.processor.get_database", new=AsyncMock(side_effect=ConnectionError("db down"))),
         patch("framework.batch.processor._trigger_agent_background_followup", new=AsyncMock()) as trigger_followup,
     ):

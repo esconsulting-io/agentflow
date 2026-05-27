@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
+from framework.services.conversation_service import is_duplicate_conversation_part_error
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -21,12 +23,27 @@ class _FakeAgent:
             yield None
 
 
-def _duplicate_part_error(part_id: str) -> IntegrityError:
+class _FakePgIntegrityOrig(Exception):
+    def __init__(self, *, constraint_name: str) -> None:
+        super().__init__("duplicate key")
+        self.pgcode = PG_UNIQUE_VIOLATION
+        self.constraint_name = constraint_name
+
+
+def _duplicate_part_error(part_id: str, *, constraint_name: str = "conversation_parts_pkey") -> IntegrityError:
     return IntegrityError(
         statement="INSERT INTO conversation_parts ...",
         params={"part_id": part_id},
-        orig=Exception('duplicate key value violates unique constraint "conversation_parts_pkey"'),
+        orig=_FakePgIntegrityOrig(constraint_name=constraint_name),
     )
+
+
+def test_duplicate_conversation_part_classifier_only_absorbs_primary_key_conflicts():
+    pkey_error = _duplicate_part_error("msg_seed", constraint_name="conversation_parts_pkey")
+    seq_error = _duplicate_part_error("msg_seed", constraint_name="idx_cp_conversation_seq")
+
+    assert is_duplicate_conversation_part_error(pkey_error) is True
+    assert is_duplicate_conversation_part_error(seq_error) is False
 
 
 @pytest.mark.asyncio
@@ -43,7 +60,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
             new=AsyncMock(return_value=([{"role": "assistant", "content": "Pick one."}], [7])),
         ) as history_mock,
         patch(
-            "framework.services.agent_follow_up_service.ConversationService.reserve_seq_block",
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -118,7 +135,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
             new=AsyncMock(return_value=([], [])),
         ),
         patch(
-            "framework.services.agent_follow_up_service.ConversationService.reserve_seq_block",
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -161,7 +178,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
             new=AsyncMock(return_value=([{"role": "user", "content": "Background job finished"}], [7])),
         ),
         patch(
-            "framework.services.agent_follow_up_service.ConversationService.reserve_seq_block",
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -206,7 +223,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
             ),
         ),
         patch(
-            "framework.services.agent_follow_up_service.ConversationService.reserve_seq_block",
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(

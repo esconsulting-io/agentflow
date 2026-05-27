@@ -164,7 +164,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
                 ref_id="acc_1",
                 relationship="primary",
                 label=None,
-                metadata=None,
+                metadata={},
             ),
             ConversationContextRefData(
                 conversation_id="conv_1",
@@ -181,5 +181,5 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     assert captured["deleted"] == [dropped_ref]
     assert len(captured["added"]) == 1
     assert kept_ref.label is None
-    assert kept_ref.extra_metadata is None
+    assert kept_ref.extra_metadata == {}
     assert {ref.ref_id for ref in refs} == {"acc_1", "contact_1"}

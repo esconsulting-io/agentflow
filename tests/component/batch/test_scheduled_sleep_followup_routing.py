@@ -183,7 +183,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
             new=AsyncMock(return_value=fake_main_agent),
         ),
         patch(
-            "framework.batch.processor.ConversationService.reserve_seq_block",
+            "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(side_effect=[10, 20]),
         ),
         patch(

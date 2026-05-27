@@ -1252,9 +1252,9 @@ async def recover_stale_async_jobs(
                                 sa.text(
                                     """
                                     UPDATE conversations
-                                    SET next_seq = next_seq + 1
+                                    SET next_conversation_part_seq = next_conversation_part_seq + 1
                                     WHERE id = :conversation_id
-                                    RETURNING next_seq - 1 AS reserved_seq
+                                    RETURNING next_conversation_part_seq - 1 AS reserved_seq
                                     """
                                 ),
                                 {"conversation_id": conversation_id.strip()},
@@ -1306,8 +1306,8 @@ async def recover_stale_async_jobs(
                                         :started_at,
                                         :completed_at,
                                         :duration_ms,
-                                        NULL,
-                                        NULL
+                                        '{}'::jsonb,
+                                        '{}'::jsonb
                                     )
                                     ON CONFLICT (id) DO UPDATE
                                     SET seq = EXCLUDED.seq,

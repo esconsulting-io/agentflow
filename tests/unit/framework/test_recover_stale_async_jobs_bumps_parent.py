@@ -178,7 +178,7 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
     #   3. UPDATE batch_jobs ... terminal               -> rowcount=1
     #   4. UPDATE conversation_parts ... status          -> ()
     #   5. SELECT conversation_parts (request_row)        -> request_part_row
-    #   6. UPDATE conversations SET next_seq             -> reserved seq=42
+    #   6. UPDATE conversations next_conversation_part_seq -> reserved seq=42
     #   7. INSERT INTO conversation_parts (response row) -> ()
     #   8. UPDATE conversations updated_at + replay      -> rowcount=1  <-- under test
     results: list[Any] = [
@@ -187,7 +187,7 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
         _RowcountResult(1),  # UPDATE batch_jobs terminal
         _EmptyResult(),  # UPDATE conversation_parts status
         _RowsResult([_request_part_row(conversation_id=conversation_id, call_id=tool_call_id)]),  # SELECT request_row
-        _RowsResult([SimpleNamespace(reserved_seq=42)]),  # UPDATE conversations next_seq RETURNING
+        _RowsResult([SimpleNamespace(reserved_seq=42)]),  # UPDATE conversations seq RETURNING
         _EmptyResult(),  # INSERT conversation_parts response
         _RowcountResult(1),  # UPDATE conversations updated_at + replay_version
     ]
@@ -214,6 +214,12 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
     sql = str(bump["stmt"])
     assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in sql
     assert "last_message_at" not in sql
+
+    insert_call = next(entry for entry in session.calls if "INSERT INTO conversation_parts" in str(entry["stmt"]))
+    insert_sql = str(insert_call["stmt"])
+    assert "'{}'::jsonb" in insert_sql
+    assert "display_metadata" in insert_sql
+    assert "extra_metadata" in insert_sql
 
     # And the bump must be issued *after* the INSERT of the response part so a
     # mid-recovery crash never leaves a dangling response without the sort tick.

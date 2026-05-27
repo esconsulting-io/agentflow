@@ -9,9 +9,9 @@ to add backend abstractions without a second concrete implementation.
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from framework.models.enums import ExecutionType
 
@@ -34,6 +34,7 @@ ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 CONVERSATION_RUN_OPEN_STATUSES = ("queued", "running", "waiting_for_user")
 CONVERSATION_RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CONVERSATION_RUN_STATUSES = frozenset((*CONVERSATION_RUN_OPEN_STATUSES, *CONVERSATION_RUN_TERMINAL_STATUSES))
+ConversationRunStatus: TypeAlias = Literal["queued", "running", "waiting_for_user", "completed", "failed", "cancelled"]
 CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR = "\x1e"
 CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 # Drives ``ConversationData.has_active_generation`` (list/timeline/metadata API): true when
@@ -44,6 +45,7 @@ CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR = "\x1f"
 CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
 CONVERSATION_ATTENTION_PRIORITIES = ("needs_approval", "needs_reply", "needs_review")
 CONVERSATION_ATTENTION_STATUSES = frozenset((*CONVERSATION_ATTENTION_PRIORITIES, "none"))
+ConversationAttentionStatus: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review", "none"]
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
@@ -56,10 +58,21 @@ CONVERSATION_ORIGIN_TYPES = frozenset(
         SLACK_THREAD_ORIGIN_TYPE,
     }
 )
+ConversationOriginType: TypeAlias = Literal[
+    "user_chat",
+    "embedded_chat",
+    "workflow_chat",
+    "system_chat",
+    "direct_tool_chat",
+    "direct_sub_agent_chat",
+    "slack_thread",
+]
 CONVERSATION_GRANT_GRANTEE_TYPES = frozenset({"user", "tenant"})
+ConversationGrantGranteeType: TypeAlias = Literal["user", "tenant"]
 # ``owner`` is an access-check level and response value, not a shareable API
 # grant level. Owner rows are lifecycle-owned by conversation creation.
 CONVERSATION_GRANT_ACCESS_LEVELS = frozenset({"owner", "editor", "viewer"})
+ConversationGrantAccessLevel: TypeAlias = Literal["owner", "editor", "viewer"]
 CONVERSATION_GRANT_ACCESS_ORDER = {"viewer": 0, "editor": 1, "owner": 2}
 CONVERSATION_TENANT_GRANTEE_ID = "*"
 CONVERSATION_OWNER_GRANT_SOURCE = "owner"
@@ -69,27 +82,27 @@ CONVERSATION_ORIGIN_ID_MAX_CHARS = 255
 CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS = 255
 CONVERSATION_GRANT_SOURCE_MAX_CHARS = 64
 
-CONVERSATION_MARKER_KINDS = frozenset(
-    {
-        "pinned",
-        "archived",
-        "muted",
-        "snoozed",
-        "dismissed",
-        "notification_level",
-        "needs_reply",
-        "needs_approval",
-        "needs_review",
-        "blocked",
-        "scheduled",
-        "failed",
-        "cancelled",
-        "in_progress",
-        "complete",
-    }
-)
+CONVERSATION_MARKER_KINDS = frozenset(CONVERSATION_ATTENTION_PRIORITIES)
+ConversationMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
+ConversationMarkerState: TypeAlias = Literal["active", "resolved"]
 CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
+ConversationMarkerSeverity: TypeAlias = Literal["info", "warning", "error"]
+CONVERSATION_MARKER_SOURCE_TYPES = frozenset({"approval_request", "question_request", "artifact"})
+ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_request", "artifact"]
+
+
+JsonObjectBag: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
+StrictIntValue: TypeAlias = Annotated[int, Field(strict=True)]
+
+
+def json_object_arg(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
+    """Return the JSON-object value for an optional service argument."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field_name} must be a JSON object")
+    return value
 
 
 def conversation_access_satisfies(access_level: str | None, required_access_level: str = "viewer") -> bool:
@@ -191,8 +204,8 @@ class ConversationData(BaseModel):
     owner_user_id: str | None = None  # Auth0 user ID string
     title: str | None = None
     agent_id: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    origin_type: str | None = None
+    metadata: JsonObjectBag = Field(default_factory=dict)
+    origin_type: ConversationOriginType | None = None
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: datetime | None = None
@@ -207,8 +220,8 @@ class ConversationData(BaseModel):
     replay_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
-    attention_status: str | None = None
-    access_level: str | None = None
+    attention_status: ConversationAttentionStatus | None = None
+    access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)
     context_refs: list["ConversationContextRefData"] = Field(default_factory=list)
 
@@ -218,9 +231,9 @@ class ConversationGrantData(BaseModel):
 
     id: str | None = None
     conversation_id: str
-    grantee_type: str
+    grantee_type: ConversationGrantGranteeType
     grantee_id: str
-    access_level: str
+    access_level: ConversationGrantAccessLevel
     grant_source: str | None = None
     granted_by_user_id: str | None = None
     created_at: datetime | None = None
@@ -238,7 +251,7 @@ class ConversationContextRefData(BaseModel):
     ref_id: str
     relationship: str = "related"
     label: str | None = None
-    metadata: dict[str, Any] | None = None
+    metadata: JsonObjectBag = Field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -249,16 +262,16 @@ def dedupe_conversation_context_refs(
     """Merge duplicate refs by their DB uniqueness key, preserving useful metadata."""
     deduped: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
     for ref in refs or ():
-        relationship = ref.relationship or "related"
+        relationship = ref.relationship
         ref_key = (ref.ref_system, ref.ref_type, ref.ref_id, relationship)
         existing = deduped.get(ref_key)
         if existing is None:
             deduped[ref_key] = ref.model_copy(update={"relationship": relationship})
             continue
-        merged_metadata = dict(existing.metadata or {})
+        merged_metadata = dict(existing.metadata)
         if ref.metadata:
             merged_metadata.update(ref.metadata)
-        updates: dict[str, Any] = {"metadata": merged_metadata or None}
+        updates: dict[str, Any] = {"metadata": merged_metadata}
         if not existing.id and ref.id:
             updates["id"] = ref.id
         if not existing.label and ref.label:
@@ -290,71 +303,86 @@ class ConversationRunData(BaseModel):
     message_id: str | None = None
     root_call_id: str | None = None
     user_id: str | None = None
-    status: str = "running"
+    status: ConversationRunStatus = "running"
     started_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
-    last_heartbeat_at: datetime | None = None
     error_info: dict[str, Any] | None = None
-    metadata: dict[str, Any] | None = None
+    metadata: JsonObjectBag = Field(default_factory=dict)
 
 
 class ConversationMarkerData(BaseModel):
     """Data structure for user/system-facing conversation markers.
 
-    Markers are the filterable inbox layer: pins, snoozes, action-required
-    flags, active-work flags, and terminal status tags. Per-user read cursors
-    live in ``conversation_user_state``.
+    Markers are the filterable inbox/action layer for work requiring user
+    attention. Durable run lifecycle state lives in ``conversation_runs`` and
+    per-user read cursors live in ``conversation_user_state``.
     """
 
     id: str
     conversation_id: str
     user_id: str | None = None
-    kind: str
-    state: str = "active"
-    source_type: str | None = None
+    kind: ConversationMarkerKind
+    state: ConversationMarkerState = "active"
+    source_type: ConversationMarkerSourceType | None = None
     source_id: str | None = None
-    severity: str | None = None
-    value: dict[str, Any] = Field(default_factory=dict)
+    severity: ConversationMarkerSeverity | None = None
+    value: JsonObjectBag = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
     resolved_at: datetime | None = None
 
 
-class PartExtraMetadata(BaseModel):
-    """Known keys for conversation part extra_metadata.
-
-    Uses extra="allow" so unknown keys are preserved (no migration needed).
-    """
-
-    model_config = ConfigDict(extra="allow")
-
-    content_type: str | None = None
-    background: bool | None = None
-    is_error: bool | None = None
-    error_type: str | None = None
-    error_message: str | None = None
-    injected: bool | None = None
-    source: str | None = None
-    source_agent_name: str | None = None
-    ui_hidden: bool | None = None
-    trigger_type: str | None = None
-    trigger_display: str | None = None
-    hidden: bool | None = None
-    cached_tool_result: bool | None = None
-    show_in_timeline: bool | None = None
-    show_in_panel: bool | None = None
-    show_prompt_to_user: bool | None = None
-    interaction_event_type: str | None = None
-    approval_event_type: str | None = None
-
-
 AGENT_TEXT_PART_TYPE = "agent_text"
 AGENT_REASONING_PART_TYPE = "agent_reasoning"
 AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
-LEGACY_SYSTEM_CONTEXT_PART_TYPE = "system_context"
 SYSTEM_EVENT_PART_TYPE = "system_event"
-SYSTEM_EVENT_PART_TYPES = frozenset({SYSTEM_EVENT_PART_TYPE, LEGACY_SYSTEM_CONTEXT_PART_TYPE})
+SYSTEM_EVENT_PART_TYPES = frozenset({SYSTEM_EVENT_PART_TYPE})
+CONVERSATION_PART_TYPES = frozenset(
+    {
+        "user",
+        AGENT_TEXT_PART_TYPE,
+        AGENT_REASONING_PART_TYPE,
+        "tool_request",
+        "tool_response",
+        "sub_agent_request",
+        "sub_agent_response",
+        SYSTEM_EVENT_PART_TYPE,
+    }
+)
+ConversationPartType: TypeAlias = Literal[
+    "user",
+    "agent_text",
+    "agent_reasoning",
+    "tool_request",
+    "tool_response",
+    "sub_agent_request",
+    "sub_agent_response",
+    "system_event",
+]
+CONVERSATION_PART_STATUSES = frozenset(
+    {
+        "queued",
+        "running",
+        "streaming",
+        "completed",
+        "failed",
+        "cancelled",
+        "failed_partial",
+        "cancelled_partial",
+    }
+)
+ConversationPartStatus: TypeAlias = Literal[
+    "queued",
+    "running",
+    "streaming",
+    "completed",
+    "failed",
+    "cancelled",
+    "failed_partial",
+    "cancelled_partial",
+]
+ConversationPartFeedback: TypeAlias = Literal["thumbs_up", "thumbs_down"]
 
 
 class ConversationPartData(BaseModel):
@@ -366,8 +394,8 @@ class ConversationPartData(BaseModel):
 
     id: str
     conversation_id: str
-    part_type: str
-    seq: int = 0
+    part_type: ConversationPartType
+    seq: StrictIntValue
 
     content: str | None = None
     enrichment_data: dict[str, Any] | None = None
@@ -383,19 +411,19 @@ class ConversationPartData(BaseModel):
     # Execution rows use queued/running/completed/failed/cancelled. Agent text
     # rows may also use streaming/failed_partial/cancelled_partial while a
     # streamed assistant response is being durably checkpointed.
-    status: str | None = None
+    status: ConversationPartStatus | None = None
 
     started_at: datetime | None = None
     completed_at: datetime | None = None
-    duration_ms: int | None = None
+    duration_ms: StrictIntValue | None = None
 
     # Soft-replace marker set when a regenerate supersedes this part's turn.
     # ``None`` means the part is part of the active conversation view.
     replaced_at: datetime | None = None
 
-    display_metadata: dict[str, Any] | None = None
-    extra_metadata: dict[str, Any] | None = None  # See PartExtraMetadata for known keys
-    feedback: str | None = None
+    display_metadata: JsonObjectBag = Field(default_factory=dict)
+    extra_metadata: JsonObjectBag = Field(default_factory=dict)
+    feedback: ConversationPartFeedback | None = None
     feedback_updated_at: datetime | None = None
 
 
@@ -805,7 +833,7 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def reserve_conversation_seq_block(self, conversation_id: str, block_size: int) -> int:
+    async def reserve_conversation_part_seq_block(self, conversation_id: str, block_size: int) -> int:
         """Atomically reserve a contiguous seq block and return its starting seq."""
         pass
 

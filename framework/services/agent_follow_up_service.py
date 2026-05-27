@@ -76,7 +76,7 @@ async def trigger_agent_follow_up(
         parent_call_id=None,
         include_seq_map=True,
     )
-    initial_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=2)
+    initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
     metadata = {
         "ui_hidden": True,
         "trigger_type": trigger_type,

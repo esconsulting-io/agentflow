@@ -579,54 +579,36 @@ async def test_fts_rank_pushes_limit_into_sql_for_recall() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_binds_none_for_empty_user_id_to_match_orm_filter() -> None:
-    """Regression: the raw FTS SQL guards ``user_id`` with
-    ``CAST(:user_id AS TEXT) IS NULL``, but ``_conversation_list_filters``
-    uses Python truthiness (``if user_id:``). An empty / whitespace-only
-    user_id must collapse to ``None`` so both paths agree on "no filter" —
-    otherwise the FTS step would literally match rows with ``user_id = ''``
-    while the ORM step would disable the filter, making FTS strictly more
-    restrictive and silently dropping conversations from the ranked pool.
-    """
+async def test_fts_rank_rejects_whitespace_user_id() -> None:
+    """Scope filters are structured IDs; callers must pass exact values."""
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="   ")
-
-    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
-    assert fts_params["user_id"] is None, "whitespace-only user_id must bind None, not ''"
+    with pytest.raises(ValueError, match="user_id cannot include leading or trailing whitespace"):
+        await db.search_conversations("renewal", user_id="   ")
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_binds_none_for_empty_agent_id_to_match_orm_filter() -> None:
-    """Same divergence as user_id but on the agent scope filter."""
+async def test_fts_rank_rejects_empty_agent_id() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="auth0|user_test", agent_id="")
-
-    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
-    assert fts_params["agent_id"] is None, "empty agent_id must bind None, not ''"
+    with pytest.raises(ValueError, match="agent_id must be a non-empty string when provided"):
+        await db.search_conversations("renewal", user_id="auth0|user_test", agent_id="")
 
 
 @pytest.mark.asyncio
-async def test_fts_rank_for_recall_normalizes_blank_agent_id_defensively() -> None:
-    """``search_conversations_for_recall`` types ``user_id``/``agent_id`` as
-    required ``str`` but a defensive normalization keeps the SQL guard and
-    the ORM truthiness check in sync if a blank string slips through.
-    """
+async def test_fts_rank_for_recall_rejects_whitespace_agent_id() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
-        "renewal",
-        user_id="auth0|user_test",
-        agent_id="   ",
-        limit=5,
-    )
-
-    _, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
-    assert fts_params["agent_id"] is None, "blank agent_id must bind None so SQL filter matches ORM behaviour"
+    with pytest.raises(ValueError, match="agent_id cannot include leading or trailing whitespace"):
+        await db.search_conversations_for_recall(
+            "renewal",
+            user_id="auth0|user_test",
+            agent_id="   ",
+            limit=5,
+        )

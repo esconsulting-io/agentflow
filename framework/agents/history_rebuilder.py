@@ -568,13 +568,6 @@ class _HistoryRebuilder:
                 self._append_user_message(part)
                 i += 1
 
-            elif part.part_type == "system":
-                self._append(
-                    {"role": MessageRole.SYSTEM, "content": part.content or ""},
-                    part.seq if isinstance(part.seq, int) else None,
-                )
-                i += 1
-
             elif part.part_type in SYSTEM_EVENT_PART_TYPES:
                 # Stored system-authored context/event rows replay as user-role messages because:
                 # 1. Some LLM APIs don't support multiple system messages
@@ -830,7 +823,7 @@ class _HistoryRebuilder:
             return serialize_tool_result(source.output_data, source.tool_name)
         if source.error_info:
             return json.dumps(source.error_info) if isinstance(source.error_info, dict) else str(source.error_info)
-        if tp.status in {"running", "queued", "processing"} and response_part is None:
+        if tp.status in {"running", "queued"} and response_part is None:
             return json.dumps({"status": tp.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
         if source.status == "cancelled":
             return json.dumps({"status": "cancelled", "tool_call_id": tp.call_id})

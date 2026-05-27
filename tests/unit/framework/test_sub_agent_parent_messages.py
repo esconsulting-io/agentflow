@@ -49,14 +49,14 @@ def _injected_parent_message() -> SimpleNamespace:
 def reserved_seq_blocks(monkeypatch):
     blocks: list[tuple[str, int | None, int]] = []
 
-    async def _reserve_seq_block(conversation_id: str, block_size: int | None = None) -> int:
+    async def _reserve_conversation_part_seq_block(conversation_id: str, block_size: int | None = None) -> int:
         start = 1000 + len(blocks) * 100
         blocks.append((conversation_id, block_size, start))
         return start
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.reserve_seq_block",
-        _reserve_seq_block,
+        "framework.agents.agent.ConversationService.reserve_conversation_part_seq_block",
+        _reserve_conversation_part_seq_block,
     )
     return blocks
 

@@ -1,7 +1,7 @@
 """Unit tests for outbox handler error classification.
 
-Verifies ``_absorb_integrity_error`` classifies by Postgres SQLSTATE code
-rather than asyncpg exception classes. This matters because
+Verifies ``_absorb_integrity_error`` classifies by Postgres SQLSTATE code and
+constraint name rather than asyncpg exception classes. This matters because
 ``postgresql+asyncpg`` double-wraps asyncpg errors: ``exc.orig`` is the
 dialect wrapper (``AsyncAdapt_asyncpg_dbapi.IntegrityError``), and the raw
 ``asyncpg.exceptions.*`` exception sits at ``exc.orig.__cause__``. Earlier
@@ -36,18 +36,23 @@ class _DialectWrapper(Exception):
     asyncpg exception and chains the raw exception via ``__cause__``.
     """
 
-    def __init__(self, cause: Exception) -> None:
+    def __init__(self, cause: Exception, *, constraint_name: str | None = None) -> None:
         super().__init__(str(cause))
         self.__cause__ = cause
         self.pgcode = getattr(cause, "sqlstate", None)
         self.sqlstate = getattr(cause, "sqlstate", None)
+        self.constraint_name = constraint_name
 
 
-def _wrap_asyncpg(asyncpg_exc: Exception) -> IntegrityError:
+def _wrap_asyncpg(asyncpg_exc: Exception, *, constraint_name: str | None = None) -> IntegrityError:
     """Build a SQLAlchemy IntegrityError whose ``.orig`` is the dialect
     wrapper, matching what asyncpg-via-SQLAlchemy produces in production.
     """
-    return IntegrityError(statement="INSERT ...", params=None, orig=_DialectWrapper(asyncpg_exc))
+    return IntegrityError(
+        statement="INSERT ...",
+        params=None,
+        orig=_DialectWrapper(asyncpg_exc, constraint_name=constraint_name),
+    )
 
 
 def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
@@ -56,8 +61,13 @@ def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
 
 
 def test_absorbs_unique_violation_through_dialect_wrapper() -> None:
-    exc = _wrap_asyncpg(UniqueViolationError("duplicate key"))
+    exc = _wrap_asyncpg(UniqueViolationError("duplicate key"), constraint_name="conversation_parts_pkey")
     assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is True
+
+
+def test_propagates_non_primary_key_unique_violation_for_retry() -> None:
+    exc = _wrap_asyncpg(UniqueViolationError("duplicate seq"), constraint_name="idx_cp_conversation_seq")
+    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is False
 
 
 def test_absorbs_foreign_key_violation_through_dialect_wrapper() -> None:
@@ -66,10 +76,14 @@ def test_absorbs_foreign_key_violation_through_dialect_wrapper() -> None:
     assert _absorb_integrity_error(exc, "record_agent_text_segment", payload) is True
 
 
-def test_absorbs_when_sqlstate_lives_on_raw_asyncpg_without_dialect_wrapper() -> None:
+def test_absorbs_when_sqlstate_lives_on_raw_driver_error_without_dialect_wrapper() -> None:
     """Defence against a future driver swap that drops the dialect layer."""
-    raw = UniqueViolationError("duplicate key")
-    assert raw.sqlstate == "23505"
+
+    class _UniqueViolation:
+        sqlstate = "23505"
+        constraint_name = "conversation_parts_pkey"
+
+    raw = _UniqueViolation()
     exc = IntegrityError(statement="INSERT ...", params=None, orig=raw)
     assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_z"}) is True
 

@@ -52,8 +52,13 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ConversationGrantData,
     ConversationMarkerData,
+    ConversationMarkerKind,
+    ConversationMarkerSeverity,
+    ConversationMarkerSourceType,
+    ConversationMarkerState,
     ConversationPartData,
     ConversationRunData,
+    ConversationRunStatus,
     is_user_visible_part,
     validate_conversation_grant_values,
 )
@@ -500,13 +505,12 @@ class ConversationRunResponse(BaseModel):
     message_id: str | None = None
     root_call_id: str | None = None
     user_id: str | None = None
-    status: str
+    status: ConversationRunStatus
     started_at: str
     updated_at: str
     completed_at: str | None = None
-    last_heartbeat_at: str | None = None
     error_info: dict[str, Any] | None = None
-    metadata: dict[str, Any] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ConversationRunListResponse(BaseModel):
@@ -524,11 +528,11 @@ class ConversationMarkerResponse(BaseModel):
     id: str
     conversation_id: str
     user_id: str | None = None
-    kind: str
-    state: str
-    source_type: str | None = None
+    kind: ConversationMarkerKind
+    state: ConversationMarkerState
+    source_type: ConversationMarkerSourceType | None = None
     source_id: str | None = None
-    severity: str | None = None
+    severity: ConversationMarkerSeverity | None = None
     value: dict[str, Any]
     created_at: str
     updated_at: str
@@ -674,7 +678,6 @@ def _conversation_run_to_response(run: ConversationRunData) -> ConversationRunRe
         started_at=_to_iso(run.started_at) or "",
         updated_at=_to_iso(run.updated_at) or "",
         completed_at=_to_iso(run.completed_at),
-        last_heartbeat_at=_to_iso(run.last_heartbeat_at),
         error_info=run.error_info,
         metadata=run.metadata,
     )
@@ -809,14 +812,11 @@ def _is_visible_flat_message_part(part: ConversationPartData) -> bool:
 
 
 def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
-    # Persisted assistant text parts use the ``agent_text`` discriminator
-    # (split from the legacy ``agent`` value when reasoning/text were
-    # separated). Comparing against the literal ``"agent"`` here would
-    # always return False and the conversation stream would close as
-    # soon as the run row terminated, even with content still streaming.
+    # Only assistant transcript rows should keep the stream open while
+    # checkpointed text is still landing.
     if part.part_type != AGENT_TEXT_PART_TYPE:
         return False
-    extra = part.extra_metadata or {}
+    extra = part.extra_metadata
     return part.status == "streaming" or extra.get("stream_state") == "streaming"
 
 
@@ -824,7 +824,7 @@ def _is_pending_execution_part(part: ConversationPartData) -> bool:
     return is_execution_request_part_type(part.part_type) and part.status in PENDING_EXECUTION_STATUSES
 
 
-_RUN_FINGERPRINT_VOLATILE_FIELDS = frozenset({"updated_at", "last_heartbeat_at"})
+_RUN_FINGERPRINT_VOLATILE_FIELDS = frozenset({"updated_at"})
 _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
     {
         "max_seq",
@@ -848,11 +848,10 @@ _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
 def _conversation_snapshot_fingerprint(snapshot: dict[str, Any]) -> str:
     """Stable fingerprint for change detection between persisted snapshots.
 
-    Excludes ``updated_at`` and ``last_heartbeat_at`` from each run payload —
-    the worker bumps those on every heartbeat tick, so including them would
-    flip the fingerprint on every poll even when no user-visible state has
-    changed and defeat the dedup this fingerprint exists for. The full
-    snapshot (with timestamps) still flows to clients via the SSE payload.
+    Excludes ``updated_at`` from each run payload so routine lifecycle
+    freshness updates do not flip the fingerprint when no user-visible state
+    has changed. The full snapshot (with timestamps) still flows to clients
+    via the SSE payload.
     """
     runs_signature = [
         {k: v for k, v in run.items() if k not in _RUN_FINGERPRINT_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
@@ -875,7 +874,7 @@ def _streaming_text_signature(parts: list[Any]) -> str | None:
     for part in sorted(parts, key=lambda item: (item.seq, item.id)):
         if not _is_streaming_conversation_part(part):
             continue
-        extra = part.extra_metadata or {}
+        extra = part.extra_metadata
         signature_parts.append(
             CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR.join(
                 [
@@ -946,9 +945,9 @@ async def _list_conversation_stream_runs(
 
 
 def _is_stale_conversation_run(run: ConversationRunData) -> bool:
-    if run.status not in CONVERSATION_RUN_OPEN_STATUSES:
+    if run.status not in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
         return False
-    last_seen = run.last_heartbeat_at or run.updated_at or run.started_at
+    last_seen = run.updated_at or run.started_at
     if last_seen.tzinfo is not None and last_seen.utcoffset() is not None:
         last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
     return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
@@ -960,10 +959,10 @@ async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
         status="failed",
         error_info={
             "error_type": "StaleConversationRun",
-            "error_message": "Conversation run was marked failed after missing heartbeat timeout.",
+            "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
             "recovered": True,
         },
-        metadata={**(run.metadata or {}), "stale_recovered": True},
+        metadata={**run.metadata, "stale_recovered": True},
     )
 
 
@@ -1104,19 +1103,19 @@ def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
     # mid-flight. `isdecimal()` only matches characters `int()` accepts.
     if not cursor:
         return None
-    normalized = cursor.strip()
-    if not normalized:
+    cursor_text = cursor.strip()
+    if not cursor_text:
         return None
-    if normalized.isdecimal():
-        return int(normalized)
-    if normalized.startswith("seq:"):
-        seq_candidate = normalized.removeprefix("seq:").split(":", 1)[0]
+    if cursor_text.isdecimal():
+        return int(cursor_text)
+    if cursor_text.startswith("seq:"):
+        seq_candidate = cursor_text.removeprefix("seq:").split(":", 1)[0]
         return int(seq_candidate) if seq_candidate.isdecimal() else None
     marker = ":seq:"
-    marker_index = normalized.rfind(marker)
+    marker_index = cursor_text.rfind(marker)
     if marker_index < 0:
         return None
-    seq_candidate = normalized[marker_index + len(marker) :].split(":", 1)[0]
+    seq_candidate = cursor_text[marker_index + len(marker) :].split(":", 1)[0]
     return int(seq_candidate) if seq_candidate.isdecimal() else None
 
 
@@ -1401,7 +1400,7 @@ async def list_all_conversations(
         "visible",
         description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
     ),
-    origin_type: str | None = Query(None, description="Filter by normalized conversation origin_type"),
+    origin_type: str | None = Query(None, description="Filter by conversation origin_type"),
     context_ref_system: str | None = Query(
         None,
         description="Filter by a conversation context ref system; requires context_ref_type and context_ref_id",
@@ -1493,11 +1492,11 @@ async def search_conversations(
     ),
 ) -> ConversationSearchResponse:
     """Search the current user's conversation titles and flat chat history."""
-    normalized_query = q.strip()
-    if not normalized_query:
+    search_text = q.strip()
+    if not search_text:
         raise HTTPException(status_code=400, detail="Search query cannot be blank")
     conversations = await ConversationService.search_conversations(
-        normalized_query,
+        search_text,
         limit=limit,
         user_id=current_user.auth0_user_id,
         exclude_origin_type=exclude_origin_type,
@@ -1507,7 +1506,7 @@ async def search_conversations(
         conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
         total=len(conversations),
         limit=limit,
-        query=normalized_query,
+        query=search_text,
     )
 
 
@@ -1620,7 +1619,7 @@ async def add_conversation_message(
         required_access_level="editor",
     )
     tag_span("conversation_id", conversation_id)
-    seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     part = await ConversationService.add_user_message_part(
         conversation_id=conversation_id,
         content=payload.content,
@@ -1662,22 +1661,17 @@ async def get_conversation_timeline(
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
     )
-    conversation_metadata = getattr(conversation, "metadata", None) or {}
     ui_messages = _build_timeline_from_parts(
         parts=conv_parts,
         metrics=metrics,
         attachments=attachments,
-        conversation_metadata=conversation_metadata,
+        conversation_metadata=conversation.metadata,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
     conversation_payload["attention_status"] = attention_status
 
     return {
-        # ``_conversation_metadata_payload`` already normalizes
-        # ``metadata`` to ``{}`` when the row's value is None;
-        # don't override with the raw nullable field — that would
-        # regress the response shape clients see.
         "conversation": conversation_payload,
         "messages": ui_messages,
     }
@@ -1827,7 +1821,7 @@ async def mark_conversation_read(
 async def list_conversation_runs(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
-    status: str | None = Query(None, description="Optional run status filter"),
+    status: ConversationRunStatus | None = Query(None, description="Optional run status filter"),
     limit: int = Query(50, ge=1, le=100, description="Number of runs to return"),
     offset: int = Query(0, ge=0, description="Number of runs to skip"),
 ) -> ConversationRunListResponse:
@@ -1863,12 +1857,12 @@ async def list_conversation_runs(
 async def list_conversation_markers(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
-    kind: str | None = Query(None, description="Optional marker kind filter"),
-    state: str | None = Query("active", description="Optional marker state filter"),
+    kind: ConversationMarkerKind | None = Query(None, description="Optional marker kind filter"),
+    state: ConversationMarkerState | None = Query("active", description="Optional marker state filter"),
     limit: int = Query(100, ge=1, le=200, description="Number of markers to return"),
     offset: int = Query(0, ge=0, description="Number of markers to skip"),
 ) -> ConversationMarkerListResponse:
-    """List filterable inbox/read/action/status markers for a conversation."""
+    """List filterable inbox/action markers for a conversation."""
     await require_conversation_access(
         conversation_id,
         current_user.auth0_user_id,

@@ -268,7 +268,6 @@ def _make_run(
         started_at=now,
         updated_at=now,
         completed_at=now if status in {"completed", "failed", "cancelled"} else None,
-        last_heartbeat_at=now,
         error_info=None,
         metadata={},
     )
@@ -483,7 +482,7 @@ def test_search_conversations_rejects_blank_query():
     mock_search.assert_not_awaited()
 
 
-def test_search_conversations_returns_normalized_query():
+def test_search_conversations_returns_trimmed_query_text():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_search", title="Search hit")
@@ -870,7 +869,7 @@ def test_add_conversation_message_persists_user_part():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
-            "reserve_seq_block",
+            "reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=7),
         ) as reserve_mock,
         patch.object(
@@ -1174,7 +1173,7 @@ def test_add_conversation_message_reserves_seq_and_persists_user_part():
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations.ConversationService, "reserve_seq_block", new=reserve_mock),
+        patch.object(conversations.ConversationService, "reserve_conversation_part_seq_block", new=reserve_mock),
         patch.object(conversations.ConversationService, "add_user_message_part", new=add_mock),
     ):
         response = client.post(
@@ -2683,11 +2682,8 @@ def test_list_conversations_exposes_last_message_at():
     assert body["conversations"][1]["last_message_at"] is None
 
 
-def test_snapshot_fingerprint_ignores_heartbeat_churn() -> None:
-    """Regression: heartbeats bump ``updated_at`` and ``last_heartbeat_at`` on
-    run rows every poll. Without this exclusion the fingerprint would flip on
-    every tick and ``conversation_update`` events would fire continuously
-    even though no user-visible state changed."""
+def test_snapshot_fingerprint_ignores_run_freshness_churn() -> None:
+    """Routine run freshness updates should not emit duplicate stream updates."""
     base = {
         "conversation": {"id": "c1"},
         "messages": [],
@@ -2697,7 +2693,6 @@ def test_snapshot_fingerprint_ignores_heartbeat_churn() -> None:
                 "status": "running",
                 "started_at": "2026-04-26T10:00:00+00:00",
                 "updated_at": "2026-04-26T10:00:00+00:00",
-                "last_heartbeat_at": "2026-04-26T10:00:00+00:00",
             }
         ],
         "markers": [],
@@ -2720,7 +2715,6 @@ def test_snapshot_fingerprint_ignores_heartbeat_churn() -> None:
             {
                 **base["runs"][0],
                 "updated_at": "2026-04-26T10:00:30+00:00",
-                "last_heartbeat_at": "2026-04-26T10:00:30+00:00",
             }
         ],
     }

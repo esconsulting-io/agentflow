@@ -476,7 +476,9 @@ async def _reserve_seq_and_persist_user_message(
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
     """
-    initial_seq = await ConversationService.reserve_seq_block(conversation_id) if conversation_id else 0
+    initial_seq = (
+        await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
+    )
 
     if conversation_id and message_id:
         await _persist_user_message(
@@ -1407,7 +1409,7 @@ async def _persist_error_assistant_message(
     safe_error_type = redact_text(error_type, max_chars=256)
     safe_error_message = redact_text(error_message)
     try:
-        error_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        error_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=f"err_{uuid.uuid4().hex[:12]}",
@@ -1947,7 +1949,6 @@ async def _consume_detached_chat_stream(
     request_lock_key: tuple[str, str] | None,
     request_lock_owner_token: str | None,
     conversation_run_id: str | None,
-    in_progress_marker_id: str | None,
     schedule_memory: bool = True,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection."""
@@ -1964,7 +1965,6 @@ async def _consume_detached_chat_stream(
         request_lock_key=request_lock_key,
         request_lock_owner_token=request_lock_owner_token,
         conversation_run_id=conversation_run_id,
-        in_progress_marker_id=in_progress_marker_id,
         schedule_memory=schedule_memory,
         watchdog=watchdog,
         finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
@@ -1988,7 +1988,6 @@ async def _start_detached_sse_response(
     request_lock_key: tuple[str, str] | None,
     request_lock_owner_token: str | None,
     conversation_run_id: str | None,
-    in_progress_marker_id: str | None,
     schedule_memory: bool = True,
     description: str,
 ) -> Any:
@@ -2010,7 +2009,6 @@ async def _start_detached_sse_response(
             request_lock_key=request_lock_key,
             request_lock_owner_token=request_lock_owner_token,
             conversation_run_id=conversation_run_id,
-            in_progress_marker_id=in_progress_marker_id,
             schedule_memory=schedule_memory,
         )
 
@@ -2101,7 +2099,6 @@ async def chat_with_agent(
     _request_lock_key: tuple[str, str] | None = None
     _request_lock_owner_token: str | None = None
     _conversation_run_id: str | None = None
-    _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
     _sse_slot_acquired = False
     try:
@@ -2268,7 +2265,7 @@ async def chat_with_agent(
         )
         runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
+        _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=runtime_call_id,
@@ -2323,7 +2320,6 @@ async def chat_with_agent(
                     request_lock_key=_request_lock_key,
                     request_lock_owner_token=_request_lock_owner_token,
                     conversation_run_id=_conversation_run_id,
-                    in_progress_marker_id=_in_progress_marker_id,
                     schedule_memory=not prepared_run.is_system_chat_run,
                     description=f"detached chat execution {conversation_id}",
                 )
@@ -2353,9 +2349,6 @@ async def chat_with_agent(
             )
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
                 status=final_status,
                 error_info=error_info,
             )
@@ -2423,9 +2416,6 @@ async def chat_with_agent(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
                     "error_type": redact_text(type(http_exc).__name__, max_chars=256),
@@ -2461,9 +2451,6 @@ async def chat_with_agent(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={"error_type": "HistoryBudgetExceeded", "error_message": detail},
             )
@@ -2490,9 +2477,6 @@ async def chat_with_agent(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
                     "error_type": redact_text(type(e).__name__, max_chars=256),
@@ -2611,7 +2595,6 @@ async def run_tool_directly(
     _sse_slot_acquired = False
     _sse_slot_handed_off = False
     _conversation_run_id: str | None = None
-    _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
     _direct_tool_conversation_id: str | None = None
     try:
@@ -2763,7 +2746,7 @@ async def run_tool_directly(
             runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(runtime_call_id)
 
-            _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
+            _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=runtime_call_id,
@@ -2773,7 +2756,7 @@ async def run_tool_directly(
                 origin_type=origin_type,
             )
 
-            tool_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+            tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             execution_part_started = False
             await ExecutionService.start_execution_part(
                 call_id=runtime_call_id,
@@ -2819,7 +2802,6 @@ async def run_tool_directly(
                     request_lock_key=(lock_conversation_key, lock_id) if lock_acquired and lock_id else None,
                     request_lock_owner_token=lock_owner_token,
                     conversation_run_id=_conversation_run_id,
-                    in_progress_marker_id=_in_progress_marker_id,
                     schedule_memory=False,
                     description=f"detached direct tool execution {conversation_id}",
                 )
@@ -2842,9 +2824,6 @@ async def run_tool_directly(
             )
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
                 status=final_status,
                 error_info=error_info,
             )
@@ -2865,9 +2844,6 @@ async def run_tool_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_direct_tool_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="cancelled",
                 error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
             )
@@ -2878,9 +2854,6 @@ async def run_tool_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_direct_tool_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={"error_type": "HTTPException", "error_message": "Direct tool request failed."},
             )
@@ -2891,9 +2864,6 @@ async def run_tool_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_direct_tool_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
                     "error_type": redact_text(type(e).__name__, max_chars=256),
@@ -2919,7 +2889,6 @@ async def run_sub_agent_directly(
     _request_lock_key: tuple[str, str] | None = None
     _request_lock_owner_token: str | None = None
     _conversation_run_id: str | None = None
-    _in_progress_marker_id: str | None = None
     _conversation_run_finalized = False
     _sse_slot_acquired = False
     try:
@@ -3070,7 +3039,7 @@ async def run_sub_agent_directly(
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
+        _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=runtime_call_id,
@@ -3109,7 +3078,6 @@ async def run_sub_agent_directly(
                     request_lock_key=_request_lock_key,
                     request_lock_owner_token=_request_lock_owner_token,
                     conversation_run_id=_conversation_run_id,
-                    in_progress_marker_id=_in_progress_marker_id,
                     description=f"detached direct sub-agent execution {conversation_id}",
                 )
                 _execution_handed_off = True
@@ -3138,9 +3106,6 @@ async def run_sub_agent_directly(
             )
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
                 status=final_status,
                 error_info=error_info,
             )
@@ -3162,9 +3127,6 @@ async def run_sub_agent_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="cancelled",
                 error_info={
                     "error_type": "CancelledError",
@@ -3180,9 +3142,6 @@ async def run_sub_agent_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
                     "error_type": redact_text(type(http_exc).__name__, max_chars=256),
@@ -3205,9 +3164,6 @@ async def run_sub_agent_directly(
         if _conversation_run_id and not _conversation_run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
-                in_progress_marker_id=_in_progress_marker_id,
-                conversation_id=_persisted_conversation_id or "",
-                user_id=current_user.auth0_user_id,
                 status="failed",
                 error_info={
                     "error_type": redact_text(type(e).__name__, max_chars=256),

@@ -25,7 +25,7 @@ def _part(
         call_id="root_call" if part_type == "agent_text" else None,
         root_call_id="root_call" if part_type == "agent_text" else None,
         started_at=datetime(2026, 4, 25, 12, 0, seq, tzinfo=timezone.utc),
-        extra_metadata=extra_metadata,
+        extra_metadata=extra_metadata or {},
     )
 
 

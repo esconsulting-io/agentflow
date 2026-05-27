@@ -212,6 +212,7 @@ async def test_start_execution_part_defaults_root_call_id_to_call_id(mock_db):
         tool_name="calc",
         part_type="tool_request",
         input_data={},
+        seq=1,
     )
 
     part = mock_db.create_conversation_part.call_args.args[0]
@@ -228,6 +229,7 @@ async def test_start_execution_part_rejects_response_part_types(mock_db):
             tool_name="calc",
             part_type="tool_response",  # wrong direction
             input_data={},
+            seq=1,
         )
     mock_db.create_conversation_part.assert_not_called()
 
@@ -241,6 +243,7 @@ async def test_start_execution_part_rejects_invalid_status(mock_db):
             tool_name="calc",
             part_type="tool_request",
             input_data={},
+            seq=1,
             status="processing",
         )
     mock_db.create_conversation_part.assert_not_called()
@@ -255,6 +258,7 @@ async def test_start_execution_part_rejects_terminal_status(mock_db):
             tool_name="calc",
             part_type="tool_request",
             input_data={},
+            seq=1,
             status="completed",
         )
     mock_db.create_conversation_part.assert_not_called()
@@ -322,6 +326,14 @@ async def test_complete_execution_part_propagates_atomic_validation_errors(mock_
 async def test_complete_execution_part_rejects_non_terminal_status(mock_db):
     with pytest.raises(ValueError, match="requires a terminal status"):
         await ExecutionService.complete_execution_part("call_1", output_data={}, status="running")
+    mock_db.get_parts_by_call_id.assert_not_called()
+    mock_db.complete_execution_part_atomic.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_rejects_non_integer_seq(mock_db):
+    with pytest.raises(ValueError, match="seq must be an int"):
+        await ExecutionService.complete_execution_part("call_1", output_data={}, seq=True)
     mock_db.get_parts_by_call_id.assert_not_called()
     mock_db.complete_execution_part_atomic.assert_not_called()
 
@@ -422,6 +434,21 @@ async def test_record_agent_text_segment_uses_supplied_part_id(mock_db):
     assert result.id == "fixed_part_id"
     assert result.status == "completed"
     assert result.extra_metadata == {"origin": "test"}
+
+
+@pytest.mark.asyncio
+async def test_record_agent_text_segment_rejects_string_started_at(mock_db):
+    with pytest.raises(ValueError, match="started_at must be a datetime"):
+        await ExecutionService.record_agent_text_segment(
+            conversation_id="conv_1",
+            call_id="call_1",
+            parent_call_id=None,
+            root_call_id=None,
+            content="note",
+            seq=0,
+            started_at="2026-04-26T12:00:00",  # type: ignore[arg-type]
+        )
+    mock_db.create_conversation_part.assert_not_called()
 
 
 @pytest.mark.asyncio

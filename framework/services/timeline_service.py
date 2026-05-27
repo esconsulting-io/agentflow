@@ -15,7 +15,6 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
-    LEGACY_SYSTEM_CONTEXT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
@@ -38,14 +37,14 @@ _REFLECTION_METADATA_KEYS = (
 )
 
 
-def _cap_output_for_timeline(output_data: Any, extra_metadata: dict | None = None) -> Any:
+def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -> Any:
     """Use cached summary for timeline display when available.
 
     Tools registered in the summarizer registry produce a compact summary
     stored in extra_metadata.cached_tool_result. Use that instead of the
     full output_data to keep the timeline API response small.
     """
-    cached = (extra_metadata or {}).get("cached_tool_result")
+    cached = extra_metadata.get("cached_tool_result")
     if not cached or not isinstance(cached, dict):
         return output_data
     summary = cached.get("summary")
@@ -272,7 +271,7 @@ class TimelineBuilder:
             if isinstance(ep.call_id, str) and ep.call_id.strip()
             else None
         )
-        dm = ep.display_metadata or {}
+        dm = ep.display_metadata
         # ``display_metadata`` is stamped from the executable's
         # ``label or name`` at event time, so ``display_name`` is the
         # authoritative field here. The ``tool_name`` fallback covers
@@ -344,7 +343,7 @@ class TimelineBuilder:
         # Emit nested children rebased after START
         if ep.call_id and ep.call_id in self._children_by_parent:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
-                child_extra = getattr(child, "extra_metadata", None) or {}
+                child_extra = child.extra_metadata
                 interaction_event_type = child_extra.get("interaction_event_type")
                 if not isinstance(interaction_event_type, str) or not interaction_event_type:
                     interaction_event_type = child_extra.get("approval_event_type")
@@ -417,11 +416,6 @@ class TimelineBuilder:
                 elif child.part_type in SYSTEM_EVENT_PART_TYPES:
                     if child_extra.get("show_in_timeline") is False:
                         continue
-                    default_trigger_type = (
-                        LEGACY_SYSTEM_CONTEXT_PART_TYPE
-                        if child.part_type == LEGACY_SYSTEM_CONTEXT_PART_TYPE
-                        else SYSTEM_EVENT_PART_TYPE
-                    )
                     events.append(
                         {
                             "type": "event",
@@ -436,7 +430,7 @@ class TimelineBuilder:
                             "call_name": ep.tool_name,
                             "seq": seq_cursor,
                             "metadata": {
-                                "trigger_type": str(child_extra.get("trigger_type", default_trigger_type)),
+                                "trigger_type": str(child_extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE)),
                             },
                         }
                     )
@@ -534,14 +528,9 @@ class TimelineBuilder:
         non_sc: list[ConversationPartData] = []
         for p in turn_parts:
             if p.part_type in SYSTEM_EVENT_PART_TYPES:
-                sc_extra = getattr(p, "extra_metadata", None) or {}
+                sc_extra = p.extra_metadata
                 if sc_extra.get("show_in_timeline") is False:
                     continue
-                default_trigger_type = (
-                    LEGACY_SYSTEM_CONTEXT_PART_TYPE
-                    if p.part_type == LEGACY_SYSTEM_CONTEXT_PART_TYPE
-                    else SYSTEM_EVENT_PART_TYPE
-                )
                 sc_events.append(
                     {
                         "type": "event",
@@ -550,7 +539,7 @@ class TimelineBuilder:
                         "content": str(sc_extra.get("trigger_display", "System update")),
                         "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
                         "seq": p.seq,
-                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", default_trigger_type))},
+                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))},
                     }
                 )
             else:
@@ -562,7 +551,7 @@ class TimelineBuilder:
         if user_part is None:
             return None
 
-        user_extra = getattr(user_part, "extra_metadata", None) or {}
+        user_extra = user_part.extra_metadata
         hide_system_seed = (
             self._system_generated and user_part.id == self._first_user_part_id and bool(user_extra.get("hidden"))
         )
@@ -622,9 +611,7 @@ class TimelineBuilder:
 
         has_background_agent = any(self._is_background_agent_part(ap) for ap in all_agent_parts)
         is_cancelled_root = any((ap.status or "") in {"cancelled", "cancelled_partial"} for ap in all_agent_parts)
-        error_agent_parts = [
-            ap for ap in agent_parts if bool((getattr(ap, "extra_metadata", None) or {}).get("is_error"))
-        ]
+        error_agent_parts = [ap for ap in agent_parts if bool(ap.extra_metadata.get("is_error"))]
         is_error_root = bool(error_agent_parts)
 
         # Collect execution parts (skip for background completion turns)
@@ -648,7 +635,7 @@ class TimelineBuilder:
             has_background_agent,
         )
         for ap in all_agent_parts:
-            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            ap_extra = ap.extra_metadata
             # Refinement event parts carry per-attempt singular keys
             # (reflection_attempt, reflection_reason) that belong only on
             # unifiedEvents refinement entries, not on the assistant message's
@@ -657,7 +644,7 @@ class TimelineBuilder:
                 continue
             asst_metadata.update(_extract_reflection_metadata(ap_extra))
         if is_error_root:
-            error_extra = getattr(error_agent_parts[-1], "extra_metadata", None) or {}
+            error_extra = error_agent_parts[-1].extra_metadata
             asst_metadata["is_error"] = True
             if error_extra.get("error_type"):
                 asst_metadata["error_type"] = error_extra.get("error_type")
@@ -666,12 +653,12 @@ class TimelineBuilder:
         stream_state_parts = [
             ap
             for ap in agent_parts
-            if (getattr(ap, "extra_metadata", None) or {}).get("stream_state")
+            if ap.extra_metadata.get("stream_state")
             or (ap.status or "") in {"streaming", "failed_partial", "cancelled_partial"}
         ]
         if stream_state_parts:
             stream_part = stream_state_parts[-1]
-            stream_extra = getattr(stream_part, "extra_metadata", None) or {}
+            stream_extra = stream_part.extra_metadata
             stream_state = stream_extra.get("stream_state") or stream_part.status
             if stream_state:
                 asst_metadata["stream_state"] = stream_state
@@ -740,7 +727,7 @@ class TimelineBuilder:
 
         # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:
-            ap_extra = getattr(ap, "extra_metadata", None) or {}
+            ap_extra = ap.extra_metadata
             if ap_extra.get("event_type") == "refinement":
                 reflection_metadata = _extract_reflection_metadata(ap_extra)
                 unified_events.append(
@@ -856,7 +843,7 @@ class TimelineBuilder:
             "root_call_id": ep.root_call_id or ep.call_id,
             "content": _cap_output_for_timeline(
                 terminal_part.output_data,
-                getattr(terminal_part, "extra_metadata", None),
+                terminal_part.extra_metadata,
             ),
             "display_config": {
                 "icon": dm.get("icon"),
@@ -911,7 +898,7 @@ class TimelineBuilder:
             "root_call_id": ep.root_call_id or ep.call_id,
             "content": _cap_output_for_timeline(
                 terminal_part.output_data,
-                getattr(terminal_part, "extra_metadata", None),
+                terminal_part.extra_metadata,
             )
             or {"cancelled": True},
             "display_config": {
@@ -981,7 +968,7 @@ class TimelineBuilder:
     def _is_background_agent_part(part: ConversationPartData) -> bool:
         if part.part_type != AGENT_TEXT_PART_TYPE:
             return False
-        extra = getattr(part, "extra_metadata", None) or {}
+        extra = part.extra_metadata
         return bool(extra.get("background"))
 
     @staticmethod

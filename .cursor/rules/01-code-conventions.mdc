@@ -63,6 +63,25 @@ ruff check . --fix && ruff format .  # Both
 - **Type hints**: Required on all public APIs
 - **Validation**: Input validation at boundaries with clear error messages
 
+## Exact Contracts By Default
+Structured inputs are exact contracts, not repair suggestions.
+- Prefer `Literal`, enum, constrained Pydantic fields, `Field(strict=True)`, database constraints, and single-purpose
+  validation helpers over broad `dict[str, Any]` payloads.
+- Reject malformed structured values at the boundary. Do not silently trim, lowercase, coerce, clamp, parse, reshape,
+  or repair IDs, enum-like values, timestamps, booleans, numbers, JSON object fields, route names, tool names, agent
+  names, permission levels, or database-backed state.
+- `None` / JSON `null` must have an explicit semantic meaning. For optional JSON object arguments, convert omitted
+  `None` to `{}` only at the service boundary with a named helper, and still reject lists, strings, booleans, and
+  other non-object shapes. Do not rely on Pydantic defaults after explicitly passing `None`.
+- Avoid `value or {}` / `value or []` for structured values unless every falsey value has the same meaning. These
+  expressions collapse distinct states and can hide bad inputs.
+- Avoid `normalized_*`, `coerced_*`, `parsed_*`, and generic update dictionaries as hidden second contracts. Prefer
+  explicit named fields or small typed models; if a helper enforces a contract, name it `validate_*` or make the
+  accepted default explicit.
+- Do not add compatibility aliases, legacy field names, dual-shape support, or fallback readers unless the user has
+  explicitly asked for a compatibility window. This repo defaults to current-schema/current-contract code.
+- Tests for contract changes should prove invalid variants are rejected, not normalized into success.
+
 ## Agent & Tool Naming
 - Agent and tool names are user-facing — use clear, descriptive names
 - Agent names must match the `name` column in the `agents` database table

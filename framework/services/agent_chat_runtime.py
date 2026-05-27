@@ -12,6 +12,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Protocol
 import uuid
 
@@ -29,6 +30,8 @@ _USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(
     event_type.value if isinstance(event_type, EventType) else str(event_type)
     for event_type in USER_INTERACTION_EVENT_TYPES
 )
+CONVERSATION_RUN_FRESHNESS_INTERVAL = timedelta(seconds=60)
+CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 
 
 class AgentChatEventSink(Protocol):
@@ -55,10 +58,6 @@ class AgentChatConsumptionResult:
     status: str
     error_info: dict[str, Any] | None
     sink_failed: bool = False
-
-
-def conversation_run_marker_id(run_id: str, suffix: str) -> str:
-    return f"cm_{suffix}_{run_id}"
 
 
 def conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
@@ -188,8 +187,8 @@ async def start_conversation_run_best_effort(
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Persist root run and active marker without blocking chat on marker failures."""
+) -> str | None:
+    """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
     try:
         run = await ConversationService.create_run(
             conversation_id=conversation_id,
@@ -208,42 +207,17 @@ async def start_conversation_run_best_effort(
         logger.warning(
             f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
         )
-        return None, None
-
-    marker_id = conversation_run_marker_id(run.id, "run")
-    try:
-        await ConversationService.create_marker(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            kind="in_progress",
-            source_type="conversation_run",
-            source_id=run.id,
-            severity="info",
-            value={
-                "run_id": run.id,
-                "root_call_id": root_call_id,
-                **({"client_call_id": client_call_id} if client_call_id else {}),
-                "message_id": message_id,
-                "agent_id": agent_id,
-            },
-            marker_id=marker_id,
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to create in_progress marker for conversation run {run.id}: {e}")
-        marker_id = None
-    return run.id, marker_id
+        return None
+    return run.id
 
 
 async def finish_conversation_run_best_effort(
     *,
     run_id: str | None,
-    in_progress_marker_id: str | None,
-    conversation_id: str,
-    user_id: str | None,
     status: str,
     error_info: dict[str, Any] | None = None,
 ) -> None:
-    """Finalize the root run and resolve/projection markers."""
+    """Finalize the root run without blocking chat on lifecycle bookkeeping failures."""
     if run_id is None:
         return
     try:
@@ -251,31 +225,55 @@ async def finish_conversation_run_best_effort(
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
 
-    if in_progress_marker_id is not None:
-        try:
-            await ConversationService.resolve_marker(in_progress_marker_id)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to resolve in_progress marker {in_progress_marker_id}: {e}")
 
-    if status not in {"failed", "cancelled"}:
+async def touch_conversation_run_best_effort(run_id: str | None) -> None:
+    """Refresh an active root run without blocking chat on lifecycle bookkeeping failures."""
+    if run_id is None:
         return
-
     try:
-        await ConversationService.create_marker(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            kind=status,
-            source_type="conversation_run",
-            source_id=run_id,
-            severity="error" if status == "failed" else "warning",
-            value={
-                "run_id": run_id,
-                "error_info": error_info or {},
-            },
-            marker_id=conversation_run_marker_id(run_id, status),
-        )
+        await ConversationService.touch_run(run_id)
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to create {status} marker for conversation run {run_id}: {e}")
+        logger.warning(f"Failed to refresh conversation run {run_id}: {e}")
+
+
+async def _refresh_conversation_run_until_stopped(
+    *,
+    run_id: str,
+    stop_event: asyncio.Event,
+    interval_seconds: float | None = None,
+) -> None:
+    interval = CONVERSATION_RUN_FRESHNESS_INTERVAL.total_seconds() if interval_seconds is None else interval_seconds
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            return
+        except asyncio.TimeoutError:
+            pass
+        await touch_conversation_run_best_effort(run_id)
+
+
+def _discard_run_freshness_task_result(task: asyncio.Task[None]) -> None:
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        task.result()
+
+
+async def _stop_run_freshness_task(
+    task: asyncio.Task[None] | None,
+    *,
+    stop_event: asyncio.Event,
+    run_id: str | None,
+) -> None:
+    stop_event.set()
+    if task is None:
+        return
+    task.cancel()
+    done, pending = await asyncio.wait({task}, timeout=CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS)
+    if pending:
+        task.add_done_callback(_discard_run_freshness_task_result)
+        logger.warning(f"Timed out stopping conversation run freshness task for run_id={run_id}")
+        return
+    for completed_task in done:
+        _discard_run_freshness_task_result(completed_task)
 
 
 async def record_conversation_run_event_markers(
@@ -346,7 +344,6 @@ async def consume_agent_chat_stream(
     request_lock_key: tuple[str, str] | None,
     request_lock_owner_token: str | None,
     conversation_run_id: str | None,
-    in_progress_marker_id: str | None,
     schedule_memory: bool = True,
     watchdog: ChatRuntimeWatchdog | None = None,
     finish_watchdog: Any | None = None,
@@ -368,6 +365,13 @@ async def consume_agent_chat_stream(
     release_lock = release_lock_func or release_request_lock
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
+    run_freshness_stop = asyncio.Event()
+    run_freshness_task: asyncio.Task[None] | None = None
+    if conversation_run_id is not None:
+        run_freshness_task = asyncio.create_task(
+            _refresh_conversation_run_until_stopped(run_id=conversation_run_id, stop_event=run_freshness_stop),
+            name=f"conversation_run_freshness_{conversation_run_id}",
+        )
     try:
         async for event in event_generator:
             if watchdog is not None:
@@ -423,11 +427,13 @@ async def consume_agent_chat_stream(
     finally:
         try:
             try:
+                await _stop_run_freshness_task(
+                    run_freshness_task,
+                    stop_event=run_freshness_stop,
+                    run_id=conversation_run_id,
+                )
                 await finish_run(
                     run_id=conversation_run_id,
-                    in_progress_marker_id=in_progress_marker_id,
-                    conversation_id=conversation_id,
-                    user_id=user_id,
                     status=final_status,
                     error_info=error_info,
                 )

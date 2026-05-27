@@ -29,7 +29,7 @@ async def _fresh_db_instance():
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_reserve_seq_block_atomic_for_single_slot_parallel_calls():
+async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parallel_calls():
     workers = 32
 
     conv = await ConversationService.create_conversation(
@@ -39,14 +39,17 @@ async def test_reserve_seq_block_atomic_for_single_slot_parallel_calls():
 
     try:
         starts = await asyncio.gather(
-            *[ConversationService.reserve_seq_block(conversation_id, block_size=1) for _ in range(workers)]
+            *[
+                ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+                for _ in range(workers)
+            ]
         )
 
         assert len(starts) == workers
         assert len(set(starts)) == workers
         assert sorted(starts) == list(range(workers))
 
-        next_start = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        next_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         assert next_start == workers
     finally:
         await ConversationService.delete_conversation(conversation_id)
@@ -57,7 +60,7 @@ async def test_reserve_seq_block_atomic_for_single_slot_parallel_calls():
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_reserve_seq_block_non_overlapping_ranges_under_parallel_load():
+async def test_reserve_conversation_part_seq_block_non_overlapping_ranges_under_parallel_load():
     workers = 16
     block_size = 8
     total_reserved = workers * block_size
@@ -69,7 +72,10 @@ async def test_reserve_seq_block_non_overlapping_ranges_under_parallel_load():
 
     try:
         starts = await asyncio.gather(
-            *[ConversationService.reserve_seq_block(conversation_id, block_size=block_size) for _ in range(workers)]
+            *[
+                ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
+                for _ in range(workers)
+            ]
         )
 
         assert len(starts) == workers
@@ -84,7 +90,7 @@ async def test_reserve_seq_block_non_overlapping_ranges_under_parallel_load():
         assert min(reserved_slots) == 0
         assert max(reserved_slots) == total_reserved - 1
 
-        next_start = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        next_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         assert next_start == total_reserved
     finally:
         await ConversationService.delete_conversation(conversation_id)

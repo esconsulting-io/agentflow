@@ -10,7 +10,7 @@ They verify:
   ``get_conversation_parts_stats``) filter ``replaced_at IS NULL``.
 * ``execution_metrics`` rows survive a regenerate so cost/token data
   is preserved across regenerations.
-* ``reserve_seq_block`` advances monotonically over all rows
+* ``reserve_conversation_part_seq_block`` advances monotonically over all rows
   (including replaced ones) so new turns never collide with stale
   seqs.
 * Memory-checkpoint invalidation flips when the target seq is at or
@@ -548,7 +548,7 @@ async def test_pending_injections_excludes_replaced_parts():
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_seq_reservation_monotonic_after_regenerate():
-    """reserve_seq_block returns seqs greater than the max replaced seq."""
+    """reserve_conversation_part_seq_block returns seqs greater than the max replaced seq."""
     db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
@@ -558,7 +558,7 @@ async def test_seq_reservation_monotonic_after_regenerate():
 
     try:
         # Reserve seqs 1..6 by burning the counter; persist at those seqs
-        seq_start = await ConversationService.reserve_seq_block(conversation_id, block_size=6)
+        seq_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=6)
         for offset, (part_id, part_type) in enumerate(
             [
                 ("p_u1", "user"),
@@ -585,7 +585,7 @@ async def test_seq_reservation_monotonic_after_regenerate():
         )
 
         # Fresh reservation must exceed every existing seq, replaced or not
-        fresh_seq = await ConversationService.reserve_seq_block(conversation_id, block_size=1)
+        fresh_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         max_existing_seq = seq_start + 5
         assert fresh_seq > max_existing_seq
     finally:

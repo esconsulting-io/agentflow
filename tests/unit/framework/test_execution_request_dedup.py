@@ -1179,14 +1179,10 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         request_lock_key=("conv-lock", "msg-lock"),
         request_lock_owner_token="owner-token",
         conversation_run_id="run-1",
-        in_progress_marker_id="marker-1",
     )
 
     finish_run_mock.assert_awaited_once_with(
         run_id="run-1",
-        in_progress_marker_id="marker-1",
-        conversation_id="conv-lock",
-        user_id="test-user",
         status="completed",
         error_info=None,
     )

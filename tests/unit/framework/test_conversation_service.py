@@ -110,6 +110,37 @@ def test_build_context_ref_rows_merges_duplicate_db_keys():
     assert primary_ref.metadata == {"account_id": "001123", "account_name": "Acme"}
 
 
+def test_build_context_ref_rows_treats_explicit_null_metadata_as_omitted():
+    refs = ConversationService._build_context_ref_rows(
+        "conv_1",
+        [
+            {
+                "ref_system": "syncly",
+                "ref_type": "account",
+                "ref_id": "001123",
+                "metadata": None,
+            }
+        ],
+    )
+
+    assert refs[0].metadata == {}
+
+
+def test_build_context_ref_rows_rejects_non_object_metadata():
+    with pytest.raises(ValueError, match="metadata must be a JSON object"):
+        ConversationService._build_context_ref_rows(
+            "conv_1",
+            [
+                {
+                    "ref_system": "syncly",
+                    "ref_type": "account",
+                    "ref_id": "001123",
+                    "metadata": [],
+                }
+            ],
+        )
+
+
 def test_build_rows_reject_unsupported_mapping_keys():
     with pytest.raises(ValueError, match="Conversation access grant contains unsupported keys"):
         ConversationService._build_access_grant_rows(
@@ -177,6 +208,120 @@ async def test_sync_context_refs_replaces_with_deduped_refs():
 
 
 @pytest.mark.asyncio
+async def test_sync_context_refs_keeps_empty_deduped_metadata_as_object():
+    db = AsyncMock()
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.sync_context_refs(
+            conversation_id="conv_1",
+            context_refs=[
+                {
+                    "ref_system": "syncly",
+                    "ref_type": "account",
+                    "ref_id": "acc_1",
+                    "relationship": "account",
+                },
+                {
+                    "ref_system": "syncly",
+                    "ref_type": "account",
+                    "ref_id": "acc_1",
+                    "relationship": "account",
+                },
+            ],
+        )
+
+    refs = db.replace_conversation_context_refs.await_args.args[1]
+    assert len(refs) == 1
+    assert refs[0].metadata == {}
+
+
+@pytest.mark.asyncio
+async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitted():
+    db = AsyncMock()
+    db.reserve_conversation_part_seq_block.return_value = 7
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.reserve_conversation_part_seq_block("conv_1")
+        await ConversationService.reserve_conversation_part_seq_block("conv_1", block_size=0)
+
+    assert db.reserve_conversation_part_seq_block.await_args_list[0].args == (
+        "conv_1",
+        ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+    )
+    assert db.reserve_conversation_part_seq_block.await_args_list[1].args == ("conv_1", 0)
+
+
+@pytest.mark.asyncio
+async def test_touch_run_uses_empty_update_to_refresh_updated_at():
+    db = AsyncMock()
+    db.update_conversation_run.return_value = SimpleNamespace(id="run_123")
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        result = await ConversationService.touch_run("run_123")
+
+    assert result.id == "run_123"
+    db.update_conversation_run.assert_awaited_once_with("run_123", {})
+
+
+@pytest.mark.asyncio
+async def test_update_run_rejects_non_object_metadata():
+    with pytest.raises(ValueError, match="metadata must be a JSON object"):
+        await ConversationService.update_run("run_123", metadata=[])  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_set_last_response_id_rejects_repaired_tokens():
+    with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
+        await ConversationService.set_last_response_id("conv_1", " resp_123", "openai")
+
+    with pytest.raises(ValueError, match="provider cannot include leading or trailing whitespace"):
+        await ConversationService.set_last_response_id("conv_1", "resp_123", " openai")
+
+
+def test_deserialize_last_response_state_ignores_malformed_stored_values():
+    for value in (
+        {"provider": " openai", "response_id": "resp_123"},
+        {"provider": "openai", "response_id": " resp_123"},
+        {"provider": "anthropic", "response_id": "resp_123"},
+        {"provider": "openai", "response_id": ""},
+    ):
+        assert ConversationService._deserialize_last_response_state(value) is None
+
+
+@pytest.mark.asyncio
+async def test_create_marker_uses_empty_value_object_when_omitted():
+    db = AsyncMock()
+    db.create_conversation_marker.side_effect = lambda marker: marker
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        marker = await ConversationService.create_marker(
+            conversation_id="conv_1",
+            kind="needs_reply",
+        )
+
+    assert marker.value == {}
+
+
+@pytest.mark.asyncio
+async def test_create_marker_rejects_non_object_value():
+    with pytest.raises(ValueError, match="value must be a JSON object"):
+        await ConversationService.create_marker(
+            conversation_id="conv_1",
+            kind="needs_reply",
+            value=[],  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_marker_rejects_non_object_value():
+    with pytest.raises(ValueError, match="value must be a JSON object"):
+        await ConversationService.update_marker(
+            "marker_1",
+            value=[],  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.asyncio
 async def test_add_system_event_part_touches_parent_when_updating_existing_part():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
@@ -203,6 +348,36 @@ async def test_add_system_event_part_touches_parent_when_updating_existing_part(
 
 
 @pytest.mark.asyncio
+async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
+    db = AsyncMock()
+    db.create_conversation_part.side_effect = lambda part: part
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        part = await ConversationService.add_user_message_part(
+            conversation_id="conv_1",
+            content="hello",
+            seq=1,
+        )
+
+    assert part.extra_metadata == {}
+
+
+@pytest.mark.asyncio
+async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
+    db = AsyncMock()
+    db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.add_system_event_part(
+            conversation_id="conv_1",
+            content="updated context",
+            part_id="ctx_1",
+        )
+
+    assert db.update_conversation_part.await_args.args[1]["extra_metadata"] == {}
+
+
+@pytest.mark.asyncio
 async def test_add_system_event_part_creates_system_event_part_type():
     db = AsyncMock()
     db.update_conversation_part.return_value = None
@@ -210,7 +385,7 @@ async def test_add_system_event_part_creates_system_event_part_type():
 
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
-        patch.object(ConversationService, "reserve_seq_block", new=AsyncMock(return_value=42)),
+        patch.object(ConversationService, "reserve_conversation_part_seq_block", new=AsyncMock(return_value=42)),
     ):
         result = await ConversationService.add_system_event_part(
             conversation_id="conv_1",

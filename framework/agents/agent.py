@@ -1693,12 +1693,12 @@ class Agent(PromptMixin, Executable):
             preloaded_provider, preloaded_response_id = preloaded_last_response
             if (
                 isinstance(preloaded_provider, str)
-                and preloaded_provider.strip()
+                and preloaded_provider
                 and isinstance(preloaded_response_id, str)
-                and preloaded_response_id.strip()
+                and preloaded_response_id
             ):
-                context.add_custom_metric("last_response_id", preloaded_response_id.strip())
-                context.add_custom_metric("last_response_provider", preloaded_provider.strip())
+                context.add_custom_metric("last_response_id", preloaded_response_id)
+                context.add_custom_metric("last_response_provider", preloaded_provider)
 
         history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
         normalized_user_input = capability_query or _stringify_user_input_for_capabilities(input)
@@ -1968,7 +1968,9 @@ class Agent(PromptMixin, Executable):
                 )
                 continuation_seq_start = None
                 if injected_parts:
-                    continuation_seq_start = await ConversationService.reserve_seq_block(context.conversation_id)
+                    continuation_seq_start = await ConversationService.reserve_conversation_part_seq_block(
+                        context.conversation_id
+                    )
                 for part in injected_parts:
                     context.conversation_history.append({"role": "user", "content": part.content})
                     if isinstance(context.conversation_history_seq_map, list):

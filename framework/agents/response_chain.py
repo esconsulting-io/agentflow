@@ -90,6 +90,16 @@ class ResponseChainManager:
         self._context.custom_metrics.pop(id_key, None)
         self._context.custom_metrics.pop(provider_key, None)
 
+    @staticmethod
+    def _response_id_from_metadata(value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError("response_id must be a non-empty string")
+        if value != value.strip():
+            raise ValueError("response_id cannot include leading or trailing whitespace")
+        return value
+
     async def _get_persisted_id(self) -> str | None:
         if not self._context.conversation_id:
             return None
@@ -163,7 +173,9 @@ class ResponseChainManager:
         id_key, provider_key = self._response_metric_keys
         existing_id = ctx.custom_metrics.get(id_key)
         existing_provider = ctx.custom_metrics.get(provider_key)
-        has_match = isinstance(existing_id, str) and existing_id.strip() and existing_provider == self._provider
+        has_match = isinstance(existing_id, str) and bool(existing_id) and existing_provider == self._provider
+        if has_match and existing_id != existing_id.strip():
+            raise ValueError("last_response_id cannot include leading or trailing whitespace")
 
         if not has_match and not (prechecked and self._is_root):
             try:
@@ -207,8 +219,10 @@ class ResponseChainManager:
         id_key, provider_key = self._response_metric_keys
         last_id = ctx.custom_metrics.get(id_key)
         last_provider = ctx.custom_metrics.get(provider_key)
-        if last_provider == self._provider and isinstance(last_id, str) and last_id.strip():
-            metadata["previous_response_id"] = last_id.strip()
+        if last_provider == self._provider and isinstance(last_id, str) and last_id:
+            if last_id != last_id.strip():
+                raise ValueError("last_response_id cannot include leading or trailing whitespace")
+            metadata["previous_response_id"] = last_id
         return metadata
 
     # -- Record ----------------------------------------------------------------
@@ -218,9 +232,9 @@ class ResponseChainManager:
         if not self._provider:
             return
 
-        resp_id = response_metadata.get("response_id")
+        resp_id = self._response_id_from_metadata(response_metadata.get("response_id"))
 
-        if resp_id:
+        if resp_id is not None:
             self._set_response_metrics(resp_id)
             if self._can_persist:
                 try:

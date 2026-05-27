@@ -359,10 +359,10 @@ def test_timeline_projects_user_cancellation_system_event_as_event_row():
 
 
 @pytest.mark.core
-def test_timeline_preserves_legacy_system_context_trigger_type_default():
+def test_timeline_uses_system_event_trigger_type_default():
     parts = [
         _part(
-            "system_context",
+            "system_event",
             0,
             content="<system_context>Artifact viewed</system_context>",
             extra_metadata={"trigger_display": "Artifact viewed"},
@@ -374,7 +374,7 @@ def test_timeline_preserves_legacy_system_context_trigger_type_default():
     assert len(messages) == 1
     event_message = messages[0]
     assert event_message.get("type") == "event"
-    assert event_message.get("metadata", {}).get("trigger_type") == "system_context"
+    assert event_message.get("metadata", {}).get("trigger_type") == "system_event"
 
 
 @pytest.mark.core
