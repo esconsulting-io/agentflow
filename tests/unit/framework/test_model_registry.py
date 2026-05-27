@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 from framework.llm.model_registry import (
     SupportedModelId,
     get_model_provider,
@@ -41,10 +41,11 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     assert spec.supported_text_verbosity == ("low", "medium", "high")
 
 
-def test_gpt_55_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
-    spec = get_model_spec("openai/gpt-5.5-mini")
+def test_gpt_54_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
+    spec = get_model_spec(DEFAULT_TOOL_LLM_MODEL)
 
     assert spec is not None
+    assert DEFAULT_TOOL_LLM_MODEL == "openai/gpt-5.4-mini"
     assert spec.context_window == 400_000
     assert spec.max_tokens == 128_000
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]

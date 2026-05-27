@@ -39,7 +39,7 @@ class LLMConfig:
 
 # ============ LLM CONFIGURATIONS ============
 _AGENT_LLM = LLMConfig("openai/gpt-5.4", 1.0, 16384)
-_TOOL_LLM = LLMConfig("openai/gpt-5.5-mini", 0.0, 20480)
+_TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 20480)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
 _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)

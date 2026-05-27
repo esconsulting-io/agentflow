@@ -1810,7 +1810,7 @@ class LiteLLMService:
     LiteLLM service implementation supporting 100+ LLM providers.
 
     Drop-in replacement for OpenAICompletionService with multi-provider support:
-    - OpenAI: openai/gpt-5.5, openai/gpt-5.5-mini, openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.4-nano
+    - OpenAI: openai/gpt-5.5, openai/gpt-5.4, openai/gpt-5.4-mini, openai/gpt-5.4-nano
     - Anthropic: anthropic/claude-sonnet-4-5-20250929, anthropic/claude-haiku-4-5-20251101
     - Google: gemini/gemini-3.1-pro-preview, gemini/gemini-2.5-flash
     - xAI: xai/grok-4, xai/grok-3

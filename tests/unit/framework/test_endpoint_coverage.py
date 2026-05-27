@@ -635,7 +635,6 @@ class TestSupportedModels:
         supported_models = get_supported_model_ids()
 
         assert "openai/gpt-5.5" in supported_models
-        assert "openai/gpt-5.5-mini" in supported_models
         assert "openai/gpt-5.4" in supported_models
         assert "openai/gpt-5.4-mini" in supported_models
         assert "gemini/gemini-2.5-flash" in supported_models
