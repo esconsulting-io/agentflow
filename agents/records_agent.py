@@ -83,7 +83,12 @@ RECORDS_ROLE = (
     agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
     parents=[MAIN_AGENT_NAME],
-    description="Handles warehouse-backed account, opportunity, and contact lookup plus supported record mutations.",
+    description=(
+        "Handles Syncly warehouse-backed CRM records for accounts, opportunities, and contacts. Use for "
+        "Salesforce/HubSpot/CRM record lookup, fields, views, metrics, and approved record writes. Writes run "
+        "through Syncly GraphQL/warehouse mutations, not a direct CRM client, and include mapped field updates, "
+        "account-owner changes, contact-account changes, and contact creation."
+    ),
     role=RECORDS_ROLE,
     icon="table_cells",
     icon_type="heroicon",

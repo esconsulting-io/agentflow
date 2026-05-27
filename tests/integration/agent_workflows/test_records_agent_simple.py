@@ -22,6 +22,16 @@ class TestRecordsAgentSimple:
         assert hasattr(records_agent, "tool_manager")
 
     @pytest.mark.asyncio
+    async def test_records_agent_tool_description_advertises_crm_write_capabilities(self, records_agent):
+        description = records_agent.get_tool_definition()["function"]["description"]
+
+        assert "Salesforce/HubSpot/CRM record lookup" in description
+        assert "approved record writes" in description
+        assert "Syncly GraphQL/warehouse mutations" in description
+        assert "not a direct CRM client" in description
+        assert "mapped field updates" in description
+
+    @pytest.mark.asyncio
     async def test_records_agent_prompt(self, records_agent):
         system_prompt = records_agent.system_prompt
 
