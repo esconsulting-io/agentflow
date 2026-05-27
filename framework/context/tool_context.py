@@ -8,10 +8,35 @@ Uses Python's contextvars for thread-safe, async-safe context propagation.
 """
 
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass(frozen=True)
+class AuthPrincipal:
+    """Request principal metadata available to tools."""
+
+    principal_type: str
+    subject: str
+    user_id: str | None = None
+    client_id: str | None = None
+    tenant_id: str | None = None
+    account_id: str | None = None
+    authorized_account_id: str | None = None
+    parent_account_id: str | None = None
+    root_account_id: str | None = None
+    account_type: str | None = None
+    role: str | None = None
+    scopes: tuple[str, ...] = ()
+    token_use: str | None = None
+    deployment_env: str | None = None
+    raw_token: str | None = field(default=None, repr=False)
+    claims: dict[str, Any] = field(default_factory=dict, repr=False)
+
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
+current_auth_principal: ContextVar[AuthPrincipal | None] = ContextVar("current_auth_principal", default=None)
 current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
@@ -80,6 +105,16 @@ def get_bearer_token() -> str | None:
             client.execute(query, bearer_token_override=bearer_token)
     """
     return current_bearer_token.get()
+
+
+def set_auth_principal(principal: AuthPrincipal | None) -> None:
+    """Set the current rich auth principal, when available."""
+    current_auth_principal.set(principal)
+
+
+def get_auth_principal() -> AuthPrincipal | None:
+    """Return the rich auth principal for the current execution context."""
+    return current_auth_principal.get()
 
 
 def set_tenant_context(tenant_id: str, user_id: str | None) -> None:
@@ -315,6 +350,7 @@ def clear_context() -> None:
     from framework.database.connection import set_current_tenant
 
     current_bearer_token.set(None)
+    current_auth_principal.set(None)
     current_tenant_id.set(None)
     current_user_id.set(None)
     current_agent_id.set(None)
@@ -323,12 +359,21 @@ def clear_context() -> None:
     set_current_tenant(None)
 
 
+def _validate_auth_principal_context(auth_principal: AuthPrincipal, tenant_id: str, user_id: str) -> AuthPrincipal:
+    if auth_principal.tenant_id != tenant_id:
+        raise ValueError("auth_principal.tenant_id must match tenant_id")
+    if auth_principal.user_id != user_id:
+        raise ValueError("auth_principal.user_id must match user_id")
+    return auth_principal
+
+
 def set_full_context(
     bearer_token: str | None,
     tenant_id: str | None,
     user_id: str | None,
     agent_id: str | None = None,
     is_tenant_admin: bool = False,
+    auth_principal: AuthPrincipal | None = None,
 ) -> None:
     """
     Set all context variables at once (convenience method).
@@ -339,12 +384,28 @@ def set_full_context(
         user_id: User UUID
         agent_id: Agent UUID (optional, for KB access filtering)
         is_tenant_admin: Whether the principal may read tenant-wide private KBs
+        auth_principal: Optional richer principal metadata for auth-aware tools
     """
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     validated_user_id = _validate_required_context_value(user_id, "user_id")
     validated_agent_id = _validate_optional_context_value(agent_id, "agent_id")
+    if auth_principal is None:
+        effective_principal = AuthPrincipal(
+            principal_type="user",
+            subject=validated_user_id,
+            user_id=validated_user_id,
+            tenant_id=validated_tenant_id,
+            raw_token=bearer_token,
+        )
+    else:
+        effective_principal = _validate_auth_principal_context(
+            auth_principal,
+            tenant_id=validated_tenant_id,
+            user_id=validated_user_id,
+        )
 
     set_bearer_token(bearer_token)
+    set_auth_principal(effective_principal)
     current_tenant_id.set(validated_tenant_id)
     current_user_id.set(validated_user_id)
     current_agent_id.set(validated_agent_id)

@@ -60,6 +60,15 @@ class Auth0User(BaseModel):
     auth0_client_id: str | None = None
     token_subject: str | None = None
     token_scopes: list[str] = Field(default_factory=list)
+    token_use: str | None = None
+    account_id: str | None = None
+    authorized_account_id: str | None = None
+    parent_account_id: str | None = None
+    root_account_id: str | None = None
+    account_type: str | None = None
+    role: str | None = None
+    deployment_env: str | None = None
+    token_claims: dict = Field(default_factory=dict)
     raw_token: str | None = None
 
 
@@ -72,6 +81,13 @@ SNC_USERID_HEADER = "snc-userid"
 class Auth0TrustEntry:
     issuer: str
     audiences: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AuthServiceTrustConfig:
+    issuer: str
+    audiences: tuple[str, ...]
+    jwks_url: str
 
 
 def _normalize_claim_namespace(namespace: str) -> str:
@@ -114,6 +130,57 @@ def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
 
 def _issuer_cache_key(issuer: str) -> str:
     return issuer.strip().rstrip("/")
+
+
+def _parse_auth_service_audiences(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    audiences = tuple(item for item in raw.replace(",", " ").replace(";", " ").split() if item)
+    return audiences
+
+
+def _auth_service_jwks_url_for_issuer(issuer: str) -> str:
+    return f"{issuer.strip().rstrip('/')}/.well-known/jwks.json"
+
+
+def _get_auth_service_trust_config() -> AuthServiceTrustConfig:
+    issuer = (settings.AUTH_SERVICE_ISSUER or "").strip()
+    audiences = _parse_auth_service_audiences(settings.AUTH_SERVICE_AUDIENCE)
+    if not issuer or not audiences:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Auth-service token verification is not configured.",
+        )
+    jwks_url = (settings.AUTH_SERVICE_JWKS_URL or "").strip()
+    if not jwks_url:
+        jwks_url = _auth_service_jwks_url_for_issuer(issuer)
+    return AuthServiceTrustConfig(issuer=issuer, audiences=audiences, jwks_url=jwks_url)
+
+
+def _unverified_token_claims(token: str) -> dict | None:
+    try:
+        claims = jwt.decode(
+            token,
+            options={
+                "verify_signature": False,
+                "verify_exp": False,
+                "verify_aud": False,
+                "verify_iss": False,
+            },
+        )
+    except jwt.InvalidTokenError:
+        return None
+    return claims if isinstance(claims, dict) else None
+
+
+def _matches_configured_auth_service_issuer(claims: dict | None) -> bool:
+    if not isinstance(claims, dict):
+        return False
+    configured_issuer = (settings.AUTH_SERVICE_ISSUER or "").strip()
+    if not configured_issuer:
+        return False
+    token_issuer = str(claims.get("iss") or "").strip()
+    return bool(token_issuer and _issuer_cache_key(token_issuer) == _issuer_cache_key(configured_issuer))
 
 
 def _parse_trusted_issuer_audiences(raw: str | None, *, setting_name: str) -> list[Auth0TrustEntry]:
@@ -168,6 +235,20 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
             # on an unknown kid, so key rotation stays correct.
             cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
             _jwks_clients[issuer] = cached
+    return cached
+
+
+def _get_jwks_client_for_url(jwks_url: str) -> jwt.PyJWKClient:
+    cache_key = f"jwks:{jwks_url.strip()}"
+    cached = _jwks_clients.get(cache_key)
+    if cached is not None:
+        return cached
+
+    with _jwks_clients_lock:
+        cached = _jwks_clients.get(cache_key)
+        if cached is None:
+            cached = jwt.PyJWKClient(jwks_url.strip(), cache_keys=True)
+            _jwks_clients[cache_key] = cached
     return cached
 
 
@@ -230,6 +311,46 @@ async def _verify_token_against_trust_entries(
     if not isinstance(claims, dict):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token payload")
     return claims
+
+
+async def _verify_auth_service_token(token: str, *, unverified_claims: dict | None = None) -> dict:
+    trust_config = _get_auth_service_trust_config()
+    claims_hint = unverified_claims if isinstance(unverified_claims, dict) else _unverified_token_claims(token)
+    token_issuer = str((claims_hint or {}).get("iss") or "").strip()
+    if not token_issuer or _issuer_cache_key(token_issuer) != _issuer_cache_key(trust_config.issuer):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token")
+
+    try:
+        jwks_client = _get_jwks_client_for_url(trust_config.jwks_url)
+        signing_key = await run_with_timeout(
+            lambda: jwks_client.get_signing_key_from_jwt(token),
+            timeout=15,
+            timeout_type="general",
+            wrap_errors=False,
+        )
+        verified_claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=settings.AUTH_SERVICE_ALGORITHMS,
+            audience=list(trust_config.audiences),
+            issuer=token_issuer,
+        )
+    except HTTPException:
+        raise
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Auth-service token has expired") from None
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token") from exc
+    except Exception as exc:
+        logger.error(f"Auth-service token verification failed: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify auth-service token at this time.",
+        ) from exc
+
+    if not isinstance(verified_claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token payload")
+    return verified_claims
 
 
 async def _verify_machine_token(token: str) -> dict:
@@ -326,6 +447,39 @@ def _extract_machine_token_tenant(claims: dict) -> str | None:
             return tenant_value.strip()
 
     return None
+
+
+def _syncly_claims(claims: dict) -> dict:
+    value = claims.get(AUTH0_CLAIM_KEY)
+    return value if isinstance(value, dict) else {}
+
+
+def _extract_namespaced_claim(claims: dict, claim_name: str) -> str | None:
+    for prefix in _claim_prefixes():
+        claim_value = claims.get(f"{prefix}{claim_name}")
+        if isinstance(claim_value, str) and claim_value.strip():
+            return claim_value.strip()
+    return None
+
+
+def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: str | None = None) -> str | None:
+    claim_value = claims.get(claim_name)
+    if isinstance(claim_value, str) and claim_value.strip():
+        return claim_value.strip()
+
+    syncly_value = _syncly_claims(claims).get(syncly_name or claim_name)
+    if isinstance(syncly_value, str) and syncly_value.strip():
+        return syncly_value.strip()
+
+    return _extract_namespaced_claim(claims, syncly_name or claim_name)
+
+
+def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
+    token_use = str(claims.get("token_use") or "").strip().lower()
+    actor_type = str(claims.get("actor_type") or "").strip().lower()
+    if token_use == "client_credentials" or actor_type == "client" or _is_machine_token_payload(claims):
+        return "machine"
+    return "user"
 
 
 _AUTH0_TO_BILLING_PRINCIPAL: dict[str, PrincipalType] = {
@@ -430,6 +584,76 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         auth0_client_id=client_id,
         token_subject=subject,
         token_scopes=_extract_token_scopes(claims),
+        token_use=str(claims.get("token_use") or claims.get("gty") or "").strip() or None,
+        token_claims=dict(claims),
+    )
+
+
+async def _build_auth_service_principal(
+    claims: dict,
+    *,
+    raw_token: str,
+    allow_machine: bool,
+) -> Auth0User:
+    subject = str(claims.get("sub") or "").strip()
+    if not subject:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token: missing subject"
+        )
+
+    principal_type = _auth_service_principal_type(claims)
+    if principal_type == "machine" and not allow_machine:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=MACHINE_TOKEN_ON_USER_PATH_DETAIL,
+        )
+
+    tenant_name = _extract_auth_service_claim(claims, "tenant")
+    if not tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Auth-service token is missing required tenant claim.",
+        )
+
+    actor_user_id = _extract_auth_service_claim(claims, "actor_user_id", syncly_name="user_id")
+    user_id = actor_user_id or subject
+    tenant_name = _apply_tenant_context(
+        tenant_name,
+        user_id=user_id,
+        invalid_detail="Auth-service token includes an invalid tenant claim.",
+    )
+
+    client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
+    name = (
+        str(claims.get("name") or "").strip()
+        or str(claims.get("nickname") or "").strip()
+        or (client_id if principal_type == "machine" else None)
+        or None
+    )
+    email = str(claims.get("email") or "").strip() or None
+    token_use = str(claims.get("token_use") or "").strip() or None
+
+    _apply_usage_context(user_id=user_id, auth0_principal_type=principal_type)
+
+    return Auth0User(
+        auth0_user_id=user_id,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        principal_type=principal_type,
+        auth0_client_id=client_id,
+        token_subject=subject,
+        token_scopes=_extract_token_scopes(claims),
+        token_use=token_use,
+        account_id=_extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
+        authorized_account_id=_extract_auth_service_claim(claims, "authorized_account_id"),
+        parent_account_id=_extract_auth_service_claim(claims, "parent_account_id"),
+        root_account_id=_extract_auth_service_claim(claims, "root_account_id"),
+        account_type=_extract_auth_service_claim(claims, "account_type"),
+        role=_extract_auth_service_claim(claims, "role"),
+        deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
+        token_claims=dict(claims),
+        raw_token=raw_token if principal_type == "user" else None,
     )
 
 
@@ -485,6 +709,8 @@ async def _build_user_principal(
         tenant_name=tenant_name,
         name=name,
         token_scopes=_extract_token_scopes(user_info),
+        token_subject=auth0_user_id,
+        token_claims=dict(claims),
         raw_token=raw_token,
     )
 
@@ -585,6 +811,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         )
 
     token = credentials.credentials
+    unverified_claims = _unverified_token_claims(token)
+    if _matches_configured_auth_service_issuer(unverified_claims):
+        verified_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
+        return await _build_auth_service_principal(
+            verified_claims,
+            raw_token=token,
+            allow_machine=False,
+        )
 
     verified_claims = await _verify_user_token(token)
     return await _build_user_principal(
@@ -598,11 +832,12 @@ async def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Auth0User:
     """
-    FastAPI dependency that accepts either a normal Auth0 user token or a
-    verified Auth0 client-credentials machine token with explicit tenant headers.
+    FastAPI dependency that accepts either a normal user token or a verified
+    client-credentials machine token.
 
-    Machine principals are tenant-contextual and require `snc-tenant` + `snc-userid`.
-    If a machine token carries a tenant claim, it must match the requested tenant header.
+    Auth-service tokens carry tenant/user context in claims. Legacy Auth0 M2M
+    tokens still require `snc-tenant` + `snc-userid`; if they carry a tenant
+    claim, it must match the requested tenant header.
     """
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
@@ -630,18 +865,15 @@ async def get_current_principal(
     # this only routes the request — every accept/reject outcome is still
     # decided by a single signed verification below. A non-machine or
     # undecodable payload falls through to the unchanged user→machine path.
-    try:
-        unverified_claims = jwt.decode(
-            token,
-            options={
-                "verify_signature": False,
-                "verify_exp": False,
-                "verify_aud": False,
-                "verify_iss": False,
-            },
+    unverified_claims = _unverified_token_claims(token)
+
+    if _matches_configured_auth_service_issuer(unverified_claims):
+        auth_service_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
+        return await _build_auth_service_principal(
+            auth_service_claims,
+            raw_token=token,
+            allow_machine=True,
         )
-    except jwt.InvalidTokenError:
-        unverified_claims = None
 
     if isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
         machine_claims = await _verify_machine_token(token)

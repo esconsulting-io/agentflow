@@ -5,10 +5,12 @@ Unit tests for tool execution context propagation.
 import pytest
 
 from framework.context.tool_context import (
+    AuthPrincipal,
     clear_context,
     get_agent_id,
     get_agent_name,
     get_artifacts,
+    get_auth_principal,
     get_bearer_token,
     get_is_tenant_admin,
     get_knowledge_bases,
@@ -19,6 +21,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
     set_artifacts,
+    set_auth_principal,
     set_bearer_token,
     set_full_context,
     set_knowledge_bases,
@@ -55,6 +58,80 @@ def test_set_full_context_preserves_exact_values():
     assert user_id == "user-a"
     assert get_agent_id() == "agent-a"
     assert get_is_tenant_admin() is False
+    assert get_auth_principal() == AuthPrincipal(
+        principal_type="user",
+        subject="user-a",
+        user_id="user-a",
+        tenant_id="tenant-a",
+        raw_token="token123",
+    )
+
+
+def test_set_full_context_accepts_explicit_auth_principal():
+    principal = AuthPrincipal(
+        principal_type="machine",
+        subject="client-a@clients",
+        client_id="client-a",
+        user_id="user-a",
+        tenant_id="tenant-a",
+        scopes=("agentflow:tools",),
+        token_use="client_credentials",
+    )
+
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="user-a",
+        auth_principal=principal,
+    )
+
+    assert get_auth_principal() is principal
+
+
+def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
+    principal = AuthPrincipal(
+        principal_type="machine",
+        subject="client-a@clients",
+        client_id="client-a",
+        user_id="user-a",
+        tenant_id="other-tenant",
+    )
+
+    with pytest.raises(ValueError, match="auth_principal\\.tenant_id must match tenant_id"):
+        set_full_context(
+            bearer_token=None,
+            tenant_id="tenant-a",
+            user_id="user-a",
+            auth_principal=principal,
+        )
+
+
+def test_set_full_context_rejects_explicit_auth_principal_user_drift():
+    principal = AuthPrincipal(
+        principal_type="user",
+        subject="auth0|user-b",
+        user_id="user-b",
+        tenant_id="tenant-a",
+    )
+
+    with pytest.raises(ValueError, match="auth_principal\\.user_id must match user_id"):
+        set_full_context(
+            bearer_token=None,
+            tenant_id="tenant-a",
+            user_id="user-a",
+            auth_principal=principal,
+        )
+
+
+def test_set_auth_principal_round_trip_and_clear():
+    principal = AuthPrincipal(principal_type="user", subject="auth0|user", user_id="auth0|user")
+
+    set_auth_principal(principal)
+    assert get_auth_principal() is principal
+
+    clear_context()
+
+    assert get_auth_principal() is None
 
 
 def test_set_full_context_tracks_tenant_admin_flag():

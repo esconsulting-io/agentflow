@@ -2,6 +2,7 @@ import pytest
 
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import Auth0User
+from framework.context.tool_context import clear_context, get_auth_principal
 from framework.database.connection import get_current_tenant, set_current_tenant
 
 pytestmark = pytest.mark.unit
@@ -21,5 +22,51 @@ async def test_set_request_tool_context_binds_database_tenant_context():
     try:
         await set_request_tool_context(current_user=user, credentials=None)
         assert get_current_tenant() == "syncly"
+        principal = get_auth_principal()
+        assert principal is not None
+        assert principal.principal_type == "user"
+        assert principal.subject == "dev|local-dev-user"
+        assert principal.user_id == "dev|local-dev-user"
+        assert principal.tenant_id == "syncly"
+        assert principal.token_use is None
     finally:
+        clear_context()
+        set_current_tenant(None)
+
+
+async def test_set_request_tool_context_preserves_auth_service_principal_fields():
+    set_current_tenant(None)
+    user = Auth0User(
+        auth0_user_id="auth0|user-1",
+        email="tester@example.com",
+        tenant_name="syncly",
+        token_subject="auth0|user-1",
+        token_scopes=["accounts:read"],
+        token_use="user_exchange",
+        account_id="acct-1",
+        authorized_account_id="root-acct",
+        parent_account_id="parent-acct",
+        root_account_id="root-acct",
+        account_type="customer",
+        role="admin",
+        deployment_env="dev",
+        token_claims={"account_id": "acct-1"},
+    )
+
+    try:
+        await set_request_tool_context(current_user=user, credentials=None)
+        principal = get_auth_principal()
+        assert principal is not None
+        assert principal.account_id == "acct-1"
+        assert principal.authorized_account_id == "root-acct"
+        assert principal.parent_account_id == "parent-acct"
+        assert principal.root_account_id == "root-acct"
+        assert principal.account_type == "customer"
+        assert principal.role == "admin"
+        assert principal.token_use == "user_exchange"
+        assert principal.deployment_env == "dev"
+        assert principal.scopes == ("accounts:read",)
+        assert principal.claims == {"account_id": "acct-1"}
+    finally:
+        clear_context()
         set_current_tenant(None)

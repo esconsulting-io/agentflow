@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.endpoints import execution
+from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import Auth0User
 
 
@@ -25,6 +26,7 @@ async def _machine_principal() -> Auth0User:
         principal_type="machine",
         auth0_client_id="syncly-api-client",
         token_subject="syncly-api-client@clients",
+        token_scopes=[MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
     )
 
 

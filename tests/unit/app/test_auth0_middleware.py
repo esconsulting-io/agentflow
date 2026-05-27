@@ -28,6 +28,55 @@ def _auth0_user(*, user_id: str = "auth0|user-1", tenant: str = "tenant-good") -
     )
 
 
+def _configure_auth_service(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    issuer: str = "https://auth.example.com/",
+    audience: str = "https://api.useagentflow.co",
+    jwks_url: str = "https://auth.example.com/.well-known/jwks.json",
+) -> None:
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", issuer)
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_AUDIENCE", audience)
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_JWKS_URL", jwks_url)
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
+    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+
+
+def _auth_service_token(
+    claims: dict,
+    *,
+    issuer: str = "https://auth.example.com/",
+    audience: str = "https://api.useagentflow.co",
+    kid: str = "auth-service-test-kid",
+) -> tuple[str, dict]:
+    from datetime import datetime, timedelta, timezone
+    import json
+
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_jwk = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    public_jwk.update({"kid": kid, "use": "sig", "alg": "RS256"})
+    now = datetime.now(timezone.utc)
+    payload = {
+        "iss": issuer,
+        "aud": audience,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+        **claims,
+    }
+    token = auth0_middleware.jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
+    return token, {"keys": [public_jwk]}
+
+
+def _install_auth_service_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict) -> None:
+    def fake_fetch_data(_self):
+        return jwks
+
+    monkeypatch.setattr(auth0_middleware.jwt.PyJWKClient, "fetch_data", fake_fetch_data)
+
+
 def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeypatch):
     class DummyClient:
         def __init__(self, url: str, **kwargs: object) -> None:
@@ -211,6 +260,184 @@ async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid user token"
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
+    from framework.context.tool_context import clear_context, get_tenant_context
+
+    _configure_auth_service(monkeypatch)
+    token, jwks = _auth_service_token(
+        {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            "name": "User Name",
+            "token_use": "user_exchange",
+            "tenant": "tenant-good",
+            "account_id": "acct-1",
+            "authorized_account_id": "root-acct",
+            "role": "admin",
+            "deployment_env": "dev",
+            "scope": "agentflow:chat accounts:read",
+            "permissions": ["accounts:read", "accounts:write"],
+        }
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+
+    async def fail_auth0_user_verification(_token: str) -> dict:
+        raise AssertionError("auth-service tokens must not fall back to Auth0 user verification")
+
+    seen: list[str | None] = []
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda name: seen.append(name))
+
+    try:
+        principal = await auth0_middleware.get_current_user(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        )
+        tenant_context = get_tenant_context()
+    finally:
+        clear_context()
+
+    assert principal.principal_type == "user"
+    assert principal.auth0_user_id == "auth0|user-1"
+    assert principal.token_subject == "auth0|user-1"
+    assert principal.tenant_name == "tenant-good"
+    assert principal.account_id == "acct-1"
+    assert principal.authorized_account_id == "root-acct"
+    assert principal.role == "admin"
+    assert principal.deployment_env == "dev"
+    assert principal.token_use == "user_exchange"
+    assert principal.token_scopes == ["agentflow:chat", "accounts:read", "accounts:write"]
+    assert principal.raw_token == token
+    assert seen == ["tenant-good"]
+    assert tenant_context == ("tenant-good", "auth0|user-1")
+
+
+@pytest.mark.asyncio
+async def test_get_current_principal_accepts_auth_service_machine_without_snc_headers(monkeypatch):
+    from framework.context.tool_context import clear_context, get_tenant_context
+
+    _configure_auth_service(monkeypatch)
+    token, jwks = _auth_service_token(
+        {
+            "sub": "svc-client@clients",
+            "azp": "svc-client-id",
+            "client_id": "svc-client-id",
+            "token_use": "client_credentials",
+            "tenant": "tenant-good",
+            "account_id": "acct-1",
+            "client_type": "service_key",
+            "permissions": ["agentflow:conversations"],
+        }
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+
+    async def fail_legacy_machine_verification(_token: str) -> dict:
+        raise AssertionError("auth-service machine tokens must not use legacy Auth0 M2M verification")
+
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_legacy_machine_verification)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    try:
+        principal = await auth0_middleware.get_current_principal(
+            _request(),
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+        )
+        tenant_context = get_tenant_context()
+    finally:
+        clear_context()
+
+    assert principal.principal_type == "machine"
+    assert principal.auth0_user_id == "svc-client@clients"
+    assert principal.auth0_client_id == "svc-client-id"
+    assert principal.token_subject == "svc-client@clients"
+    assert principal.tenant_name == "tenant-good"
+    assert principal.account_id == "acct-1"
+    assert principal.token_scopes == ["agentflow:conversations"]
+    assert principal.raw_token is None
+    assert tenant_context == ("tenant-good", "svc-client@clients")
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_rejects_auth_service_machine_token_on_user_path(monkeypatch):
+    _configure_auth_service(monkeypatch)
+    token, jwks = _auth_service_token(
+        {
+            "sub": "svc-client@clients",
+            "token_use": "client_credentials",
+            "tenant": "tenant-good",
+            "permissions": ["agentflow:conversations"],
+        }
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+
+    async def fail_auth0_user_verification(_token: str) -> dict:
+        raise AssertionError("auth-service machine token must not fall back to Auth0 user verification")
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == auth0_middleware.MACHINE_TOKEN_ON_USER_PATH_DETAIL
+
+
+@pytest.mark.asyncio
+async def test_invalid_auth_service_token_does_not_fallback_to_auth0(monkeypatch):
+    _configure_auth_service(monkeypatch)
+    token, jwks = _auth_service_token(
+        {
+            "sub": "auth0|user-1",
+            "token_use": "user_exchange",
+            "tenant": "tenant-good",
+        },
+        audience="https://wrong-audience.example.com",
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+
+    async def fail_auth0_user_verification(_token: str) -> dict:
+        raise AssertionError("invalid auth-service tokens must fail closed without Auth0 fallback")
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Invalid auth-service token"
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_auth_service(monkeypatch):
+    _configure_auth_service(monkeypatch)
+    token, _jwks = _auth_service_token(
+        {
+            "sub": "auth0|legacy-user",
+            "tenant": "tenant-good",
+        },
+        issuer="https://legacy-auth0.example.com/",
+    )
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        assert _token == token
+        return {
+            "sub": "auth0|legacy-user",
+            "email": "legacy@example.com",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    principal = await auth0_middleware.get_current_user(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    )
+
+    assert principal.principal_type == "user"
+    assert principal.auth0_user_id == "auth0|legacy-user"
+    assert principal.email == "legacy@example.com"
 
 
 @pytest.mark.asyncio
