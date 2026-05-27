@@ -240,8 +240,16 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
     monkeypatch.setattr(execution_module, "release_request_lock", _stub_release_request_lock)
-    monkeypatch.setattr(execution_module, "_start_conversation_run_best_effort", _stub_start_conversation_run)
-    monkeypatch.setattr(execution_module, "_finish_conversation_run_best_effort", _stub_finish_conversation_run)
+    monkeypatch.setattr(
+        execution_module.agent_chat_runtime,
+        "start_conversation_run_best_effort",
+        _stub_start_conversation_run,
+    )
+    monkeypatch.setattr(
+        execution_module.agent_chat_runtime,
+        "finish_conversation_run_best_effort",
+        _stub_finish_conversation_run,
+    )
     monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
     monkeypatch.setattr(execution_module, "_build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)

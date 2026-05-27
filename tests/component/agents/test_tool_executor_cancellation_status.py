@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.tool_context import clear_context, set_full_context
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -120,6 +121,19 @@ class _HangingToolManager(_FakeToolManager):
         return None
 
 
+@pytest.fixture
+def background_execution_context(monkeypatch):
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    set_full_context(
+        bearer_token="foreground-token-not-persisted",
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
+        agent_id="agent_db_1",
+    )
+    yield
+    clear_context()
+
+
 def _outbox_payload(enqueue_mock):
     """Return the payload dict passed to the first ``enqueue_outbox`` await.
 
@@ -134,7 +148,7 @@ def _outbox_payload(enqueue_mock):
 
 
 @pytest.mark.asyncio
-async def test_non_blocking_tool_marked_cancelled_when_root_cancelled():
+async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background_execution_context):
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),
@@ -431,7 +445,7 @@ async def test_blocking_tool_awaits_execution_start_before_running_tool():
 
 
 @pytest.mark.asyncio
-async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
+async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(background_execution_context):
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),
@@ -472,6 +486,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
     metadata = create_job_mock.await_args.kwargs["metadata"]
     get_status_mock.assert_awaited_once_with("tool_tool_call_2")
     assert metadata.config["operation"] == "tool_async"
+    assert metadata.config["background_auth_mode"] == "internal_proxy"
     assert metadata.config["agent_id"] == "agent_db_1"
     assert metadata.config["tool_call_id"] == "tool_call_2"
     assert metadata.config["raw_args"] == '{"query":"test","blocking":false}'
@@ -502,7 +517,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing():
 
 
 @pytest.mark.asyncio
-async def test_non_blocking_tool_returns_existing_handle_without_new_execution_part():
+async def test_non_blocking_tool_returns_existing_handle_without_new_execution_part(background_execution_context):
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),

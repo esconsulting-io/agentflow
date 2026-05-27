@@ -55,6 +55,11 @@ def _sub_agent_entry() -> object:
     return SimpleNamespace(role=ExecutionType.SUB_AGENT)
 
 
+@pytest.fixture(autouse=True)
+def _background_internal_auth(monkeypatch):
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+
+
 async def _event_stream(*events: Event):
     for event in events:
         yield event
@@ -67,6 +72,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     payload = {
         "operation": "tool_async",
         "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_1",
         "message_id": "msg_1",
         "tool_call_id": "tool_call_1",
@@ -143,6 +149,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
     payload = {
         "operation": "tool_async",
         "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_1",
         "tool_call_id": "tool_call_1",
         "tool_name": "search_web",
@@ -221,6 +228,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
     payload = {
         "operation": "sub_agent_async",
         "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_2",
         "message_id": "msg_2",
         "tool_call_id": "sub_call_1",
@@ -321,3 +329,52 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
     create_agent.assert_not_awaited()
     set_full_context_mock.assert_not_called()
     process_tool_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_missing_background_auth_mode():
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": "{}",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
+    ):
+        await process_async_job(
+            job_id="job_missing_auth_mode",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_missing_background_auth_mode_before_conversation_lookup():
+    payload = {
+        "operation": "tool_async",
+        "conversation_id": "conv_requires_lookup",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": "{}",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as get_conversation,
+        pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
+    ):
+        await process_async_job(
+            job_id="job_missing_auth_mode",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    get_conversation.assert_not_awaited()

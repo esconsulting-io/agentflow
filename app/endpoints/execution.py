@@ -105,7 +105,7 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
@@ -126,8 +126,8 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.security.redaction import redact_text, redact_value
+from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
-from framework.services.agent_chat_runtime import consume_agent_chat_stream
 from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -185,7 +185,6 @@ _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 _FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
-_USER_INTERACTION_EVENT_TYPE_VALUES = {event_type.value for event_type in USER_INTERACTION_EVENT_TYPES}
 _CALL_ID_MAX_LENGTH = 200
 _CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
@@ -567,23 +566,33 @@ def _runtime_call_id(request: Any, prefix: str) -> str:
     if requested_call_id is not None:
         if not isinstance(requested_call_id, str):
             raise HTTPException(status_code=422, detail="call_id must be a string")
-        normalized = requested_call_id.strip()
-        if normalized:
-            if len(normalized) > _CALL_ID_MAX_LENGTH:
-                raise HTTPException(
-                    status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer"
-                )
-            if not _CALL_ID_PATTERN.fullmatch(normalized):
-                raise HTTPException(
-                    status_code=422,
-                    detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
-                )
+        if not requested_call_id:
+            raise HTTPException(status_code=422, detail="call_id must be a non-empty string")
+        if len(requested_call_id) > _CALL_ID_MAX_LENGTH:
+            raise HTTPException(status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer")
+        if not _CALL_ID_PATTERN.fullmatch(requested_call_id):
+            raise HTTPException(
+                status_code=422,
+                detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
+            )
     return build_call_id(prefix)
 
 
 async def _ensure_runtime_call_id_available(call_id: str) -> None:
     if await is_call_active(call_id):
         raise HTTPException(status_code=409, detail=f"Active call_id already exists: {call_id}")
+
+
+def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:
+    if request.idempotency_key is not None:
+        return request.idempotency_key
+    if idempotency_key_header is None:
+        return None
+    if not idempotency_key_header:
+        raise HTTPException(status_code=422, detail="Idempotency-Key must be a non-empty string")
+    if idempotency_key_header != idempotency_key_header.strip():
+        raise HTTPException(status_code=422, detail="Idempotency-Key cannot include leading or trailing whitespace")
+    return idempotency_key_header
 
 
 def _effective_enable_query_rewrite(request: Any) -> bool:
@@ -985,6 +994,9 @@ async def _rebuild_chat_history_for_request(
 ) -> tuple[Any, Any, tuple[str, str] | None, str | None]:
     """Rebuild history and handle regenerate-replaced-at cascades."""
     checkpoint_invalidated = False
+    conversation_metadata = getattr(conversation, "metadata", None)
+    if not isinstance(conversation_metadata, dict):
+        conversation_metadata = {}
     regenerate_after_user_part_id = request.regenerate_after_user_part_id
     if regenerate_after_user_part_id:
         if is_new_conversation:
@@ -1049,7 +1061,7 @@ async def _rebuild_chat_history_for_request(
                 ),
             )
 
-        checkpoint_raw = conversation.metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        checkpoint_raw = conversation_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
         covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
         if isinstance(covered_until, int) and target_part.seq <= covered_until:
             await ConversationService.invalidate_memory_checkpoint(conversation_id)
@@ -1060,7 +1072,7 @@ async def _rebuild_chat_history_for_request(
     # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
     # rewritten metadata, and the cached response id may point at a replaced turn.
     if not regenerate_after_user_part_id:
-        raw_state = conversation.metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        raw_state = conversation_metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
         preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
 
     if not is_new_conversation:
@@ -1113,8 +1125,16 @@ async def _prepare_agent_chat_run(
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
+    gather_label: str = "chat",
+    kb_failure_label: str = "Knowledge base search",
+    context_refs_failure_label: str = "Context reference resolution",
+    log_label: str = "agent",
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
+
+    def timeout_label(name: str) -> str:
+        return name if gather_label == "chat" else f"{gather_label} {name}"
+
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
     history_task = asyncio.create_task(
         _rebuild_chat_history_for_request(
@@ -1136,11 +1156,11 @@ async def _prepare_agent_chat_run(
                 request,
                 allowed_kb_ids,
                 conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
-                failure_label="Knowledge base search",
+                failure_label=kb_failure_label,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
             None,
-            "kb_search",
+            timeout_label("kb_search"),
         )
 
     kb_search_awaitable = (
@@ -1151,11 +1171,11 @@ async def _prepare_agent_chat_run(
                 request,
                 allowed_kb_ids,
                 conversation_history_for_rewrite=None,
-                failure_label="Knowledge base search",
+                failure_label=kb_failure_label,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
             None,
-            "kb_search",
+            timeout_label("kb_search"),
         )
     )
     file_contents_task = asyncio.create_task(
@@ -1165,11 +1185,11 @@ async def _prepare_agent_chat_run(
         _with_timeout(
             _resolve_context_refs_best_effort(
                 request.context_refs,
-                failure_label="Context reference resolution",
+                failure_label=context_refs_failure_label,
             ),
             _GATHER_TIMEOUT_CONTEXT_REFS,
             [],
-            "context_refs",
+            timeout_label("context_refs"),
         )
     )
     kb_search_task = asyncio.create_task(kb_search_awaitable)
@@ -1180,7 +1200,7 @@ async def _prepare_agent_chat_run(
             message=request.message,
             agent_id=agent_db_id,
             timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
-            label="chat archival_recall",
+            label=f"{gather_label} archival_recall",
         )
     )
     conversation_recall_task = asyncio.create_task(
@@ -1190,11 +1210,11 @@ async def _prepare_agent_chat_run(
             agent_id=agent_db_id,
             query=request.message,
             timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-            label="chat conversation_recall",
+            label=f"{gather_label} conversation_recall",
         )
     )
     user_profile_task = asyncio.create_task(
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "user_profile")
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile"))
     )
     pre_llm_tasks = [
         history_task,
@@ -1210,7 +1230,7 @@ async def _prepare_agent_chat_run(
             load_db_prompt_blocks(None, include_disabled=True),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
-            "prompt_block_rows",
+            timeout_label("prompt_block_rows"),
         )
     )
     prompt_configs = await _load_prompt_configs_or_cancel(
@@ -1224,7 +1244,7 @@ async def _prepare_agent_chat_run(
             agent,
             prompt_configs=prompt_configs,
             preload_only=False,
-            label="prompt_blocks",
+            label=timeout_label("prompt_blocks"),
             db_prompt_blocks=all_db_prompt_blocks,
         )
     )
@@ -1237,7 +1257,7 @@ async def _prepare_agent_chat_run(
             ),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
-            "sub_agent_prompt_blocks",
+            timeout_label("sub_agent_prompt_blocks"),
         )
     )
 
@@ -1293,7 +1313,7 @@ async def _prepare_agent_chat_run(
             max_total_chars=request.memory_policy.conversation_max_chars,
             max_matches=request.memory_policy.conversation_limit,
             timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
-            label="chat format_conversation_recall",
+            label=f"{gather_label} format_conversation_recall",
         )
     else:
         conversation_recall_body = None
@@ -1361,7 +1381,7 @@ async def _prepare_agent_chat_run(
         conversation_id=conversation_id,
         message_id=message_id,
         content=request.message,
-        log_label="agent",
+        log_label=log_label,
         enrichment_data=enrichment_data,
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
@@ -1402,283 +1422,6 @@ async def _persist_error_assistant_message(
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
-
-
-def _conversation_run_marker_id(run_id: str, suffix: str) -> str:
-    return f"cm_{suffix}_{run_id}"
-
-
-def _conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
-    key = f"{conversation_id}:{kind}:{request_id}"
-    return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
-
-
-def _event_type_value(event: Any) -> str | None:
-    if isinstance(event, Event):
-        raw_type = event.type.value if isinstance(event.type, EventType) else event.type
-        return raw_type if isinstance(raw_type, str) else None
-    if isinstance(event, dict):
-        raw_type = event.get("type")
-        return raw_type if isinstance(raw_type, str) else None
-    return None
-
-
-def _event_content(event: Any) -> Any:
-    if isinstance(event, Event):
-        return event.content
-    if isinstance(event, dict):
-        return event.get("content")
-    return None
-
-
-def _event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
-    if isinstance(event, Event):
-        return event.call_id, event.parent_call_id, event.root_call_id
-    if isinstance(event, dict):
-        return event.get("call_id"), event.get("parent_call_id"), event.get("root_call_id")
-    return None, None, None
-
-
-def _extract_event_request_id(event: Any) -> str | None:
-    content = _event_content(event)
-    if not isinstance(content, dict):
-        return None
-    raw_id = content.get("id") or content.get("request_id")
-    return raw_id if isinstance(raw_id, str) and raw_id else None
-
-
-def _error_info_from_event(event: Any) -> dict[str, Any]:
-    content = _event_content(event)
-    if isinstance(content, dict):
-        error_type = content.get("error_type") or "ExecutionError"
-        if "error_message" in content and content.get("error_message") is not None:
-            error_message = content["error_message"]
-        elif "message" in content and content.get("message") is not None:
-            error_message = content["message"]
-        else:
-            error_message = str(content)
-    else:
-        error_type = "ExecutionError"
-        error_message = str(content) if content is not None else "Execution failed"
-    call_id, parent_call_id, root_call_id = _event_call_ids(event)
-    return {
-        "error_type": redact_text(str(error_type), max_chars=256),
-        "error_message": redact_text(str(error_message)),
-        "call_id": call_id,
-        "parent_call_id": parent_call_id,
-        "root_call_id": root_call_id,
-    }
-
-
-def _is_root_error_event(event: Any, root_call_id: str | None) -> bool:
-    if _event_type_value(event) != EventType.ERROR.value:
-        return False
-    call_id, _, event_root_call_id = _event_call_ids(event)
-    effective_root_call_id = root_call_id or event_root_call_id
-    return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
-
-
-def _error_info_from_end_result(result: Any) -> dict[str, Any] | None:
-    if not isinstance(result, dict) or "error_message" not in result:
-        return None
-    if "error_type" not in result and result.get("success") is not False:
-        return None
-    return {
-        "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),
-        "error_message": redact_text(str(result["error_message"])),
-    }
-
-
-def _root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
-    if _event_type_value(event) != EventType.END.value:
-        return None
-    call_id, _, event_root_call_id = _event_call_ids(event)
-    effective_root_call_id = root_call_id or event_root_call_id
-    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
-        return None
-    content = _event_content(event)
-    if not isinstance(content, dict):
-        return None
-    result = content.get("result")
-    error_info = _error_info_from_end_result(result)
-    if error_info is None:
-        return None
-    return {
-        **error_info,
-        "call_id": call_id,
-        "root_call_id": effective_root_call_id,
-    }
-
-
-def _derive_run_status_from_events(
-    events: list[dict[str, Any]],
-    *,
-    root_call_id: str | None = None,
-) -> tuple[str, dict[str, Any] | None]:
-    for event in reversed(events):
-        if _is_root_error_event(event, root_call_id):
-            error_info = _error_info_from_event(event)
-            if error_info.get("error_type") == "OperationCancelled":
-                return "cancelled", error_info
-            return "failed", error_info
-        if end_error_info := _root_end_error_info(event, root_call_id):
-            return "failed", end_error_info
-    return "completed", None
-
-
-async def _start_conversation_run_best_effort(
-    *,
-    conversation_id: str,
-    message_id: str,
-    root_call_id: str,
-    user_id: str | None,
-    agent_id: str,
-    stream: bool,
-    origin_type: str,
-    client_call_id: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Persist root run + active marker without blocking chat on marker failures."""
-    try:
-        run = await ConversationService.create_run(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=root_call_id,
-            user_id=user_id,
-            status="running",
-            metadata={
-                "agent_id": agent_id,
-                "stream": stream,
-                "origin_type": origin_type,
-                **({"client_call_id": client_call_id} if client_call_id else {}),
-            },
-        )
-    except Exception as e:  # noqa: BLE001 — status persistence is observational
-        logger.warning(
-            f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
-        )
-        return None, None
-
-    marker_id = _conversation_run_marker_id(run.id, "run")
-    try:
-        await ConversationService.create_marker(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            kind="in_progress",
-            source_type="conversation_run",
-            source_id=run.id,
-            severity="info",
-            value={
-                "run_id": run.id,
-                "root_call_id": root_call_id,
-                **({"client_call_id": client_call_id} if client_call_id else {}),
-                "message_id": message_id,
-                "agent_id": agent_id,
-            },
-            marker_id=marker_id,
-        )
-    except Exception as e:  # noqa: BLE001 — run row is the source of truth
-        logger.warning(f"Failed to create in_progress marker for conversation run {run.id}: {e}")
-        marker_id = None
-    return run.id, marker_id
-
-
-async def _finish_conversation_run_best_effort(
-    *,
-    run_id: str | None,
-    in_progress_marker_id: str | None,
-    conversation_id: str,
-    user_id: str | None,
-    status: str,
-    error_info: dict[str, Any] | None = None,
-) -> None:
-    """Finalize the root run and resolve/projection markers."""
-    if run_id is None:
-        return
-    try:
-        await ConversationService.update_run(run_id, status=status, error_info=error_info)
-    except Exception as e:  # noqa: BLE001 — must not mask the agent response
-        logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
-
-    if in_progress_marker_id is not None:
-        try:
-            await ConversationService.resolve_marker(in_progress_marker_id)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to resolve in_progress marker {in_progress_marker_id}: {e}")
-
-    if status not in {"failed", "cancelled"}:
-        return
-
-    try:
-        await ConversationService.create_marker(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            kind=status,
-            source_type="conversation_run",
-            source_id=run_id,
-            severity="error" if status == "failed" else "warning",
-            value={
-                "run_id": run_id,
-                "error_info": error_info or {},
-            },
-            marker_id=_conversation_run_marker_id(run_id, status),
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to create {status} marker for conversation run {run_id}: {e}")
-
-
-async def _record_conversation_run_event_markers(
-    *,
-    event: Any,
-    conversation_id: str,
-    user_id: str | None,
-    run_id: str | None,
-) -> None:
-    """Project interaction events into markers for future inbox filters."""
-    event_type = _event_type_value(event)
-    if event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
-        return
-
-    request_id = _extract_event_request_id(event)
-    if not request_id:
-        return
-
-    if event_type in {EventType.APPROVAL_REQUIRED.value, EventType.QUESTION_REQUIRED.value}:
-        kind = "needs_approval" if event_type == EventType.APPROVAL_REQUIRED.value else "needs_reply"
-        source_type = "approval_request" if kind == "needs_approval" else "question_request"
-        call_id, parent_call_id, root_call_id = _event_call_ids(event)
-        try:
-            await ConversationService.create_marker(
-                conversation_id=conversation_id,
-                user_id=user_id,
-                kind=kind,
-                source_type=source_type,
-                source_id=request_id,
-                severity="warning" if kind == "needs_approval" else "info",
-                value={
-                    "request_id": request_id,
-                    "run_id": run_id,
-                    "call_id": call_id,
-                    "parent_call_id": parent_call_id,
-                    "root_call_id": root_call_id,
-                },
-                marker_id=_conversation_interaction_marker_id(conversation_id, kind, request_id),
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to create {kind} marker for request {request_id}: {e}")
-        if run_id is not None:
-            with contextlib.suppress(Exception):
-                await ConversationService.update_run(run_id, status="waiting_for_user")
-        return
-
-    kind = "needs_approval" if event_type.startswith("approval_") else "needs_reply"
-    marker_id = _conversation_interaction_marker_id(conversation_id, kind, request_id)
-    try:
-        await ConversationService.resolve_marker(marker_id)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to resolve {kind} marker {marker_id}: {e}")
-    if run_id is not None:
-        with contextlib.suppress(Exception):
-            await ConversationService.update_run(run_id, status="running")
 
 
 class _DetachedRunIdleWatchdog:
@@ -2131,7 +1874,7 @@ async def _direct_tool_persisting_stream(
             if isinstance(event, Event) and event.call_id == call_id:
                 if event.type == EventType.END and isinstance(event.content, dict):
                     final_result = event.content.get("result")
-                    error_info = _error_info_from_end_result(final_result)
+                    error_info = agent_chat_runtime.error_info_from_end_result(final_result)
                     await record_completion(
                         result=final_result,
                         error_info=error_info,
@@ -2139,7 +1882,7 @@ async def _direct_tool_persisting_stream(
                         seq=event.seq,
                     )
                 elif event.type == EventType.ERROR:
-                    error_info = _error_info_from_event(event)
+                    error_info = agent_chat_runtime.error_info_from_event(event)
                     await record_completion(
                         result=event.content,
                         error_info=error_info,
@@ -2208,7 +1951,7 @@ async def _consume_detached_chat_stream(
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection."""
     watchdog = await _get_detached_run_watchdog(root_call_id)
-    await consume_agent_chat_stream(
+    await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=event_generator,
         sink=relay,
         conversation_id=conversation_id,
@@ -2225,11 +1968,54 @@ async def _consume_detached_chat_stream(
         watchdog=watchdog,
         finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
         error_event_factory=_detached_stream_error_payload,
-        finish_run_func=_finish_conversation_run_best_effort,
+        finish_run_func=agent_chat_runtime.finish_conversation_run_best_effort,
         release_lock_func=release_request_lock,
         schedule_memory_func=schedule_memory_creation,
-        record_markers_func=_record_conversation_run_event_markers,
+        record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
     )
+
+
+async def _start_detached_sse_response(
+    *,
+    event_generator: Any,
+    conversation_id: str,
+    user_id: str | None,
+    tenant_name: str,
+    agent_id: str | None,
+    root_call_id: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+    conversation_run_id: str | None,
+    in_progress_marker_id: str | None,
+    schedule_memory: bool = True,
+    description: str,
+) -> Any:
+    # Register the idle watchdog before creating the relay so the relay's attach
+    # path can find it and the never-attached fast path cannot arm early.
+    await _register_detached_run_watchdog(root_call_id)
+    relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
+
+    async def _consume_detached_stream() -> None:
+        await _consume_detached_chat_stream(
+            event_generator=event_generator,
+            relay=relay,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            tenant_name=tenant_name,
+            agent_id=agent_id,
+            root_call_id=root_call_id,
+            request_lock_acquired=request_lock_acquired,
+            request_lock_key=request_lock_key,
+            request_lock_owner_token=request_lock_owner_token,
+            conversation_run_id=conversation_run_id,
+            in_progress_marker_id=in_progress_marker_id,
+            schedule_memory=schedule_memory,
+        )
+
+    response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+    fire_and_forget(_consume_detached_stream(), description=description)
+    return response
 
 
 # --- Context preload ---
@@ -2481,7 +2267,7 @@ async def chat_with_agent(
         )
         runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+        _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=runtime_call_id,
@@ -2525,35 +2311,19 @@ async def chat_with_agent(
                 # Consume the agent run in a detached task. The browser's SSE
                 # connection is now only a live subscriber; navigating away
                 # closes the stream without cancelling the underlying run.
-                # Register the idle watchdog before the relay so the relay's
-                # attach (on first stream() consumption) finds it and the
-                # never-attached fast path can never arm it.
-                await _register_detached_run_watchdog(runtime_call_id)
-                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
-
-                async def _consume_detached_stream():
-                    nonlocal _conversation_run_finalized
-
-                    await _consume_detached_chat_stream(
-                        event_generator=event_generator,
-                        relay=relay,
-                        conversation_id=conversation_id,
-                        user_id=current_user.auth0_user_id,
-                        tenant_name=current_user.tenant_name,
-                        agent_id=agent._db_agent_id,
-                        root_call_id=runtime_call_id,
-                        request_lock_acquired=_request_lock_acquired,
-                        request_lock_key=_request_lock_key,
-                        request_lock_owner_token=_request_lock_owner_token,
-                        conversation_run_id=_conversation_run_id,
-                        in_progress_marker_id=_in_progress_marker_id,
-                        schedule_memory=not prepared_run.is_system_chat_run,
-                    )
-                    _conversation_run_finalized = True
-
-                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
-                fire_and_forget(
-                    _consume_detached_stream(),
+                response = await _start_detached_sse_response(
+                    event_generator=event_generator,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    tenant_name=current_user.tenant_name,
+                    agent_id=agent._db_agent_id,
+                    root_call_id=runtime_call_id,
+                    request_lock_acquired=_request_lock_acquired,
+                    request_lock_key=_request_lock_key,
+                    request_lock_owner_token=_request_lock_owner_token,
+                    conversation_run_id=_conversation_run_id,
+                    in_progress_marker_id=_in_progress_marker_id,
+                    schedule_memory=not prepared_run.is_system_chat_run,
                     description=f"detached chat execution {conversation_id}",
                 )
                 _execution_handed_off = True
@@ -2571,14 +2341,16 @@ async def chat_with_agent(
         else:
             events = await collect_events_to_json(event_generator)
             for event in events:
-                await _record_conversation_run_event_markers(
+                await agent_chat_runtime.record_conversation_run_event_markers(
                     event=event,
                     conversation_id=conversation_id,
                     user_id=current_user.auth0_user_id,
                     run_id=_conversation_run_id,
                 )
-            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
-            await _finish_conversation_run_best_effort(
+            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
+                events, root_call_id=runtime_call_id
+            )
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=conversation_id,
@@ -2648,7 +2420,7 @@ async def chat_with_agent(
             release_sse_slot()
             _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
@@ -2686,7 +2458,7 @@ async def chat_with_agent(
             release_sse_slot()
             _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
@@ -2715,7 +2487,7 @@ async def chat_with_agent(
             release_sse_slot()
             _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or (_request_lock_key[0] if _request_lock_key else ""),
@@ -2898,9 +2670,7 @@ async def run_tool_directly(
         set_agent_name(tool_owner.name)
         tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
 
-        idempotency_key = request.idempotency_key or (
-            idempotency_key_header.strip() if idempotency_key_header else None
-        )
+        idempotency_key = _direct_tool_idempotency_key(request, idempotency_key_header)
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
 
         # Idempotency lock first — only client-supplied ``idempotency_key``
@@ -2992,7 +2762,7 @@ async def run_tool_directly(
             runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(runtime_call_id)
 
-            _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+            _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=runtime_call_id,
@@ -3037,35 +2807,19 @@ async def run_tool_directly(
             )
 
             if request.stream:
-                # Register the idle watchdog before the relay so the relay's
-                # attach finds it and the never-attached fast path can never
-                # arm it (see _DetachedRunIdleWatchdog).
-                await _register_detached_run_watchdog(runtime_call_id)
-                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
-
-                async def _consume_detached_stream():
-                    nonlocal _conversation_run_finalized
-
-                    await _consume_detached_chat_stream(
-                        event_generator=event_generator,
-                        relay=relay,
-                        conversation_id=conversation_id,
-                        user_id=current_user.auth0_user_id,
-                        tenant_name=current_user.tenant_name,
-                        agent_id=getattr(tool_owner, "_db_agent_id", None),
-                        root_call_id=runtime_call_id,
-                        request_lock_acquired=lock_acquired,
-                        request_lock_key=(lock_conversation_key, lock_id) if lock_acquired and lock_id else None,
-                        request_lock_owner_token=lock_owner_token,
-                        conversation_run_id=_conversation_run_id,
-                        in_progress_marker_id=_in_progress_marker_id,
-                        schedule_memory=False,
-                    )
-                    _conversation_run_finalized = True
-
-                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
-                fire_and_forget(
-                    _consume_detached_stream(),
+                response = await _start_detached_sse_response(
+                    event_generator=event_generator,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    tenant_name=current_user.tenant_name,
+                    agent_id=getattr(tool_owner, "_db_agent_id", None),
+                    root_call_id=runtime_call_id,
+                    request_lock_acquired=lock_acquired,
+                    request_lock_key=(lock_conversation_key, lock_id) if lock_acquired and lock_id else None,
+                    request_lock_owner_token=lock_owner_token,
+                    conversation_run_id=_conversation_run_id,
+                    in_progress_marker_id=_in_progress_marker_id,
+                    schedule_memory=False,
                     description=f"detached direct tool execution {conversation_id}",
                 )
                 # Slot ownership now belongs to the SSE response; the
@@ -3076,14 +2830,16 @@ async def run_tool_directly(
 
             events = await collect_events_to_json(event_generator)
             for event in events:
-                await _record_conversation_run_event_markers(
+                await agent_chat_runtime.record_conversation_run_event_markers(
                     event=event,
                     conversation_id=conversation_id,
                     user_id=current_user.auth0_user_id,
                     run_id=_conversation_run_id,
                 )
-            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
-            await _finish_conversation_run_best_effort(
+            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
+                events, root_call_id=runtime_call_id
+            )
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=conversation_id,
@@ -3106,7 +2862,7 @@ async def run_tool_directly(
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_direct_tool_conversation_id or "",
@@ -3119,7 +2875,7 @@ async def run_tool_directly(
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_direct_tool_conversation_id or "",
@@ -3132,7 +2888,7 @@ async def run_tool_directly(
         if _sse_slot_acquired and not _sse_slot_handed_off:
             release_sse_slot()
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_direct_tool_conversation_id or "",
@@ -3284,189 +3040,23 @@ async def run_sub_agent_directly(
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
-        async def _rebuild_history():
-            """Load prior direct-sub-agent history before the current message is persisted."""
-            if is_new_conversation:
-                return [], None
-            from framework.agents.agent import Agent
-
-            try:
-                return await Agent._rebuild_llm_history_from_parts(
-                    conversation_id,
-                    parent_call_id=None,
-                    include_seq_map=True,
-                    user_timezone=request.client_timezone,
-                )
-            except ValueError as e:
-                logger.warning(
-                    f"Skipping direct sub-agent history for conversation {conversation_id!r} "
-                    f"due to integrity validation: {e}"
-                )
-            return [], None
-
-        defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-        history_task = asyncio.create_task(_rebuild_history())
-
-        async def _search_kb_with_authorized_history():
-            conversation_history, _ = await asyncio.shield(history_task)
-            return await _with_timeout(
-                _search_knowledge_bases_best_effort(
-                    request,
-                    allowed_kb_ids,
-                    conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
-                    failure_label="Direct sub-agent knowledge base search",
-                ),
-                _GATHER_TIMEOUT_KB_SEARCH,
-                None,
-                "direct_sub_agent kb_search",
-            )
-
-        kb_search_awaitable = (
-            _search_kb_with_authorized_history()
-            if defer_kb_search_until_history
-            else _with_timeout(
-                _search_knowledge_bases_best_effort(
-                    request,
-                    allowed_kb_ids,
-                    conversation_history_for_rewrite=None,
-                    failure_label="Direct sub-agent knowledge base search",
-                ),
-                _GATHER_TIMEOUT_KB_SEARCH,
-                None,
-                "direct_sub_agent kb_search",
-            )
-        )
-        file_contents_task = asyncio.create_task(
-            gather_authorized_attachment_contents(request.attachment_ids, current_user)
-        )
-        context_refs_task = asyncio.create_task(
-            _with_timeout(
-                _resolve_context_refs_best_effort(
-                    request.context_refs,
-                    failure_label="Direct sub-agent context reference resolution",
-                ),
-                _GATHER_TIMEOUT_CONTEXT_REFS,
-                [],
-                "direct_sub_agent context_refs",
-            )
-        )
-        kb_search_task = asyncio.create_task(kb_search_awaitable)
-        archival_recall_task = asyncio.create_task(
-            recall_archival_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                message=request.message,
-                agent_id=sub_agent_db_id,
-                timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
-                label="direct_sub_agent archival_recall",
-            )
-        )
-        conversation_recall_task = asyncio.create_task(
-            recall_conversations_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                agent_id=sub_agent_db_id,
-                query=request.message,
-                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-                label="direct_sub_agent conversation_recall",
-            )
-        )
-        user_profile_task = asyncio.create_task(
-            _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, "direct_sub_agent user_profile")
-        )
-        pre_llm_tasks = [
-            history_task,
-            file_contents_task,
-            context_refs_task,
-            kb_search_task,
-            archival_recall_task,
-            conversation_recall_task,
-            user_profile_task,
-        ]
-        all_db_prompt_blocks_task = asyncio.create_task(
-            _with_timeout(
-                load_db_prompt_blocks(None, include_disabled=True),
-                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-                [],
-                "direct_sub_agent prompt_block_rows",
-            )
-        )
-        prompt_configs = await _load_prompt_configs_or_cancel(
-            current_user.auth0_user_id,
-            [*pre_llm_tasks, all_db_prompt_blocks_task],
-        )
-        prompt_config = _prompt_config_for_agent(prompt_configs, sub_agent)
-        all_db_prompt_blocks = await all_db_prompt_blocks_task
-        prompt_blocks_task = asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs=prompt_configs,
-                preload_only=False,
-                label="direct_sub_agent prompt_blocks",
-                db_prompt_blocks=all_db_prompt_blocks,
-            )
-        )
-
-        (
-            conv_history_result,
-            file_contents,
-            all_entities,
-            kb_results,
-            archival_recall_results,
-            conversation_recall_matches,
-            user_profile,
-            prompt_block_sources,
-        ) = await _gather_or_cancel([*pre_llm_tasks, prompt_blocks_task])
-        conversation_history, conversation_history_seq_map = conv_history_result  # type: ignore[misc]
-        _context_blocks_snapshot, db_prompt_blocks = prompt_block_sources
-
-        if request.attachment_ids and not file_contents:
-            raise HTTPException(status_code=400, detail="No valid attachments found")
-
-        llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
-            request,
-            kb_results=kb_results,
-            file_contents=file_contents,
-            all_entities=all_entities,
-        )
-
-        if request.memory_policy is not None and conversation_recall_matches:
-            conversation_recall_body = await format_conversation_recall_best_effort(
-                conversation_recall_matches,
-                max_total_chars=request.memory_policy.conversation_max_chars,
-                max_matches=request.memory_policy.conversation_limit,
-                timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
-                label="direct_sub_agent format_conversation_recall",
-            )
-        else:
-            conversation_recall_body = None
-
-        request_context = _build_request_context(
+        prepared_run = await _prepare_agent_chat_run(
+            request=request,
             current_user=current_user,
-            agent_name=sub_agent.name,
+            agent=sub_agent,
+            request_agent_id=subagent_id,
+            agent_db_id=sub_agent_db_id,
             user_settings=user_settings,
-            client_timezone=request.client_timezone,
-            user_profile=user_profile,
-            prompt_configs=prompt_configs,
-            session_context=request.session_context,
-        )
-        if request.memory_policy:
-            request_context["memory_policy"] = request.memory_policy.model_dump()
-
-        memory_reminder_blocks: list[str] = []
-        enrichment_data = _inject_memory_reminders(
-            archival_recall_results,
-            conversation_recall_body,
-            memory_reminder_blocks,
-            enrichment_data,
-        )
-
-        sub_agent_input = build_user_content(
-            enriched_text=llm_input,
-            file_contents=file_contents,
-            model=request.model,
-            image_detail=request.image_detail,
-            has_images=has_images,
+            allowed_kb_ids=allowed_kb_ids,
+            conversation=conversation,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            is_new_conversation=is_new_conversation,
+            origin_type=origin_type,
+            gather_label="direct_sub_agent",
+            kb_failure_label="Direct sub-agent knowledge base search",
+            context_refs_failure_label="Direct sub-agent context reference resolution",
+            log_label="direct sub-agent",
         )
         kwargs = _build_runtime_kwargs(
             request,
@@ -3475,55 +3065,11 @@ async def run_sub_agent_directly(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-
-        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
-        if prompt_block_overrides:
-            request_context["_prompt_block_overrides"] = prompt_block_overrides
-        request_context["_context_snapshots"] = build_context_snapshot_map(
-            sub_agent,
-            subagent_id,
-            _context_blocks_snapshot,
-        )
-        prompt_block_payloads = list(db_prompt_blocks or [])
-        if request.prompt_blocks:
-            prompt_block_payloads.extend(
-                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
-            )
-        runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
-        registered_prompt_groups = route_configured_registered_prompt_blocks(
-            _context_blocks_snapshot,
-            agent_name=sub_agent.name,
-            prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-            prompt_block_overrides=prompt_block_overrides,
-        )
-        add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
-        add_user_blocks_to_request_context(
-            request_context,
-            prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-            reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
-        )
-        persisted_turn_input = _build_persisted_turn_input(
-            sub_agent_input,
-            request_context=request_context,
-            runtime_prompt_groups=runtime_prompt_groups,
-            registered_prompt_groups=registered_prompt_groups,
-            reminder_blocks=memory_reminder_blocks,
-        )
-
-        initial_seq = await _reserve_seq_and_persist_user_message(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=request.message,
-            log_label="direct sub-agent",
-            enrichment_data=enrichment_data,
-            turn_input=persisted_turn_input,
-            attachment_ids=request.attachment_ids,
-        )
         _persisted_conversation_id = conversation_id
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id, _in_progress_marker_id = await _start_conversation_run_best_effort(
+        _conversation_run_id, _in_progress_marker_id = await agent_chat_runtime.start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=runtime_call_id,
@@ -3534,51 +3080,35 @@ async def run_sub_agent_directly(
             client_call_id=request.call_id,
         )
         event_generator = sub_agent.execute_as_tool(
-            message=sub_agent_input,
+            message=prepared_run.agent_input,
             stream=request.stream,
             verbose=request.verbose,
             call_id=runtime_call_id,
             root_call_id=runtime_call_id,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history,
-            conversation_history_seq_map=conversation_history_seq_map,
+            conversation_history=prepared_run.conversation_history,
+            conversation_history_seq_map=prepared_run.conversation_history_seq_map,
             history_preloaded=True,
-            initial_seq=initial_seq,
-            request_context=request_context,
+            initial_seq=prepared_run.initial_seq,
+            request_context=prepared_run.request_context,
             **kwargs,
         )
 
         if request.stream:
             try:
-                # Register the idle watchdog before the relay so the relay's
-                # attach finds it and the never-attached fast path can never
-                # arm it (see _DetachedRunIdleWatchdog).
-                await _register_detached_run_watchdog(runtime_call_id)
-                relay = _DetachedSseRelay(root_call_id=runtime_call_id, conversation_id=conversation_id)
-
-                async def _consume_detached_stream():
-                    nonlocal _conversation_run_finalized
-
-                    await _consume_detached_chat_stream(
-                        event_generator=event_generator,
-                        relay=relay,
-                        conversation_id=conversation_id,
-                        user_id=current_user.auth0_user_id,
-                        tenant_name=current_user.tenant_name,
-                        agent_id=getattr(sub_agent, "_db_agent_id", None),
-                        root_call_id=runtime_call_id,
-                        request_lock_acquired=_request_lock_acquired,
-                        request_lock_key=_request_lock_key,
-                        request_lock_owner_token=_request_lock_owner_token,
-                        conversation_run_id=_conversation_run_id,
-                        in_progress_marker_id=_in_progress_marker_id,
-                    )
-                    _conversation_run_finalized = True
-
-                response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
-                fire_and_forget(
-                    _consume_detached_stream(),
+                response = await _start_detached_sse_response(
+                    event_generator=event_generator,
+                    conversation_id=conversation_id,
+                    user_id=current_user.auth0_user_id,
+                    tenant_name=current_user.tenant_name,
+                    agent_id=getattr(sub_agent, "_db_agent_id", None),
+                    root_call_id=runtime_call_id,
+                    request_lock_acquired=_request_lock_acquired,
+                    request_lock_key=_request_lock_key,
+                    request_lock_owner_token=_request_lock_owner_token,
+                    conversation_run_id=_conversation_run_id,
+                    in_progress_marker_id=_in_progress_marker_id,
                     description=f"detached direct sub-agent execution {conversation_id}",
                 )
                 _execution_handed_off = True
@@ -3596,14 +3126,16 @@ async def run_sub_agent_directly(
         else:
             events = await collect_events_to_json(event_generator)
             for event in events:
-                await _record_conversation_run_event_markers(
+                await agent_chat_runtime.record_conversation_run_event_markers(
                     event=event,
                     conversation_id=conversation_id,
                     user_id=current_user.auth0_user_id,
                     run_id=_conversation_run_id,
                 )
-            final_status, error_info = _derive_run_status_from_events(events, root_call_id=runtime_call_id)
-            await _finish_conversation_run_best_effort(
+            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
+                events, root_call_id=runtime_call_id
+            )
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=conversation_id,
@@ -3627,7 +3159,7 @@ async def run_sub_agent_directly(
             release_sse_slot()
             _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or "",
@@ -3645,7 +3177,7 @@ async def run_sub_agent_directly(
             release_sse_slot()
             _sse_slot_acquired = False
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or "",
@@ -3670,7 +3202,7 @@ async def run_sub_agent_directly(
             _sse_slot_acquired = False
         logger.exception("Error running sub-agent")
         if _conversation_run_id and not _conversation_run_finalized:
-            await _finish_conversation_run_best_effort(
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 in_progress_marker_id=_in_progress_marker_id,
                 conversation_id=_persisted_conversation_id or "",

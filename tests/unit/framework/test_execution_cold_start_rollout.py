@@ -134,13 +134,13 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        exec_mod,
-        "_start_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "start_conversation_run_best_effort",
         AsyncMock(return_value=(None, None)),
     )
     monkeypatch.setattr(
-        exec_mod,
-        "_finish_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "finish_conversation_run_best_effort",
         AsyncMock(return_value=None),
     )
 
@@ -261,13 +261,13 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        exec_mod,
-        "_start_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "start_conversation_run_best_effort",
         AsyncMock(return_value=(None, None)),
     )
     monkeypatch.setattr(
-        exec_mod,
-        "_finish_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "finish_conversation_run_best_effort",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
@@ -298,75 +298,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     assert release_calls == [
         ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
     ]
-
-
-def test_derive_run_status_treats_root_end_error_result_as_failed():
-    from app.endpoints import execution as exec_mod
-
-    status, error_info = exec_mod._derive_run_status_from_events(
-        [
-            {
-                "type": "end",
-                "call_id": "root_1",
-                "root_call_id": "root_1",
-                "content": {
-                    "result": {
-                        "error_message": "tool failed before producing output",
-                        "error_type": "ToolError",
-                    }
-                },
-            }
-        ],
-        root_call_id="root_1",
-    )
-
-    assert status == "failed"
-    assert error_info["error_type"] == "ToolError"
-
-
-def test_derive_run_status_does_not_treat_business_error_message_field_as_failure():
-    from app.endpoints import execution as exec_mod
-
-    status, error_info = exec_mod._derive_run_status_from_events(
-        [
-            {
-                "type": "end",
-                "call_id": "root_1",
-                "root_call_id": "root_1",
-                "content": {"result": {"error_message": "stored CRM field value"}},
-            }
-        ],
-        root_call_id="root_1",
-    )
-
-    assert status == "completed"
-    assert error_info is None
-
-
-def test_derive_run_status_ignores_child_end_error_when_root_completes():
-    from app.endpoints import execution as exec_mod
-
-    status, error_info = exec_mod._derive_run_status_from_events(
-        [
-            {
-                "type": "end",
-                "call_id": "tool_1",
-                "parent_call_id": "root_1",
-                "root_call_id": "root_1",
-                "content": {"result": {"error_message": "child failed"}},
-            },
-            {
-                "type": "end",
-                "call_id": "root_1",
-                "root_call_id": "root_1",
-                "content": {"result": "handled"},
-            },
-        ],
-        root_call_id="root_1",
-    )
-
-    assert status == "completed"
-    assert error_info is None
 
 
 @pytest.mark.asyncio

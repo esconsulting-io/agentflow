@@ -38,6 +38,7 @@ from framework.observability.llmobs import (
 from framework.security.redaction import redact_text, redact_value
 from framework.services.execution_contract import request_part_type_for_kind
 from framework.services.execution_service import ExecutionService
+from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -146,6 +147,21 @@ class _ToolCallBatch:
 
 def _normalize_background_status(raw_status: Any) -> str:
     return public_async_job_status(raw_status, default="running")
+
+
+def _require_background_internal_auth(*, operation: str, tool_name: str) -> str:
+    tenant_id = get_tenant_id()
+    user_id = get_user_id()
+    if not tenant_id or not user_id:
+        raise ValueError(
+            f"Non-blocking {operation} '{tool_name}' requires tenant and user context for background execution."
+        )
+    if not get_internal_api_token():
+        raise ValueError(
+            f"Non-blocking {operation} '{tool_name}' requires INTERNAL_API_TOKEN. "
+            "Background jobs do not persist request bearer tokens; they must run via internal proxy auth."
+        )
+    return "internal_proxy"
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
@@ -713,6 +729,7 @@ class ToolExecutor:
             )
             if existing_result is not None:
                 return existing_result
+        background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         config_payload = {
             "operation": operation,
             "mode": "non_blocking",
@@ -735,6 +752,7 @@ class ToolExecutor:
         }
         if extra_config:
             config_payload.update(extra_config)
+        config_payload["background_auth_mode"] = background_auth_mode
         metadata = JobMetadata(
             operation=operation,
             config=config_payload,

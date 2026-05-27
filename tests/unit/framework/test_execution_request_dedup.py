@@ -89,19 +89,6 @@ def _build_request(
     return exec_mod.BaseAgentRequest(**request_data)
 
 
-def test_end_result_error_info_preserves_explicit_falsy_error_message():
-    from app.endpoints import execution as exec_mod
-
-    assert exec_mod._error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
-        "error_type": "ToolError",
-        "error_message": "",
-    }
-    assert exec_mod._error_info_from_end_result({"success": False, "error_message": 0}) == {
-        "error_type": "ToolError",
-        "error_message": "0",
-    }
-
-
 def _patch_common_chat_dependencies(
     monkeypatch,
     exec_mod,
@@ -182,13 +169,13 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        exec_mod,
-        "_start_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "start_conversation_run_best_effort",
         AsyncMock(return_value=(None, None)),
     )
     monkeypatch.setattr(
-        exec_mod,
-        "_finish_conversation_run_best_effort",
+        exec_mod.agent_chat_runtime,
+        "finish_conversation_run_best_effort",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
@@ -409,9 +396,17 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(exec_mod, "build_context_snapshot_map", Mock(return_value={}))
         monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=0))
         monkeypatch.setattr(exec_mod, "_ensure_runtime_call_id_available", AsyncMock(return_value=None))
-        monkeypatch.setattr(exec_mod, "_start_conversation_run_best_effort", AsyncMock(return_value=(None, None)))
+        monkeypatch.setattr(
+            exec_mod.agent_chat_runtime,
+            "start_conversation_run_best_effort",
+            AsyncMock(return_value=(None, None)),
+        )
         monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
-        monkeypatch.setattr(exec_mod, "_finish_conversation_run_best_effort", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            exec_mod.agent_chat_runtime,
+            "finish_conversation_run_best_effort",
+            AsyncMock(return_value=None),
+        )
 
         response = await exec_mod.run_sub_agent_directly(
             exec_mod.SubAgentCallRequest(
@@ -743,29 +738,6 @@ def test_base_agent_request_rejects_unbounded_retrieval_options():
         _build_request(exec_mod, retrieval_options={"limit": 5000})
 
 
-def test_derive_run_status_classifies_operation_cancelled():
-    from app.endpoints import execution as exec_mod
-    from framework.models.executable import EventType
-
-    status, error_info = exec_mod._derive_run_status_from_events(
-        [
-            {
-                "type": EventType.ERROR.value,
-                "call_id": "root-call",
-                "root_call_id": "root-call",
-                "content": {
-                    "error_type": "OperationCancelled",
-                    "error_message": "Operation cancelled by user request",
-                },
-            }
-        ],
-        root_call_id="root-call",
-    )
-
-    assert status == "cancelled"
-    assert error_info["error_type"] == "OperationCancelled"
-
-
 @pytest.mark.asyncio
 async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monkeypatch):
     from app.endpoints import execution as exec_mod
@@ -782,7 +754,7 @@ async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monk
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    start_run = exec_mod._start_conversation_run_best_effort
+    start_run = exec_mod.agent_chat_runtime.start_conversation_run_best_effort
     start_run.assert_awaited_once()
     assert start_run.await_args.kwargs["agent_id"] == "agent-db-id"
 
@@ -1188,7 +1160,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
 
     finish_run_mock = AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(exec_mod, "_finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
     schedule_memory_mock = Mock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)

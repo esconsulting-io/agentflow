@@ -1107,8 +1107,8 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(execution_endpoints.ConversationService, "reserve_seq_block", _mock_reserve_seq_block)
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
-    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
-    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         execution_endpoints,
@@ -1176,8 +1176,8 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
         "get_conversation",
         AsyncMock(side_effect=lambda conversation_id: _conversation_stub(conversation_id, agent_id="Mini")),
     )
-    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
-    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
@@ -1233,7 +1233,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     start_run = AsyncMock(return_value=("run-sub-capacity", "marker-sub-capacity"))
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
     monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
-    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1496,7 +1496,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
     monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
-    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
     monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", start_execution_part)
 
     transport = ASGITransport(app=app)
@@ -1654,8 +1654,8 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
-    monkeypatch.setattr(execution_endpoints, "_start_conversation_run_best_effort", start_run)
-    monkeypatch.setattr(execution_endpoints, "_finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
     monkeypatch.setattr(execution_endpoints, "create_sse_response", _raise_create_sse_response)
 

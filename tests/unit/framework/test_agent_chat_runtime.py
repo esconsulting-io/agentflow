@@ -36,6 +36,141 @@ def test_error_info_from_event_preserves_explicit_empty_message() -> None:
     assert info["error_message"] == ""
 
 
+def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> None:
+    assert agent_chat_runtime.error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
+        "error_type": "ToolError",
+        "error_message": "",
+    }
+    assert agent_chat_runtime.error_info_from_end_result({"success": False, "error_message": 0}) == {
+        "error_type": "ToolError",
+        "error_message": "0",
+    }
+
+
+def test_derive_run_status_ignores_child_tool_errors() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {"type": "error", "call_id": "tool_call_1", "root_call_id": "root_call"},
+            {"type": "end", "call_id": "root_call", "root_call_id": "root_call"},
+        ],
+        root_call_id="root_call",
+    )
+
+    assert status == "completed"
+    assert error_info is None
+
+
+def test_derive_run_status_fails_on_root_error_only() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [{"type": "error", "call_id": "root_call", "root_call_id": "root_call", "content": {"message": "boom"}}],
+        root_call_id="root_call",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+
+
+def test_derive_run_status_preserves_explicit_empty_root_error_message() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "error",
+                "call_id": "root_call",
+                "root_call_id": "root_call",
+                "content": {"error_type": "ValueError", "error_message": ""},
+            }
+        ],
+        root_call_id="root_call",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["error_message"] == ""
+
+
+def test_derive_run_status_classifies_operation_cancelled() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": EventType.ERROR.value,
+                "call_id": "root-call",
+                "root_call_id": "root-call",
+                "content": {
+                    "error_type": "OperationCancelled",
+                    "error_message": "Operation cancelled by user request",
+                },
+            }
+        ],
+        root_call_id="root-call",
+    )
+
+    assert status == "cancelled"
+    assert error_info["error_type"] == "OperationCancelled"
+
+
+def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {
+                    "result": {
+                        "error_message": "tool failed before producing output",
+                        "error_type": "ToolError",
+                    }
+                },
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info["error_type"] == "ToolError"
+
+
+def test_derive_run_status_does_not_treat_business_error_message_field_as_failure() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": {"error_message": "stored CRM field value"}},
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "completed"
+    assert error_info is None
+
+
+def test_derive_run_status_ignores_child_end_error_when_root_completes() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "tool_1",
+                "parent_call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": {"error_message": "child failed"}},
+            },
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {"result": "handled"},
+            },
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "completed"
+    assert error_info is None
+
+
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypatch) -> None:
     finalized: dict[str, Any] = {}

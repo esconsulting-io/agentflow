@@ -1634,14 +1634,10 @@ class Agent(PromptMixin, Executable):
         memory management in parallel, opens the per-_do() LLMObs span.
         Pure data prep otherwise — no events emitted.
         """
-        try:
-            request_context = await self._prepare_request_context(request_context, context)
-            injected = request_context.get("_context_blocks_injected")
-            if injected:
-                context.add_custom_metric("context_blocks_injected", injected)
-        except (ValueError, TypeError, RuntimeError, KeyError) as e:
-            logger.warning(f"Runtime request context preparation failed for agent '{self.name}': {e}")
-            request_context = dict(request_context) if isinstance(request_context, dict) else {}
+        request_context = await self._prepare_request_context(request_context, context)
+        injected = request_context.get("_context_blocks_injected")
+        if injected:
+            context.add_custom_metric("context_blocks_injected", injected)
 
         # Root-only DB rebuild; sub-agents receive scoped history from call_sub_agent().
         history_seq_map = conversation_history_seq_map

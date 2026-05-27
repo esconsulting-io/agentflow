@@ -56,6 +56,7 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, Eve
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.graphql_client import get_internal_api_token
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
@@ -612,6 +613,14 @@ def _normalize_background_timeout_seconds(value: Any) -> float:
     return timeout_seconds
 
 
+def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
+    auth_mode = request_payload.get("background_auth_mode")
+    if auth_mode != "internal_proxy":
+        raise ValueError("Async jobs must declare background_auth_mode='internal_proxy'")
+    if not get_internal_api_token():
+        raise ValueError("INTERNAL_API_TOKEN is required to process async tool/sub-agent jobs")
+
+
 async def process_async_job(
     job_id: str,
     *,
@@ -629,6 +638,7 @@ async def process_async_job(
         )
         return
 
+    _require_async_job_internal_auth(request_payload)
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
