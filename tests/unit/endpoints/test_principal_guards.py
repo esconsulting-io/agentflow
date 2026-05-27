@@ -91,14 +91,17 @@ async def test_lookup_failure_fails_closed():
 
 
 @pytest.mark.asyncio
-async def test_user_without_raw_token_rejected():
-    """A user principal without a raw JWT can't be looked up — fail closed."""
-    with pytest.raises(HTTPException) as exc_info:
+async def test_user_without_raw_token_uses_core_permission_lookup():
+    """Tenant-admin lookup uses Syncly internal auth, not the caller JWT."""
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ) as mock_lookup:
         await require_tenant_admin_principal(
             _principal(raw_token=None),
             detail="Tenant admin required.",
         )
-    assert exc_info.value.status_code == 403
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio

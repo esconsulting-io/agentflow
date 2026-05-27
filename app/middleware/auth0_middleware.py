@@ -47,8 +47,8 @@ class Auth0User(BaseModel):
     - tenant_name: Tenant name from Auth0 app_metadata (= database name)
     - email: User's email address, when present in the token (optional)
     - name: User's display name, when present in the token (optional)
-    - raw_token: The raw verified user JWT, forwarded to the Syncly Core API
-      when looking up the principal's ``permissionType``. ``None`` for
+    - raw_token: The raw verified user JWT retained for request-scoped
+      downstream calls that explicitly need the caller token. ``None`` for
       machine principals and dev-bypass users (they take other code paths).
     """
 

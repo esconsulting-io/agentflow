@@ -141,16 +141,9 @@ async def require_tenant_admin_principal(current_principal: Auth0User, *, detail
     if current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS:
         return
 
-    raw_token = current_principal.raw_token
-    if not raw_token:
-        # User principal with no JWT to forward — should not happen on real
-        # Auth0 traffic. Fail closed rather than silently degrade.
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
     permission_type = await get_user_permission_type(
         auth0_user_id=current_principal.auth0_user_id,
         tenant_name=current_principal.tenant_name,
-        raw_token=raw_token,
     )
     if permission_type != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
