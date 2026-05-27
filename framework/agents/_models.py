@@ -62,11 +62,6 @@ class TurnState:
     # key so surfacing the already-streamed answer checkpoints that row
     # instead of writing a duplicate ``agent_text`` row.
     last_assistant_part_id: str | None = None
-    # Set after a non-planning/non-plan-update tool call runs. A later
-    # ``update_plan`` clears it, so the final-answer guard only fires when
-    # tool-backed work has happened since the most recent plan status update.
-    plan_progress_since_update: bool = False
-    plan_final_enforcement_attempts: int = 0
 
 
 class TurnOutcome(enum.Enum):
