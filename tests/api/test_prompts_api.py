@@ -18,6 +18,7 @@ from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import MAIN_AGENT_NAME
+from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts.configuration import (
     CUSTOM_INSTRUCTIONS_BLOCK_ID,
@@ -72,21 +73,20 @@ class FakeAgent:
         self.name = name
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
-        self.system_message_requests: list[dict[str, Any]] = []
+        self.system_message_requests: list[RuntimeContext] = []
 
-    def _build_system_messages(self, request_context: dict[str, Any]) -> list[dict[str, str]]:
-        self.system_message_requests.append(deepcopy(request_context))
-        personalization = request_context.get("personalization", {})
-        prompt_config = request_context.get("prompt_configs", {}).get(self._db_agent_id or "", {})
+    def _build_system_messages(self, request_context: RuntimeContext) -> list[dict[str, str]]:
+        self.system_message_requests.append(request_context.copy())
+        personalization = request_context.personalization or {}
+        prompt_config = request_context.prompt_configs.get(self._db_agent_id or "", {})
         configured_blocks = prompt_config.get("static_block_ids", [])
-        runtime_blocks = request_context.get("runtime_prompt_blocks", {})
-        runtime_block_text = "\n".join(runtime_blocks.values()) if isinstance(runtime_blocks, dict) else ""
+        runtime_block_text = "\n".join(request_context.runtime_prompt_blocks.values())
         return [
             {"role": "system", "content": f"{self.name} base prompt"},
             {"role": "system", "content": f"voice={personalization.get('voice', 'default')}"},
             {"role": "system", "content": f"style={personalization.get('style', 'default')}"},
             {"role": "system", "content": f"verbosity={personalization.get('verbosity', 'medium')}"},
-            {"role": "system", "content": f"user={request_context.get('user_name', '')}"},
+            {"role": "system", "content": f"user={request_context.user_name or ''}"},
             {"role": "system", "content": f"blocks={','.join(configured_blocks)}"},
             {"role": "system", "content": runtime_block_text},
         ]
@@ -95,7 +95,7 @@ class FakeAgent:
         self,
         *,
         messages: list[dict[str, Any]],
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
         if not messages or request_context is None:
             return messages
@@ -105,9 +105,9 @@ class FakeAgent:
                 user_message = dict(updated[index])
                 user_message["content"] = compose_user_content_with_runtime_context(
                     user_message.get("content"),
-                    prefixes=request_context.get("_user_prompt_prefix_blocks"),
+                    prefixes=request_context.user_prompt_prefix_blocks,
                     context_blocks=["preview-datetime"],
-                    reminders=request_context.get("_user_prompt_reminder_blocks"),
+                    reminders=request_context.user_prompt_reminder_blocks,
                 )
                 updated[index] = user_message
                 break
@@ -497,22 +497,20 @@ def prompt_api_harness(monkeypatch):
         user_profile: dict[str, Any] | None = None,
         prompt_configs: dict[str, Any] | None = None,
         session_context: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        request_context: dict[str, Any] = {
-            "user_name": current_user.name,
-            "user_email": current_user.email,
-            "user_company": current_user.tenant_name,
-            "user_timezone": client_timezone,
-        }
+    ) -> RuntimeContext:
+        request_context = RuntimeContext(
+            user_name=current_user.name,
+            user_email=current_user.email,
+            user_company=current_user.tenant_name,
+            user_timezone=client_timezone,
+        )
         personalization = extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
         if personalization is not None:
-            request_context["personalization"] = personalization
+            request_context.personalization = personalization
         if prompt_configs:
-            request_context["prompt_configs"] = prompt_configs
+            request_context.prompt_configs = prompt_configs
         if user_profile:
-            request_context["user_title"] = user_profile.get("title")
-        if session_context:
-            request_context["session_context"] = session_context
+            request_context.user_title = user_profile.get("title")
         return request_context
 
     async def _resolve_entities(_context_refs: list[dict[str, str]] | None) -> list[dict[str, Any]]:
@@ -900,14 +898,15 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
     assert captures["vision_calls"][0]["text"] == "Hello there [kb=1] [files=1] [entities=0]"
     assert captures["context_calls"][0]["message"] == "Hello there"
-    assert agent.system_message_requests[0]["user_name"] == "Prompt Tester"
-    assert "personalization" not in agent.system_message_requests[0]
-    assert agent.system_message_requests[0]["prompt_configs"][agent_id]["static_block_ids"] == [
+    first_request = agent.system_message_requests[0]
+    assert first_request.user_name == "Prompt Tester"
+    assert first_request.personalization is None
+    assert first_request.prompt_configs[agent_id]["static_block_ids"] == [
         "role",
         CUSTOM_INSTRUCTIONS_BLOCK_ID,
     ]
-    assert agent.system_message_requests[0]["prompt_configs"][agent_id]["dynamic_block_ids"] == []
-    assert agent.system_message_requests[0]["_context_snapshots"] == {
+    assert first_request.prompt_configs[agent_id]["dynamic_block_ids"] == []
+    assert first_request.context_snapshots == {
         agent_id: {"context": "snapshot"},
         agent.name: {"context": "snapshot"},
     }
@@ -1155,7 +1154,7 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
     )
 
     assert resp.status_code == 200
-    assert agent.system_message_requests[0]["_context_snapshots"] == {
+    assert agent.system_message_requests[0].context_snapshots == {
         agent_id: None,
         agent.name: None,
     }
@@ -1231,7 +1230,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
     assert recall_kwargs["memory_policy"].min_score == 0.5
-    assert agent.system_message_requests[0]["memory_policy"]["archival_auto_recall"] is True
+    assert agent.system_message_requests[0].memory_policy["archival_auto_recall"] is True
 
 
 async def test_full_prompt_preview_skips_conversation_recall_by_default(prompt_api_harness):
@@ -1307,7 +1306,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations
     render_kwargs = render_mock.await_args.kwargs
     assert render_kwargs["max_total_chars"] == 1500
     assert render_kwargs["max_matches"] == 2
-    assert agent.system_message_requests[0]["memory_policy"]["conversation_auto_recall"] is True
+    assert agent.system_message_requests[0].memory_policy["conversation_auto_recall"] is True
 
 
 async def test_full_prompt_preview_injects_both_archival_and_past_conversations(prompt_api_harness, monkeypatch):

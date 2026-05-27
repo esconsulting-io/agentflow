@@ -54,7 +54,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., agent=MAIN_AGENT_NAME)` | Register a callable tool, optionally scoped to agent(s) | `tool_registry` | Import of `tools/**.py` |
+| `@tool(..., agent=MAIN_AGENT_NAME, auth=..., supports_async=...)` | Register a callable tool, optionally scoped to agent(s), with explicit auth/async capability | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
 | `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
@@ -73,11 +73,12 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 | Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` | Auto-discovered, then synced per tenant at bootstrap |
 | Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` | Auto at startup |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
-| Tool | `tools/<domain>/*.py` | functions with `@tool(agent=...)` decorator | Auto at startup |
+| Entity resolver | `entity_resolvers/*.py` or `context/resolvers/*.py` | functions with `@entity_resolver(system)` | Auto at startup |
+| Tool | `tools/<domain>/*.py` | functions with `@tool(agent=..., auth=..., supports_async=...)` decorator | Auto at startup |
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery. Skills support optional kebab-case `tags`; `skills/brand/SKILL.md.j2` is rendered per tenant from the structured brand profile and tenant brand assets.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS=/path/to/my_content` (or a comma-separated list). Each base directory may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). Framework defaults load first; customer entries whose names collide with framework names are skipped with a WARN log (first-wins). Rename the customer entry to include it alongside the framework version.
 
 **Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
 block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.

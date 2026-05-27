@@ -104,6 +104,30 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    save_tool = AsyncMock()
+    monkeypatch.setattr(tool_service, "get_database", get_database)
+    monkeypatch.setattr(ToolService, "_save_tool", save_tool)
+
+    with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+        await ToolService.create_tool(
+            agent_id="agent-1",
+            user_id="auth0|user",
+            name="custom_lookup",
+            description="Lookup a thing",
+            function_code="def custom_lookup(query):\n    return query\n",
+            args_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "blocking": {"type": "boolean"}},
+            },
+        )
+
+    get_database.assert_not_awaited()
+    save_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_update_tool_encrypts_credentials_and_checks_expected_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -130,6 +154,22 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
     assert params["description"] is None
     assert json.loads(params["configuration"])["credentials"] == {"encrypted": {"api_key": "new"}}
     assert json.loads(params["metadata"])["version"] == 4
+
+
+@pytest.mark.asyncio
+async def test_update_tool_rejects_reserved_blocking_before_database_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_database = AsyncMock()
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(version=2)))
+    monkeypatch.setattr(tool_service, "get_database", get_database)
+
+    with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+        await ToolService.update_tool(
+            "tool-1",
+            function_code="def custom_lookup(blocking):\n    return blocking\n",
+            expected_version=2,
+        )
+
+    get_database.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.execution.runtime_context import RuntimeContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_blocks import (
     RuntimePromptBlockGroups,
@@ -240,7 +241,7 @@ def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_confi
 
 
 def test_add_prompt_block_groups_to_request_context():
-    request_context = {"runtime_prompt_blocks": {"existing": "<existing>x</existing>"}}
+    request_context = RuntimeContext(runtime_prompt_blocks={"existing": "<existing>x</existing>"})
 
     add_system_blocks_to_request_context(request_context, ["<system_one>one</system_one>"])
     add_user_blocks_to_request_context(
@@ -249,12 +250,12 @@ def test_add_prompt_block_groups_to_request_context():
         reminders=["<reminder>now</reminder>"],
     )
 
-    assert request_context["runtime_prompt_blocks"] == {
+    assert request_context.runtime_prompt_blocks == {
         "existing": "<existing>x</existing>",
         "prompt_block:0": "<system_one>one</system_one>",
     }
-    assert request_context["_user_prompt_prefix_blocks"] == ["<evidence>facts</evidence>"]
-    assert request_context["_user_prompt_reminder_blocks"] == ["<reminder>now</reminder>"]
+    assert request_context.user_prompt_prefix_blocks == ["<evidence>facts</evidence>"]
+    assert request_context.user_prompt_reminder_blocks == ["<reminder>now</reminder>"]
 
 
 def test_add_registered_prompt_block_groups_to_request_context_routes_all_placements():
@@ -263,26 +264,26 @@ def test_add_registered_prompt_block_groups_to_request_context_routes_all_placem
         user_prefix_blocks=[(20, "turn_context", "<turn_context>turn</turn_context>")],
         user_reminder_blocks=[(30, "turn_reminder", "<turn_reminder>remember</turn_reminder>")],
     )
-    request_context: dict[str, object] = {"runtime_prompt_blocks": {"existing": "<existing>x</existing>"}}
+    request_context = RuntimeContext(runtime_prompt_blocks={"existing": "<existing>x</existing>"})
 
     add_registered_prompt_block_groups_to_request_context(request_context, groups)
 
-    assert request_context["runtime_prompt_blocks"] == {
+    assert request_context.runtime_prompt_blocks == {
         "existing": "<existing>x</existing>",
         "stable_context": "<stable_context>stable</stable_context>",
     }
-    assert request_context["_user_prompt_prefix_blocks"] == ["<turn_context>turn</turn_context>"]
-    assert request_context["_user_prompt_reminder_blocks"] == ["<turn_reminder>remember</turn_reminder>"]
+    assert request_context.user_prompt_prefix_blocks == ["<turn_context>turn</turn_context>"]
+    assert request_context.user_prompt_reminder_blocks == ["<turn_reminder>remember</turn_reminder>"]
 
 
 def test_build_user_turn_input_with_runtime_context_persists_model_only_context():
-    request_context = {
-        "runtime_prompt_blocks": {
+    request_context = RuntimeContext(
+        runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
             "selection": "<selection_context>Acme Corp</selection_context>",
             "prompt_block:0": "<stable_system_context>not turn input</stable_system_context>",
         }
-    }
+    )
 
     replay_input = build_user_turn_input_with_runtime_context(
         "What should I do next?",

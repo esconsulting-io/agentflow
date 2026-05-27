@@ -127,6 +127,12 @@ column inside tenant DBs — the tenant *is* the database.
   keeps parallel ContextVars for bearer token, tenant id, user id,
   agent id, and per-call allowlists (skills, artifacts, knowledge
   bases). Endpoints set them via `_set_request_tool_context(...)`.
+- **Run-scoped prompt/runtime context.** `framework/execution/runtime_context.py`
+  defines the typed `RuntimeContext` object passed from endpoint
+  preparation into prompt assembly, sub-agent dispatch, and async job
+  replay. Async workers serialize it with `to_payload()` and reconstruct it
+  with strict `from_payload()` validation; unknown fields fail fast instead
+  of being carried through as ad hoc dict keys.
 - **Workers and background tasks.** `fire_and_forget` in
   `framework/utils/async_tasks.py` and `asyncio.create_task` both
   snapshot contextvars at task-creation time (Python 3.11+), so
@@ -203,13 +209,17 @@ set of tool calls the LLM emits each turn.
   parsed by `parse_tool_input_to_args` in
   `framework/tools/clean_validation.py` against the tool's pydantic
   `args_schema`.
-- **Non-blocking tools.** A tool call with `blocking=False` is durably
-  persisted via `create_job` in `framework/batch/job_store.py`, the
-  executor emits a START with `non_blocking=True`, returns a
-  `{status, task_id, mode: "non_blocking"}` stub to the LLM, and the
-  job runs under `process_tool_job` / `process_sub_agent_job`.
-  Background task handles surface via `context.custom_metrics`
-  under `background_tasks`.
+- **Non-blocking tools.** Only tools declared with
+  `@tool(..., auth="service"|"internal", supports_async=True)` expose
+  the framework-owned `blocking` control. A call with
+  `blocking=False` is durably persisted via `create_job` in
+  `framework/batch/job_store.py`, records the tool's declared auth and
+  async capability for replay validation, emits a START with
+  `non_blocking=True`, returns a `{status, task_id, mode:
+  "non_blocking"}` stub to the LLM, and runs under
+  `process_tool_job` / `process_sub_agent_job`. Background task
+  handles surface via `context.custom_metrics` under
+  `background_tasks`.
 - **Approvals.** Tools declared with `@tool(require_approval=True)`
   (or overridden per-tenant) run through `ApprovalManager` in
   `framework/services/approval_manager.py`. The executor emits an
@@ -269,11 +279,13 @@ Every extension point is a decorator or a folder under a known
 top-level directory, evaluated at import time during Phase 1 startup
 (`framework/bootstrap/startup.py`). No manual registration.
 
-- **Content primitives.** `prompts/`, `artifacts/`, and `skills/` are
-  folder-per-item. New folders are discovered automatically. Framework
+- **Content primitives.** `prompts/`, `artifacts/`, `skills/`, and
+  `knowledge_bases/` are folder-per-item; customer entity resolvers are
+  Python modules under `entity_resolvers/` or `context/resolvers/`. New entries are discovered automatically. Framework
   blocks live in the repo root; customer blocks live under any path
   in the `ADDITIONAL_CONTENT_PATHS` env var (comma-separated). Each
-  customer base may contain `prompts/`, `artifacts/`, and `skills/`
+  customer base may contain `prompts/`, `artifacts/`, `skills/`, and
+  `knowledge_bases/` plus either `entity_resolvers/` or `context/resolvers/`
   subdirectories — resolution helpers are in
   `framework/content_paths.py`. Framework-first collision rule:
   name collisions are skipped with a WARN log.

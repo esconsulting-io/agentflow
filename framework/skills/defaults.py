@@ -74,7 +74,7 @@ def _default_skills_root() -> Path:
     return Path(__file__).resolve().parents[2] / "skills"
 
 
-def load_skill_defaults(root: Path | None = None) -> list[SkillDefault]:
+def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> list[SkillDefault]:
     """Parse SKILL.md entries into SkillDefaults.
 
     When ``root`` is provided, scan only that directory — used by tests and
@@ -88,13 +88,13 @@ def load_skill_defaults(root: Path | None = None) -> list[SkillDefault]:
     setdefault-based first-wins semantics for artifacts.
     """
     if root is not None:
-        return _scan_skill_root(root)
+        return _scan_skill_root(root, strict=strict)
 
-    out = _scan_skill_root(_default_skills_root())
+    out = _scan_skill_root(_default_skills_root(), strict=strict)
     framework_names = {s.name for s in out}
     seen = set(framework_names)
     for customer_root in customer_skill_roots():
-        for skill in _scan_skill_root(customer_root):
+        for skill in _scan_skill_root(customer_root, strict=strict):
             if skill.name in seen:
                 source = "framework skill" if skill.name in framework_names else "earlier customer skill"
                 logger.warning(
@@ -113,12 +113,12 @@ def load_skill_defaults(root: Path | None = None) -> list[SkillDefault]:
     return out
 
 
-def _scan_skill_root(base: Path) -> list[SkillDefault]:
+def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
     """Walk ``<base>/<name>/SKILL.md`` and return parsed SkillDefaults.
 
     Directories starting with ``_`` (template copy-starting-points) or ``.``
     (dotfiles) are skipped. Invalid SKILL.md content logs a warning and is
-    skipped — a single broken skill can't take down tenant bootstrap.
+    skipped by default; strict mode raises so validation/CI can fail fast.
     """
     if not base.is_dir():
         return []
@@ -128,6 +128,8 @@ def _scan_skill_root(base: Path) -> list[SkillDefault]:
         try:
             out.append(_load_one(skill_dir))
         except (ValueError, TypeError) as e:
+            if strict:
+                raise
             logger.warning(f"Skipping invalid skill default at {skill_dir}: {e}")
     return out
 

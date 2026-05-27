@@ -1,0 +1,288 @@
+"""Typed per-run agent runtime context."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from typing import Any
+
+
+@dataclass
+class RuntimeContext:
+    """Per-run context shared by prompt assembly, tools, and sub-agents."""
+
+    user_company: str | None = None
+    user_timezone: str | None = None
+    user_name: str | None = None
+    user_email: str | None = None
+    user_title: str | None = None
+    user_department: str | None = None
+    user_is_manager: bool = False
+    personalization: dict[str, str] | None = None
+    system_prompt_override: str | None = None
+    include_datetime: bool | None = None
+    runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
+    prompt_configs: dict[str, Any] = field(default_factory=dict)
+    memory_policy: dict[str, Any] | None = None
+    browser_location: dict[str, Any] | None = None
+    sub_agent_model: str | None = None
+    sub_agent_reasoning_effort: str | None = None
+    prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
+    context_blocks_injected: list[str] = field(default_factory=list)
+    user_prompt_prefix_blocks: list[str] = field(default_factory=list)
+    user_prompt_reminder_blocks: list[str] = field(default_factory=list)
+    agent_response_preferences: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.user_company = _optional_string(self.user_company, "user_company")
+        self.user_timezone = _optional_string(self.user_timezone, "user_timezone")
+        self.user_name = _optional_string(self.user_name, "user_name")
+        self.user_email = _optional_string(self.user_email, "user_email")
+        self.user_title = _optional_string(self.user_title, "user_title")
+        self.user_department = _optional_string(self.user_department, "user_department")
+        self.user_is_manager = _bool_or_default(self.user_is_manager, "user_is_manager", default=False)
+        self.personalization = _string_dict(self.personalization, "personalization")
+        self.system_prompt_override = _optional_string(self.system_prompt_override, "system_prompt_override")
+        self.include_datetime = _optional_bool(self.include_datetime, "include_datetime")
+        self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
+        self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
+        self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
+        self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
+        self.sub_agent_reasoning_effort = _optional_string(
+            self.sub_agent_reasoning_effort,
+            "sub_agent_reasoning_effort",
+        )
+        self.set_prompt_block_overrides(self.prompt_block_overrides)
+        self.set_context_snapshots(self.context_snapshots)
+        self.set_context_blocks_injected(self.context_blocks_injected)
+        self.user_prompt_prefix_blocks = _clean_string_list(
+            self.user_prompt_prefix_blocks,
+            "user_prompt_prefix_blocks",
+        )
+        self.user_prompt_reminder_blocks = _clean_string_list(
+            self.user_prompt_reminder_blocks,
+            "user_prompt_reminder_blocks",
+        )
+        self.set_agent_response_preferences(self.agent_response_preferences)
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
+        """Parse the serialized async-job payload into the runtime contract."""
+        if payload is None:
+            return cls()
+        raw_payload = dict(payload)
+        non_string_keys = [key for key in raw_payload if not isinstance(key, str)]
+        if non_string_keys:
+            raise ValueError("Runtime context field names must be strings")
+        unknown_keys = sorted(set(raw_payload) - _RUNTIME_CONTEXT_FIELD_NAMES)
+        if unknown_keys:
+            raise ValueError(f"Unexpected runtime context fields: {', '.join(unknown_keys)}")
+        return cls(**raw_payload)
+
+    def copy(self) -> RuntimeContext:
+        return RuntimeContext.from_payload(self.to_payload())
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize the runtime contract for async-job metadata."""
+        context = self._validated()
+        payload: dict[str, Any] = {}
+        for key in (
+            "user_company",
+            "user_timezone",
+            "user_name",
+            "user_email",
+            "user_title",
+            "user_department",
+        ):
+            _set_optional(payload, key, getattr(context, key))
+        if context.user_is_manager:
+            payload["user_is_manager"] = True
+        for key in ("personalization", "system_prompt_override"):
+            _set_optional(payload, key, getattr(context, key))
+        if context.include_datetime is not None:
+            payload["include_datetime"] = context.include_datetime
+        for key in (
+            "runtime_prompt_blocks",
+            "prompt_configs",
+            "memory_policy",
+            "browser_location",
+            "sub_agent_model",
+            "sub_agent_reasoning_effort",
+            "prompt_block_overrides",
+            "context_snapshots",
+            "context_blocks_injected",
+            "user_prompt_prefix_blocks",
+            "user_prompt_reminder_blocks",
+            "agent_response_preferences",
+        ):
+            _set_optional(payload, key, getattr(context, key))
+        return payload
+
+    def _validated(self) -> RuntimeContext:
+        return type(self)(**{field_info.name: getattr(self, field_info.name) for field_info in fields(self)})
+
+    def replace_runtime_prompt_blocks(self, blocks: Mapping[str, Any] | None) -> None:
+        raw_blocks = _mapping_copy(blocks, "runtime_prompt_blocks")
+        runtime_blocks: dict[str, str] = {}
+        for key, value in raw_blocks.items():
+            block_name = _runtime_prompt_block_name(key)
+            if not isinstance(value, str):
+                raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{key}' must be a string")
+            stripped = value.strip()
+            if stripped:
+                runtime_blocks[block_name] = stripped
+        self.runtime_prompt_blocks = runtime_blocks
+
+    def add_runtime_prompt_block(self, name: str, content: str) -> None:
+        block_name = _runtime_prompt_block_name(name)
+        if not isinstance(content, str):
+            raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{name}' must be a string")
+        stripped = content.strip()
+        if stripped:
+            self.runtime_prompt_blocks[block_name] = stripped
+
+    def add_user_prompt_blocks(self, *, prefixes: list[str] | None = None, reminders: list[str] | None = None) -> None:
+        self.user_prompt_prefix_blocks.extend(_clean_string_list(prefixes, "user_prompt_prefix_blocks"))
+        self.user_prompt_reminder_blocks.extend(_clean_string_list(reminders, "user_prompt_reminder_blocks"))
+
+    def set_prompt_block_overrides(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> None:
+        self.prompt_block_overrides = _nested_mapping_copy(overrides, "prompt_block_overrides")
+
+    def set_context_snapshots(self, snapshots: Mapping[str, Mapping[str, str] | None] | None) -> None:
+        self.context_snapshots = _snapshot_mapping(snapshots, "context_snapshots")
+
+    def set_context_blocks_injected(self, block_names: list[str]) -> None:
+        self.context_blocks_injected = _clean_string_list(block_names, "context_blocks_injected")
+
+    def prompt_config_for(self, agent_id: str | None) -> dict[str, Any] | None:
+        if not agent_id:
+            return None
+        config = self.prompt_configs.get(agent_id)
+        return dict(config) if isinstance(config, Mapping) else None
+
+    def set_agent_response_preferences(self, preferences: Mapping[str, Any] | None) -> None:
+        self.agent_response_preferences = _mapping_copy(preferences, "agent_response_preferences")
+
+    def set_memory_policy(self, memory_policy: Mapping[str, Any] | None) -> None:
+        self.memory_policy = _optional_mapping_copy(memory_policy, "memory_policy")
+
+
+_RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in fields(RuntimeContext))
+
+
+def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:
+    if value:
+        payload[key] = value
+
+
+def _optional_string(value: Any, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Runtime context field '{field_name}' must be a string")
+    return value
+
+
+def _optional_bool(value: Any, field_name: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"Runtime context field '{field_name}' must be a boolean")
+    return value
+
+
+def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:
+    if value is None:
+        return default
+    parsed = _optional_bool(value, field_name)
+    return default if parsed is None else parsed
+
+
+def _mapping_copy(value: Any, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Runtime context field '{field_name}' must be an object")
+    copied: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ValueError(f"Runtime context field '{field_name}' keys must be strings")
+        copied[key] = item
+    return copied
+
+
+def _runtime_prompt_block_name(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must be strings")
+    if not value.strip():
+        raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must be non-empty strings")
+    if value != value.strip():
+        raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must not include surrounding whitespace")
+    return value
+
+
+def _optional_mapping_copy(value: Any, field_name: str) -> dict[str, Any] | None:
+    copied = _mapping_copy(value, field_name)
+    return copied or None
+
+
+def _nested_mapping_copy(value: Any, field_name: str) -> dict[str, dict[str, Any]]:
+    raw = _mapping_copy(value, field_name)
+    nested: dict[str, dict[str, Any]] = {}
+    for key, item in raw.items():
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Runtime context field '{field_name}.{key}' must be an object")
+        nested[key] = _mapping_copy(item, f"{field_name}.{key}")
+    return nested
+
+
+def _snapshot_mapping(value: Any, field_name: str) -> dict[str, dict[str, str] | None]:
+    raw = _mapping_copy(value, field_name)
+    snapshots: dict[str, dict[str, str] | None] = {}
+    for key, item in raw.items():
+        if item is None:
+            snapshots[key] = None
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Runtime context field '{field_name}.{key}' must be an object or null")
+        snapshot: dict[str, str] = {}
+        for name, text in item.items():
+            if not isinstance(name, str):
+                raise ValueError(f"Runtime context field '{field_name}.{key}' keys must be strings")
+            if not isinstance(text, str):
+                raise ValueError(f"Runtime context field '{field_name}.{key}.{name}' must be a string")
+            snapshot[name] = text
+        snapshots[key] = snapshot
+    return snapshots
+
+
+def _string_dict(value: Any, field_name: str) -> dict[str, str] | None:
+    raw = _optional_mapping_copy(value, field_name)
+    if raw is None:
+        return None
+    strings: dict[str, str] = {}
+    for key, item in raw.items():
+        if not isinstance(item, str):
+            raise ValueError(f"Runtime context field '{field_name}.{key}' must be a string")
+        strings[key] = item
+    return strings
+
+
+def _clean_string_list(values: list[Any] | None, field_name: str) -> list[str]:
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise ValueError(f"Runtime context field '{field_name}' must be a list")
+    cleaned: list[str] = []
+    for index, value in enumerate(values):
+        if not isinstance(value, str):
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' must be a string")
+        stripped = value.strip()
+        if stripped:
+            cleaned.append(stripped)
+    return cleaned
+
+
+__all__ = ["RuntimeContext"]

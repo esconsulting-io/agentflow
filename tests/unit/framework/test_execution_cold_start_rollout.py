@@ -5,6 +5,7 @@ import pytest
 
 from app.middleware.auth0_middleware import Auth0User
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 
 pytestmark = pytest.mark.unit
 
@@ -51,7 +52,7 @@ def _empty_runtime_kwargs(request, **kwargs):  # noqa: ANN001, ARG001
 
 
 def _empty_request_context(**kwargs):  # noqa: ARG001
-    return {}
+    return RuntimeContext()
 
 
 def _noop_schedule_memory_creation(

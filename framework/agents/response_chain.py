@@ -7,6 +7,7 @@ Extracted from Agent._do() and Agent.chat() to keep orchestration code
 focused on its own concerns.
 """
 
+from collections.abc import Mapping
 from functools import cached_property
 from typing import Any
 
@@ -212,7 +213,7 @@ class ResponseChainManager:
 
     # -- Record ----------------------------------------------------------------
 
-    async def record(self, response_metadata: dict[str, Any]) -> None:
+    async def record(self, response_metadata: Mapping[str, Any]) -> None:
         """Persist (or clear) the response_id returned by the LLM."""
         if not self._provider:
             return

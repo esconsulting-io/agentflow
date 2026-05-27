@@ -54,6 +54,7 @@ from framework.context.tool_context import (
     set_agent_name,
 )
 from framework.database.connection import get_database
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
@@ -649,7 +650,7 @@ class Agent(PromptMixin, Executable):
         message: str,
         context: ExecutionContext,
         conversation_history: list[dict[str, Any]] | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
     ) -> AsyncIterator[Event]:
         """Call a registered sub-agent and stream its events."""
         entry = self.tool_manager.get_tool(agent_name)
@@ -751,7 +752,7 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
@@ -785,7 +786,9 @@ class Agent(PromptMixin, Executable):
         if temperature is not None:
             llm_config["temperature"] = temperature
         self._validate_llm_config(llm_config)
-        target_model = llm_config["model"]
+        target_model = llm_config.get("model")
+        if not isinstance(target_model, str) or not target_model:
+            raise ValueError("Agent LLM config must include a non-empty model")
 
         tool_choice = "auto" if tools else "none"
         chain = response_chain or ResponseChainManager(
@@ -1221,7 +1224,7 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         selected_tools: list[str] | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
@@ -1487,7 +1490,7 @@ class Agent(PromptMixin, Executable):
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
         capability_query: str | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
@@ -1618,7 +1621,7 @@ class Agent(PromptMixin, Executable):
         enable_planning: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
         capability_query: str | None,
         conversation_history_seq_map: list[int | None] | None,
         history_preloaded: bool,
@@ -1635,7 +1638,7 @@ class Agent(PromptMixin, Executable):
         Pure data prep otherwise — no events emitted.
         """
         request_context = await self._prepare_request_context(request_context, context)
-        injected = request_context.get("_context_blocks_injected")
+        injected = request_context.context_blocks_injected
         if injected:
             context.add_custom_metric("context_blocks_injected", injected)
 
@@ -1655,7 +1658,7 @@ class Agent(PromptMixin, Executable):
                     context.conversation_id,
                     parent_call_id=None,
                     include_seq_map=True,
-                    user_timezone=request_context.get("user_timezone") if isinstance(request_context, dict) else None,
+                    user_timezone=request_context.user_timezone,
                 )
                 context.conversation_history, history_seq_map = result
             except (ConnectionError, RuntimeError, OSError) as e:
@@ -2722,6 +2725,13 @@ class Agent(PromptMixin, Executable):
     ) -> None:
         """Persist assistant text segment and continue on persistence failure."""
         if not context.conversation_id:
+            return
+        if seq is None:
+            _record_context_error(
+                context,
+                f"record_agent_text_segment ({phase})",
+                ValueError("Cannot persist agent text segment without seq"),
+            )
             return
         try:
             await ExecutionService.record_agent_text_segment(

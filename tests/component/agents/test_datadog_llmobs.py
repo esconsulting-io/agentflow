@@ -6,6 +6,7 @@ import pytest
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import clear_context, set_full_context
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
     Event,
@@ -213,7 +214,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
                     conversation_id="conv-123",
                     message_id="msg-456",
                     cancellation_token=cancel_token,
-                    request_context={"user_name": "Test User", "user_email": "test@example.com"},
+                    request_context=RuntimeContext(user_name="Test User", user_email="test@example.com"),
                 )
             ]
     finally:

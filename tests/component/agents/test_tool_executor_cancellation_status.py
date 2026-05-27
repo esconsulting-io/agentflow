@@ -19,6 +19,8 @@ class _FakeMemoryManager:
 class _FakeTool:
     name = "search_web"
     role = ExecutionType.TOOL
+    auth = "service"
+    supports_async = True
     icon = None
     icon_color = None
     animation_type = None
@@ -310,6 +312,124 @@ async def test_malformed_tool_call_dropped_before_assistant_message(tool_call_id
 
 
 @pytest.mark.asyncio
+async def test_tool_rejects_blocking_false_when_async_not_declared():
+    tool = _ProbeTool()
+    tool.supports_async = False
+    tool.auth = "service"
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_policy", root_call_id="agent_root_policy")
+    tool_calls = [
+        {
+            "id": "tool_call_policy",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":false}',
+            },
+        }
+    ]
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    assert tool.ran is False
+    assert any(event.type == EventType.ERROR for event in events)
+    assert "does not support async execution" in context.conversation_history[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_user_auth_tool_requires_live_bearer_token():
+    set_full_context(bearer_token=None, tenant_id="tenant_a", user_id="auth0|user_123")
+    tool = _ProbeTool()
+    tool.auth = "user"
+    tool.supports_async = False
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_user_auth", root_call_id="agent_root_user_auth")
+    tool_calls = [
+        {
+            "id": "tool_call_user_auth",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"test"}'},
+        }
+    ]
+
+    try:
+        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+    finally:
+        clear_context()
+
+    assert tool.ran is False
+    assert any(event.type == EventType.ERROR for event in events)
+    assert "requires user auth" in context.conversation_history[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_internal_auth_tool_requires_internal_token(monkeypatch):
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    set_full_context(bearer_token=None, tenant_id="tenant_a", user_id="auth0|user_123")
+    tool = _ProbeTool()
+    tool.auth = "internal"
+    tool.supports_async = False
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_internal_auth", root_call_id="agent_root_internal_auth")
+    tool_calls = [
+        {
+            "id": "tool_call_internal_auth",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"test"}'},
+        }
+    ]
+
+    try:
+        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+    finally:
+        clear_context()
+
+    assert tool.ran is False
+    assert any(event.type == EventType.ERROR for event in events)
+    assert "requires INTERNAL_API_TOKEN" in context.conversation_history[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_service_auth_tool_has_no_generic_framework_credential_requirement():
+    clear_context()
+    tool = _ProbeTool()
+    tool.auth = "service"
+    tool.supports_async = False
+    executor = ToolExecutor(
+        tool_manager=_ProbeToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(call_id="agent_root_service_auth", root_call_id="agent_root_service_auth")
+    tool_calls = [
+        {
+            "id": "tool_call_service_auth",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"test"}'},
+        }
+    ]
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    assert tool.ran is True
+    assert not any(event.type == EventType.ERROR for event in events)
+    assert context.conversation_history[-1]["tool_call_id"] == "tool_call_service_auth"
+    assert json.loads(context.conversation_history[-1]["content"]) == {"ok": True}
+
+
+@pytest.mark.asyncio
 async def test_mixed_malformed_and_valid_tool_calls_stay_consistent():
     """When the model emits one malformed and one well-formed tool call, the
     assistant ``tool_calls`` and the appended ``tool`` result rows must be the
@@ -487,6 +607,8 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     get_status_mock.assert_awaited_once_with("tool_tool_call_2")
     assert metadata.config["operation"] == "tool_async"
     assert metadata.config["background_auth_mode"] == "internal_proxy"
+    assert metadata.config["tool_auth"] == "service"
+    assert metadata.config["tool_supports_async"] is True
     assert metadata.config["agent_id"] == "agent_db_1"
     assert metadata.config["tool_call_id"] == "tool_call_2"
     assert metadata.config["raw_args"] == '{"query":"test","blocking":false}'

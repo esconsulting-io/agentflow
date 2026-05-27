@@ -7,11 +7,12 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
 import contextlib
 import contextvars
 import copy
 from dataclasses import replace
+from datetime import datetime
 from functools import cached_property
 import inspect
 import json
@@ -48,6 +49,7 @@ from framework.models.executable import (
 )
 from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
+from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     create_model_from_openai_schema,
     create_model_from_signature,
@@ -87,6 +89,10 @@ FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
         "cancellation_token",
         "credentials",
     }
+)
+RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
+FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES: frozenset[str] = (
+    FRAMEWORK_INJECTED_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
 )
 
 # Events that suspend the tool async-generator timeout while the tool waits for a user
@@ -181,16 +187,57 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
     return _ClientBoundedToolResult(preview_payload, jsonable)
 
 
+def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
+    return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework execution control")
+
+
+def _validate_schema_has_no_reserved_params(tool_name: str, schema: dict[str, Any]) -> None:
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+            if param_name in properties:
+                raise _reserved_param_error(tool_name, param_name)
+    required = schema.get("required")
+    if isinstance(required, list):
+        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+            if param_name in required:
+                raise _reserved_param_error(tool_name, param_name)
+
+
+def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
+    model_fields = getattr(schema, "model_fields", None)
+    if not isinstance(model_fields, Mapping):
+        return
+    for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+        if param_name in model_fields:
+            raise _reserved_param_error(tool_name, param_name)
+
+
+def _validate_function_code_has_no_reserved_params(tool_name: str, code: str) -> None:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        explicit_params = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        for arg in explicit_params:
+            if arg.arg in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+                raise _reserved_param_error(tool_name, arg.arg)
+        return
+
+
 def _strip_framework_injected_params_from_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Remove hidden framework kwargs from a caller-provided tool argument schema."""
     stripped = copy.deepcopy(schema)
     properties = stripped.get("properties")
     if isinstance(properties, dict):
-        for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
             properties.pop(param_name, None)
     required = stripped.get("required")
     if isinstance(required, list):
-        stripped["required"] = [name for name in required if name not in FRAMEWORK_INJECTED_PARAM_NAMES]
+        stripped["required"] = [name for name in required if name not in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES]
     return stripped
 
 
@@ -201,6 +248,10 @@ class _AsyncCloseable(Protocol):
 
 def _is_async_iterable_result(result: Any) -> TypeGuard[AsyncIterable[Any]]:
     return hasattr(result, "__aiter__")
+
+
+async def _next_event(iterator: AsyncIterator[Event]) -> Event:
+    return await iterator.__anext__()
 
 
 class Tool(Executable):
@@ -277,6 +328,9 @@ class Tool(Executable):
         client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
+        # Developer-facing execution policy.
+        auth: ToolAuth | None = None,
+        supports_async: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -324,6 +378,8 @@ class Tool(Executable):
 
         # Generate unique ID for this tool
         self._id = str(uuid.uuid4())
+        self.version: int = 1
+        self.updated_at: datetime | None = None
 
         # Tool-specific attributes
         self.func = func
@@ -359,6 +415,9 @@ class Tool(Executable):
         self.show_in_timeline = show_in_timeline
         self.show_in_panel = show_in_panel
         self.evictable = evictable
+        self.auth: ToolAuth | None = None
+        self.supports_async = False
+        self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
@@ -378,6 +437,8 @@ class Tool(Executable):
         # Validate function or code
         if self.func is None and self.function_code is None:
             raise ValueError("Tool requires either a function or function_code")
+        if self.function_code is not None:
+            _validate_function_code_has_no_reserved_params(self.name, self.function_code)
 
         # Initialize secure executor if needed
         if self.secure_execution and self.function_code:
@@ -410,16 +471,21 @@ class Tool(Executable):
                 # Treat unknown signature as "has params" so we don't silently skip validation.
                 self._has_params = True
                 self._has_public_params = True
+            for param_name in self._param_names:
+                if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+                    raise _reserved_param_error(self.name, param_name)
 
         # Use provided schema or generate from function signature
         if provided_schema is not None:
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
+                _validate_schema_has_no_reserved_params(self.name, provided_schema)
                 public_schema = _strip_framework_injected_params_from_schema(provided_schema)
                 converted = create_model_from_openai_schema(public_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
+                _validate_model_has_no_reserved_params(self.name, provided_schema)
                 self.args_schema = provided_schema
         else:
             # Generate schema from function signature
@@ -431,6 +497,23 @@ class Tool(Executable):
         # Setup retry configuration
         self._retry_config = self._setup_retry_config()
 
+    def _invalidate_openai_schema_cache(self) -> None:
+        cache = cast(dict[str, Any], self.__dict__)
+        for attr in ("_openai_parameters_schema", "_tool_definition", "input_schema_openai"):
+            cache.pop(attr, None)
+
+    def configure_execution_policy(self, *, auth: str | None, supports_async: bool) -> None:
+        normalized_auth = validate_tool_execution_policy(
+            tool_name=self.name,
+            auth=auth,
+            supports_async=supports_async,
+        )
+        changed = self.auth != normalized_auth or self.supports_async != supports_async
+        self.auth = normalized_auth
+        self.supports_async = supports_async
+        if changed:
+            self._invalidate_openai_schema_cache()
+
     def _generate_schema(self) -> type | None:
         """Generate parameter schema from function signature."""
         if not self.func:
@@ -441,7 +524,7 @@ class Tool(Executable):
                 func=self.func,
                 func_name=self.func.__name__,
                 param_descriptions=self.param_descriptions,
-                exclude_parameters=FRAMEWORK_INJECTED_PARAM_NAMES,
+                exclude_parameters=FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
@@ -574,6 +657,8 @@ class Tool(Executable):
                 "secure_execution": self.secure_execution,
                 "has_function_code": self.function_code is not None,
                 "execution_timeout": self.execution_timeout,
+                "auth": self.auth,
+                "supports_async": self.supports_async,
             },
         }
 
@@ -591,17 +676,21 @@ class Tool(Executable):
                 # an empty-properties shape that lets the LLM emit anything.
                 logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
                 base_schema = {"type": "object", "properties": {}, "required": []}
-        # Global execution-control flag for async delegation.
-        # This is orchestrator-handled and stripped before tool validation/execution.
         properties = base_schema.setdefault("properties", {})
-        if isinstance(properties, dict) and "blocking" not in properties:
-            properties["blocking"] = {
-                "type": "boolean",
-                "description": (
-                    "Whether to wait for this tool result in the current turn. Set false to run in background."
-                ),
-                "default": True,
-            }
+        if isinstance(properties, dict):
+            if self.supports_async:
+                properties.setdefault(
+                    "blocking",
+                    {
+                        "type": "boolean",
+                        "description": (
+                            "Whether to wait for this tool result in the current turn. Set false to run in background."
+                        ),
+                        "default": True,
+                    },
+                )
+            else:
+                properties.pop("blocking", None)
         required = base_schema.get("required")
         if isinstance(required, list):
             base_schema["required"] = [r for r in required if r != "blocking"]
@@ -697,7 +786,7 @@ class Tool(Executable):
 
         # Call the parent run method with enhanced metadata
         async for event in super().run(
-            input=input,
+            input=cast(str, input),
             stream=stream,
             verbose=verbose,
             call_id=call_id,
@@ -1012,10 +1101,7 @@ class Tool(Executable):
                 raw_input=input,
             )
         )
-        # `blocking` is an execution control flag handled by the orchestrator.
-        # Never pass it into tool business-argument validation/execution.
-        args.pop("blocking", None)
-        for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
             args.pop(param_name, None)
 
         if self._has_public_params:
@@ -1280,8 +1366,7 @@ class Tool(Executable):
             modified_arguments = getattr(response, "modified_arguments", None)
             if modified_arguments is not None:
                 updated_args = dict(modified_arguments)
-                updated_args.pop("blocking", None)
-                for param_name in FRAMEWORK_INJECTED_PARAM_NAMES:
+                for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
                     updated_args.pop(param_name, None)
                 if self._has_public_params:
                     updated_args = self.validate_parameters(updated_args)
@@ -1578,7 +1663,7 @@ class Tool(Executable):
 
         execution_started_at = time.monotonic()
         work_iter = self._tool_work_event_stream(validated_args, context, runtime_kwargs, execution_started_at)
-        next_work_task: asyncio.Task[Event] | None = asyncio.create_task(work_iter.__anext__())
+        next_work_task: asyncio.Task[Event] | None = asyncio.create_task(_next_event(work_iter))
         try:
             while next_work_task is not None:
                 if emitter is None:
@@ -1590,7 +1675,7 @@ class Tool(Executable):
                         next_work_task = None
                         break
                     yield event
-                    next_work_task = asyncio.create_task(work_iter.__anext__())
+                    next_work_task = asyncio.create_task(_next_event(work_iter))
                     continue
 
                 queue_task = asyncio.create_task(emitter.queue.get())
@@ -1629,7 +1714,7 @@ class Tool(Executable):
                             yield drain_event
                         break
                     yield event
-                    next_work_task = asyncio.create_task(work_iter.__anext__())
+                    next_work_task = asyncio.create_task(_next_event(work_iter))
         finally:
             if next_work_task is not None and not next_work_task.done():
                 next_work_task.cancel()
@@ -1646,7 +1731,7 @@ class Tool(Executable):
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any],
         execution_started_at: float,
-    ) -> AsyncIterator[Event]:
+    ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
 
         Cleanup of the inner ``_execute_with_retry`` task lives in ``finally:``
@@ -1719,6 +1804,8 @@ class Tool(Executable):
             "show_prompt_to_user": self.show_prompt_to_user,
             "show_in_timeline": self.show_in_timeline,
             "show_in_panel": self.show_in_panel,
+            "auth": self.auth,
+            "supports_async": self.supports_async,
             "client_dependencies": list(self.client_dependencies),
             "has_credentials": self.credentials is not None,
         }

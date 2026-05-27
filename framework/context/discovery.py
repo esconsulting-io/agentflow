@@ -71,7 +71,7 @@ def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
             sys.modules[module_name] = module
             spec.loader.exec_module(module)
             result.loaded_modules.append(str(path))
-        except BaseException as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+        except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
             sys.modules.pop(module_name, None)
             result.failed_modules[str(path)] = _error_message(exc)
 

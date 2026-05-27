@@ -609,6 +609,7 @@ class Executable(ABC):
         terminal_error_message: str | None = None
 
         # Function-local imports keep the executable module lightweight during startup.
+        from framework.execution.runtime_context import RuntimeContext
         from framework.observability.llmobs import (
             annotate_llmobs_span,
             build_llmobs_context_tags,
@@ -618,7 +619,9 @@ class Executable(ABC):
         from framework.observability.metrics import MetricsClient
         from framework.observability.tracing import start_span, tag_span as _tag_span
 
-        request_context = kwargs.get("request_context") if isinstance(kwargs.get("request_context"), dict) else None
+        request_context = kwargs.get("request_context")
+        if request_context is not None and not isinstance(request_context, RuntimeContext):
+            raise ValueError("request_context must be a RuntimeContext")
         span_tags = build_llmobs_context_tags(
             context,
             executable_name=self.name,

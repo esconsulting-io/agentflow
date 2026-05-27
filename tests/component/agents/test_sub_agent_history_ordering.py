@@ -24,7 +24,9 @@ from framework.agents.history_rebuilder import (
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
+from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import ConversationPartData
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
@@ -169,7 +171,20 @@ class TestInitialSeqPropagation:
 
         ServiceRegistry.register("llm_service", _DummyLLM())
         yield
+        clear_context()
         ServiceRegistry.clear()
+
+    @pytest.fixture
+    def _background_execution_context(self, monkeypatch):
+        monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+        set_full_context(
+            bearer_token="foreground-token-not-persisted",
+            tenant_id="tenant_component",
+            user_id="auth0|component-user",
+            agent_id="agent_component",
+        )
+        yield
+        clear_context()
 
     @pytest.mark.asyncio
     async def test_call_sub_agent_passes_initial_seq(self):
@@ -322,7 +337,7 @@ class TestInitialSeqPropagation:
         assert set(setup_order[:2]) == {"start", "delegated"}
 
     @pytest.mark.asyncio
-    async def test_tool_executor_non_blocking_passes_initial_seq_to_batch_job(self):
+    async def test_tool_executor_non_blocking_passes_initial_seq_to_batch_job(self, _background_execution_context):
         """ToolExecutor non-blocking path must persist the worker dispatch payload."""
 
         class NoopSub(SubAgent):
@@ -441,7 +456,7 @@ class TestInitialSeqPropagation:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("blocking", [True, False])
-    async def test_tool_executor_sub_agent_setup_failure_blocks_dispatch(self, blocking):
+    async def test_tool_executor_sub_agent_setup_failure_blocks_dispatch(self, blocking, _background_execution_context):
         """Sub-agents must not start when their scoped setup cannot be recorded."""
 
         class DispatchCapturingSub(SubAgent):
@@ -501,6 +516,11 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("delegated query write failed"),
+            ),
+            patch(
+                "framework.agents.tool_executor.get_status",
+                new_callable=AsyncMock,
+                return_value=None,
             ),
             patch("framework.agents.tool_executor.create_job", create_job_mock),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
@@ -654,8 +674,8 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"
         assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"
         request_context = SeqCapturingBatchSub.captured_kwargs.get("request_context")
-        assert isinstance(request_context, dict)
-        assert request_context["_agent_response_preferences"] == {
+        assert isinstance(request_context, RuntimeContext)
+        assert request_context.agent_response_preferences == {
             "voice": "professional",
             "style": "step-by-step",
             "verbosity": "high",

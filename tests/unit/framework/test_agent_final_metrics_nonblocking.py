@@ -15,6 +15,7 @@ import pytest
 
 from framework.agents._models import TurnState, _RunState
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext
 from framework.utils.async_tasks import drain_background_tasks
 
@@ -29,7 +30,7 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
     ``execution_start`` (duration math). ``completed`` starts False so
     ``_do`` actually enters the (stubbed) turn loop."""
     return _RunState(
-        request_context={},
+        request_context=RuntimeContext(),
         response_chain=None,
         executor=None,
         chat_kwargs={},

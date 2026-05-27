@@ -14,6 +14,7 @@ from pydantic import Field
 
 from framework import tool
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import LocationResult
 
@@ -189,13 +190,13 @@ def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dic
     ``request_preparation._extract_browser_location_context`` is the single
     place that pulls, whitelists, and canonicalizes client geolocation off
     session context; it publishes the result under
-    ``request_context["browser_location"]`` with canonical keys
+    ``RuntimeContext.browser_location`` with canonical keys
     ``latitude`` / ``longitude`` / ``accuracy_meters``.
     """
     request_context = kwargs.get("request_context")
-    if not isinstance(request_context, dict):
+    if not isinstance(request_context, RuntimeContext):
         return None
-    candidate = request_context.get("browser_location")
+    candidate = request_context.browser_location
     if not isinstance(candidate, dict):
         return None
 

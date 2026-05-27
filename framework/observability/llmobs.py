@@ -20,6 +20,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
 
 if TYPE_CHECKING:
+    from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import ExecutionContext
 
 _LLMOBS = None
@@ -482,13 +483,13 @@ def build_llmobs_context_tags(
     *,
     executable_name: str | None = None,
     executable_role: str | None = None,
-    request_context: dict[str, Any] | None = None,
+    request_context: RuntimeContext | None = None,
 ) -> dict[str, str]:
     """Build flat tags for Datadog LLM Observability and APM spans.
 
     Pulls call_id / root_call_id / parent_call_id / conversation_id /
     message_id / session_id / tenant_id / user_id / depth from the
-    ``ExecutionContext`` and splats user fields from ``request_context``
+    ``ExecutionContext`` and splats user fields from ``RuntimeContext``
     if provided. Empty / None values are dropped.
     """
     tags: dict[str, str] = {}
@@ -514,12 +515,13 @@ def build_llmobs_context_tags(
     if executable_role:
         _set("executable.role", executable_role)
 
-    if isinstance(request_context, dict):
-        for key in ("user_name", "user_email", "user_company", "user_title", "user_department", "user_timezone"):
-            _set(key, request_context.get(key))
-        _set("request_context.session_id", request_context.get("session_id"))
-        _set("request_context.user_id", request_context.get("user_id"))
-        _set("request_context.tenant_id", request_context.get("tenant_id"))
+    if request_context is not None:
+        _set("user_name", request_context.user_name)
+        _set("user_email", request_context.user_email)
+        _set("user_company", request_context.user_company)
+        _set("user_title", request_context.user_title)
+        _set("user_department", request_context.user_department)
+        _set("user_timezone", request_context.user_timezone)
 
     return tags
 
@@ -539,7 +541,7 @@ def build_prompt_metadata(
     system_messages = []
     for message in messages:
         role = message.get("role")
-        role_value = role.value if hasattr(role, "value") else str(role)
+        role_value = role.value if role is not None and hasattr(role, "value") else str(role)
         if role_value != "system":
             continue
         content = message.get("content")
@@ -581,7 +583,7 @@ def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     input_data: list[dict[str, Any]] = []
     for message in messages:
         role = message.get("role")
-        role_value = role.value if hasattr(role, "value") else str(role)
+        role_value = role.value if role is not None and hasattr(role, "value") else str(role)
         entry: dict[str, Any] = {"role": role_value}
 
         content = message.get("content")

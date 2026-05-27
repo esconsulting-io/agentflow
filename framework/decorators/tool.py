@@ -57,6 +57,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry
+from framework.tools.auth import ToolAuth
 from framework.tools.tool import Tool
 
 logger = get_logger()
@@ -290,6 +291,8 @@ def tool(
     icon_variant: str | None = None,
     retry_config: Any | None = None,
     timeout: float | None = None,
+    auth: ToolAuth | None = None,
+    supports_async: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -318,6 +321,8 @@ def tool(
     icon_variant: str | None = None,
     retry_config: Any | None = None,
     timeout: float | None = None,
+    auth: ToolAuth | None = None,
+    supports_async: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -351,6 +356,8 @@ def tool(
         icon_variant: Icon variant (outline, solid)
         retry_config: Retry configuration for error handling
         timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
+        auth: Optional execution auth contract ("user", "service", or "internal").
+        supports_async: Whether to expose the framework-owned blocking control for background execution.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
@@ -502,8 +509,9 @@ def tool(
                     set_client_dependencies(tool_instance, declared_client_dependencies)
             except (AttributeError, ValueError, TypeError, RuntimeError):
                 # Be resilient if the existing instance doesn't expose an expected
-                # attribute or rejects legacy field sync during a re-import.
+                # attribute during a re-import.
                 pass
+            tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -540,6 +548,8 @@ def tool(
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 evictable=bool(evictable) if evictable is not None else False,
                 client_dependencies=declared_client_dependencies,
+                auth=auth,
+                supports_async=supports_async,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

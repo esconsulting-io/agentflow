@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
+    from framework.execution.runtime_context import RuntimeContext
     from framework.observability.llmobs import LLMObsSpanHandle
 
 
@@ -107,7 +108,7 @@ class _RunState:
     instead of ten parameters.
     """
 
-    request_context: dict[str, Any]
+    request_context: "RuntimeContext"
     response_chain: "ResponseChainManager"
     executor: "ToolExecutor"
     chat_kwargs: dict[str, Any]

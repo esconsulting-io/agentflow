@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from framework.execution.runtime_context import RuntimeContext
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry, wrap_prompt_block
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.metadata_overrides import (
@@ -225,65 +226,46 @@ def route_configured_registered_prompt_blocks(
 
 
 def add_registered_prompt_block_groups_to_request_context(
-    request_context: dict[str, Any],
+    request_context: RuntimeContext,
     groups: RuntimePromptBlockGroups,
 ) -> None:
     """Add routed registered dynamic blocks to request context."""
-    add_user_blocks_to_request_context(
-        request_context,
+    request_context.add_user_prompt_blocks(
         prefixes=groups.sorted_user_prefixes(),
         reminders=groups.sorted_user_reminders(),
     )
-    system_blocks = request_context.setdefault("runtime_prompt_blocks", {})
-    if not isinstance(system_blocks, dict):
-        system_blocks = {}
-        request_context["runtime_prompt_blocks"] = system_blocks
     for _, block_name, content in sorted(groups.system_blocks):
-        if block_name not in system_blocks:
-            system_blocks[block_name] = content
+        if block_name not in request_context.runtime_prompt_blocks:
+            request_context.add_runtime_prompt_block(block_name, content)
 
 
-def add_system_blocks_to_request_context(request_context: dict[str, Any], blocks: list[str]) -> None:
+def add_system_blocks_to_request_context(request_context: RuntimeContext, blocks: list[str]) -> None:
     if not blocks:
         return
-    runtime_blocks = request_context.setdefault("runtime_prompt_blocks", {})
-    if not isinstance(runtime_blocks, dict):
-        runtime_blocks = {}
-        request_context["runtime_prompt_blocks"] = runtime_blocks
     index = 0
     for block in blocks:
-        while f"prompt_block:{index}" in runtime_blocks:
+        while f"prompt_block:{index}" in request_context.runtime_prompt_blocks:
             index += 1
-        runtime_blocks[f"prompt_block:{index}"] = block
+        request_context.add_runtime_prompt_block(f"prompt_block:{index}", block)
         index += 1
 
 
 def add_user_blocks_to_request_context(
-    request_context: dict[str, Any],
+    request_context: RuntimeContext,
     *,
     prefixes: list[str],
     reminders: list[str],
 ) -> None:
-    if prefixes:
-        existing = request_context.setdefault("_user_prompt_prefix_blocks", [])
-        if isinstance(existing, list):
-            existing.extend(prefixes)
-    if reminders:
-        existing = request_context.setdefault("_user_prompt_reminder_blocks", [])
-        if isinstance(existing, list):
-            existing.extend(reminders)
+    request_context.add_user_prompt_blocks(prefixes=prefixes, reminders=reminders)
 
 
-def extract_runtime_user_context_blocks(request_context: dict[str, Any] | None) -> list[str]:
+def extract_runtime_user_context_blocks(request_context: RuntimeContext | None) -> list[str]:
     """Return page/selection-style runtime blocks in model injection order."""
-    if not isinstance(request_context, dict):
-        return []
-    runtime_blocks = request_context.get("runtime_prompt_blocks")
-    if not isinstance(runtime_blocks, dict):
+    if request_context is None:
         return []
     blocks: list[str] = []
     for key in RUNTIME_USER_CONTEXT_BLOCK_KEYS:
-        block = runtime_blocks.get(key)
+        block = request_context.runtime_prompt_blocks.get(key)
         if isinstance(block, str) and block.strip():
             blocks.append(block.strip())
     return blocks

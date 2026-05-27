@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from framework.agents._models import RuntimeContextInvariants
+from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
@@ -49,20 +50,15 @@ class PromptMixin:
         )
         return result.prompt
 
-    def _get_runtime_prompt_configuration(self, request_context: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _get_runtime_prompt_configuration(self, request_context: RuntimeContext | None) -> dict[str, Any] | None:
         """Resolve per-request prompt configuration by canonical agent ID key."""
-        if not isinstance(request_context, dict):
-            return None
-
-        prompt_configs = request_context.get("prompt_configs")
-        if not isinstance(prompt_configs, dict):
+        if request_context is None:
             return None
 
         if not isinstance(self._db_agent_id, str) or not self._db_agent_id:
             return None
 
-        config = prompt_configs.get(self._db_agent_id)
-        return config if isinstance(config, dict) else None
+        return request_context.prompt_config_for(self._db_agent_id)
 
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
 
@@ -115,7 +111,7 @@ class PromptMixin:
             logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
             return None
 
-    def _build_system_messages(self, *, request_context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    def _build_system_messages(self, *, request_context: RuntimeContext | None) -> list[dict[str, Any]]:
         """Build a single system message combining agent prompt and session context.
 
         Uses one system message for cross-provider compatibility (Anthropic only
@@ -129,7 +125,7 @@ class PromptMixin:
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
-        system_prompt_override = (request_context or {}).get("system_prompt_override")
+        system_prompt_override = request_context.system_prompt_override if request_context is not None else None
         if isinstance(system_prompt_override, str):
             base_prompt = system_prompt_override
         elif configured_prompt is not None:
@@ -160,7 +156,7 @@ class PromptMixin:
 
         return [{"role": MessageRole.SYSTEM, "content": "\n\n".join(parts)}]
 
-    def _build_agent_response_preferences_block(self, request_context: dict[str, Any] | None) -> str | None:
+    def _build_agent_response_preferences_block(self, request_context: RuntimeContext | None) -> str | None:
         """Render per-agent response defaults.
 
         User personalization from the settings page is a MainAgent-only prompt
@@ -170,9 +166,7 @@ class PromptMixin:
         if self.role != ExecutionType.SUB_AGENT:
             return None
 
-        overrides = None
-        if isinstance(request_context, dict) and isinstance(request_context.get("_agent_response_preferences"), dict):
-            overrides = request_context["_agent_response_preferences"]
+        overrides = request_context.agent_response_preferences if request_context is not None else {}
 
         voice = normalize_voice((overrides or {}).get("voice", self.config.voice))
         style = normalize_style((overrides or {}).get("style", self.config.style))
@@ -194,18 +188,16 @@ class PromptMixin:
         lines.append("</response_preferences>")
         return "\n".join(lines)
 
-    def _should_include_datetime(self, request_context: dict[str, Any] | None) -> bool:
+    def _should_include_datetime(self, request_context: RuntimeContext | None) -> bool:
         """
         Determine whether to inject the runtime datetime block.
 
         Precedence:
-        1) Explicit per-request override via request_context["include_datetime"] (if provided)
+        1) Explicit per-request override via request_context.include_datetime (if provided)
         2) Default True
         """
-        if isinstance(request_context, dict):
-            override = request_context.get("include_datetime")
-            if isinstance(override, bool):
-                return override
+        if request_context is not None and request_context.include_datetime is not None:
+            return request_context.include_datetime
 
         if isinstance(self._include_datetime, bool):
             return self._include_datetime
@@ -214,8 +206,8 @@ class PromptMixin:
         return True
 
     async def _prepare_request_context(
-        self, request_context: dict[str, Any] | None, context: ExecutionContext
-    ) -> dict[str, Any]:
+        self, request_context: RuntimeContext | None, context: ExecutionContext
+    ) -> RuntimeContext:
         """Prepare per-request prompt context before LLM execution.
 
         Builds all dynamic prompt blocks for this agent from the unified
@@ -224,25 +216,13 @@ class PromptMixin:
         snapshot.
         """
         prepare_start = time.perf_counter()
-        ctx = dict(request_context) if isinstance(request_context, dict) else {}
-        if isinstance(ctx.get("_context_snapshots"), dict):
-            ctx["_context_snapshots"] = dict(ctx["_context_snapshots"])
-
-        raw_blocks = ctx.get("runtime_prompt_blocks")
-        blocks = (
-            {
-                key: value.strip()
-                for key, value in raw_blocks.items()
-                if isinstance(key, str) and isinstance(value, str) and value.strip()
-            }
-            if isinstance(raw_blocks, dict)
-            else {}
-        )
+        ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        ctx.replace_runtime_prompt_blocks(ctx.runtime_prompt_blocks)
+        blocks = dict(ctx.runtime_prompt_blocks)
 
         cache_hit = False
         prompt_config = self._get_runtime_prompt_configuration(ctx)
-        raw_prompt_block_overrides = ctx.get("_prompt_block_overrides")
-        prompt_block_overrides = raw_prompt_block_overrides if isinstance(raw_prompt_block_overrides, dict) else {}
+        prompt_block_overrides = ctx.prompt_block_overrides
         session_block_names = configured_dynamic_block_names(
             self.name,
             prompt_config,
@@ -251,10 +231,7 @@ class PromptMixin:
         try:
             from framework.prompts.block_registry import prompt_block_registry
 
-            all_snapshots = ctx.get("_context_snapshots")
-            if not isinstance(all_snapshots, dict):
-                all_snapshots = {}
-                ctx["_context_snapshots"] = all_snapshots
+            all_snapshots = ctx.context_snapshots
 
             snapshot_key = self._db_agent_id if isinstance(self._db_agent_id, str) and self._db_agent_id else self.name
             snapshot = all_snapshots.get(snapshot_key, _SNAPSHOT_MISSING)
@@ -288,21 +265,20 @@ class PromptMixin:
                 prompt_config=prompt_config,
                 prompt_block_overrides=prompt_block_overrides,
             )
-            ctx["runtime_prompt_blocks"] = blocks
+            ctx.replace_runtime_prompt_blocks(blocks)
             add_registered_prompt_block_groups_to_request_context(ctx, routed_blocks)
-            runtime_blocks = ctx.get("runtime_prompt_blocks")
-            blocks = runtime_blocks if isinstance(runtime_blocks, dict) else blocks
+            blocks = ctx.runtime_prompt_blocks
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.
             context.add_custom_metric("prompt_block_registry_failed", True)
 
-        ctx["runtime_prompt_blocks"] = blocks
+        ctx.replace_runtime_prompt_blocks(blocks)
 
         # Surface which dynamic blocks were injected — useful for debugging
         # "why doesn't the agent know about X?" Persisted via execution metrics.
-        ctx["_context_blocks_injected"] = list(blocks.keys())
+        ctx.set_context_blocks_injected(list(blocks.keys()))
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
@@ -323,60 +299,49 @@ class PromptMixin:
     # across turns. Extend by appending; don't reorder without a reason.
     _RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = RUNTIME_USER_CONTEXT_BLOCK_KEYS
 
-    def _build_session_context_block(self, request_context: dict[str, Any] | None) -> str | None:
+    def _build_session_context_block(self, request_context: RuntimeContext | None) -> str | None:
         """Build layer-2 (session static) content: user identity, personalization, runtime blocks.
 
         Runtime blocks whose keys are in ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS``
         are intentionally excluded so the system prefix stays stable across
         turns that would otherwise invalidate provider prompt caches.
         """
-        if not isinstance(request_context, dict):
+        if request_context is None:
             return None
 
         parts: list[str] = []
 
         context_lines: list[str] = []
-        if request_context.get("user_name"):
-            context_lines.append(f"Name: {escape(str(request_context['user_name']))}")
-        if request_context.get("user_email"):
-            context_lines.append(f"Email: {escape(str(request_context['user_email']))}")
-        if request_context.get("user_company"):
-            context_lines.append(f"Company: {escape(str(request_context['user_company']))}")
-        if request_context.get("user_title"):
-            context_lines.append(f"Title: {escape(str(request_context['user_title']))}")
-        if request_context.get("user_department"):
-            context_lines.append(f"Department: {escape(str(request_context['user_department']))}")
-        if request_context.get("user_is_manager"):
+        if request_context.user_name:
+            context_lines.append(f"Name: {escape(request_context.user_name)}")
+        if request_context.user_email:
+            context_lines.append(f"Email: {escape(request_context.user_email)}")
+        if request_context.user_company:
+            context_lines.append(f"Company: {escape(request_context.user_company)}")
+        if request_context.user_title:
+            context_lines.append(f"Title: {escape(request_context.user_title)}")
+        if request_context.user_department:
+            context_lines.append(f"Department: {escape(request_context.user_department)}")
+        if request_context.user_is_manager:
             context_lines.append("Role: Manager")
-        if request_context.get("user_timezone"):
-            context_lines.append(f"Timezone: {escape(str(request_context['user_timezone']))}")
+        if request_context.user_timezone:
+            context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
         if context_lines:
             parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
 
-        runtime_prompt_blocks = request_context.get("runtime_prompt_blocks")
-        if isinstance(runtime_prompt_blocks, dict):
-            for key, block in runtime_prompt_blocks.items():
-                if key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
-                    continue
-                if isinstance(block, str) and block.strip():
-                    parts.append(block)
+        for key, block in request_context.runtime_prompt_blocks.items():
+            if key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
+                continue
+            if block.strip():
+                parts.append(block)
 
         if not parts:
             return None
         return "\n\n".join(parts).strip()
 
-    @staticmethod
-    def _extract_user_prompt_blocks(request_context: dict[str, Any] | None, key: str) -> list[str]:
-        if not isinstance(request_context, dict):
-            return []
-        raw = request_context.get(key)
-        if not isinstance(raw, list):
-            return []
-        return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
-
     def _build_runtime_system_context_blocks(
         self,
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
         *,
         include_datetime: bool = True,
     ) -> list[str]:
@@ -407,12 +372,9 @@ class PromptMixin:
             if datetime_block:
                 context_blocks.append(datetime_block)
 
-        runtime_prompt_blocks = (
-            request_context.get("runtime_prompt_blocks") if isinstance(request_context, dict) else None
-        )
-        if isinstance(runtime_prompt_blocks, dict):
+        if request_context is not None:
             for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
-                block = runtime_prompt_blocks.get(key)
+                block = request_context.runtime_prompt_blocks.get(key)
                 if not isinstance(block, str):
                     continue
                 stripped = block.strip()
@@ -425,7 +387,7 @@ class PromptMixin:
     def _build_runtime_context_block_or_none(
         block_type: str,
         builder,
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
     ) -> str | None:
         try:
             content = builder(request_context)
@@ -440,7 +402,7 @@ class PromptMixin:
         self,
         *,
         messages: list[dict[str, Any]],
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
         invariants: RuntimeContextInvariants | None = None,
     ) -> list[dict[str, Any]]:
         """
@@ -509,7 +471,7 @@ class PromptMixin:
 
     def _resolve_runtime_context_invariants(
         self,
-        request_context: dict[str, Any] | None,
+        request_context: RuntimeContext | None,
     ) -> RuntimeContextInvariants:
         """Resolve the run-invariant injection inputs from ``request_context``.
 
@@ -524,8 +486,8 @@ class PromptMixin:
                 request_context,
                 include_datetime=False,
             ),
-            reminders=self._extract_user_prompt_blocks(request_context, "_user_prompt_reminder_blocks"),
-            prefixes=self._extract_user_prompt_blocks(request_context, "_user_prompt_prefix_blocks"),
+            reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
+            prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
 
     # Prefix the rebuilder always emits when it wraps a prior user turn. We
@@ -548,11 +510,9 @@ class PromptMixin:
             return any(isinstance(p, dict) and prefix in str(p.get("text", "")) for p in content)
         return False
 
-    def _build_datetime_context_block(self, request_context: dict[str, Any] | None) -> str:
+    def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
         """Per-request datetime block so "now" is always current."""
         user_tz = None
-        if isinstance(request_context, dict):
-            tz = request_context.get("user_timezone")
-            if isinstance(tz, str) and tz.strip():
-                user_tz = tz.strip()
+        if request_context is not None and request_context.user_timezone:
+            user_tz = request_context.user_timezone.strip()
         return format_datetime_block(datetime.now(timezone.utc), user_tz=user_tz)

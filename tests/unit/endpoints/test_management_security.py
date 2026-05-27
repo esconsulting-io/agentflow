@@ -153,3 +153,21 @@ def test_tool_update_payload_treats_null_client_dependencies_as_no_change() -> N
         update_data.pop("client_dependencies", None)
     assert "client_dependencies" not in update_data
     assert ToolUpdateRequest(client_dependencies=[]).model_dump(exclude_unset=True)["client_dependencies"] == []
+
+
+def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
+    from pydantic import ValidationError
+
+    from app.endpoints.shared import ToolRegistrationRequest, ToolUpdateRequest
+
+    base_payload = {
+        "name": "strict_async_flag",
+        "description": "A safe test tool",
+        "function_code": "def example_tool() -> dict:\n    return {'ok': True}",
+    }
+
+    with pytest.raises(ValidationError):
+        ToolRegistrationRequest(**base_payload, supports_async="true")
+
+    with pytest.raises(ValidationError):
+        ToolUpdateRequest(supports_async="false")

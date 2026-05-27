@@ -9,6 +9,7 @@ import pytest
 from framework.agents._models import TurnOutcome, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.cancellation import OperationCancelled
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
@@ -24,7 +25,7 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         cancellation_token=token,
     )
     run_state = _RunState(
-        request_context={},
+        request_context=RuntimeContext(),
         response_chain=None,  # type: ignore[arg-type]
         executor=None,  # type: ignore[arg-type]
         chat_kwargs={},

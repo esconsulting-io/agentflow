@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolError
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
@@ -164,69 +163,14 @@ class TestPhoneNumberHardening:
         assert call_tools._mask_phone_number("12") == "[redacted]"
 
 
-async def test_make_call_nonblocking_returns_status_without_polling(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_full_context(bearer_token=None, tenant_id="tenant-123", user_id="user-123")
-    captured: dict[str, object] = {}
+def test_make_call_declares_framework_async_control() -> None:
+    tool = call_tools.make_call.get()
+    schema = tool.input_schema_openai
 
-    async def fake_initiate_call(phone_number, system_message, first_message, contact_name):
-        captured["phone_number"] = phone_number
-        captured["system_message"] = system_message
-        captured["first_message"] = first_message
-        captured["contact_name"] = contact_name
-        return {"id": "vapi_async_123"}
-
-    async def fake_register_call(vapi_call_id, **kwargs):
-        captured["registered"] = {"vapi_call_id": vapi_call_id, **kwargs}
-
-    def fake_fire_and_forget(coro, *, description):
-        captured["background_description"] = description
-        coro.close()
-        return object()
-
-    async def fail_poll(_call_id):
-        raise AssertionError("blocking poll should not run inline")
-
-    monkeypatch.setattr(call_tools, "_initiate_call", fake_initiate_call)
-    monkeypatch.setattr(call_tools, "_poll_call_status", fail_poll)
-    monkeypatch.setattr(call_tools, "fire_and_forget", fake_fire_and_forget)
-    monkeypatch.setattr(call_state, "register_call", fake_register_call)
-
-    try:
-        result = await call_tools.make_call(
-            phone_number="+1 (415) 555-1234",
-            objective="Confirm renewal timing",
-            contact_name="Alex",
-            blocking=False,
-            call_id="tool-call-123",
-            conversation_id="conv-123",
-            root_call_id="root-123",
-        )
-    finally:
-        clear_context()
-
-    assert captured["phone_number"] == "+14155551234"
-    assert captured["registered"] == {
-        "vapi_call_id": "vapi_async_123",
-        "phone_number": "+14155551234",
-        "tenant_id": "tenant-123",
-        "user_id": "user-123",
-        "contact_name": "Alex",
-        "objective": "Confirm renewal timing",
-        "tool_call_id": "tool-call-123",
-        "conversation_id": "conv-123",
-        "root_call_id": "root-123",
-    }
-    assert captured["background_description"] == "poll Vapi call vapi_async_123"
-    assert result == {
-        "call_id": "vapi_async_123",
-        "vapi_call_id": "vapi_async_123",
-        "status": "queued",
-        "live": True,
-        "status_path": "/api/v1/calls/vapi_async_123",
-        "phone_number": "+***1234",
-        "contact_name": "Alex",
-        "message": "Call started. Use status_path to follow the live transcript and final outcome.",
-    }
+    assert tool.auth == "service"
+    assert tool.supports_async is True
+    assert "blocking" in schema["properties"]
+    assert "blocking" not in tool.args_schema.model_fields
 
 
 class TestVapiErrorRedaction:

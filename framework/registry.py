@@ -210,6 +210,8 @@ class TenantToolState:
                         "show_in_timeline": getattr(tool, "show_in_timeline", True),
                         "show_in_panel": getattr(tool, "show_in_panel", False),
                         "evictable": bool(getattr(tool, "evictable", False)),
+                        "auth": tool.auth,
+                        "supports_async": tool.supports_async,
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
                         "approval_config": approval_payload,
                         "target_agents": target_agents,

@@ -6,24 +6,25 @@ whether you're adding static guidance, a live-data block, a structured output
 type, or a playbook:
 
 ```
-prompts/<name>/PROMPT.md             # static prompt block (markdown + YAML frontmatter)
-prompts/<name>/PROMPT.py             # dynamic prompt block (@prompt_block async fn)
+prompts/static/<name>/PROMPT.md      # static prompt block (markdown + YAML frontmatter)
+prompts/dynamic/<name>/PROMPT.py     # dynamic prompt block (@prompt_block async fn)
 artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
 skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
 knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
 ```
 
-Folder name = canonical identifier. Template folders (`prompts/_template/`,
-`artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) exist as copy-starting-points.
+Folder name = canonical identifier. Template folders (`prompts/static/_template/`,
+`prompts/dynamic/_template/`, `artifacts/_template/`, `skills/_template/`,
+`knowledge_bases/_template/`) exist as copy-starting-points.
 
 ---
 
 ## Adding a static prompt block
 
-Drop a folder in `prompts/` with a `PROMPT.md` inside:
+Drop a folder in `prompts/static/` with a `PROMPT.md` inside:
 
 ```
-prompts/fiscal_year/PROMPT.md
+prompts/static/fiscal_year/PROMPT.md
 ```
 
 ```markdown
@@ -43,7 +44,7 @@ That's it. At startup, discovery registers the block. `uv run python scripts/ins
 When the block needs code — fetching live data, varying by agent — use a `PROMPT.py`:
 
 ```
-prompts/active_deals/PROMPT.py
+prompts/dynamic/active_deals/PROMPT.py
 ```
 
 ```python
@@ -132,6 +133,21 @@ description: How to prepare for a customer QBR
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
+## Adding a tool
+
+Decorate a function under `tools/<domain>/`:
+
+```python
+from framework import tool
+
+
+@tool(agent="MainAgent", auth="service", supports_async=True)
+async def enrich_account(account_id: str) -> dict:
+    ...
+```
+
+`auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
+
 ## Adding a code-managed KB template
 
 Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed, demo KB, or customer onboarding recipe:
@@ -170,13 +186,18 @@ A tenant or external package ships its own content without editing framework sou
 ```
 my_app/content/
   prompts/
-    my_fiscal_year/PROMPT.md
+    static/
+      my_fiscal_year/PROMPT.md
+    dynamic/
+      my_live_context/PROMPT.py
   artifacts/
     my_custom_type/ARTIFACT.py
   skills/
     my_playbook/SKILL.md
   knowledge_bases/
     customer_website/KB.yaml
+  entity_resolvers/
+    my_system.py
 ```
 
 Set the env var:
@@ -185,7 +206,7 @@ Set the env var:
 export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
 ```
 
-(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log and the customer entry is skipped — use a distinct name to include the customer version alongside the framework one.
+(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log and the customer entry is skipped for named content — prompts, artifacts, skills, and KB templates are all first-wins. Entity resolver modules are imported for `@entity_resolver(...)` side effects from either `entity_resolvers/` or `context/resolvers/`.
 
 ---
 
@@ -211,4 +232,4 @@ Startup emits a one-line summary log:
 [startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6. Validation: OK.
 ```
 
-Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion — typos don't silently hide.
+Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid `ADDITIONAL_CONTENT_PATHS` entries and empty customer content roots are reported through the same startup validation summary; strict discovery mode turns these warnings into startup failures.

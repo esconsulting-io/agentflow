@@ -5,6 +5,7 @@ import pytest
 from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 
 
@@ -20,7 +21,7 @@ def _sub_agent_context() -> ExecutionContext:
 
 def _run_state() -> _RunState:
     return _RunState(
-        request_context={},
+        request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
         chat_kwargs={},

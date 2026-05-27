@@ -10,6 +10,7 @@ from framework.batch.processor import (
     _consume_background_runner_events,
     process_async_job,
 )
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 
@@ -47,7 +48,7 @@ class _FakeAgent:
 
 def _tool_entry() -> object:
     """Fake tool entry — anything with role=TOOL."""
-    return SimpleNamespace(role=ExecutionType.TOOL)
+    return SimpleNamespace(role=ExecutionType.TOOL, auth="service", supports_async=True)
 
 
 def _sub_agent_entry() -> object:
@@ -80,9 +81,11 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "parent_call_id": "parent_1",
         "root_call_id": "root_1",
         "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
         "model": "openai/gpt-5.4",
         "temperature": 0.2,
-        "request_context": {"client_timezone": "UTC"},
+        "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
     }
 
     with (
@@ -128,7 +131,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         frequency_penalty=None,
         presence_penalty=None,
         reasoning_effort=None,
-        request_context={"client_timezone": "UTC"},
+        request_context=RuntimeContext(user_timezone="UTC"),
         approval_config_override=None,
         has_approval_config_override=False,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -156,6 +159,8 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
         "parent_call_id": "parent_1",
         "root_call_id": "root_1",
         "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
     }
 
     with (
@@ -183,6 +188,78 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
     assert kwargs["approval_config_override"] is approval_override
     assert kwargs["has_approval_config_override"] is True
     assert kwargs["timeout_seconds"] == BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_tool_async_support_drift():
+    tool_obj = SimpleNamespace(role=ExecutionType.TOOL, auth="service", supports_async=False)
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "root_call_id": "root_1",
+        "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+        pytest.raises(ValueError, match="no longer supports async execution"),
+    ):
+        await process_async_job(
+            job_id="job_tool_drift",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    process_tool_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_tool_auth_policy_drift():
+    tool_obj = SimpleNamespace(role=ExecutionType.TOOL, auth="internal", supports_async=True)
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "root_call_id": "root_1",
+        "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+        pytest.raises(ValueError, match="auth policy drifted"),
+    ):
+        await process_async_job(
+            job_id="job_tool_auth_drift",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    process_tool_job_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -244,7 +321,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "presence_penalty": 0.75,
         "reasoning_effort": "high",
         "verbosity": "low",
-        "request_context": {"client_timezone": "UTC"},
+        "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
     }
 
     with (
@@ -296,7 +373,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         voice=None,
         style=None,
         verbosity="low",
-        request_context={"client_timezone": "UTC"},
+        request_context=RuntimeContext(user_timezone="UTC"),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()

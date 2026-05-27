@@ -567,6 +567,8 @@ async def test_normal_tool_run_receives_conversation_history():
         id = "tool_history_probe"
         name = "history_probe"
         role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
 
         def get_display_metadata(self):
             return {}
@@ -611,6 +613,8 @@ async def test_execute_emits_tool_progress_when_not_verbose():
         id = "tool_progress_probe"
         name = "progress_probe"
         role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
 
         def get_display_metadata(self):
             return {}

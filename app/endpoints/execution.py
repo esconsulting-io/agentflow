@@ -101,6 +101,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import normalize_supported_model_id
@@ -496,7 +497,7 @@ async def _reserve_seq_and_persist_user_message(
 def _build_persisted_turn_input(
     content: Any,
     *,
-    request_context: dict[str, Any],
+    request_context: RuntimeContext,
     runtime_prompt_groups: Any,
     registered_prompt_groups: Any | None = None,
     reminder_blocks: list[str] | None = None,
@@ -812,7 +813,7 @@ class ConversationResolveResult(NamedTuple):
 
 class ChatRunPreparation(NamedTuple):
     agent_input: Any
-    request_context: dict[str, Any]
+    request_context: RuntimeContext
     conversation_history: Any
     conversation_history_seq_map: Any
     preloaded_last_response: tuple[str, str] | None
@@ -1343,10 +1344,10 @@ async def _prepare_agent_chat_run(
         session_context=request.session_context,
     )
     if request.memory_policy:
-        request_context["memory_policy"] = request.memory_policy.model_dump()
+        request_context.set_memory_policy(request.memory_policy.model_dump())
     prompt_block_overrides = dynamic_prompt_block_overrides(all_db_prompt_blocks)
     if prompt_block_overrides:
-        request_context["_prompt_block_overrides"] = prompt_block_overrides
+        request_context.set_prompt_block_overrides(prompt_block_overrides)
 
     prompt_block_payloads = list(db_prompt_blocks or [])
     if request.prompt_blocks:
@@ -1375,7 +1376,7 @@ async def _prepare_agent_chat_run(
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
-    request_context["_context_snapshots"] = context_snapshot_map
+    request_context.set_context_snapshots(context_snapshot_map)
 
     initial_seq = await _reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,

@@ -7,7 +7,8 @@ System sub-agents (code-based) are read-only.
 """
 
 import asyncio
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
@@ -21,6 +22,7 @@ from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.registry import tool_registry
 from framework.services.subagent_service import SubAgentService
@@ -28,6 +30,7 @@ from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
 )
+from framework.tools.tool import Tool
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
@@ -46,6 +49,12 @@ router = APIRouter(
     prefix="/agent/{id}/subagents",
     tags=["Sub-Agents"],
 )
+
+
+def _agent_timestamp(value: datetime | None, field_name: str) -> str:
+    if value is None:
+        raise ValueError(f"AgentConfig.{field_name} is required for sub-agent responses")
+    return value.isoformat()
 
 
 class SubAgentCreateRequest(BaseModel):
@@ -207,8 +216,8 @@ async def _build_sub_agent_response(
         verbosity=agent.verbosity,
         tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
         knowledge_bases=kb_ids,
-        created_at=agent.created_at.isoformat(),
-        updated_at=agent.updated_at.isoformat(),
+        created_at=_agent_timestamp(agent.created_at, "created_at"),
+        updated_at=_agent_timestamp(agent.updated_at, "updated_at"),
     )
 
 
@@ -509,12 +518,18 @@ async def assign_tool_to_subagent(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tool '{request.tool_identifier}' not found on parent agent",
         ) from None
-    tool = agent.tool_manager.get_tool_by_id(request.tool_identifier)
-    if not tool:
+    entry = agent.tool_manager.get_tool_by_id(request.tool_identifier)
+    if not entry:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tool '{request.tool_identifier}' not found on parent agent",
         )
+    if entry.role != ExecutionType.TOOL:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only tools can be assigned through this endpoint",
+        )
+    tool = cast(Tool, entry)
 
     # Check if already assigned
     if sub_agent.tool_manager.has_tool_id(tool.id):

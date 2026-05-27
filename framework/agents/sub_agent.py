@@ -26,6 +26,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -323,7 +324,7 @@ class SubAgent(Agent):
         selected_tools: list[str] | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
@@ -389,7 +390,7 @@ class SubAgent(Agent):
             message = json.dumps(payload_kwargs)
         elif payload_kwargs:
             message = json.dumps({"message": message, **payload_kwargs})
-        run_request_context = dict(request_context) if isinstance(request_context, dict) else {}
+        run_request_context = request_context.copy() if request_context is not None else RuntimeContext()
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
             voice = validate_voice(voice)
@@ -401,10 +402,9 @@ class SubAgent(Agent):
             verbosity = validate_verbosity(verbosity)
             response_preference_overrides["verbosity"] = verbosity
         if response_preference_overrides:
-            existing_preferences = run_request_context.get("_agent_response_preferences")
-            merged_preferences = dict(existing_preferences) if isinstance(existing_preferences, dict) else {}
+            merged_preferences = dict(run_request_context.agent_response_preferences)
             merged_preferences.update(response_preference_overrides)
-            run_request_context["_agent_response_preferences"] = merged_preferences
+            run_request_context.set_agent_response_preferences(merged_preferences)
 
         run_kwargs = {
             "input": message,

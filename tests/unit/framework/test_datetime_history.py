@@ -15,6 +15,7 @@ import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.history_rebuilder import _wrap_with_datetime_reminder
+from framework.execution.runtime_context import RuntimeContext
 from framework.utils.datetime_utils import format_datetime_block
 
 pytestmark = pytest.mark.unit
@@ -170,7 +171,7 @@ def test_inject_skips_datetime_when_latest_user_already_has_one():
     ]
     result = host._inject_runtime_context_into_messages(
         messages=messages,
-        request_context={"user_timezone": "America/New_York", "include_datetime": True},
+        request_context=RuntimeContext(user_timezone="America/New_York", include_datetime=True),
     )
     # The rebuilder's datetime is still there.
     assert "<datetime>" in result[-1]["content"]
@@ -189,10 +190,10 @@ def test_inject_still_adds_page_when_latest_has_datetime_already():
     ]
     result = host._inject_runtime_context_into_messages(
         messages=messages,
-        request_context={
-            "include_datetime": True,
-            "runtime_prompt_blocks": {"page": "<page_context>home</page_context>"},
-        },
+        request_context=RuntimeContext(
+            include_datetime=True,
+            runtime_prompt_blocks={"page": "<page_context>home</page_context>"},
+        ),
     )
     # Datetime still exactly once (from the rebuilder)
     assert result[-1]["content"].count("<datetime>") == 1
@@ -208,7 +209,7 @@ def test_inject_adds_datetime_when_latest_has_none():
     ]
     result = host._inject_runtime_context_into_messages(
         messages=messages,
-        request_context={"include_datetime": True},
+        request_context=RuntimeContext(include_datetime=True),
     )
     assert result[-1]["content"].count("<datetime>") == 1
 

@@ -17,6 +17,7 @@ import pytest
 
 from framework.agents._models import ChatTurnResult, TurnState, _RunState
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
@@ -37,7 +38,7 @@ def _turn_result(content: str = "final answer") -> ChatTurnResult:
 
 def _run_state() -> _RunState:
     return _RunState(
-        request_context={},
+        request_context=RuntimeContext(),
         response_chain=MagicMock(),
         executor=MagicMock(),
         chat_kwargs={"model": "openai/gpt-5.4"},

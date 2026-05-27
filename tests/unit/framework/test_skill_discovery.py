@@ -95,6 +95,14 @@ class TestExplicitRoot:
 
         assert load_skill_defaults(root=tmp_path / "does_not_exist") == []
 
+    def test_strict_raises_on_invalid_skill(self, tmp_path: Path):
+        _write_skill(tmp_path, "bad-skill", "")
+
+        from framework.skills.defaults import load_skill_defaults
+
+        with pytest.raises(ValueError, match="description"):
+            load_skill_defaults(root=tmp_path, strict=True)
+
 
 class TestCustomerRoots:
     def test_default_call_unions_framework_and_customer(self, monkeypatch, tmp_path: Path):
@@ -129,7 +137,7 @@ class TestCustomerRoots:
         monkeypatch.setattr(
             skill_defaults_module,
             "_scan_skill_root",
-            lambda base: (
+            lambda base, *, strict=False: (  # noqa: ARG005 - mirrors loader signature under test
                 [framework_skill]
                 if base == skill_defaults_module._default_skills_root()
                 else [

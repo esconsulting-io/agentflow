@@ -26,6 +26,7 @@ from app.asgi import app
 from app.endpoints import execution as execution_module
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
+from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -198,8 +199,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     def _stub_build_runtime_kwargs(_request: Any, **_kwargs: Any) -> dict[str, Any]:
         return {}
 
-    def _stub_build_request_context(**_kwargs: Any) -> dict[str, Any]:
-        return {}
+    def _stub_build_request_context(**_kwargs: Any) -> RuntimeContext:
+        return RuntimeContext()
 
     def _stub_schedule_memory_creation(*_args: Any, **_kwargs: Any) -> None:
         return None

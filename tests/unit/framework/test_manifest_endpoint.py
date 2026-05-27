@@ -49,23 +49,39 @@ def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:
     assert "tasks_overview" in names
 
 
-def test_tools_returns_id_name_description_shape() -> None:
-    """`tools(agent)` projects each registered tool to the {id, name, description} contract."""
+def test_tools_returns_id_name_description_auth_async_shape() -> None:
+    """`tools(agent)` projects each registered tool to the manifest metadata contract."""
     # MagicMock treats `name=` as a special kwarg (sets the mock's repr name),
     # so set .name via attribute assignment after construction.
     tool_a = MagicMock(id="tool-uuid-a", description="Send an email", role=ExecutionType.TOOL)
     tool_a.name = "send_email"
-    tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role"])  # no description attr
+    tool_a.auth = "service"
+    tool_a.supports_async = True
+    tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async"])
     tool_b.name = "lookup_contact"
     tool_b.role = ExecutionType.TOOL
+    tool_b.auth = None
+    tool_b.supports_async = False
     fake_agent = MagicMock()
     fake_agent.get_tools.return_value = [tool_a, tool_b]
 
     result = tools(fake_agent)
 
     assert result == [
-        {"id": "tool-uuid-a", "name": "send_email", "description": "Send an email"},
-        {"id": "tool-uuid-b", "name": "lookup_contact", "description": None},
+        {
+            "id": "tool-uuid-a",
+            "name": "send_email",
+            "description": "Send an email",
+            "auth": "service",
+            "supports_async": True,
+        },
+        {
+            "id": "tool-uuid-b",
+            "name": "lookup_contact",
+            "description": None,
+            "auth": None,
+            "supports_async": False,
+        },
     ]
 
 
@@ -77,6 +93,8 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     """
     real_tool = MagicMock(id="real-uuid", description="Real tool", role=ExecutionType.TOOL)
     real_tool.name = "send_email"
+    real_tool.auth = None
+    real_tool.supports_async = False
     sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
     sub_agent_entry.name = "EmailSubAgent"
     fake_agent = MagicMock()
@@ -85,7 +103,13 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     result = tools(fake_agent)
 
     assert result == [
-        {"id": "real-uuid", "name": "send_email", "description": "Real tool"},
+        {
+            "id": "real-uuid",
+            "name": "send_email",
+            "description": "Real tool",
+            "auth": None,
+            "supports_async": False,
+        },
     ]
 
 

@@ -74,7 +74,7 @@ ruff check . --fix && ruff format .  # Both
 - Never commit credentials or API keys
 - `config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
-- `ADDITIONAL_CONTENT_PATHS` extends prompt/skill/artifact/KB discovery; set `AGENTFLOW_STRICT_DISCOVERY=true` to
+- `ADDITIONAL_CONTENT_PATHS` extends prompt/skill/artifact/KB/entity-resolver discovery; set `AGENTFLOW_STRICT_DISCOVERY=true` to
   fail startup on discovery errors instead of logging and continuing.
 
 ## Security Notes

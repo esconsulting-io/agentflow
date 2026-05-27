@@ -4,6 +4,7 @@ from html import escape
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
@@ -126,49 +127,48 @@ def _build_request_context(
     user_profile: dict[str, Any] | None = None,
     prompt_configs: dict[str, Any] | None = None,
     session_context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> RuntimeContext:
     """Build per-request context used for system prompt injection."""
-    request_context: dict[str, Any] = {
-        "user_company": current_user.tenant_name,
-        "user_timezone": client_timezone,
-    }
+    request_context = RuntimeContext(
+        user_company=current_user.tenant_name,
+        user_timezone=client_timezone,
+    )
     if current_user.name:
-        request_context["user_name"] = current_user.name
+        request_context.user_name = current_user.name
     if current_user.email:
-        request_context["user_email"] = current_user.email
+        request_context.user_email = current_user.email
 
     if isinstance(user_profile, dict):
         if user_profile.get("title"):
-            request_context["user_title"] = user_profile["title"]
+            request_context.user_title = user_profile["title"]
         if user_profile.get("department"):
-            request_context["user_department"] = user_profile["department"]
+            request_context.user_department = user_profile["department"]
         if user_profile.get("is_manager"):
-            request_context["user_is_manager"] = True
+            request_context.user_is_manager = True
 
     personalization_data = _extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
     if personalization_data is not None:
-        request_context["personalization"] = personalization_data
+        request_context.personalization = personalization_data
 
     model_settings = user_settings.get("model", {})
     sub_agent_model = model_settings.get("subAgentModel")
     if sub_agent_model is not None:
-        request_context["sub_agent_model"] = normalize_supported_model_id(
+        request_context.sub_agent_model = normalize_supported_model_id(
             sub_agent_model,
             field_name="settings.model.subAgentModel",
         )
     sub_agent_reasoning_effort = model_settings.get("subAgentReasoningEffort")
     if sub_agent_reasoning_effort is not None:
-        request_context["sub_agent_reasoning_effort"] = sub_agent_reasoning_effort
+        request_context.sub_agent_reasoning_effort = sub_agent_reasoning_effort
 
     if prompt_configs:
-        request_context["prompt_configs"] = prompt_configs
+        request_context.prompt_configs = prompt_configs
 
     if isinstance(session_context, dict) and session_context:
         browser_location = _extract_browser_location_context(session_context)
         if browser_location:
-            request_context["browser_location"] = browser_location
+            request_context.browser_location = browser_location
 
-        runtime_blocks = request_context.setdefault("runtime_prompt_blocks", {})
         for namespace, raw in session_context.items():
             if not isinstance(raw, dict):
                 continue
@@ -184,7 +184,7 @@ def _build_request_context(
                 continue
             rendered = renderer(raw)
             if rendered:
-                runtime_blocks[namespace] = rendered
+                request_context.add_runtime_prompt_block(namespace, rendered)
 
     return request_context
 

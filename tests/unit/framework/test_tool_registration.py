@@ -9,6 +9,7 @@ import asyncio
 import copy
 from types import SimpleNamespace
 
+from pydantic import BaseModel
 import pytest
 
 from framework import tool
@@ -371,7 +372,93 @@ class TestGlobalToolRegistry:
         assert first[0]["type"] == "function"
         assert first[0]["function"]["description"] == "schema"
         assert first[0]["function"]["parameters"] is instance._openai_parameters_schema
-        assert set(first[0]["function"]["parameters"]["properties"]) == {"query", "limit", "blocking"}
+        assert set(first[0]["function"]["parameters"]["properties"]) == {"query", "limit"}
+
+    def test_tool_schema_exposes_blocking_only_for_async_capable_tools(self):
+        def schema_tool(query: str, limit: int = 10) -> str:
+            return f"{query}:{limit}"
+
+        sync_tool = Tool(name="sync_schema_tool", description="schema", func=schema_tool)
+        async_tool = Tool(
+            name="async_schema_tool",
+            description="schema",
+            func=schema_tool,
+            auth="service",
+            supports_async=True,
+        )
+
+        assert "blocking" not in sync_tool.input_schema_openai["properties"]
+        assert async_tool.input_schema_openai["properties"]["blocking"]["default"] is True
+        assert "blocking" not in async_tool.args_schema.model_fields
+
+    def test_tool_execution_policy_validates_auth_and_async_contract(self):
+        def schema_tool(query: str) -> str:
+            return query
+
+        with pytest.raises(ValueError, match="Invalid auth"):
+            Tool(name="bad_auth_tool", description="schema", func=schema_tool, auth="m2m")  # type: ignore[arg-type]
+
+        with pytest.raises(TypeError, match="auth.*string or None"):
+            Tool(name="typed_auth_tool", description="schema", func=schema_tool, auth=123)  # type: ignore[arg-type]
+
+        with pytest.raises(ValueError, match="auth='user'.*supports_async=True"):
+            Tool(
+                name="user_async_tool",
+                description="schema",
+                func=schema_tool,
+                auth="user",
+                supports_async=True,
+            )
+
+        with pytest.raises(ValueError, match="must declare auth='service' or auth='internal'"):
+            Tool(name="missing_async_auth_tool", description="schema", func=schema_tool, supports_async=True)
+
+    def test_tool_rejects_blocking_as_business_parameter(self):
+        class InvalidArgsSchema(BaseModel):
+            query: str
+            blocking: bool
+
+        def invalid_signature(query: str, blocking: bool) -> str:
+            return query if blocking else ""
+
+        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+            Tool(name="invalid_blocking_signature", description="schema", func=invalid_signature)
+
+        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+            Tool(
+                name="invalid_blocking_schema",
+                description="schema",
+                function_code="def run(query):\n    return query\n",
+                args_schema={
+                    "type": "object",
+                    "properties": {"blocking": {"type": "boolean"}},
+                    "required": ["blocking"],
+                },
+            )
+
+        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+            Tool(
+                name="invalid_blocking_code",
+                description="schema",
+                function_code="def run(query, blocking):\n    return query\n",
+                args_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+            )
+
+        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+            Tool(
+                name="invalid_positional_only_blocking_code",
+                description="schema",
+                function_code="def run(blocking, /):\n    return blocking\n",
+                args_schema={"type": "object", "properties": {}},
+            )
+
+        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
+            Tool(
+                name="invalid_blocking_model",
+                description="schema",
+                function_code="def run(query):\n    return query\n",
+                args_schema=InvalidArgsSchema,
+            )
 
     def test_get_openai_tools_cache_invalidates_on_registration_change(self):
         manager = ToolManager(agent_name="CopyAgent")

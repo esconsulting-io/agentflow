@@ -43,6 +43,7 @@ from framework.batch.provider_batches import (
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import clear_context, get_user_id, set_full_context
 from framework.database.connection import get_database
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -57,6 +58,7 @@ from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
+from framework.tools.auth import validate_tool_execution_policy
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
@@ -613,12 +615,38 @@ def _normalize_background_timeout_seconds(value: Any) -> float:
     return timeout_seconds
 
 
+def _runtime_context_payload(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("request_context must be an object when provided")
+    return value
+
+
 def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
     auth_mode = request_payload.get("background_auth_mode")
     if auth_mode != "internal_proxy":
         raise ValueError("Async jobs must declare background_auth_mode='internal_proxy'")
     if not get_internal_api_token():
         raise ValueError("INTERNAL_API_TOKEN is required to process async tool/sub-agent jobs")
+
+
+def _require_async_tool_policy(*, request_payload: dict[str, Any], tool_obj: Any, tool_name: str) -> None:
+    if request_payload.get("tool_supports_async") is not True:
+        raise ValueError(f"Async tool job for '{tool_name}' must declare tool_supports_async=True")
+    current_supports_async = tool_obj.supports_async
+    current_auth = validate_tool_execution_policy(
+        tool_name=tool_name,
+        auth=tool_obj.auth,
+        supports_async=current_supports_async,
+    )
+    if not current_supports_async:
+        raise ValueError(f"Tool '{tool_name}' no longer supports async execution")
+    expected_auth = request_payload.get("tool_auth")
+    if expected_auth != current_auth:
+        raise ValueError(
+            f"Async tool job for '{tool_name}' auth policy drifted: queued={expected_auth!r}, current={current_auth!r}"
+        )
 
 
 async def process_async_job(
@@ -674,9 +702,7 @@ async def process_async_job(
         root_call_id_raw = request_payload.get("root_call_id")
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
-        request_context = request_payload.get("request_context")
-        if request_context is not None and not isinstance(request_context, dict):
-            raise ValueError("request_context must be a dict when provided")
+        request_context = RuntimeContext.from_payload(_runtime_context_payload(request_payload.get("request_context")))
 
         if operation == "sub_agent_async":
             entry = parent_agent.tool_manager.get_tool(tool_name)
@@ -723,6 +749,7 @@ async def process_async_job(
             tool_obj = parent_agent.tool_manager.get_tool(tool_name)
             if tool_obj is None:
                 raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
+            _require_async_tool_policy(request_payload=request_payload, tool_obj=tool_obj, tool_name=tool_name)
             has_approval_override = parent_agent.tool_manager.has_approval_override(tool_name)
             await process_tool_job(
                 job_id=job_id,
@@ -1594,7 +1621,7 @@ async def process_sub_agent_job(
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
-    request_context: dict[str, Any] | None = None,
+    request_context: RuntimeContext | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
@@ -1661,7 +1688,7 @@ async def process_tool_job(
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
     reasoning_effort: str | None = None,
-    request_context: dict[str, Any] | None = None,
+    request_context: RuntimeContext | None = None,
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,

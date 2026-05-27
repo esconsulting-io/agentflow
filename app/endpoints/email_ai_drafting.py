@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
+from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts import build_prompt
 from framework.security.redaction import redact_text
@@ -781,39 +782,39 @@ async def _build_draft_request_context(
     system_prompt: str,
     sender_name: str | None = None,
     sender_email: str | None = None,
-) -> dict[str, Any]:
-    """Build the request_context dict shared by all draft endpoints.
+) -> RuntimeContext:
+    """Build the runtime context shared by all draft endpoints.
 
     KB / skill / artifact catalog blocks are NOT injected here — the agent
     builds them itself via the registered ``available_<r>s`` prompt blocks
     once ``agent.run()`` binds its agent_id contextvar.
     """
-    request_context: dict[str, Any] = {
-        "system_prompt_override": system_prompt,
-        "user_company": getattr(user, "tenant_name", None),
-    }
+    request_context = RuntimeContext(
+        system_prompt_override=system_prompt,
+        user_company=getattr(user, "tenant_name", None),
+    )
     if sender_name or user.name:
-        request_context["user_name"] = sender_name or user.name
+        request_context.user_name = sender_name or user.name
     if sender_email or user.email:
-        request_context["user_email"] = sender_email or user.email
+        request_context.user_email = sender_email or user.email
 
     if user_profile.get("title"):
-        request_context["user_title"] = user_profile["title"]
+        request_context.user_title = user_profile["title"]
     if user_profile.get("department"):
-        request_context["user_department"] = user_profile["department"]
+        request_context.user_department = user_profile["department"]
     if user_profile.get("is_manager"):
-        request_context["user_is_manager"] = True
+        request_context.user_is_manager = True
 
     personalization = extract_personalization(user_settings)
     if personalization is not None:
-        request_context["personalization"] = personalization
+        request_context.personalization = personalization
 
     return request_context
 
 
 async def _run_draft_agent(
     agent_input: str,
-    request_context: dict[str, Any],
+    request_context: RuntimeContext,
     max_turns: int = 8,
 ) -> str:
     """Run MainAgent for drafting, collect text output. Raises HTTPException on failure."""

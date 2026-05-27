@@ -14,6 +14,7 @@ import ast
 import asyncio
 import contextlib
 import copy
+from datetime import datetime
 from pathlib import Path as FilesystemPath
 import re
 
@@ -227,6 +228,8 @@ async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         examples = []
     version = int(getattr(tool, "version", getattr(tool, "revision", 1)) or 1)
     updated_at = getattr(tool, "updated_at", None)
+    requires_approval = effective.enabled if isinstance(effective, ApprovalConfig) else False
+    updated_at_iso = updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at
     # ``input_schema_openai`` returns the cached ``_openai_parameters_schema``
     # nested in ``_tool_definition`` (shared via ``ToolManager._tools_cache``).
     # Deepcopy at the API boundary so a downstream mutation of ``parameters``
@@ -256,14 +259,16 @@ async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         show_in_timeline=getattr(tool, "show_in_timeline", True),
         show_in_panel=getattr(tool, "show_in_panel", False),
         examples=examples,
-        requires_approval=bool(effective and effective.enabled),
+        requires_approval=requires_approval,
+        auth=tool.auth,
+        supports_async=tool.supports_async,
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
         has_credentials=getattr(tool, "credentials", None) is not None,
         agent_id=agent_id,
         agent_name=agent.name,
         revision=version,
         version=version,
-        updated_at=updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
+        updated_at=updated_at_iso,
     )
 
 
@@ -481,7 +486,11 @@ async def update_tool_approval(
             "approval override is in-memory only until tool is assigned in DB"
         )
 
-    override = ApprovalConfig(enabled=True, timeout_seconds=update.timeout_seconds) if update.enabled else None
+    override = (
+        ApprovalConfig(enabled=True, timeout_seconds=update.timeout_seconds, auto_approve_after_success=0)
+        if update.enabled
+        else None
+    )
     agent.tool_manager.set_approval_override(tool.name, override)
 
     registry = get_agent_registry()
@@ -569,7 +578,11 @@ async def register_tool(
             client_dependencies=request.client_dependencies,
             require_approval=request.require_approval,
             evictable=request.evictable,
+            auth=request.auth,
+            supports_async=request.supports_async,
         )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -936,6 +949,8 @@ async def update_tool(
         "execution_timeout",
         "require_approval",
         "evictable",
+        "auth",
+        "supports_async",
         "llm_usage",
         "credentials",
         "client_dependencies",
@@ -957,6 +972,8 @@ async def update_tool(
             configuration_patch=configuration_patch,
             expected_version=expected_revision,
         )
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
 

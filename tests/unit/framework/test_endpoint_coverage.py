@@ -844,6 +844,8 @@ class TestToolInfoSerialization:
             icon_variant = None
             icon_color = None
             animation_type = None
+            auth = None
+            supports_async = False
             # ``tags`` intentionally omitted — getattr(tool, "tags", []) must
             # return [] and ToolInfo must accept it.
 

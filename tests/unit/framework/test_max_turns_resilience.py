@@ -24,6 +24,7 @@ import pytest
 
 from framework.agents._models import ChatTurnResult, TurnState, _RunState
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 
@@ -41,7 +42,7 @@ def _context() -> ExecutionContext:
 
 def _run_state(*, max_turns: int) -> _RunState:
     return _RunState(
-        request_context={},
+        request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
         chat_kwargs={},

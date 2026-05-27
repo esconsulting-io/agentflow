@@ -7,6 +7,7 @@ from framework.execution.request_preparation import (
     _render_page_context,
     _render_selection_context,
 )
+from framework.execution.runtime_context import RuntimeContext
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -40,7 +41,83 @@ def test_build_request_context_keeps_supported_sub_agent_model():
         client_timezone="America/New_York",
     )
 
-    assert context["sub_agent_model"] == "openai/gpt-5.4-mini"
+    assert isinstance(context, RuntimeContext)
+    assert context.sub_agent_model == "openai/gpt-5.4-mini"
+
+
+def test_runtime_context_helpers_centralize_private_prompt_state():
+    context = RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+    context.replace_runtime_prompt_blocks(context.runtime_prompt_blocks)
+
+    context.add_user_prompt_blocks(prefixes=["<prefix>a</prefix>"], reminders=["<reminder>b</reminder>"])
+    context.set_prompt_block_overrides({"company_context": {"enabled": False}})
+    context.set_context_snapshots({"MainAgent": {"company_context": "<company>Acme</company>"}, "timeout": None})
+    context.set_agent_response_preferences({"voice": "warm"})
+
+    assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
+    assert context.user_prompt_prefix_blocks == ["<prefix>a</prefix>"]
+    assert context.user_prompt_reminder_blocks == ["<reminder>b</reminder>"]
+    assert context.prompt_block_overrides == {"company_context": {"enabled": False}}
+    assert context.context_snapshots["MainAgent"] == {"company_context": "<company>Acme</company>"}
+    assert context.context_snapshots["timeout"] is None
+    assert context.agent_response_preferences == {"voice": "warm"}
+
+
+def test_runtime_context_from_payload_rejects_non_boolean_manager_flag():
+    with pytest.raises(ValueError, match="user_is_manager.*boolean"):
+        RuntimeContext.from_payload({"user_is_manager": "true"})
+
+
+def test_runtime_context_from_payload_rejects_unknown_fields():
+    with pytest.raises(ValueError, match="Unexpected runtime context fields: old_context"):
+        RuntimeContext.from_payload({"old_context": {}})
+
+
+def test_runtime_context_from_payload_rejects_non_string_field_names():
+    with pytest.raises(ValueError, match="field names must be strings"):
+        RuntimeContext.from_payload({"user_name": "Ada", 1: "bad"})
+
+
+def test_runtime_context_from_payload_rejects_malformed_nested_values():
+    with pytest.raises(ValueError, match="personalization.voice.*string"):
+        RuntimeContext.from_payload({"personalization": {"voice": 123}})
+
+    with pytest.raises(ValueError, match="context_snapshots.MainAgent.company_context.*string"):
+        RuntimeContext.from_payload({"context_snapshots": {"MainAgent": {"company_context": 123}}})
+
+    with pytest.raises(ValueError, match="user_prompt_prefix_blocks.*string"):
+        RuntimeContext.from_payload({"user_prompt_prefix_blocks": ["<context>ok</context>", 123]})
+
+
+def test_runtime_context_constructor_enforces_same_contract():
+    context = RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+
+    assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
+
+    with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*string"):
+        RuntimeContext(runtime_prompt_blocks={"page": 123})  # type: ignore[arg-type]
+
+
+def test_runtime_context_rejects_blank_runtime_prompt_block_names():
+    with pytest.raises(ValueError, match="keys must be non-empty"):
+        RuntimeContext(runtime_prompt_blocks={" ": "<context>x</context>"})
+
+    context = RuntimeContext()
+    with pytest.raises(ValueError, match="surrounding whitespace"):
+        context.add_runtime_prompt_block(" page", "<page>x</page>")
+
+
+def test_runtime_context_to_payload_revalidates_direct_mutation():
+    context = RuntimeContext()
+    context.user_title = 123  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="user_title.*string"):
+        context.to_payload()
+
+
+def test_runtime_context_rejects_non_list_prompt_blocks():
+    with pytest.raises(ValueError, match="user_prompt_prefix_blocks.*list"):
+        RuntimeContext.from_payload({"user_prompt_prefix_blocks": ("<context>bad</context>",)})
 
 
 def test_render_page_context_escapes_client_controlled_values():
@@ -99,14 +176,14 @@ def test_browser_location_surfaced_and_whitelisted():
         },
     )
 
-    assert context["browser_location"] == {
+    assert context.browser_location == {
         "latitude": 37.77,
         "longitude": -122.41,
         "accuracy_meters": 12.5,
         "city": "San Francisco",
     }
     # Geolocation must not be prompt-injected as an unknown-renderer block.
-    assert "browser_location" not in context.get("runtime_prompt_blocks", {})
+    assert "browser_location" not in context.runtime_prompt_blocks
 
 
 def test_browser_location_absent_when_not_provided():
@@ -116,4 +193,4 @@ def test_browser_location_absent_when_not_provided():
         client_timezone="America/New_York",
         session_context={"page": {"page_id": "x"}},
     )
-    assert "browser_location" not in context
+    assert context.browser_location is None

@@ -1315,6 +1315,218 @@ class DatabaseInterface(ABC):
         """Return the total number of agents."""
         pass
 
+    # Agent-tool assignment operations
+    @abstractmethod
+    async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
+        """Assign a tool to an agent."""
+        pass
+
+    @abstractmethod
+    async def unassign_tool_from_agent(self, agent_id: str, tool_name: str) -> bool:
+        """Remove a tool assignment from an agent."""
+        pass
+
+    @abstractmethod
+    async def update_agent_tool_config(self, agent_id: str, tool_name: str, config_patch: dict[str, Any]) -> bool:
+        """Merge a config patch into an agent tool assignment."""
+        pass
+
+    # Agent-resource assignment operations
+    @abstractmethod
+    async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
+        """Assign a knowledge base to an agent."""
+        pass
+
+    @abstractmethod
+    async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
+        """Remove a knowledge base assignment from an agent."""
+        pass
+
+    @abstractmethod
+    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
+        """Return knowledge base IDs assigned to an agent."""
+        pass
+
+    @abstractmethod
+    async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
+        """Assign a skill to an agent."""
+        pass
+
+    @abstractmethod
+    async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
+        """Remove a skill assignment from an agent."""
+        pass
+
+    @abstractmethod
+    async def get_skills(self, agent_id: str) -> list[str]:
+        """Return skill IDs assigned to an agent."""
+        pass
+
+    @abstractmethod
+    async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+        """Assign an artifact type to an agent."""
+        pass
+
+    @abstractmethod
+    async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+        """Remove an artifact type assignment from an agent."""
+        pass
+
+    @abstractmethod
+    async def get_artifacts(self, agent_id: str) -> list[str]:
+        """Return artifact type IDs assigned to an agent."""
+        pass
+
+    @abstractmethod
+    async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        """Return agent names assigned to each skill ID."""
+        pass
+
+    @abstractmethod
+    async def get_agent_names_by_artifact(self, artifact_ids: list[str]) -> dict[str, list[str]]:
+        """Return agent names assigned to each artifact type ID."""
+        pass
+
+    # Skill catalog operations
+    @abstractmethod
+    async def upsert_db_skill(
+        self,
+        *,
+        id: str,
+        name: str,
+        description: str,
+        body: str,
+        tags: list[str] | None = None,
+        files: dict[str, str] | None = None,
+        created_by_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or replace a skill catalog row."""
+        pass
+
+    @abstractmethod
+    async def get_db_skill(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+        """Get a skill catalog row by ID or name."""
+        pass
+
+    @abstractmethod
+    async def list_db_skills(self) -> list[dict[str, Any]]:
+        """List active skill catalog rows."""
+        pass
+
+    @abstractmethod
+    async def create_db_skill(
+        self,
+        *,
+        name: str,
+        description: str,
+        body: str,
+        tags: list[str] | None = None,
+        files: dict[str, str] | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        """Create a new skill catalog row."""
+        pass
+
+    @abstractmethod
+    async def update_db_skill(
+        self,
+        skill_id: str,
+        *,
+        description: str | None = None,
+        body: str | None = None,
+        tags: list[str] | None = None,
+        files: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Update a skill catalog row."""
+        pass
+
+    @abstractmethod
+    async def delete_db_skill(self, skill_id: str) -> bool:
+        """Soft-delete a skill catalog row."""
+        pass
+
+    # Artifact type catalog operations
+    @abstractmethod
+    async def upsert_db_artifact(
+        self,
+        *,
+        id: str,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str,
+        default_status: str = "Draft",
+        in_progress_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or replace an artifact type catalog row."""
+        pass
+
+    @abstractmethod
+    async def get_db_artifact(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+        """Get an artifact type catalog row by ID or name."""
+        pass
+
+    @abstractmethod
+    async def list_db_artifacts(self) -> list[dict[str, Any]]:
+        """List active artifact type catalog rows."""
+        pass
+
+    @abstractmethod
+    async def create_db_artifact(
+        self,
+        *,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str = "sparkles",
+        default_status: str = "Draft",
+        in_progress_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        """Create a new artifact type catalog row."""
+        pass
+
+    @abstractmethod
+    async def update_db_artifact(
+        self,
+        artifact_id: str,
+        *,
+        description: str | None = None,
+        body: str | None = None,
+        label: str | None = None,
+        icon: str | None = None,
+        default_status: str | None = None,
+        in_progress_status: str | None = None,
+        actions: dict[str, str | None] | None = None,
+        requires_review: bool | None = None,
+        review_resolves_on: Sequence[str] | None = None,
+        supports_streaming: bool | None = None,
+        display_mode: str | None = None,
+        summarizer_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update an artifact type catalog row."""
+        pass
+
+    @abstractmethod
+    async def delete_db_artifact(self, artifact_id: str) -> bool:
+        """Soft-delete an artifact type catalog row."""
+        pass
+
     # User settings operations
     @abstractmethod
     async def get_user_settings(self, user_id: str) -> UserSettingsData | None:

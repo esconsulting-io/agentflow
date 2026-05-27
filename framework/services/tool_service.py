@@ -12,6 +12,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.auth import validate_tool_execution_policy
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
@@ -118,7 +119,11 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     from framework.tools.tool import Tool
 
     config = tool_data.configuration or {}
-    approval_cfg = ApprovalConfig(enabled=True) if config.get("require_approval") else None
+    approval_cfg = (
+        ApprovalConfig(enabled=True, timeout_seconds=300, auto_approve_after_success=0)
+        if config.get("require_approval")
+        else None
+    )
     # Conditionally include `execution_timeout` only when the persisted config
     # carries a non-None value. Passing `execution_timeout=None` overrides
     # `Tool.__init__`'s 10.0 default, then `float(self.execution_timeout)` in
@@ -144,6 +149,8 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "show_in_panel": config.get("show_in_panel", False),
         "secure_execution": config.get("secure_execution", True),
         "evictable": config.get("evictable", False),
+        "auth": config.get("auth"),
+        "supports_async": config.get("supports_async", False),
         "llm_usage": config.get("llm_usage"),
         "credentials": _decrypt_tool_credentials(config),
         "client_dependencies": config.get("client_dependencies", []),
@@ -159,6 +166,29 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     tool.version = int((tool_data.metadata or {}).get("version") or 1)
     tool.updated_at = tool_data.updated_at
     return tool
+
+
+def _validate_tool_runtime_contract(
+    *,
+    name: str,
+    description: str | None,
+    function_code: Any,
+    configuration: dict[str, Any],
+) -> None:
+    from framework.tools.tool import Tool
+
+    execution_timeout = configuration.get("execution_timeout")
+    Tool(
+        name=name,
+        description=description or "",
+        function_code=function_code,
+        args_schema=configuration.get("args_schema"),
+        param_descriptions=configuration.get("param_descriptions"),
+        secure_execution=configuration.get("secure_execution", True),
+        execution_timeout=10.0 if execution_timeout is None else execution_timeout,
+        auth=configuration.get("auth"),
+        supports_async=configuration.get("supports_async", False),
+    )
 
 
 class ToolService:
@@ -191,11 +221,16 @@ class ToolService:
         client_dependencies: list[str] | None = None,
         require_approval: bool = False,
         evictable: bool = False,
+        auth: str | None = None,
+        supports_async: bool = False,
         tool_type: str = "custom",
     ) -> ToolData:
         """Create a new user tool."""
-        await get_database()
-        tool_id = str(uuid.uuid4())
+        normalized_auth = validate_tool_execution_policy(
+            tool_name=name,
+            auth=auth,
+            supports_async=supports_async,
+        )
 
         # Build configuration dictionary
         configuration = {
@@ -218,10 +253,20 @@ class ToolService:
             "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
             "evictable": evictable,
+            "auth": normalized_auth,
+            "supports_async": supports_async,
             "parameters": parameters or {},
         }
+        _validate_tool_runtime_contract(
+            name=name,
+            description=description,
+            function_code=function_code,
+            configuration=configuration,
+        )
 
         # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
+        await get_database()
+        tool_id = str(uuid.uuid4())
         now = utc_now_naive()
         tool_data = ToolData(
             id=tool_id,
@@ -357,7 +402,26 @@ class ToolService:
         sanitized_patch = dict(configuration_patch or {})
         if "credentials" in sanitized_patch:
             sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
+        current_configuration = tool.configuration or {}
+        if "auth" in sanitized_patch or "supports_async" in sanitized_patch:
+            normalized_auth = validate_tool_execution_policy(
+                tool_name=tool.name,
+                auth=sanitized_patch.get("auth", current_configuration.get("auth")),
+                supports_async=sanitized_patch.get(
+                    "supports_async",
+                    current_configuration.get("supports_async", False),
+                ),
+            )
+            sanitized_patch["auth"] = normalized_auth
         updated_configuration = {**(tool.configuration or {}), **sanitized_patch}
+        updated_description = tool.description if description is _UNSET else description
+        updated_function_code = tool.function_code if function_code is _UNSET else function_code
+        _validate_tool_runtime_contract(
+            name=tool.name,
+            description=updated_description,
+            function_code=updated_function_code,
+            configuration=updated_configuration,
+        )
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
             "extra_metadata = CAST(:metadata AS jsonb)",

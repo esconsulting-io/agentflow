@@ -7,6 +7,7 @@ import pytest
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import clear_context, set_personalization
+from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization, normalize_personalization_update
 from framework.prompts.block_registry import prompt_block_registry
 from prompts.dynamic.personalization.PROMPT import render
@@ -121,7 +122,7 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
         verbosity="low",
     )
 
-    content = sub_agent._build_system_messages(request_context={})[0]["content"]
+    content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
 
     assert "Base sub-agent prompt" in content
     assert "Voice: Friendly - Warm, approachable, and encouraging." in content
@@ -129,9 +130,9 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     assert "Verbosity: Low - Keep responses brief and direct." in content
 
     overridden = sub_agent._build_system_messages(
-        request_context={
-            "_agent_response_preferences": {"voice": "candid", "style": "step-by-step", "verbosity": "high"}
-        }
+        request_context=RuntimeContext(
+            agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"}
+        )
     )[0]["content"]
 
     assert "Voice: Candid - Plainspoken, direct, and honest." in overridden

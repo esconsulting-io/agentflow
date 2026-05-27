@@ -5,7 +5,7 @@ import json
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
@@ -456,6 +456,8 @@ class ToolInfo(BaseModel):
     show_in_panel: bool = False
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
+    auth: Literal["user", "service", "internal"] | None = None
+    supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)
     has_credentials: bool = False
     agent_id: str | None = None
@@ -1068,6 +1070,8 @@ class ToolRegistrationRequest(BaseModel):
     show_in_panel: bool = False
     require_approval: bool = False
     evictable: bool = False
+    auth: Literal["user", "service", "internal"] | None = None
+    supports_async: StrictBool = False
     # Schema/UX
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
@@ -1120,6 +1124,8 @@ class ToolUpdateRequest(BaseModel):
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     require_approval: bool | None = None
     evictable: bool | None = None
+    auth: Literal["user", "service", "internal"] | None = None
+    supports_async: StrictBool | None = None
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] | None = None

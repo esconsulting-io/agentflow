@@ -122,7 +122,7 @@ async def skills(db, agent_id: str) -> list[dict]:
 
 
 def tools(agent: Agent) -> list[dict]:
-    """Return ``[{name, id, description}]`` for tools registered on the agent.
+    """Return registered tool metadata for the agent.
 
     Filters out sub-agent entries: since #353, sub-agents and tools share
     the same ``ToolManager`` registry and are discriminated by
@@ -138,6 +138,8 @@ def tools(agent: Agent) -> list[dict]:
             "id": tool.id,
             "name": tool.name,
             "description": getattr(tool, "description", None),
+            "auth": tool.auth,
+            "supports_async": tool.supports_async,
         }
         for tool in agent.get_tools()
         if tool.role == ExecutionType.TOOL

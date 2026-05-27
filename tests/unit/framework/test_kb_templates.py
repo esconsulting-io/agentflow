@@ -158,6 +158,80 @@ source:
         scan_kb_template_root(root)
 
 
+def test_kb_template_rejects_coerced_manifest_field_types(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge_bases"
+    template_dir = root / "bad_types"
+    template_dir.mkdir(parents=True)
+    (template_dir / "KB.yaml").write_text(
+        """
+schema_version: 1
+kind: knowledge_base_template
+name: Bad Types
+description: Bad manifest
+is_public: "false"
+tenants: [syncly]
+source:
+  type: file
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="is_public.*boolean"):
+        scan_kb_template_root(root)
+
+    (template_dir / "KB.yaml").write_text(
+        """
+schema_version: 1
+kind: knowledge_base_template
+name: Bad Types
+description: Bad manifest
+tenants: [syncly, 123]
+source:
+  type: file
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match=r"bad_types\.tenants\[1\] must be a string"):
+        scan_kb_template_root(root)
+
+
+def test_load_kb_templates_skips_invalid_entries_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from framework.knowledge import kb_templates
+
+    default_root = tmp_path / "empty_default"
+    default_root.mkdir()
+    customer_root = tmp_path / "customer_kbs"
+    template_dir = customer_root / "bad"
+    template_dir.mkdir(parents=True)
+    (template_dir / "KB.yaml").write_text(
+        """
+schema_version: 2
+kind: prompt_block
+name: Bad
+description: Bad manifest
+source:
+  type: file
+""",
+        encoding="utf-8",
+    )
+
+    warnings: list[str] = []
+
+    def spy(message, *args, **kwargs):
+        warnings.append(str(message))
+
+    monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: default_root)
+    monkeypatch.setattr(kb_templates, "customer_knowledge_base_roots", lambda: [customer_root])
+    monkeypatch.setattr(kb_templates.logger, "warning", spy)
+
+    assert kb_templates.load_kb_templates() == []
+    assert any("Skipping invalid KB template" in message for message in warnings)
+
+    with pytest.raises(ValueError, match="schema_version must be 1"):
+        kb_templates.load_kb_templates(strict=True)
+
+
 class _FakeVectorDB:
     def __init__(self) -> None:
         self.deleted_document_ids: list[str] = []

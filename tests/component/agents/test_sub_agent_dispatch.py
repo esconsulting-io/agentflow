@@ -18,6 +18,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.tools.tool import Tool
@@ -365,7 +366,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             context=context,
             content="",
             reasoning_effort="low",
-            request_context={"sub_agent_reasoning_effort": "medium"},
+            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
         )
     ]
 
@@ -373,8 +374,8 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
     assert sub.run_kwargs["reasoning_effort"] == "high"
     assert sub.run_kwargs["verbosity"] == "low"
     request_context = sub.run_kwargs.get("request_context")
-    assert isinstance(request_context, dict)
-    assert request_context["_agent_response_preferences"] == {
+    assert isinstance(request_context, RuntimeContext)
+    assert request_context.agent_response_preferences == {
         "voice": "friendly",
         "style": "balanced",
         "verbosity": "low",
@@ -473,7 +474,7 @@ async def _execute_model_override_capture(
     *,
     tool_args: dict[str, object] | None = None,
     model: str | None = None,
-    request_context: dict[str, object] | None = None,
+    request_context: RuntimeContext | None = None,
 ) -> tuple[list[Event], _CaptureRunKwargsSubAgent]:
     master = Agent(name="ModelOverrideDispatchMaster", description="t")
     sub = _CaptureRunKwargsSubAgent(name="ModelOverrideDispatchSub")
@@ -528,7 +529,7 @@ async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_suppli
 
 @pytest.mark.asyncio
 async def test_dispatch_rejects_invalid_request_context_sub_agent_model_override():
-    events, sub = await _execute_model_override_capture(request_context={"sub_agent_model": "null"})
+    events, sub = await _execute_model_override_capture(request_context=RuntimeContext(sub_agent_model="null"))
 
     error = next(event for event in events if event.type == EventType.ERROR)
     assert "Invalid sub-agent model override" in error.content["error_message"]

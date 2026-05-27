@@ -1,12 +1,10 @@
 """
 Startup validation for registered content.
 
-Walks every prompt block's ``agents=`` list and verifies each name matches a
-registered agent implementation. Unknown names produce WARN logs with a
-suggestion when a close match exists.
-
-Skill + artifact assignments are FK-enforced at insert time (junction tables
-reference ``agents.agent_id``), so they don't need this kind of validation.
+Walks every prompt block, skill, artifact, and KB-template ``agents=`` list
+and verifies each name matches a registered agent implementation. Unknown
+names produce WARN logs with a suggestion when a close match exists. Customer
+content root resolution warnings are reported through the same summary.
 
 Also emits the single startup summary log line::
 
@@ -16,15 +14,17 @@ Also emits the single startup summary log line::
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import difflib
 
 from framework.agents.agent_factory import AgentFactory
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.knowledge.kb_templates import load_kb_templates
+from framework.artifacts.defaults import ArtifactDefault, load_artifact_defaults
+from framework.content_paths import validate_customer_content_paths
+from framework.knowledge.kb_templates import KnowledgeBaseTemplate, load_kb_templates
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
-from framework.skills.defaults import load_skill_defaults
+from framework.skills.defaults import SkillDefault, load_skill_defaults
 
 logger = get_logger()
 
@@ -63,7 +63,18 @@ def _suggest(unknown: str, known: set[str]) -> str:
     return f" (did you mean {candidates[0]!r}?)" if candidates else ""
 
 
-def _validate_targeting(counts: ContentCounts) -> None:
+def _add_warning(counts: ContentCounts, message: str) -> None:
+    counts.validation_warnings.append(message)
+    logger.warning(f"[validation] {message}")
+
+
+def _validate_targeting(
+    counts: ContentCounts,
+    *,
+    artifact_defaults: Sequence[ArtifactDefault],
+    skill_defaults: Sequence[SkillDefault],
+    kb_templates: Sequence[KnowledgeBaseTemplate],
+) -> None:
     """WARN on prompt-block / default-skill / default-artifact references to
     unknown agent names. Junction-table assignments are FK-enforced separately."""
     known = _known_agent_names()
@@ -74,39 +85,46 @@ def _validate_targeting(counts: ContentCounts) -> None:
         for name in reg.agents:
             if name not in known:
                 msg = f"prompt block {reg.name!r} targets unknown agent {name!r}{_suggest(name, known)}"
-                counts.validation_warnings.append(msg)
-                logger.warning(f"[validation] {msg}")
+                _add_warning(counts, msg)
 
-    for default in load_artifact_defaults():
+    for default in artifact_defaults:
         for name in default.default_agents:
             if name not in known:
                 msg = f"artifact default {default.name!r} targets unknown agent {name!r}{_suggest(name, known)}"
-                counts.validation_warnings.append(msg)
-                logger.warning(f"[validation] {msg}")
+                _add_warning(counts, msg)
 
-    for default in load_skill_defaults():
+    for default in skill_defaults:
         for name in default.default_agents:
             if name not in known:
                 msg = f"skill default {default.name!r} targets unknown agent {name!r}{_suggest(name, known)}"
-                counts.validation_warnings.append(msg)
-                logger.warning(f"[validation] {msg}")
+                _add_warning(counts, msg)
 
-    for template in load_kb_templates():
+    for template in kb_templates:
         for name in template.agents:
             if name not in known:
                 msg = f"KB template {template.key!r} targets unknown agent {name!r}{_suggest(name, known)}"
-                counts.validation_warnings.append(msg)
-                logger.warning(f"[validation] {msg}")
+                _add_warning(counts, msg)
 
 
 def validate_and_summarize(*, strict: bool = False) -> ContentCounts:
     counts = ContentCounts()
     counts.prompt_blocks_static, counts.prompt_blocks_dynamic = _count_prompt_blocks()
-    counts.artifacts = len(load_artifact_defaults())
-    counts.skills = len(load_skill_defaults())
-    counts.knowledge_base_templates = len(load_kb_templates())
+    for warning in validate_customer_content_paths():
+        _add_warning(counts, warning)
 
-    _validate_targeting(counts)
+    artifact_defaults = load_artifact_defaults(strict=strict)
+    skill_defaults = load_skill_defaults(strict=strict)
+    kb_templates = load_kb_templates(strict=strict)
+    counts.artifacts = len(artifact_defaults)
+    counts.skills = len(skill_defaults)
+    counts.knowledge_base_templates = len(kb_templates)
+
+    _validate_targeting(
+        counts,
+        artifact_defaults=artifact_defaults,
+        skill_defaults=skill_defaults,
+        kb_templates=kb_templates,
+    )
 
     validation = "OK" if not counts.validation_warnings else f"{len(counts.validation_warnings)} WARN"
     logger.info(

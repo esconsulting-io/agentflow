@@ -241,6 +241,8 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
             self.name = name
             self._id = "runtime_tool_id"
             self.kwargs = kwargs
+            self.auth = None
+            self.supports_async = False
             created_tool_kwargs.append(kwargs)
 
         @property
@@ -401,6 +403,8 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
             self._id = "runtime_tool_id"
             self.kwargs = kwargs
             self.evictable = bool(kwargs.get("evictable", False))
+            self.auth = None
+            self.supports_async = False
             created_tool_kwargs.append(kwargs)
 
         @property

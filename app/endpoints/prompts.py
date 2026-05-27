@@ -529,10 +529,10 @@ async def preview_system_prompt(
             session_context=request.session_context,
         )
         if request.memory_policy:
-            request_context["memory_policy"] = request.memory_policy.model_dump()
+            request_context.set_memory_policy(request.memory_policy.model_dump())
         prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
         if prompt_block_overrides:
-            request_context["_prompt_block_overrides"] = prompt_block_overrides
+            request_context.set_prompt_block_overrides(prompt_block_overrides)
         prompt_block_payloads = list(db_prompt_blocks or [])
         if request.prompt_blocks:
             prompt_block_payloads.extend(
@@ -552,7 +552,7 @@ async def preview_system_prompt(
             reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
         )
         add_registered_prompt_block_groups_to_request_context(request_context, registered_prompt_groups)
-        request_context["_context_snapshots"] = build_context_snapshot_map(agent, id, context_blocks_snapshot)
+        request_context.set_context_snapshots(build_context_snapshot_map(agent, id, context_blocks_snapshot))
 
         messages = agent._build_system_messages(request_context=request_context)
         if user_message_content:

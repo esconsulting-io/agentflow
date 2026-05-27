@@ -1,6 +1,7 @@
 import pytest
 
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 
 
@@ -32,7 +33,7 @@ async def test_prepare_run_propagates_request_context_failures(monkeypatch):
             enable_planning=None,
             enable_reflection=None,
             selected_tools=None,
-            request_context={"runtime_prompt_blocks": {"x": "y"}},
+            request_context=RuntimeContext(runtime_prompt_blocks={"x": "y"}),
             capability_query=None,
             conversation_history_seq_map=None,
             history_preloaded=True,

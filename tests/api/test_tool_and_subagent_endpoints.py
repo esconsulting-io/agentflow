@@ -14,6 +14,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 
 # Mark all tests in this module as API tests
@@ -171,7 +172,7 @@ class MinimalSubAgent(SubAgent):
 
 class InputCapturingSubAgent(SubAgent):
     captured_input: Any | None = None
-    captured_request_context: dict[str, object] | None = None
+    captured_request_context: RuntimeContext | None = None
     captured_kwargs: dict[str, object] = {}
     captured_context_history: list[dict[str, object]] = []
     captured_context_seq_map: list[int | None] | None = None
@@ -182,7 +183,9 @@ class InputCapturingSubAgent(SubAgent):
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         InputCapturingSubAgent.captured_input = _input
         request_context = kwargs.get("request_context")
-        InputCapturingSubAgent.captured_request_context = request_context if isinstance(request_context, dict) else None
+        InputCapturingSubAgent.captured_request_context = (
+            request_context if isinstance(request_context, RuntimeContext) else None
+        )
         InputCapturingSubAgent.captured_kwargs = kwargs
         InputCapturingSubAgent.captured_context_history = context.conversation_history
         InputCapturingSubAgent.captured_context_seq_map = context.conversation_history_seq_map
@@ -240,14 +243,14 @@ class OverrideCapturingSubAgent(SubAgent):
 
 
 class NameOnlySalesforceSubAgent(SubAgent):
-    captured_request_context: dict[str, object] | None = None
+    captured_request_context: RuntimeContext | None = None
 
     def __init__(self):
         super().__init__(name="RecordsAgent", description="Name-only Salesforce-like sub-agent")
 
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         request_context = kwargs.get("request_context")
-        if isinstance(request_context, dict):
+        if isinstance(request_context, RuntimeContext):
             NameOnlySalesforceSubAgent.captured_request_context = request_context
         else:
             NameOnlySalesforceSubAgent.captured_request_context = None
@@ -400,9 +403,8 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     # bare user message and the reminder block lands in the request context.
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
-    assert InputCapturingSubAgent.captured_request_context["memory_policy"]["archival_auto_recall"] is True
-    reminder_blocks = InputCapturingSubAgent.captured_request_context.get("_user_prompt_reminder_blocks")
-    assert isinstance(reminder_blocks, list)
+    assert InputCapturingSubAgent.captured_request_context.memory_policy["archival_auto_recall"] is True
+    reminder_blocks = InputCapturingSubAgent.captured_request_context.user_prompt_reminder_blocks
     assert any(
         "<archival_memory>" in block and "Acme renewal deadline is May 12." in block for block in reminder_blocks
     )
@@ -1370,9 +1372,10 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
         )
 
     assert resp.status_code == 200
-    request_context = NameOnlySalesforceSubAgent.captured_request_context or {}
-    assert "salesforce_context" not in request_context
-    assert "salesforce_defaults" not in request_context
+    request_context = NameOnlySalesforceSubAgent.captured_request_context
+    assert request_context is not None
+    assert "salesforce_context" not in request_context.runtime_prompt_blocks
+    assert "salesforce_defaults" not in request_context.runtime_prompt_blocks
 
 
 @pytest.mark.asyncio

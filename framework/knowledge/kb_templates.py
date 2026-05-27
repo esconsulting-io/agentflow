@@ -97,7 +97,7 @@ def default_kb_template_root() -> Path:
     return _PROJECT_ROOT / "knowledge_bases"
 
 
-def scan_kb_template_root(root: Path) -> list[KnowledgeBaseTemplate]:
+def scan_kb_template_root(root: Path, *, strict: bool = True) -> list[KnowledgeBaseTemplate]:
     """Load every non-underscore ``knowledge_bases/<name>/KB.yaml`` under ``root``."""
     templates: list[KnowledgeBaseTemplate] = []
     if not root.is_dir():
@@ -108,26 +108,37 @@ def scan_kb_template_root(root: Path) -> list[KnowledgeBaseTemplate]:
             continue
         manifest = next((entry / name for name in _MANIFEST_NAMES if (entry / name).is_file()), None)
         if not manifest:
+            if strict:
+                raise ValueError(f"Missing KB.yaml in {entry}")
             continue
-        templates.append(_load_manifest(entry.name, manifest))
+        try:
+            templates.append(_load_manifest(entry.name, manifest))
+        except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+            if strict:
+                raise
+            logger.warning(
+                f"Skipping invalid KB template at {entry}: {exc}",
+                event="knowledge_base.discovery.invalid_template",
+                data={"dir": str(entry), "error": str(exc)},
+            )
 
     return templates
 
 
-def load_kb_templates() -> list[KnowledgeBaseTemplate]:
+def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
     """Return framework templates plus customer content-pack templates.
 
     Framework templates load first. Customer templates with the same folder key
     are skipped with a warning, matching the first-wins discovery semantics
-    used by skills and artifacts. (Prompt blocks differ — they are last-wins.)
+    used by prompts, skills, and artifacts.
     """
     by_key: dict[str, KnowledgeBaseTemplate] = {}
-    for template in scan_kb_template_root(default_kb_template_root()):
+    for template in scan_kb_template_root(default_kb_template_root(), strict=strict):
         by_key[template.key] = template
 
     framework_keys = set(by_key)
     for root in customer_knowledge_base_roots():
-        for template in scan_kb_template_root(root):
+        for template in scan_kb_template_root(root, strict=strict):
             if template.key in by_key:
                 source = "framework KB template" if template.key in framework_keys else "earlier customer KB template"
                 logger.warning(
@@ -190,14 +201,18 @@ def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
         raise TypeError(f"{manifest}: source must be a mapping")
     if not isinstance(defaults, dict):
         raise TypeError(f"{manifest}: defaults must be a mapping")
+    raw_source_type = source.get("type", "file")
+    if not isinstance(raw_source_type, str) or not raw_source_type.strip():
+        raise TypeError(f"{manifest}: source.type must be a non-empty string")
+    source = {**source, "type": raw_source_type.strip()}
 
     agents = tuple(normalize_agents(raw.get("agents")))
     tenants = tuple(_string_list(raw.get("tenants"), field_name=f"{key}.tenants"))
 
-    name = str(raw.get("name") or raw.get("title") or key)
-    description = str(raw.get("description") or "")
-    if not description:
-        raise ValueError(f"{manifest}: description is required")
+    name = _optional_string(raw.get("name"), field_name=f"{manifest}: name")
+    if name is None:
+        name = _optional_string(raw.get("title"), field_name=f"{manifest}: title") or key
+    description = _required_string(raw.get("description"), field_name=f"{manifest}: description")
 
     return KnowledgeBaseTemplate(
         key=key,
@@ -207,8 +222,8 @@ def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
         description=description,
         agents=agents,
         tenants=tenants,
-        is_public=bool(raw.get("is_public", True)),
-        template_only=bool(raw.get("template_only", False)),
+        is_public=_optional_bool(raw.get("is_public", True), field_name=f"{manifest}: is_public"),
+        template_only=_optional_bool(raw.get("template_only", False), field_name=f"{manifest}: template_only"),
         source=source,
         defaults=defaults,
     )
@@ -286,8 +301,36 @@ def _string_list(value: Any, *, field_name: str) -> list[str]:
         stripped = value.strip()
         return [stripped] if stripped else []
     if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
+        strings: list[str] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str):
+                raise TypeError(f"{field_name}[{index}] must be a string")
+            stripped = item.strip()
+            if stripped:
+                strings.append(stripped)
+        return strings
     raise TypeError(f"{field_name} must be a string or list of strings")
+
+
+def _required_string(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} is required")
+    return value.strip()
+
+
+def _optional_string(value: Any, *, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    stripped = value.strip()
+    return stripped or None
+
+
+def _optional_bool(value: Any, *, field_name: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{field_name} must be a boolean")
+    return value
 
 
 __all__ = [

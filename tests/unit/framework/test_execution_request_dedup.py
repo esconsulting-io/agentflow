@@ -8,6 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.middleware.auth0_middleware import Auth0User
+from framework.execution.runtime_context import RuntimeContext
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +53,7 @@ def _close_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: A
 
 
 def _empty_request_context(**kwargs):  # noqa: ARG001
-    return {}
+    return RuntimeContext()
 
 
 def _noop_schedule_memory_creation(

@@ -162,6 +162,8 @@ from framework import tool
     group="records",
     icon="search",
     icon_type="lucide",
+    auth="service",                   # "user" | "service" | "internal" | None
+    supports_async=True,              # exposes blocking=false for worker dispatch
 )
 async def search_records(query: str, limit: int = 10) -> dict:
     ...
@@ -170,8 +172,10 @@ async def search_records(query: str, limit: int = 10) -> dict:
 Supports bare usage (`@tool` with no args) for simple cases.
 Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`,
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
-and `create_motion_html_canvas` set `timeout=600`), `inject_context_on_error`, `show_prompt_to_user`,
-`show_in_timeline`, `show_in_panel`.
+and `create_motion_html_canvas` set `timeout=600`), `auth`, `supports_async`, `inject_context_on_error`,
+`show_prompt_to_user`, `show_in_timeline`, `show_in_panel`. `auth="user"` requires the active bearer token,
+`auth="service"` uses service/client/provider credentials, and `auth="internal"` uses tenant/user context plus
+`INTERNAL_API_TOKEN`. Only `supports_async=True` tools expose the framework-owned `blocking` control.
 
 External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
 OpenCorporates, OpenWeather, YouTube) resolve credentials through
@@ -351,7 +355,7 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
 require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, and `knowledge_bases/` subdirectories — all four are discovered at startup. Framework defaults load first; customer entries whose names collide with framework entries are skipped with a WARN log (first-wins). Rename to keep both versions.
+**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). Framework defaults load first; customer entries whose names collide with framework entries are skipped with a WARN log (first-wins). Rename to keep both versions.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 

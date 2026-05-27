@@ -18,19 +18,63 @@ setting into a list of ``Path`` objects for each content kind.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from config.settings import ADDITIONAL_CONTENT_PATHS
 
+_SUPPORTED_CONTENT_SUBDIRS = (
+    "prompts",
+    "artifacts",
+    "skills",
+    "knowledge_bases",
+    "entity_resolvers",
+    "context/resolvers",
+)
+_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(_SUPPORTED_CONTENT_SUBDIRS)
+
+
+@dataclass(frozen=True, slots=True)
+class CustomerContentRoots:
+    """Resolved customer content roots plus author-facing validation warnings."""
+
+    roots: tuple[Path, ...]
+    warnings: tuple[str, ...]
+
+
+def resolve_customer_content_roots() -> CustomerContentRoots:
+    """Resolve configured ``ADDITIONAL_CONTENT_PATHS`` entries for validation."""
+    roots: list[Path] = []
+    warnings: list[str] = []
+    seen: set[Path] = set()
+    for entry in ADDITIONAL_CONTENT_PATHS:
+        path = Path(entry).expanduser().resolve()
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.exists():
+            warnings.append(f"ADDITIONAL_CONTENT_PATHS entry does not exist: {path}")
+            continue
+        if not path.is_dir():
+            warnings.append(f"ADDITIONAL_CONTENT_PATHS entry is not a directory: {path}")
+            continue
+        if not any((path / subdir).is_dir() for subdir in _SUPPORTED_CONTENT_SUBDIRS):
+            warnings.append(
+                "ADDITIONAL_CONTENT_PATHS entry contains no supported content subdirectories "
+                f"({_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION}): {path}"
+            )
+        roots.append(path)
+    return CustomerContentRoots(roots=tuple(roots), warnings=tuple(warnings))
+
 
 def _base_dirs() -> list[Path]:
     """Resolve every configured content root to an absolute Path that exists."""
-    dirs: list[Path] = []
-    for entry in ADDITIONAL_CONTENT_PATHS:
-        path = Path(entry).expanduser().resolve()
-        if path.is_dir():
-            dirs.append(path)
-    return dirs
+    return list(resolve_customer_content_roots().roots)
+
+
+def validate_customer_content_paths() -> list[str]:
+    """Return author-facing warnings for configured customer content roots."""
+    return list(resolve_customer_content_roots().warnings)
 
 
 def customer_prompt_roots() -> list[Path]:
@@ -74,4 +118,6 @@ __all__ = [
     "customer_knowledge_base_roots",
     "customer_prompt_roots",
     "customer_skill_roots",
+    "resolve_customer_content_roots",
+    "validate_customer_content_paths",
 ]

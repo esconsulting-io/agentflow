@@ -7,7 +7,6 @@ structured JSON data in delta events, matching the behavior of standard tools.
 Critical Fix Validation:
 - Sub-agents now preserve JSON structure in delta events
 - UI can display real-time structured data
-- Backwards compatibility maintained
 - Same behavior as standard tool calls
 
 Test Coverage:
@@ -15,7 +14,7 @@ Test Coverage:
 2. ✅ SOQL result structure validation
 3. ✅ Real-time streaming functionality
 4. ✅ End-to-end flow validation
-5. ✅ Backwards compatibility
+5. ✅ Text-only sub-agent streaming
 6. ✅ Standard tool parity
 """
 
@@ -27,6 +26,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
@@ -136,13 +136,13 @@ class TestSubAgentJSONStreaming:
             agent_name="MockRecordsAgent",
             message="Get the first account",
             context=context,
-            request_context={
-                "runtime_prompt_blocks": {
+            request_context=RuntimeContext(
+                runtime_prompt_blocks={
                     "salesforce_defaults": (
                         "<salesforce_defaults>\naccounts.revenueKey: AnnualRevenue\n</salesforce_defaults>"
                     )
                 }
-            },
+            ),
         ):
             events.append(event)
 
@@ -261,9 +261,9 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Mixed content streaming test passed")
 
     @pytest.mark.asyncio
-    async def test_backwards_compatibility(self, main_agent, mock_salesforce_response):
+    async def test_text_only_sub_agent_streaming(self, main_agent, mock_salesforce_response):
         """Test that text-only sub-agents still work correctly."""
-        logger.info("Testing backwards compatibility")
+        logger.info("Testing text-only sub-agent streaming")
 
         class TextOnlySubAgent(SubAgent):
             def __init__(self):
@@ -304,7 +304,7 @@ class TestSubAgentJSONStreaming:
         assert len(text_events) > 0, "Text events should still work"
         assert len(json_events) == 0, "Should not have JSON events for text-only agent"
 
-        logger.info("✅ Backwards compatibility test passed")
+        logger.info("✅ Text-only sub-agent streaming test passed")
 
     @pytest.mark.asyncio
     async def test_tool_call_integration(self, main_agent, mock_salesforce_sub_agent, mock_salesforce_response):

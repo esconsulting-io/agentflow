@@ -17,7 +17,8 @@ from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cach
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import ensure_request_cache, get_tenant_id, get_user_id
+from framework.context.tool_context import ensure_request_cache, get_bearer_token, get_tenant_id, get_user_id
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole
@@ -41,6 +42,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
+from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
 from framework.tools.result_summarizers import cache_large_result
@@ -162,6 +164,32 @@ def _require_background_internal_auth(*, operation: str, tool_name: str) -> str:
             "Background jobs do not persist request bearer tokens; they must run via internal proxy auth."
         )
     return "internal_proxy"
+
+
+def _require_tool_auth_policy(*, tool_obj: Any, tool_name: str, tool_blocking: bool) -> None:
+    supports_async = tool_obj.supports_async
+    auth = validate_tool_execution_policy(
+        tool_name=tool_name,
+        auth=tool_obj.auth,
+        supports_async=supports_async,
+    )
+    if not tool_blocking and not supports_async:
+        raise ValueError(f"Tool '{tool_name}' does not support async execution; omit blocking=false.")
+    if auth == "user":
+        bearer = get_bearer_token()
+        if not isinstance(bearer, str) or not bearer.strip():
+            raise ValueError(f"Tool '{tool_name}' requires user auth from the active request.")
+        if not tool_blocking:
+            raise ValueError(f"Tool '{tool_name}' requires user auth and cannot run asynchronously.")
+    elif auth == "internal":
+        tenant_id = get_tenant_id()
+        user_id = get_user_id()
+        if not tenant_id or not user_id:
+            raise ValueError(f"Tool '{tool_name}' requires tenant and user context for internal auth.")
+        if not get_internal_api_token():
+            raise ValueError(f"Tool '{tool_name}' requires INTERNAL_API_TOKEN for internal auth.")
+    elif auth not in (None, "service"):
+        raise ValueError(f"Tool '{tool_name}' declares unsupported auth value {auth!r}.")
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
@@ -361,7 +389,7 @@ class ToolExecutor:
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
-        request_context: dict[str, Any] | None = None,
+        request_context: RuntimeContext | None = None,
     ) -> "AsyncIterator[Event]":
         """Execute tool calls concurrently and yield events."""
         if not tool_calls:
@@ -748,7 +776,7 @@ class ToolExecutor:
             "frequency_penalty": self._frequency_penalty_override,
             "presence_penalty": self._presence_penalty_override,
             "reasoning_effort": self._reasoning_effort,
-            "request_context": self._request_context,
+            "request_context": self._request_context.to_payload() if self._request_context is not None else None,
         }
         if extra_config:
             config_payload.update(extra_config)
@@ -925,6 +953,12 @@ class ToolExecutor:
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
             if tool_obj is not None:
                 display_metadata = tool_obj.get_display_metadata()
+                if not is_sub_agent:
+                    _require_tool_auth_policy(
+                        tool_obj=tool_obj,
+                        tool_name=tool_name,
+                        tool_blocking=tool_blocking,
+                    )
 
             try:
                 annotate_llmobs_span(
@@ -1098,7 +1132,7 @@ class ToolExecutor:
                 # the parent run override here.
                 sa_model_override = (
                     _sub_agent_model_override(
-                        (self._request_context or {}).get("sub_agent_model"),
+                        self._request_context.sub_agent_model if self._request_context is not None else None,
                         source="request context",
                         tool_name=tool_name,
                     )
@@ -1108,7 +1142,9 @@ class ToolExecutor:
                     tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
                 )
                 if sa_reasoning_effort is None:
-                    sa_reasoning_effort = (self._request_context or {}).get("sub_agent_reasoning_effort")
+                    sa_reasoning_effort = (
+                        self._request_context.sub_agent_reasoning_effort if self._request_context is not None else None
+                    )
                 if sa_reasoning_effort is None:
                     sa_reasoning_effort = self._reasoning_effort
                 sa_temperature = (
@@ -1206,6 +1242,10 @@ class ToolExecutor:
                         tool_args=tool_args,
                         raw_args=raw_args,
                         display_metadata=display_metadata,
+                        extra_config={
+                            "tool_auth": tool_obj.auth,
+                            "tool_supports_async": tool_obj.supports_async,
+                        },
                         extra_additional_data=_extra_data,
                         existing_job_checked=True,
                     )
