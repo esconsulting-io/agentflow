@@ -1,7 +1,7 @@
 import asyncio
 import types
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -1229,12 +1229,27 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     finish_run.assert_awaited_once_with(
         run_id="run-sub-stream-fail",
         status="failed",
-        error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
+        error_info={
+            "error_type": "RuntimeError",
+            "error_message": "sse construction failed",
+            "error_source": "agentflow",
+            "error_category": "internal_error",
+            "retryable": True,
+            "request_id": ANY,
+        },
     )
     persist_error.assert_awaited_once_with(
         "c_sub_stream_fail",
         error_type="RuntimeError",
         error_message="sse construction failed",
+        error_info={
+            "error_type": "RuntimeError",
+            "error_message": "sse construction failed",
+            "error_source": "agentflow",
+            "error_category": "internal_error",
+            "retryable": True,
+            "request_id": ANY,
+        },
     )
 
 

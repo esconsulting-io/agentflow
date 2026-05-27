@@ -332,6 +332,9 @@ async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExce
             retry_after_seconds=retry_after_seconds,
             extra={
                 "error": "tenant_budget_exceeded",
+                "error_source": "agentflow",
+                "error_category": "tenant_budget",
+                "retryable": False,
                 "message": (
                     f"Monthly LLM budget reached. Contact your admin or wait until "
                     f"{exc.period_resets_at.date().isoformat()} for the next reset."
@@ -380,6 +383,9 @@ async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded
             retry_after_seconds=retry_after_seconds,
             extra={
                 "error": "user_budget_exceeded",
+                "error_source": "agentflow",
+                "error_category": "user_budget",
+                "retryable": False,
                 "message": (
                     f"Monthly LLM budget reached for this user. Contact your admin or wait until "
                     f"{reset_iso} for the cap to reset."
@@ -422,6 +428,9 @@ async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExc
             retry_after_seconds=exc.retry_after_seconds,
             extra={
                 "error": "llm_rate_limit_exceeded",
+                "error_source": "agentflow",
+                "error_category": "agent_rate_limit",
+                "retryable": True,
                 "message": f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
                 "scope": exc.scope,
                 "tenant_id": exc.tenant_id,
@@ -450,7 +459,13 @@ async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPo
             status_code=403,
             detail=str(exc),
             code="tenant_model_policy_violation",
-            extra={"error": "tenant_model_policy_violation", "message": str(exc)},
+            extra={
+                "error": "tenant_model_policy_violation",
+                "error_source": "agentflow",
+                "error_category": "model_policy",
+                "retryable": False,
+                "message": str(exc),
+            },
         ),
     )
     return _attach_cors_headers(request, response)

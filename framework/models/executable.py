@@ -25,6 +25,7 @@ from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text, redact_value
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.tools.progress import is_live_stream_content_type
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
@@ -805,6 +806,18 @@ class Executable(ABC):
                     error_info = None
             safe_error_type = redact_text(type(e).__name__, max_chars=256)
             safe_error_message = redact_text(str(e))
+            error_classification = classify_agent_chat_error(
+                error_type=safe_error_type,
+                error_message=safe_error_message,
+                exc=e,
+                request_id=context.root_call_id or call_id,
+            )
+            base_error_info = (
+                error_info
+                if isinstance(error_info, dict)
+                else {"error_type": safe_error_type, "error_message": safe_error_message}
+            )
+            classified_error_info = {**base_error_info, **error_classification}
 
             # Persist error as agent text part for root-level agent executions only.
             # This ensures errors are visible on page refresh.
@@ -817,7 +830,7 @@ class Executable(ABC):
                 try:
                     from framework.services.execution_service import ExecutionService
 
-                    error_content = "**Error**: Something went wrong while processing your request."
+                    error_content = "**Error**: Agent run failed."
                     await ExecutionService.record_agent_text_segment(
                         conversation_id=context.conversation_id,
                         call_id=call_id,
@@ -829,7 +842,8 @@ class Executable(ABC):
                             "is_error": True,
                             "error_type": safe_error_type,
                             "error_message": safe_error_message,
-                            "error_info": error_info,
+                            "error_info": classified_error_info,
+                            **error_classification,
                         },
                     )
                 except (ValueError, TypeError, RuntimeError) as persist_err:
@@ -852,7 +866,8 @@ class Executable(ABC):
                 content={
                     "error_message": safe_error_message,
                     "error_type": safe_error_type,
-                    "error_info": error_info,
+                    "error_info": classified_error_info,
+                    **error_classification,
                     "executable": {
                         "name": self.name,
                         "role": self.role.value,

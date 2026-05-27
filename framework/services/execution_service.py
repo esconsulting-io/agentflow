@@ -18,6 +18,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
+from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     build_execution_response_part_id,
     is_execution_request_part_type,
@@ -361,6 +362,7 @@ class ExecutionService:
             metadata["is_error"] = stream_state == "failed_partial"
             metadata["error_type"] = error_info.get("error_type")
             metadata["error_message"] = error_info.get("error_message")
+            metadata.update(classification_from_error_info(error_info))
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
             updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_naive()
         return await db.update_conversation_part(part_id, updates, touch_conversation=True)

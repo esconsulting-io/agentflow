@@ -3,7 +3,13 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.execution import _direct_tool_idempotency_key, _ensure_runtime_call_id_available, _runtime_call_id
+from app.endpoints.execution import (
+    _direct_tool_idempotency_key,
+    _ensure_runtime_call_id_available,
+    _http_exception_error_info,
+    _http_exception_message,
+    _runtime_call_id,
+)
 from app.endpoints.shared import ToolCallRequest
 from framework.cancellation import ACTIVE_CALLS, deregister_call, register_call
 
@@ -67,6 +73,16 @@ def test_direct_tool_idempotency_key_rejects_whitespace_repair():
         _direct_tool_idempotency_key(request, " idem-1 ")
 
     assert exc.value.status_code == 422
+
+
+def test_http_exception_message_preserves_explicit_empty_detail():
+    exc = HTTPException(status_code=403, detail="")
+
+    assert _http_exception_message(exc) == ""
+    error_info = _http_exception_error_info(exc, request_id="agent_123")
+    assert error_info["error_message"] == ""
+    assert error_info["error_category"] == "access_denied"
+    assert error_info["request_id"] == "agent_123"
 
 
 @pytest.mark.asyncio

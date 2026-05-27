@@ -21,6 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.security.redaction import redact_text
+from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
 from framework.utils.request_dedup import release_request_lock
 
@@ -101,7 +102,9 @@ def extract_event_request_id(event: Any) -> str | None:
 
 def error_info_from_event(event: Any) -> dict[str, Any]:
     content = event_content(event)
+    classification: dict[str, Any] = {}
     if isinstance(content, dict):
+        classification = classification_from_error_info(content)
         error_type = content.get("error_type") or "ExecutionError"
         if "error_message" in content and content.get("error_message") is not None:
             error_message = content["error_message"]
@@ -119,6 +122,7 @@ def error_info_from_event(event: Any) -> dict[str, Any]:
         "call_id": call_id,
         "parent_call_id": parent_call_id,
         "root_call_id": root_call_id,
+        **classification,
     }
 
 
@@ -138,6 +142,7 @@ def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
     return {
         "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),
         "error_message": redact_text(str(result["error_message"])),
+        **classification_from_error_info(result),
     }
 
 
@@ -400,20 +405,27 @@ async def consume_agent_chat_stream(
                     )
     except asyncio.CancelledError:
         final_status = "cancelled"
-        error_info = {
-            "error_type": "CancelledError",
-            "error_message": "Detached chat execution was cancelled.",
-            "root_call_id": root_call_id,
-        }
+        error_info = enrich_error_info(
+            {
+                "error_type": "CancelledError",
+                "error_message": "Detached chat execution was cancelled.",
+                "root_call_id": root_call_id,
+            },
+            request_id=root_call_id,
+        )
         raise
     except Exception as e:  # noqa: BLE001
         logger.exception("Detached chat execution failed")
         final_status = "failed"
-        error_info = {
-            "error_type": redact_text(type(e).__name__, max_chars=256),
-            "error_message": redact_text(str(e)),
-            "root_call_id": root_call_id,
-        }
+        error_info = enrich_error_info(
+            {
+                "error_type": redact_text(type(e).__name__, max_chars=256),
+                "error_message": redact_text(str(e)),
+                "root_call_id": root_call_id,
+            },
+            exc=e,
+            request_id=root_call_id,
+        )
         if error_event_factory is not None and not sink_failed:
             try:
                 await sink.publish(error_event_factory(root_call_id, error_info))

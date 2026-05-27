@@ -129,6 +129,10 @@ from framework.prompts.system_context import conversation_summary_event
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_chat_error_classifier import (
+    classification_from_error_info,
+    enrich_error_info,
+)
 from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -1404,10 +1408,17 @@ async def _persist_error_assistant_message(
     conversation_id: str,
     error_type: str,
     error_message: str,
+    error_info: dict[str, Any] | None = None,
 ) -> None:
     """Persist an error assistant message so it survives page refresh."""
     safe_error_type = redact_text(error_type, max_chars=256)
     safe_error_message = redact_text(error_message)
+    classified_error_info = error_info or enrich_error_info(
+        {
+            "error_type": safe_error_type,
+            "error_message": safe_error_message,
+        }
+    )
     try:
         error_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
@@ -1415,16 +1426,48 @@ async def _persist_error_assistant_message(
             call_id=f"err_{uuid.uuid4().hex[:12]}",
             parent_call_id=None,
             root_call_id=None,
-            content="**Error**: Something went wrong while processing your request.",
+            content="**Error**: Agent run failed.",
             seq=error_seq,
             extra_metadata={
                 "is_error": True,
                 "error_type": safe_error_type,
                 "error_message": safe_error_message,
+                "error_info": classified_error_info,
+                **classification_from_error_info(classified_error_info),
             },
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
+
+
+def _http_exception_message(http_exc: HTTPException) -> str:
+    if http_exc.detail is None:
+        return str(http_exc)
+    return str(http_exc.detail)
+
+
+def _http_exception_error_info(http_exc: HTTPException, request_id: str | None) -> dict[str, Any]:
+    return enrich_error_info(
+        {
+            "error_type": redact_text(type(http_exc).__name__, max_chars=256),
+            "error_message": redact_text(_http_exception_message(http_exc)),
+        },
+        exc=http_exc,
+        status_code=http_exc.status_code,
+        request_id=request_id,
+        prefer_status_code=True,
+    )
+
+
+def _exception_error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
+    return enrich_error_info(
+        {
+            "error_type": redact_text(type(exc).__name__, max_chars=256),
+            "error_message": redact_text(str(exc)),
+        },
+        exc=exc,
+        request_id=request_id,
+    )
 
 
 class _DetachedRunIdleWatchdog:
@@ -1780,6 +1823,7 @@ class _DetachedSseRelay:
 
 def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]) -> dict[str, Any]:
     safe_error_info = redact_value(error_info)
+    classification = classification_from_error_info(safe_error_info) if isinstance(safe_error_info, dict) else {}
     return {
         "type": "error",
         "call_id": root_call_id,
@@ -1791,6 +1835,7 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
             "error_message": safe_error_info.get("error_message", "Execution failed")
             if isinstance(safe_error_info, dict)
             else "Execution failed",
+            **classification,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -2101,6 +2146,7 @@ async def chat_with_agent(
     _conversation_run_id: str | None = None
     _conversation_run_finalized = False
     _sse_slot_acquired = False
+    runtime_call_id: str | None = None
     try:
         require_user_or_scoped_machine_principal(
             current_user,
@@ -2400,6 +2446,7 @@ async def chat_with_agent(
             _sse_slot_acquired = False
         raise
     except HTTPException as http_exc:
+        http_error_info = _http_exception_error_info(http_exc, runtime_call_id)
         # Release critical capacity guards before best-effort persistence:
         # cancellation during the persistence awaits must not strand the lock
         # or SSE slot until TTL.
@@ -2417,17 +2464,15 @@ async def chat_with_agent(
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 status="failed",
-                error_info={
-                    "error_type": redact_text(type(http_exc).__name__, max_chars=256),
-                    "error_message": redact_text(str(http_exc.detail or http_exc)),
-                },
+                error_info=http_error_info,
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
                 error_type=type(http_exc).__name__,
-                error_message=http_exc.detail or str(http_exc),
+                error_message=_http_exception_message(http_exc),
+                error_info=http_error_info,
             )
         raise
     except HistoryBudgetExceeded as exc:
@@ -2437,6 +2482,12 @@ async def chat_with_agent(
             f"Context too large to recover: most recent message is "
             f"{exc.message_tokens} tokens, exceeds the model's per-message "
             f"budget of {exc.budget_tokens}."
+        )
+        history_error_info = enrich_error_info(
+            {"error_type": "HistoryBudgetExceeded", "error_message": detail},
+            exc=exc,
+            status_code=413,
+            request_id=runtime_call_id,
         )
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
             await release_request_lock(
@@ -2452,7 +2503,7 @@ async def chat_with_agent(
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 status="failed",
-                error_info={"error_type": "HistoryBudgetExceeded", "error_message": detail},
+                error_info=history_error_info,
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id and not _execution_handed_off:
@@ -2460,10 +2511,12 @@ async def chat_with_agent(
                 _persisted_conversation_id,
                 error_type="HistoryBudgetExceeded",
                 error_message=detail,
+                error_info=history_error_info,
             )
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
         logger.exception("Error chatting with agent")
+        internal_error_info = _exception_error_info(e, runtime_call_id)
         if _request_lock_acquired and _request_lock_key is not None and not _execution_handed_off:
             await release_request_lock(
                 current_user.tenant_name,
@@ -2478,10 +2531,7 @@ async def chat_with_agent(
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 status="failed",
-                error_info={
-                    "error_type": redact_text(type(e).__name__, max_chars=256),
-                    "error_message": redact_text(str(e)),
-                },
+                error_info=internal_error_info,
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id and not _execution_handed_off:
@@ -2489,6 +2539,7 @@ async def chat_with_agent(
                 _persisted_conversation_id,
                 error_type=type(e).__name__,
                 error_message=str(e),
+                error_info=internal_error_info,
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
 
@@ -2891,6 +2942,7 @@ async def run_sub_agent_directly(
     _conversation_run_id: str | None = None
     _conversation_run_finalized = False
     _sse_slot_acquired = False
+    runtime_call_id: str | None = None
     try:
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
@@ -3136,6 +3188,7 @@ async def run_sub_agent_directly(
             _conversation_run_finalized = True
         raise
     except HTTPException as http_exc:
+        http_error_info = _http_exception_error_info(http_exc, runtime_call_id)
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
             _sse_slot_acquired = False
@@ -3143,20 +3196,19 @@ async def run_sub_agent_directly(
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 status="failed",
-                error_info={
-                    "error_type": redact_text(type(http_exc).__name__, max_chars=256),
-                    "error_message": redact_text(str(http_exc.detail)),
-                },
+                error_info=http_error_info,
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
                 error_type=type(http_exc).__name__,
-                error_message=http_exc.detail or str(http_exc),
+                error_message=_http_exception_message(http_exc),
+                error_info=http_error_info,
             )
         raise
     except Exception as e:
+        internal_error_info = _exception_error_info(e, runtime_call_id)
         if _sse_slot_acquired and not _execution_handed_off:
             release_sse_slot()
             _sse_slot_acquired = False
@@ -3165,10 +3217,7 @@ async def run_sub_agent_directly(
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=_conversation_run_id,
                 status="failed",
-                error_info={
-                    "error_type": redact_text(type(e).__name__, max_chars=256),
-                    "error_message": redact_text(str(e)),
-                },
+                error_info=internal_error_info,
             )
             _conversation_run_finalized = True
         if _persisted_conversation_id and not _execution_handed_off:
@@ -3176,6 +3225,7 @@ async def run_sub_agent_directly(
                 _persisted_conversation_id,
                 error_type=type(e).__name__,
                 error_message=str(e),
+                error_info=internal_error_info,
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:

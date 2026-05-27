@@ -88,6 +88,33 @@ def test_error_info_from_event_preserves_explicit_empty_message() -> None:
     assert info["error_message"] == ""
 
 
+def test_error_info_from_event_preserves_error_classification_fields() -> None:
+    info = agent_chat_runtime.error_info_from_event(
+        {
+            "type": "error",
+            "content": {
+                "error_type": "RateLimitError",
+                "error_message": "rate limit hit",
+                "error_source": "provider",
+                "error_category": "provider_rate_limit",
+                "retryable": True,
+                "provider": "openai",
+                "model": "openai/gpt-5",
+                "retry_after_seconds": 30,
+                "request_id": "req_123",
+            },
+        }
+    )
+
+    assert info["error_category"] == "provider_rate_limit"
+    assert info["error_source"] == "provider"
+    assert info["retryable"] is True
+    assert info["provider"] == "openai"
+    assert info["model"] == "openai/gpt-5"
+    assert info["retry_after_seconds"] == 30
+    assert info["request_id"] == "req_123"
+
+
 def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> None:
     assert agent_chat_runtime.error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
         "error_type": "ToolError",
