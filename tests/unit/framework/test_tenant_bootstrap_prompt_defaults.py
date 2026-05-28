@@ -12,6 +12,7 @@ from framework.bootstrap.tenant_bootstrap import (
     _sync_prompt_defaults,
     _sync_relationships,
     _sync_resource_catalog,
+    _upsert_system_agents,
     bootstrap_tenant,
 )
 from framework.database.connection import set_current_tenant
@@ -23,11 +24,22 @@ class _ExecResult:
 
 
 class _FakeRowsResult:
-    def __init__(self, rows: list[SimpleNamespace]) -> None:
+    def __init__(self, rows: list[object]) -> None:
         self._rows = rows
 
     def __iter__(self):
         return iter(self._rows)
+
+    def all(self):
+        return self._rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def one_or_none(self):
+        if len(self._rows) > 1:
+            raise AssertionError("Expected at most one row")
+        return self.first()
 
 
 class _FakePromptSyncSession:
@@ -110,6 +122,47 @@ class _FakeRelationshipSyncSession:
         self.commit_count += 1
 
 
+class _FakeAgentLookupSession:
+    def __init__(self, rows: list[object]) -> None:
+        self.rows = rows
+        self.select_params: list[dict[str, object]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, stmt, params):
+        sql = str(stmt)
+        if "SELECT implementation_type, extra_metadata AS metadata" not in sql:
+            raise AssertionError(f"Unexpected SQL: {sql}")
+        self.select_params.append(params)
+        return _FakeRowsResult(self.rows)
+
+
+class _FakeAgentUpsertDb:
+    def __init__(self, rows: list[object]) -> None:
+        self.lookup_session = _FakeAgentLookupSession(rows)
+        self.async_session_factory = _FakeSessionFactory(self.lookup_session)
+        self.upserts: list[dict[str, object]] = []
+
+    async def get_agent_by_name(self, _name: str):
+        raise AssertionError("bootstrap should not hydrate AgentConfig via get_agent_by_name before upsert")
+
+    async def upsert_agent(self, agent_data: dict[str, object]):
+        self.upserts.append(agent_data)
+        return SimpleNamespace(**agent_data)
+
+
+class _ModelDumpConfig:
+    def __init__(self, **payload: object) -> None:
+        self.payload = payload
+
+    def model_dump(self):
+        return dict(self.payload)
+
+
 class _FakeResourceCatalogSession:
     def __init__(self) -> None:
         self.execute_calls: list[dict[str, object]] = []
@@ -150,6 +203,74 @@ class _FakeResourceCatalogDb:
     async def assign_artifact(self, agent_id: str, artifact_id: str):
         self.artifact_assignments.append((agent_id, artifact_id))
         return True
+
+
+@pytest.mark.asyncio
+async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconciling(monkeypatch):
+    class _ConfiguredAgent:
+        _agent_config = _ModelDumpConfig(
+            id="agent-system-1",
+            description="System agent",
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0, "max_tokens": 20480},
+            label="Desired Label",
+        )
+
+    fake_db = _FakeAgentUpsertDb(
+        [
+            SimpleNamespace(
+                implementation_type="system",
+                metadata={"tenant_label": "preserved"},
+                llm_config={"model": "openai/gpt-5.5-mini", "temperature": 0.0, "max_tokens": 20480},
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"ToolAgent": _ConfiguredAgent},
+    )
+
+    upserted = await _upsert_system_agents(fake_db)
+
+    assert upserted == 1
+    assert fake_db.lookup_session.select_params == [{"name": "ToolAgent"}]
+    assert len(fake_db.upserts) == 1
+    assert fake_db.upserts[0]["agent_id"] == "agent-system-1"
+    assert fake_db.upserts[0]["llm_config"] == {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.0,
+        "max_tokens": 20480,
+    }
+    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
+
+
+@pytest.mark.asyncio
+async def test_upsert_system_agents_preserves_user_agent_name_collision(monkeypatch):
+    class _ConfiguredAgent:
+        _agent_config = _ModelDumpConfig(
+            id="agent-system-1",
+            description="System agent",
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0},
+        )
+
+    fake_db = _FakeAgentUpsertDb(
+        [
+            SimpleNamespace(
+                id="agent-user-1",
+                name="ToolAgent",
+                implementation_type="user",
+                extra_metadata=None,
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"ToolAgent": _ConfiguredAgent},
+    )
+
+    upserted = await _upsert_system_agents(fake_db)
+
+    assert upserted == 0
+    assert fake_db.upserts == []
 
 
 @pytest.mark.asyncio

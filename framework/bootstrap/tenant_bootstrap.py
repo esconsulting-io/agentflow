@@ -116,6 +116,16 @@ def _merge_existing_agent_metadata(agent_data: dict[str, Any], existing: Any) ->
         agent_data["metadata"] = {**existing_metadata, **desired_metadata}
 
 
+async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
+    """Return raw agent fields needed by bootstrap without validating llm_config."""
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text("SELECT implementation_type, extra_metadata AS metadata FROM agents WHERE lower(name) = lower(:name)"),
+            {"name": name},
+        )
+        return result.one_or_none()
+
+
 def _configured_database_name(db: Any) -> str | None:
     config = getattr(db, "config", None)
     connection_string = getattr(config, "connection_string", None)
@@ -157,10 +167,6 @@ async def _upsert_system_agents(db: Any) -> int:
     upserted = 0
 
     for name, cls in AgentFactory.list_implementations().items():
-        existing = await db.get_agent_by_name(name)
-        if existing and getattr(existing, "implementation_type", "user") != "system":
-            continue
-
         # Dynamically-registered classes or those missing an @agent/@sub_agent
         # decorator may not carry ``_agent_config``; skip them loudly rather
         # than crashing the whole bootstrap with AttributeError.
@@ -170,6 +176,10 @@ async def _upsert_system_agents(db: Any) -> int:
             continue
 
         agent_data = _build_agent_data(name, agent_config.model_dump())
+        existing = await _get_existing_agent_row_by_name(db, name)
+        if existing and existing.implementation_type != "system":
+            continue
+
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
         await db.upsert_agent(agent_data)
