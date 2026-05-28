@@ -15,6 +15,7 @@ import sys
 import time
 import types
 import types as _types_mod
+import uuid
 import warnings
 
 from dotenv import load_dotenv
@@ -235,6 +236,82 @@ def clean_test_environment():
     # state so request-dedup is order- and loop-independent per test.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
+
+
+async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
+    """Return whether ``kb_id`` already exists, or ``None`` when the DB is unavailable."""
+    if not os.getenv("DATABASE_URL") or not tenant:
+        return None
+
+    import sqlalchemy as sa
+
+    from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+    from framework.database.migration_models import KnowledgeBaseModel
+
+    previous_tenant = get_current_tenant()
+    set_current_tenant(tenant)
+    try:
+        kb_uuid = uuid.UUID(str(kb_id))
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == kb_uuid))
+            return result.scalar_one_or_none() is not None
+    except (RuntimeError, OSError, ValueError, ConnectionError, sa.exc.OperationalError, sa.exc.ProgrammingError):
+        return None
+    finally:
+        set_current_tenant(previous_tenant)
+
+
+@pytest.fixture(scope="function", autouse=True)
+async def cleanup_created_knowledge_bases(monkeypatch):
+    """Delete tenant KB rows created by a test, even when the test forgets teardown.
+
+    Several integration tests instantiate ``KnowledgeBase`` directly and call
+    ``initialize()``, which persists a row through ``save_to_database()``.
+    Tracking inserts at that boundary catches those direct call sites without
+    requiring every test to remember its own fixture-specific cleanup.
+    Existing KBs that are merely updated are not tracked.
+    """
+    try:
+        from framework.database.connection import get_current_tenant, set_current_tenant
+        from framework.knowledge import kb_registry
+        from framework.knowledge.kb_lifecycle import delete_kb_resources
+        from framework.knowledge.knowledge_base import KnowledgeBase
+    except ImportError:
+        yield
+        return
+
+    created_kbs: dict[str, str | None] = {}
+    original_save_to_database = KnowledgeBase.save_to_database
+
+    async def tracking_save_to_database(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        tenant = getattr(self, "_tenant", None) or get_current_tenant()
+        existed_before = await _knowledge_base_record_exists(str(self.id), tenant)
+
+        kb_id = await original_save_to_database(self, *args, **kwargs)
+
+        if existed_before is False:
+            created_kbs[str(kb_id)] = tenant
+        return kb_id
+
+    monkeypatch.setattr(KnowledgeBase, "save_to_database", tracking_save_to_database)
+
+    yield
+
+    if not created_kbs:
+        return
+
+    previous_tenant = get_current_tenant()
+    try:
+        for kb_id, tenant in created_kbs.items():
+            set_current_tenant(tenant or os.getenv("TENANT") or previous_tenant)
+            kb = await KnowledgeBase.load_from_database(kb_id)
+            if kb is None:
+                kb_registry.unregister(kb_id=kb_id)
+                continue
+            await delete_kb_resources(kb)
+    finally:
+        set_current_tenant(previous_tenant)
 
 
 @pytest.fixture(scope="function")

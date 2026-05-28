@@ -2,9 +2,10 @@
 """List or delete knowledge bases — designed for cleaning up test artifacts.
 
 Default mode lists all KBs with name, creator, created_at, chunk count, and
-flags rows that look like test fixtures by name (case-insensitive substring
-match against ``test``, ``fixture``, ``sample``, ``demo``, ``e2e``, ``scratch``,
-plus the ``<word>KB_<hex>`` integration-test fixture shape).
+flags rows that look like test fixtures by name (case-insensitive token match
+against ``test``, ``fixture``, ``sample``, ``demo``, ``e2e``, ``scratch``,
+compact names starting with ``testkb``, plus the ``<word>KB_<hex>``
+integration-test fixture shape).
 
 Run ``--list`` first to inspect what's there. To delete, pass ``--delete
 <id> [<id> ...]`` or ``--delete-flagged`` to remove every row the heuristic
@@ -41,12 +42,28 @@ from framework.database.connection import get_database, set_current_tenant  # no
 from framework.knowledge.kb_lifecycle import delete_kb_resources  # noqa: E402
 from framework.knowledge.knowledge_base import KnowledgeBase  # noqa: E402
 
-_TEST_NAME_RE = re.compile(
-    # Either an English keyword that screams "test data", OR the
-    # ``<word>KB_<hex>`` shape used by integration tests (e.g. ``AcmeKB_8aeace8a``).
-    r"\b(test|fixture|sample|demo|e2e|scratch)\b|^[A-Za-z]+KB_[0-9a-f]{6,}$",
-    re.IGNORECASE,
+_TEST_NAME_KEYWORDS = {"test", "fixture", "sample", "demo", "e2e", "scratch"}
+_TEST_KB_SHAPE_RE = re.compile(r"^[a-z]+kb[_-].*[0-9a-f]{6,}$", re.IGNORECASE)
+_TEST_NAME_DESCRIPTION = (
+    "tokens in {test, fixture, sample, demo, e2e, scratch}, compact names starting "
+    "with testkb, or <word>KB_<...hex> integration-test names"
 )
+
+
+def _looks_like_test_kb_name(name: str | None) -> bool:
+    if not name:
+        return False
+
+    normalized = re.sub(r"[^a-z0-9]+", " ", name.lower())
+    tokens = set(normalized.split())
+    if tokens.intersection(_TEST_NAME_KEYWORDS):
+        return True
+
+    compact = re.sub(r"[^a-z0-9]+", "", name.lower())
+    if compact.startswith("testkb"):
+        return True
+
+    return bool(_TEST_KB_SHAPE_RE.search(name))
 
 
 async def _list_kbs() -> list[dict]:
@@ -78,7 +95,7 @@ async def _list_kbs() -> list[dict]:
             "created_by": row[3] or "(unknown)",
             "chunks": row[4],
             "agents": row[5],
-            "looks_like_test": bool(_TEST_NAME_RE.search(row[1] or "")),
+            "looks_like_test": _looks_like_test_kb_name(row[1]),
         }
         for row in rows
     ]
@@ -133,7 +150,7 @@ async def main() -> int:
     for kb in kbs:
         print(_format_row(kb))
     flagged_ids = [kb["id"] for kb in kbs if kb["looks_like_test"]]
-    print(f"\n{len(flagged_ids)} KB(s) flagged by name heuristic ({_TEST_NAME_RE.pattern}).")
+    print(f"\n{len(flagged_ids)} KB(s) flagged by name heuristic ({_TEST_NAME_DESCRIPTION}).")
 
     if not args.delete and not args.delete_flagged:
         return 0

@@ -832,15 +832,16 @@ class TestToolInfoSerialization:
         assert info.agent_id == "agent-123"
 
     @pytest.mark.asyncio
-    async def test_build_tool_info_handles_subagent_like_tool_with_no_tags(self):
-        """Entries in the unified tool registry that lack a ``tags`` attribute
+    async def test_build_tool_info_handles_subagent_like_tool_with_tool_only_metadata_missing(self):
+        """Entries in the unified tool registry that lack tool-only attributes
         (e.g. a SubAgent-shaped stand-in) must still serialize — ToolInfo.tags
         is a required list. Regression for #373: Pydantic previously failed
         with ``Input should be a valid list, input_value=None`` when a
         SubAgent landed here because SubAgent used to declare ``tags = None``
         as a class-level placeholder. SubAgent now initializes ``self.tags``
         to [] in __init__; this test additionally guards the
-        ``_build_tool_info`` fallback for any Executable that omits ``tags``.
+        ``_build_tool_info`` fallback for any Executable that omits ``tags``,
+        ``auth``, or ``supports_async``.
         """
 
         class _SubAgentLike:
@@ -854,10 +855,8 @@ class TestToolInfoSerialization:
             icon_variant = None
             icon_color = None
             animation_type = None
-            auth = None
-            supports_async = False
-            # ``tags`` intentionally omitted — getattr(tool, "tags", []) must
-            # return [] and ToolInfo must accept it.
+            # ``tags``, ``auth``, and ``supports_async`` intentionally omitted:
+            # ``_build_tool_info`` must supply ToolInfo-compatible defaults.
 
         class _DummyToolManager:
             @staticmethod
@@ -872,6 +871,8 @@ class TestToolInfoSerialization:
 
         assert info.name == "sub_agent_like"
         assert info.tags == []
+        assert info.auth is None
+        assert info.supports_async is False
         assert info.agent_id == "agent-123"
 
 
