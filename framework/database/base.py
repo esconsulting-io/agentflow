@@ -67,6 +67,28 @@ ConversationOriginType: TypeAlias = Literal[
     "direct_sub_agent_chat",
     "slack_thread",
 ]
+
+
+def split_conversation_origin_type_filter(value: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    return tuple(value.split(","))
+
+
+def validate_conversation_origin_type_filter(value: str | None, field_name: str = "origin_type") -> tuple[str, ...]:
+    origin_types = split_conversation_origin_type_filter(value)
+    if value is None:
+        return origin_types
+    if not all(origin_types):
+        raise ValueError(f"'{field_name}' cannot include empty origin types")
+    if any(origin_type != origin_type.strip() for origin_type in origin_types):
+        raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
+    unsupported = [origin_type for origin_type in origin_types if origin_type not in CONVERSATION_ORIGIN_TYPES]
+    if unsupported:
+        raise ValueError(f"Unsupported {field_name}: {', '.join(unsupported)}")
+    return origin_types
+
+
 CONVERSATION_GRANT_GRANTEE_TYPES = frozenset({"user", "tenant"})
 ConversationGrantGranteeType: TypeAlias = Literal["user", "tenant"]
 # ``owner`` is an access-check level and response value, not a shareable API

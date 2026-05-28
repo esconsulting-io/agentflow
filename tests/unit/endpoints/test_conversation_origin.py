@@ -234,6 +234,58 @@ async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_list_all_conversations_accepts_multiple_origin_type_filter(monkeypatch) -> None:
+    list_conversations = AsyncMock(return_value=[])
+    count_conversations = AsyncMock(return_value=0)
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
+
+    response = await conversations_endpoint.list_all_conversations(
+        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        limit=50,
+        offset=0,
+        agent_id=None,
+        scope="visible",
+        origin_type="user_chat,workflow_chat",
+        context_ref_system=None,
+        context_ref_type=None,
+        context_ref_id=None,
+        context_ref_relationship=None,
+        exclude_origin_type=None,
+        attention_status=None,
+    )
+
+    assert list_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
+    assert count_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
+    assert response.total == 0
+
+
+@pytest.mark.asyncio
+async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeypatch) -> None:
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await conversations_endpoint.list_all_conversations(
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            limit=50,
+            offset=0,
+            agent_id=None,
+            scope="visible",
+            origin_type="user_chat,legacy",
+            context_ref_system=None,
+            context_ref_type=None,
+            context_ref_id=None,
+            context_ref_relationship=None,
+            exclude_origin_type=None,
+            attention_status=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Unsupported origin_type: legacy"
+
+
+@pytest.mark.asyncio
 async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) -> None:
     get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     list_conversations = AsyncMock(return_value=[])

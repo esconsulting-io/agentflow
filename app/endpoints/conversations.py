@@ -61,6 +61,7 @@ from framework.database.base import (
     ConversationRunStatus,
     is_user_visible_part,
     validate_conversation_grant_values,
+    validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -1400,7 +1401,10 @@ async def list_all_conversations(
         "visible",
         description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
     ),
-    origin_type: str | None = Query(None, description="Filter by conversation origin_type"),
+    origin_type: str | None = Query(
+        None,
+        description="Filter by conversation origin_type; comma-separate multiple origin types",
+    ),
     context_ref_system: str | None = Query(
         None,
         description="Filter by a conversation context ref system; requires context_ref_type and context_ref_id",
@@ -1439,8 +1443,10 @@ async def list_all_conversations(
         await _require_tenant_scope_conversation_access(current_user)
     else:
         _require_conversation_api_access(current_user)
-    if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
-        raise HTTPException(status_code=400, detail=f"Unsupported origin_type: {origin_type}")
+    try:
+        validate_conversation_origin_type_filter(origin_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if agent_id is not None:
         await get_agent_by_id(agent_id)
     context_ref_filter = _conversation_context_ref_filter(

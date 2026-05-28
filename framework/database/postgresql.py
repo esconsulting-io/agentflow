@@ -63,6 +63,7 @@ from framework.database.base import (
     is_execution_request_part_type,
     is_user_visible_part,
     response_part_type_for_request,
+    split_conversation_origin_type_filter,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     with_pgbouncer_dialect_args,
@@ -270,6 +271,7 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
+        included_origin_types = split_conversation_origin_type_filter(origin_type)
         excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
 
         if user_id:
@@ -278,8 +280,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
 
-        if origin_type:
-            filters.append(Conversation.origin_type == origin_type)
+        if len(included_origin_types) == 1:
+            filters.append(Conversation.origin_type == included_origin_types[0])
+        elif included_origin_types:
+            filters.append(Conversation.origin_type.in_(included_origin_types))
 
         if context_ref_filter:
             ref_conditions = [

@@ -36,6 +36,7 @@ from framework.database.base import (
     json_object_arg,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
+    validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -342,6 +343,7 @@ class ConversationService:
         attention_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
+        validate_conversation_origin_type_filter(origin_type)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -369,6 +371,7 @@ class ConversationService:
         attention_user_id: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
+        validate_conversation_origin_type_filter(origin_type)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id

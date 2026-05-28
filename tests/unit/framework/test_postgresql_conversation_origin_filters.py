@@ -67,6 +67,18 @@ async def test_list_conversations_origin_type_filter_uses_promoted_column() -> N
 
 
 @pytest.mark.asyncio
+async def test_list_conversations_can_include_multiple_origin_types() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(origin_type="user_chat,workflow_chat")
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "conversations.origin_type IN ('user_chat', 'workflow_chat')" in sql
+
+
+@pytest.mark.asyncio
 async def test_list_conversations_can_exclude_multiple_origin_types() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
