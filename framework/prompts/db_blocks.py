@@ -49,13 +49,19 @@ def filter_db_prompt_blocks_for_agent(
     agent_name: str | None,
     *,
     include_disabled: bool = False,
+    include_all_dynamic_overrides: bool = True,
 ) -> list[dict[str, Any]]:
     """Apply the same agent/enablement filtering as ``load_db_prompt_blocks`` to preloaded rows."""
     filtered: list[dict[str, Any]] = []
     for block in blocks:
         if not include_disabled and block.get("enabled") is False:
             continue
-        if include_disabled and agent_name is not None and block.get("type") == "dynamic":
+        if (
+            include_disabled
+            and include_all_dynamic_overrides
+            and agent_name is not None
+            and block.get("type") == "dynamic"
+        ):
             filtered.append(block)
             continue
         if _block_targets_agent(block, agent_name):
@@ -67,13 +73,20 @@ async def load_db_prompt_blocks(
     agent_name: str | None = None,
     *,
     include_disabled: bool = False,
+    include_all_dynamic_overrides: bool = True,
 ) -> list[dict[str, Any]]:
     """Load active DB-backed prompt blocks, degrading gracefully on DB errors."""
     try:
         db = await get_database()
-        rows = await db.list_prompt_blocks(agent_name=None if include_disabled else agent_name)
+        list_agent_name = None if include_disabled and include_all_dynamic_overrides else agent_name
+        rows = await db.list_prompt_blocks(agent_name=list_agent_name)
         blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
-        return filter_db_prompt_blocks_for_agent(blocks, agent_name, include_disabled=include_disabled)
+        return filter_db_prompt_blocks_for_agent(
+            blocks,
+            agent_name,
+            include_disabled=include_disabled,
+            include_all_dynamic_overrides=include_all_dynamic_overrides,
+        )
     except Exception as exc:  # noqa: BLE001 - prompt block DB rows are non-critical context
         logger.warning(f"Failed to load DB-backed prompt blocks for agent {agent_name!r}: {exc}")
         return []

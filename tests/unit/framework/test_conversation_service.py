@@ -363,6 +363,26 @@ async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
 
 
 @pytest.mark.asyncio
+async def test_add_user_message_part_with_attachments_uses_atomic_create():
+    db = AsyncMock()
+    db.create_conversation_part_with_attachments.side_effect = lambda part, _attachment_ids: part
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        part = await ConversationService.add_user_message_part(
+            conversation_id="conv_1",
+            content="hello",
+            seq=1,
+            part_id="msg_1",
+            attachment_ids=["file_1", "file_2"],
+        )
+
+    assert part.id == "msg_1"
+    db.create_conversation_part.assert_not_awaited()
+    db.create_conversation_part_with_attachments.assert_awaited_once()
+    assert db.create_conversation_part_with_attachments.await_args.args[1] == ["file_1", "file_2"]
+
+
+@pytest.mark.asyncio
 async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")

@@ -21,6 +21,7 @@ from framework.personalization import (
 )
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.configuration import static_block_ids_with_custom_instructions
+from framework.prompts.db_blocks import dynamic_prompt_block_overrides, load_db_prompt_blocks
 from framework.prompts.runtime_blocks import (
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_registered_prompt_block_groups_to_request_context,
@@ -223,11 +224,6 @@ class PromptMixin:
         cache_hit = False
         prompt_config = self._get_runtime_prompt_configuration(ctx)
         prompt_block_overrides = ctx.prompt_block_overrides
-        session_block_names = configured_dynamic_block_names(
-            self.name,
-            prompt_config,
-            prompt_block_overrides=prompt_block_overrides,
-        )
         try:
             from framework.prompts.block_registry import prompt_block_registry
 
@@ -237,6 +233,23 @@ class PromptMixin:
             snapshot = all_snapshots.get(snapshot_key, _SNAPSHOT_MISSING)
             if snapshot is _SNAPSHOT_MISSING and snapshot_key != self.name:
                 snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
+            agent_prompt_block_overrides = prompt_block_overrides
+            if snapshot is _SNAPSHOT_MISSING and self.role == ExecutionType.SUB_AGENT:
+                db_prompt_blocks = await load_db_prompt_blocks(
+                    self.name,
+                    include_disabled=True,
+                    include_all_dynamic_overrides=False,
+                )
+                if db_prompt_blocks:
+                    agent_prompt_block_overrides = {
+                        **prompt_block_overrides,
+                        **dynamic_prompt_block_overrides(db_prompt_blocks),
+                    }
+            session_block_names = configured_dynamic_block_names(
+                self.name,
+                prompt_config,
+                prompt_block_overrides=agent_prompt_block_overrides,
+            )
             if isinstance(snapshot, dict):
                 registry_blocks = dict(snapshot)
                 cache_hit = True
@@ -255,7 +268,7 @@ class PromptMixin:
                     self.name,
                     block_type="dynamic",
                     names=session_block_names,
-                    metadata_overrides=prompt_block_overrides,
+                    metadata_overrides=agent_prompt_block_overrides,
                 )
                 all_snapshots[snapshot_key] = registry_blocks
 
@@ -263,7 +276,7 @@ class PromptMixin:
                 registry_blocks,
                 agent_name=self.name,
                 prompt_config=prompt_config,
-                prompt_block_overrides=prompt_block_overrides,
+                prompt_block_overrides=agent_prompt_block_overrides,
             )
             ctx.replace_runtime_prompt_blocks(blocks)
             add_registered_prompt_block_groups_to_request_context(ctx, routed_blocks)

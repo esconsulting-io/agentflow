@@ -118,6 +118,14 @@ JsonObjectBag: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
 StrictIntValue: TypeAlias = Annotated[int, Field(strict=True)]
 
 
+class AttachmentLinkingError(ValueError):
+    """Raised when a conversation part cannot atomically claim its attachments."""
+
+    def __init__(self, attachment_ids: Sequence[str]):
+        self.attachment_ids = tuple(attachment_ids)
+        super().__init__("One or more attachments could not be linked to the message.")
+
+
 def json_object_arg(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
     """Return the JSON-object value for an optional service argument."""
     if value is None:
@@ -948,6 +956,15 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
         """Create a new conversation part record."""
+        pass
+
+    @abstractmethod
+    async def create_conversation_part_with_attachments(
+        self,
+        part: ConversationPartData,
+        attachment_ids: Sequence[str],
+    ) -> ConversationPartData:
+        """Create a conversation part and link attachments in the same transaction."""
         pass
 
     @abstractmethod

@@ -893,8 +893,9 @@ class ConversationService:
         parent_call_id: str | None = None,
         part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        attachment_ids: Sequence[str] | None = None,
     ) -> ConversationPartData:
-        """Add a user message part with optional internal replay input."""
+        """Add a user message part with optional replay input and attached files."""
         persisted_enrichment_data = dict(enrichment_data) if isinstance(enrichment_data, dict) else {}
         if turn_input is not None:
             extract_turn_input_content(turn_input)
@@ -903,20 +904,21 @@ class ConversationService:
             persisted_enrichment_data = None
 
         db = await get_database()
-        return await db.create_conversation_part(
-            ConversationPartData(
-                id=part_id or f"up_{uuid.uuid4().hex[:12]}",
-                conversation_id=conversation_id,
-                part_type="user",
-                seq=seq,
-                content=content,
-                enrichment_data=persisted_enrichment_data,
-                root_call_id=root_call_id,
-                parent_call_id=parent_call_id,
-                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
-                started_at=utc_now_naive(),
-            )
+        part = ConversationPartData(
+            id=part_id or f"up_{uuid.uuid4().hex[:12]}",
+            conversation_id=conversation_id,
+            part_type="user",
+            seq=seq,
+            content=content,
+            enrichment_data=persisted_enrichment_data,
+            root_call_id=root_call_id,
+            parent_call_id=parent_call_id,
+            extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
+            started_at=utc_now_naive(),
         )
+        if attachment_ids:
+            return await db.create_conversation_part_with_attachments(part, attachment_ids)
+        return await db.create_conversation_part(part)
 
     @staticmethod
     async def add_parent_agent_message(

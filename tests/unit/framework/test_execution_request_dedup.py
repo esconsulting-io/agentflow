@@ -180,7 +180,12 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
-        AsyncMock(return_value=(None, None)),
+        AsyncMock(return_value="run-chat-test"),
+    )
+    monkeypatch.setattr(
+        exec_mod.agent_chat_runtime,
+        "start_conversation_run",
+        AsyncMock(return_value="run-chat-test"),
     )
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
@@ -230,6 +235,59 @@ def _patch_direct_subagent_lock_dependencies(
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
 
     return try_lock_mock, release_lock_mock, resolve_mock
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_links_attachments_before_return(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    add_message_mock = AsyncMock(return_value=None)
+    fire_and_forget_mock = Mock(side_effect=AssertionError("attachment links must not be fire-and-forget"))
+    monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
+    monkeypatch.setattr(exec_mod, "fire_and_forget", fire_and_forget_mock)
+
+    await exec_mod._persist_user_message(
+        conversation_id="conv-attach",
+        message_id="msg-attach",
+        content="see attached",
+        seq=7,
+        log_label="test",
+        attachment_ids=["file-1", "file-2"],
+    )
+
+    add_message_mock.assert_awaited_once()
+    assert add_message_mock.await_args.kwargs["attachment_ids"] == ["file-1", "file-2"]
+    fire_and_forget_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_rejects_failed_attachment_link(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.database.base import AttachmentLinkingError
+
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "add_user_message_part",
+        AsyncMock(side_effect=AttachmentLinkingError(["missing-file"])),
+    )
+    monkeypatch.setattr(
+        exec_mod,
+        "fire_and_forget",
+        Mock(side_effect=AssertionError("attachment links must not be fire-and-forget")),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod._persist_user_message(
+            conversation_id="conv-attach",
+            message_id="msg-attach",
+            content="see attached",
+            seq=7,
+            log_label="test",
+            attachment_ids=["missing-file"],
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "One or more attachments could not be linked to the message."
 
 
 def _patch_prompt_config_failure_with_pending_attachments(monkeypatch, exec_mod):
@@ -521,7 +579,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(
             exec_mod.agent_chat_runtime,
             "start_conversation_run_best_effort",
-            AsyncMock(return_value=(None, None)),
+            AsyncMock(return_value="run-subagent-test"),
         )
         monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
         monkeypatch.setattr(
@@ -668,6 +726,34 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_preload_child_sub_agent_prompt_blocks(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    fake_agent.list_sub_agent_ids = Mock(return_value=["child-agent"])  # type: ignore[attr-defined]
+    fake_agent.get_sub_agent = AsyncMock(side_effect=AssertionError("child sub-agent should load only when called"))  # type: ignore[attr-defined]
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+    load_db_prompt_blocks = AsyncMock(return_value=[])
+    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", load_db_prompt_blocks)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    fake_agent.list_sub_agent_ids.assert_not_called()
+    fake_agent.get_sub_agent.assert_not_awaited()
+    load_db_prompt_blocks.assert_awaited_once_with(
+        "TestAgent",
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -831,6 +917,37 @@ async def test_day_at_a_glance_stream_hands_off_without_title_or_memory(monkeypa
 
     consume_detached_mock.assert_awaited_once()
     assert consume_detached_mock.await_args.kwargs["schedule_memory"] is False
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_requires_conversation_run_before_detached_handoff(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    start_run_mock = AsyncMock(return_value=None)
+    start_detached_mock = AsyncMock(return_value={"stream": True})
+    release_sse_slot_mock = Mock()
+    persist_error_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "release_sse_slot", release_sse_slot_mock)
+    monkeypatch.setattr(exec_mod, "_start_detached_sse_response", start_detached_mock)
+    monkeypatch.setattr(exec_mod, "_persist_error_assistant_message", persist_error_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=True),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 503
+    assert "conversation run tracking could not start" in exc_info.value.detail
+    start_detached_mock.assert_not_awaited()
+    release_sse_slot_mock.assert_called_once_with()
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    persist_error_mock.assert_awaited_once()
 
 
 @pytest.mark.asyncio

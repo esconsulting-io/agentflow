@@ -19,6 +19,8 @@ The split routes ``page`` to the per-turn runtime context layer
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
@@ -361,6 +363,61 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.user_prompt_reminder_blocks == [
         "<overridden_context>\ncontext\n</overridden_context>",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overrides(monkeypatch):
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    async def _child_builder() -> str:
+        return "child context"
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        prompt_block_registry._register(
+            PromptBlockRegistration(
+                name="retargeted_context",
+                agents=["OtherAgent"],
+                builder=_child_builder,
+            )
+        )
+        load_db_prompt_blocks = AsyncMock(
+            return_value=[
+                {
+                    "name": "retargeted_context",
+                    "type": "dynamic",
+                    "enabled": True,
+                    "agents": ["PromptAgent"],
+                    "message": "user",
+                    "scope": "turn",
+                    "tags": ["reminder"],
+                }
+            ]
+        )
+        monkeypatch.setattr(
+            "framework.agents._prompt_mixin.load_db_prompt_blocks",
+            load_db_prompt_blocks,
+        )
+
+        host = _MixinHost()
+        host.role = ExecutionType.SUB_AGENT
+        prepared = await host._prepare_request_context(
+            RuntimeContext(),
+            ExecutionContext(call_id="call-1"),
+        )
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    load_db_prompt_blocks.assert_awaited_once_with(
+        "PromptAgent",
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    assert prepared.runtime_prompt_blocks == {}
+    assert prepared.user_prompt_reminder_blocks == [
+        "<retargeted_context>\nchild context\n</retargeted_context>",
     ]
 
 

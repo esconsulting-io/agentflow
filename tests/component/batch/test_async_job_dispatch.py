@@ -146,6 +146,43 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
 
 
 @pytest.mark.asyncio
+async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object():
+    tool_obj = _tool_entry()
+    agent = _FakeAgent(name="MainAgent", tools={"empty_args_tool": tool_obj}, sub_agents={})
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "message_id": "msg_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "empty_args_tool",
+        "parent_call_id": "parent_1",
+        "root_call_id": "root_1",
+        "raw_args": "",
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_empty_tool_args",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    process_tool_job_mock.assert_awaited_once()
+    assert process_tool_job_mock.await_args.kwargs["raw_args"] == "{}"
+
+
+@pytest.mark.asyncio
 async def test_process_async_job_preserves_tool_approval_override_from_parent_agent():
     tool_obj = _tool_entry()
     approval_override = SimpleNamespace(enabled=False)
@@ -390,6 +427,41 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_empty_sub_agent_raw_args():
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": "",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="raw_args is required"),
+    ):
+        await process_async_job(
+            job_id="job_empty_sub_args",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

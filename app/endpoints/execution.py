@@ -90,7 +90,12 @@ from framework.context.tool_context import (
     set_skills,
     set_tool_approval_policies,
 )
-from framework.database.base import AGENT_TEXT_PART_TYPE, CONVERSATION_RUN_TERMINAL_STATUSES, ConversationData
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    CONVERSATION_RUN_TERMINAL_STATUSES,
+    AttachmentLinkingError,
+    ConversationData,
+)
 from framework.database.connection import get_database
 from framework.execution.attachments import (
     build_user_content,
@@ -313,35 +318,6 @@ async def _build_prompt_block_sources_for_agent(
         return None, fallback_db_prompt_blocks
 
 
-async def _build_sub_agent_prompt_block_sources(
-    parent_agent: Any,
-    *,
-    prompt_configs: Any,
-    db_prompt_blocks: list[dict[str, Any]] | None = None,
-) -> list[tuple[Any, str, Any]]:
-    sub_agents = await _load_child_sub_agents(parent_agent)
-    if not sub_agents:
-        return []
-
-    tasks = [
-        asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs=prompt_configs,
-                preload_only=False,
-                label=f"sub_agent_prompt_blocks:{sub_agent.name}",
-                db_prompt_blocks=db_prompt_blocks,
-            )
-        )
-        for sub_agent_id, sub_agent in sub_agents
-    ]
-    results = await asyncio.gather(*tasks)
-    return [
-        (sub_agent, sub_agent_id, snapshot)
-        for (sub_agent_id, sub_agent), (snapshot, _db_prompt_blocks) in zip(sub_agents, results, strict=False)
-    ]
-
-
 async def _init_authenticated_request(
     *,
     current_user: Auth0User,
@@ -423,30 +399,10 @@ async def _persist_user_message(
             add_message_kwargs["enrichment_data"] = enrichment_data
         if turn_input is not None:
             add_message_kwargs["turn_input"] = turn_input
+        if attachment_ids:
+            add_message_kwargs["attachment_ids"] = attachment_ids
 
         await ConversationService.add_user_message_part(**add_message_kwargs)
-
-        if attachment_ids:
-            from framework.attachments import link_attachment_to_part
-
-            async def _link_all():
-                results = await asyncio.gather(
-                    *(
-                        link_attachment_to_part(fid, message_id, conversation_id=conversation_id)
-                        for fid in attachment_ids
-                    ),
-                    return_exceptions=True,
-                )
-                for fid, result in zip(attachment_ids, results, strict=True):
-                    if isinstance(result, Exception):
-                        logger.error(f"Failed to link attachment file_id={fid} to message_id={message_id}: {result}")
-                    elif result is False:
-                        logger.error(
-                            f"Attachment not found during link: file_id={fid} message_id={message_id} "
-                            f"conversation_id={conversation_id}"
-                        )
-
-            fire_and_forget(_link_all(), description="link attachments to user message")
     except IntegrityError as e:
         logger.info(
             f"Duplicate user message part conversation_id={conversation_id} message_id={message_id}; "
@@ -459,6 +415,14 @@ async def _persist_user_message(
                 f"/api/v1/conversations/{conversation_id}/stream or fetch conversation history."
             ),
         ) from e
+    except AttachmentLinkingError as e:
+        logger.error(
+            f"Failed to link attachments to user message conversation_id={conversation_id} "
+            f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
+        )
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(
             f"Failed to persist {log_label} user message conversation_id={conversation_id} "
@@ -603,6 +567,15 @@ def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_heade
     if idempotency_key_header != idempotency_key_header.strip():
         raise HTTPException(status_code=422, detail="Idempotency-Key cannot include leading or trailing whitespace")
     return idempotency_key_header
+
+
+def _reject_direct_tool_non_blocking(request: ToolCallRequest) -> None:
+    """Direct tool execution is synchronous; background dispatch belongs to agent tool calls."""
+    if "blocking" in request.arguments and request.arguments["blocking"] is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Direct tool execution only supports blocking=true; omit blocking or set it to true.",
+        )
 
 
 def _effective_enable_query_rewrite(request: Any) -> bool:
@@ -1430,7 +1403,7 @@ async def _prepare_agent_chat_run(
     ]
     all_db_prompt_blocks_task = asyncio.create_task(
         _with_timeout(
-            load_db_prompt_blocks(None, include_disabled=True),
+            load_db_prompt_blocks(agent.name, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
             timeout_label("prompt_block_rows"),
@@ -1451,26 +1424,12 @@ async def _prepare_agent_chat_run(
             db_prompt_blocks=all_db_prompt_blocks,
         )
     )
-    sub_agent_prompt_blocks_task = asyncio.create_task(
-        _with_timeout(
-            _build_sub_agent_prompt_block_sources(
-                agent,
-                prompt_configs=prompt_configs,
-                db_prompt_blocks=all_db_prompt_blocks,
-            ),
-            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-            [],
-            timeout_label("sub_agent_prompt_blocks"),
-        )
-    )
-
     (
         conv_history_result,
         file_contents,
         context_resolution,
         kb_search,
         prompt_block_sources,
-        sub_agent_prompt_block_sources,
         archival_recall_results,
         conversation_recall_matches,
         user_profile,
@@ -1481,7 +1440,6 @@ async def _prepare_agent_chat_run(
             context_refs_task,
             kb_search_task,
             prompt_blocks_task,
-            sub_agent_prompt_blocks_task,
             archival_recall_task,
             conversation_recall_task,
             user_profile_task,
@@ -1500,8 +1458,6 @@ async def _prepare_agent_chat_run(
     kb_results = kb_search.results
     context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
     context_snapshot_map = build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot)
-    for sub_agent, sub_agent_id, sub_snapshot in sub_agent_prompt_block_sources:
-        context_snapshot_map.update(build_context_snapshot_map(sub_agent, sub_agent_id, sub_snapshot))
 
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -1696,6 +1652,15 @@ async def _finish_conversation_run_if_pending(
         )
         return True
     return finalized
+
+
+def _require_stream_conversation_run(run_id: str | None, *, surface: str) -> str:
+    if isinstance(run_id, str) and run_id:
+        return run_id
+    raise HTTPException(
+        status_code=503,
+        detail=f"{surface} streaming is temporarily unavailable because conversation run tracking could not start.",
+    )
 
 
 async def _finish_conversation_run_from_events(
@@ -2566,16 +2531,29 @@ async def chat_with_agent(
         )
         runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=runtime_call_id,
-            user_id=current_user.auth0_user_id,
-            agent_id=agent_db_id,
-            stream=request.stream,
-            origin_type=origin_type,
-            client_call_id=request.call_id,
-        )
+        if request.stream:
+            _conversation_run_id = await agent_chat_runtime.start_conversation_run(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                stream=True,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
+            _conversation_run_id = _require_stream_conversation_run(_conversation_run_id, surface="Agent chat")
+        else:
+            _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                stream=False,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
         event_generator = agent.run(
             input=prepared_run.agent_input,
             stream=request.stream,
@@ -2947,6 +2925,7 @@ async def run_tool_directly(
                     f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
                 ),
             )
+        _reject_direct_tool_non_blocking(request)
         try:
             require_tool_runtime_policy(
                 tool_name=tool.name,
@@ -3057,15 +3036,27 @@ async def run_tool_directly(
             runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(runtime_call_id)
 
-            _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=runtime_call_id,
-                user_id=current_user.auth0_user_id,
-                agent_id=tool_owner_db_id,
-                stream=request.stream,
-                origin_type=origin_type,
-            )
+            if request.stream:
+                _conversation_run_id = await agent_chat_runtime.start_conversation_run(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    root_call_id=runtime_call_id,
+                    user_id=current_user.auth0_user_id,
+                    agent_id=tool_owner_db_id,
+                    stream=True,
+                    origin_type=origin_type,
+                )
+                _conversation_run_id = _require_stream_conversation_run(_conversation_run_id, surface="Direct tool")
+            else:
+                _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    root_call_id=runtime_call_id,
+                    user_id=current_user.auth0_user_id,
+                    agent_id=tool_owner_db_id,
+                    stream=False,
+                    origin_type=origin_type,
+                )
 
             tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             execution_part_started = False
@@ -3343,16 +3334,29 @@ async def run_sub_agent_directly(
 
         runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
-        _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=runtime_call_id,
-            user_id=current_user.auth0_user_id,
-            agent_id=sub_agent_db_id,
-            stream=request.stream,
-            origin_type=origin_type,
-            client_call_id=request.call_id,
-        )
+        if request.stream:
+            _conversation_run_id = await agent_chat_runtime.start_conversation_run(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=sub_agent_db_id,
+                stream=True,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
+            _conversation_run_id = _require_stream_conversation_run(_conversation_run_id, surface="Direct sub-agent")
+        else:
+            _conversation_run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=sub_agent_db_id,
+                stream=False,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
         event_generator = sub_agent.execute_as_tool(
             message=prepared_run.agent_input,
             stream=request.stream,

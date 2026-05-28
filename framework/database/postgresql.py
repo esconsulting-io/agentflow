@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 import json
-from typing import Any
+from typing import Any, cast as typing_cast
 import uuid
 
 from sqlalchemy import Integer, String, and_, case, cast, desc, exists, func, or_, select, text
@@ -41,6 +41,7 @@ from framework.database.base import (
     EXECUTION_REQUEST_PART_TYPES,
     ArtifactData,
     AttachmentData,
+    AttachmentLinkingError,
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
@@ -96,6 +97,24 @@ from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
+
+
+def _attachment_link_conflicts(
+    attachment: Attachment,
+    *,
+    part_id: str,
+    conversation_id: str | None,
+) -> bool:
+    attachment_conversation_id = typing_cast(str | None, attachment.conversation_id)
+    attachment_part_id = typing_cast(str | None, attachment.part_id)
+
+    if (
+        conversation_id is not None
+        and attachment_conversation_id is not None
+        and attachment_conversation_id != conversation_id
+    ):
+        return True
+    return attachment_part_id is not None and attachment_part_id != part_id
 
 
 def _validate_optional_scope_filter(value: str | None, field_name: str) -> str | None:
@@ -1386,6 +1405,61 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     # Conversation Parts operations
+    def _conversation_part_model_from_data(self, part: ConversationPartData) -> ConversationPart:
+        return ConversationPart(
+            id=part.id,
+            conversation_id=part.conversation_id,
+            part_type=part.part_type,
+            seq=part.seq,
+            content=part.content,
+            enrichment_data=part.enrichment_data,
+            call_id=part.call_id,
+            parent_call_id=part.parent_call_id,
+            root_call_id=part.root_call_id,
+            tool_name=part.tool_name,
+            input_data=part.input_data,
+            output_data=part.output_data,
+            error_info=part.error_info,
+            status=part.status,
+            started_at=part.started_at or utc_now_naive(),
+            completed_at=part.completed_at,
+            duration_ms=part.duration_ms,
+            display_metadata=part.display_metadata,
+            extra_metadata=part.extra_metadata,
+            feedback=part.feedback,
+            feedback_updated_at=part.feedback_updated_at,
+        )
+
+    async def _touch_conversation_for_part(self, session: AsyncSession, part: ConversationPartData) -> None:
+        is_visible = is_user_visible_part(
+            part.part_type,
+            parent_call_id=part.parent_call_id,
+            extra_metadata=part.extra_metadata,
+        )
+        # ``GREATEST`` clamps both timestamps monotonically — two concurrent
+        # inserts that capture ``now`` in Python may commit in the opposite
+        # order, and a naked SET would let the later commit drag
+        # ``last_message_at`` / ``updated_at`` backwards. ``COALESCE`` covers
+        # the row-with-NULL case (no prior bump) so the first writer wins.
+        await session.execute(
+            text(
+                "UPDATE conversations "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "    last_message_at = CASE "
+                "        WHEN :is_visible "
+                "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                "        ELSE last_message_at "
+                "    END, "
+                "    replay_version = replay_version + 1 "
+                "WHERE id = :conversation_id"
+            ),
+            {
+                "now": utc_now_naive(),
+                "is_visible": is_visible,
+                "conversation_id": part.conversation_id,
+            },
+        )
+
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
         """Create a new conversation part record.
 
@@ -1398,59 +1472,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                db_part = ConversationPart(
-                    id=part.id,
-                    conversation_id=part.conversation_id,
-                    part_type=part.part_type,
-                    seq=part.seq,
-                    content=part.content,
-                    enrichment_data=part.enrichment_data,
-                    call_id=part.call_id,
-                    parent_call_id=part.parent_call_id,
-                    root_call_id=part.root_call_id,
-                    tool_name=part.tool_name,
-                    input_data=part.input_data,
-                    output_data=part.output_data,
-                    error_info=part.error_info,
-                    status=part.status,
-                    started_at=part.started_at or utc_now_naive(),
-                    completed_at=part.completed_at,
-                    duration_ms=part.duration_ms,
-                    display_metadata=part.display_metadata,
-                    extra_metadata=part.extra_metadata,
-                    feedback=part.feedback,
-                    feedback_updated_at=part.feedback_updated_at,
-                )
+                db_part = self._conversation_part_model_from_data(part)
                 session.add(db_part)
-                is_visible = is_user_visible_part(
-                    part.part_type,
-                    parent_call_id=part.parent_call_id,
-                    extra_metadata=part.extra_metadata,
-                )
-                # ``GREATEST`` clamps both timestamps monotonically — two
-                # concurrent inserts that capture ``now`` in Python may
-                # commit in the opposite order, and a naked SET would let
-                # the later commit drag ``last_message_at`` / ``updated_at``
-                # backwards. ``COALESCE`` covers the row-with-NULL case
-                # (no prior bump) so the first writer wins cleanly.
-                await session.execute(
-                    text(
-                        "UPDATE conversations "
-                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-                        "    last_message_at = CASE "
-                        "        WHEN :is_visible "
-                        "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
-                        "        ELSE last_message_at "
-                        "    END, "
-                        "    replay_version = replay_version + 1 "
-                        "WHERE id = :conversation_id"
-                    ),
-                    {
-                        "now": utc_now_naive(),
-                        "is_visible": is_visible,
-                        "conversation_id": part.conversation_id,
-                    },
-                )
+                await self._touch_conversation_for_part(session, part)
                 await session.commit()
                 return self._conversation_part_to_data(db_part)
         except IntegrityError as e:
@@ -1463,6 +1487,52 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation part {part.id}: {e}")
+            raise
+
+    async def create_conversation_part_with_attachments(
+        self,
+        part: ConversationPartData,
+        attachment_ids: Sequence[str],
+    ) -> ConversationPartData:
+        """Create a conversation part and link uploaded attachments atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
+                )
+                attachments_by_id = {attachment.id: attachment for attachment in result.scalars().all()}
+                unlinked_ids = [
+                    attachment_id
+                    for attachment_id in attachment_ids
+                    if attachment_id not in attachments_by_id
+                    or _attachment_link_conflicts(
+                        attachments_by_id[attachment_id],
+                        part_id=part.id,
+                        conversation_id=part.conversation_id,
+                    )
+                ]
+                if unlinked_ids:
+                    raise AttachmentLinkingError(unlinked_ids)
+
+                db_part = self._conversation_part_model_from_data(part)
+                session.add(db_part)
+                await self._touch_conversation_for_part(session, part)
+
+                for attachment_id in attachment_ids:
+                    attachment = attachments_by_id[attachment_id]
+                    attachment.part_id = part.id
+                    if attachment.conversation_id is None:
+                        attachment.conversation_id = part.conversation_id
+
+                await session.commit()
+                return self._conversation_part_to_data(db_part)
+        except IntegrityError as e:
+            logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {e}")
+            raise
+        except AttachmentLinkingError:
+            raise
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create conversation part {part.id} with attachments: {e}")
             raise
 
     async def update_conversation_part(
@@ -2361,6 +2431,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_attachment:
                     logger.error(
                         f"update_attachment_part: row not found id={attachment_id} "
+                        f"part={part_id} conv={conversation_id}"
+                    )
+                    return False
+                if _attachment_link_conflicts(db_attachment, part_id=part_id, conversation_id=conversation_id):
+                    logger.error(
+                        f"update_attachment_part: attachment already linked to another target id={attachment_id} "
                         f"part={part_id} conv={conversation_id}"
                     )
                     return False
@@ -4282,11 +4358,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if agent_name is not None:
+                    stmt = stmt.where(or_(PromptBlock.agents == [], PromptBlock.agents.contains([agent_name])))
                 result = await session.execute(stmt)
-                rows = [self._prompt_block_to_data(row) for row in result.scalars().all()]
-                if agent_name is None:
-                    return rows
-                return [row for row in rows if not row.agents or agent_name in row.agents]
+                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise

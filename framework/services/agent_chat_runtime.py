@@ -182,6 +182,34 @@ def derive_run_status_from_events(
     return "completed", None
 
 
+async def start_conversation_run(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    user_id: str | None,
+    agent_id: str,
+    stream: bool,
+    origin_type: str,
+    client_call_id: str | None = None,
+) -> str:
+    """Persist the root conversation run and fail if lifecycle tracking cannot start."""
+    run = await ConversationService.create_run(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        user_id=user_id,
+        status="running",
+        metadata={
+            "agent_id": agent_id,
+            "stream": stream,
+            "origin_type": origin_type,
+            **({"client_call_id": client_call_id} if client_call_id else {}),
+        },
+    )
+    return run.id
+
+
 async def start_conversation_run_best_effort(
     *,
     conversation_id: str,
@@ -195,25 +223,21 @@ async def start_conversation_run_best_effort(
 ) -> str | None:
     """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
     try:
-        run = await ConversationService.create_run(
+        return await start_conversation_run(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=root_call_id,
             user_id=user_id,
-            status="running",
-            metadata={
-                "agent_id": agent_id,
-                "stream": stream,
-                "origin_type": origin_type,
-                **({"client_call_id": client_call_id} if client_call_id else {}),
-            },
+            agent_id=agent_id,
+            stream=stream,
+            origin_type=origin_type,
+            client_call_id=client_call_id,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(
             f"Failed to create conversation run for conversation_id={conversation_id} root_call_id={root_call_id}: {e}"
         )
         return None
-    return run.id
 
 
 async def finish_conversation_run_best_effort(

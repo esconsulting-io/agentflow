@@ -631,6 +631,12 @@ def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
         raise ValueError("INTERNAL_API_TOKEN is required to process async tool/sub-agent jobs")
 
 
+def _normalize_async_job_raw_args(value: Any, *, operation: str) -> str:
+    if operation == "tool_async" and value == "":
+        return "{}"
+    return require_non_empty_str(value, "raw_args")
+
+
 def _require_async_tool_policy(*, request_payload: dict[str, Any], tool_obj: Any, tool_name: str) -> None:
     if request_payload.get("tool_supports_async") is not True:
         raise ValueError(f"Async tool job for '{tool_name}' must declare tool_supports_async=True")
@@ -701,7 +707,7 @@ async def process_async_job(
         parent_agent = await AgentFactory.create_from_db(resolved_agent_id)
         tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
         tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
-        raw_args = require_non_empty_str(request_payload.get("raw_args"), "raw_args")
+        raw_args = _normalize_async_job_raw_args(request_payload.get("raw_args"), operation=operation)
         parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
         root_call_id_raw = request_payload.get("root_call_id")
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None

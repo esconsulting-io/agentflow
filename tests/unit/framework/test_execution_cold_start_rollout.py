@@ -137,7 +137,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
-        AsyncMock(return_value=(None, None)),
+        AsyncMock(return_value="run-rollout"),
     )
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
@@ -263,8 +263,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
-        "start_conversation_run_best_effort",
-        AsyncMock(return_value=(None, None)),
+        "start_conversation_run",
+        AsyncMock(return_value="run-stream-dedup"),
     )
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
