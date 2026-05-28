@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -183,3 +184,27 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     assert kept_ref.label is None
     assert kept_ref.extra_metadata == {}
     assert {ref.ref_id for ref in refs} == {"acc_1", "contact_1"}
+
+
+@pytest.mark.asyncio
+async def test_replace_conversation_context_refs_normalizes_legacy_none_metadata() -> None:
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _ContextRefSessionFactory([], captured)
+    legacy_ref = ConversationContextRefData.model_construct(
+        conversation_id="conv_1",
+        ref_system="syncly",
+        ref_type="schedule",
+        ref_id="schedule-run-4b1f44a1-9b29-42c6-8e16-01c0fa2593ab",
+        relationship="primary",
+        label=None,
+        metadata=None,
+    )
+
+    refs = await db.replace_conversation_context_refs("conv_1", [legacy_ref])
+
+    assert captured["committed"] is True
+    added_refs = cast(list[ConversationContextRef], captured["added"])
+    assert len(added_refs) == 1
+    assert added_refs[0].extra_metadata == {}
+    assert refs[0].metadata == {}

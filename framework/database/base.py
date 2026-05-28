@@ -285,14 +285,20 @@ def dedupe_conversation_context_refs(
     deduped: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
     for ref in refs or ():
         relationship = ref.relationship
+        metadata = dict(json_object_arg(getattr(ref, "metadata", None), "Conversation context ref metadata"))
         ref_key = (ref.ref_system, ref.ref_type, ref.ref_id, relationship)
         existing = deduped.get(ref_key)
         if existing is None:
-            deduped[ref_key] = ref.model_copy(update={"relationship": relationship})
+            deduped[ref_key] = ref.model_copy(update={"relationship": relationship, "metadata": metadata})
             continue
-        merged_metadata = dict(existing.metadata)
-        if ref.metadata:
-            merged_metadata.update(ref.metadata)
+        merged_metadata = dict(
+            json_object_arg(
+                getattr(existing, "metadata", None),
+                "Conversation context ref metadata",
+            )
+        )
+        if metadata:
+            merged_metadata = {**merged_metadata, **metadata}
         updates: dict[str, Any] = {"metadata": merged_metadata}
         if not existing.id and ref.id:
             updates["id"] = ref.id
