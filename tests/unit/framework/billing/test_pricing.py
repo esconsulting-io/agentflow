@@ -75,6 +75,30 @@ def test_gpt_55_long_context_pricing_threshold():
     assert result["total_cost_usd"] == pytest.approx(2.775, abs=1e-10)
 
 
+def test_gpt_55_pro_pricing_known_math():
+    """GPT-5.5 Pro: $30 input / $180 output per 1M."""
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=1_000,
+        output_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.18, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.21, abs=1e-10)
+
+
+def test_chat_latest_uses_gpt_55_instant_pricing():
+    result = compute_cost(
+        model_name="openai/chat-latest",
+        input_tokens=1_000,
+        output_tokens=1_000,
+        cached_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(0.005, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.0005, abs=1e-10)
+
+
 def test_gpt_54_long_context_pricing_threshold():
     """GPT-5.4 has the same 272k long-context threshold as GPT-5.5."""
     result = compute_cost(
@@ -85,6 +109,19 @@ def test_gpt_54_long_context_pricing_threshold():
     assert result["input_cost_usd"] == pytest.approx(1.365, abs=1e-10)
     assert result["output_cost_usd"] == pytest.approx(0.0225, abs=1e-10)
     assert result["total_cost_usd"] == pytest.approx(1.3875, abs=1e-10)
+
+
+def test_gemini_35_flash_pricing_known_math():
+    result = compute_cost(
+        model_name="gemini/gemini-3.5-flash",
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+        cached_tokens=1_000_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(1.5, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(9.0, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.15, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(10.65, abs=1e-10)
 
 
 def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
@@ -132,7 +169,7 @@ def test_cache_write_tokens_billed_at_anthropic_premium():
 def test_zero_tokens_returns_all_zero_no_division_error():
     """A no-op call (e.g. cached heartbeat) must not ZeroDivision or NaN."""
     result = compute_cost(
-        model_name="anthropic/claude-haiku-4-5-20251101",
+        model_name="anthropic/claude-haiku-4-5-20251001",
         input_tokens=0,
         output_tokens=0,
         cached_tokens=0,

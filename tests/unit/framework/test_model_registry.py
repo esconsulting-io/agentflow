@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from pydantic import BaseModel, ValidationError
 import pytest
 
@@ -9,6 +11,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,
+    get_supported_model_ids_for_display,
     is_supported_model,
     map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
@@ -23,6 +26,7 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     spec = get_model_spec("openai/gpt-5.5")
 
     assert spec is not None
+    assert spec.name == "GPT-5.5 Thinking"
     assert spec.context_window == 1_050_000
     assert spec.max_tokens == 128_000
     assert spec.cost_per_1k_tokens == {
@@ -41,6 +45,34 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     assert spec.supported_text_verbosity == ("low", "medium", "high")
 
 
+def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
+    supported = get_supported_model_ids()
+
+    assert "openai/chat-latest" in supported
+    assert "openai/gpt-5.5" in supported
+    assert "openai/gpt-5.5-pro" in supported
+    assert "openai/gpt-5.5-instant" not in supported
+    assert "openai/gpt-5.5-thinking" not in supported
+
+    instant = get_model_spec("openai/chat-latest")
+    assert instant is not None
+    assert instant.name == "GPT-5.5 Instant"
+    assert instant.context_window == 400_000
+    assert instant.max_tokens == 128_000
+    assert instant.released_at == "2026-05-05"
+
+    pro = get_model_spec("openai/gpt-5.5-pro")
+    assert pro is not None
+    assert pro.context_window == 1_050_000
+    assert pro.max_tokens == 128_000
+    assert pro.cost_per_1k_tokens == {
+        "input": 0.03,
+        "output": 0.18,
+        "cached": 0.03,
+        "cache_write": 0.03,
+    }
+
+
 def test_gpt_54_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
     spec = get_model_spec(DEFAULT_TOOL_LLM_MODEL)
 
@@ -53,6 +85,22 @@ def test_gpt_54_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
 
 def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
+
+
+def test_supported_models_have_iso_release_dates() -> None:
+    invalid_model_ids: list[str] = []
+
+    for model_id in get_supported_model_ids():
+        spec = get_model_spec(model_id)
+        if spec is None or spec.released_at is None:
+            invalid_model_ids.append(model_id)
+            continue
+        try:
+            date.fromisoformat(spec.released_at)
+        except ValueError:
+            invalid_model_ids.append(model_id)
+
+    assert invalid_model_ids == []
 
 
 def test_text_verbosity_maps_only_for_supported_models() -> None:
@@ -82,13 +130,24 @@ def test_gpt_54_keeps_current_long_context_pricing() -> None:
 def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
     supported = get_supported_model_ids()
 
-    assert "gemini/gemini-3.1-flash-lite-preview" in supported
+    assert "gemini/gemini-3.5-flash" in supported
+    assert "gemini/gemini-3.1-flash-lite" in supported
+    assert "gemini/gemini-3.1-flash-lite-preview" not in supported
     assert "gemini/gemini-2.5-flash" in supported
-    assert "gemini/gemini-3.1-flash-lite" not in supported
     assert "google/gemini-2.5-flash" not in supported
     assert get_model_provider("gemini/gemini-2.5-flash") == "google"
+    assert get_model_provider("gemini/gemini-3.5-flash") == "google"
     assert get_model_provider("gemini/gemini-3.1-pro-preview") == "google"
     assert get_model_provider("gemini/some-new-model") == "google"
+
+    gemini_35 = get_model_spec("gemini/gemini-3.5-flash")
+    assert gemini_35 is not None
+    assert gemini_35.cost_per_1k_tokens == {
+        "input": 0.0015,
+        "output": 0.009,
+        "cached": 0.00015,
+        "cache_write": 0.0015,
+    }
 
 
 def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None:
@@ -106,6 +165,7 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
     assert grok_43 is not None
     assert grok_43.provider == "xai"
     assert grok_43.context_window == 1_000_000
+    assert grok_43.supports_vision is True
     assert grok_43.cost_per_1k_tokens == {
         "input": 0.00125,
         "output": 0.0025,
@@ -123,28 +183,87 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
 
     assert map_reasoning_effort_for_model("high", "xai/grok-4.20-non-reasoning") is None
     assert map_reasoning_effort_for_model("high", "xai/grok-4.20-0309-non-reasoning") is None
+    assert "xai/grok-4.3-beta" not in supported
+
+
+def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
+    supported = get_supported_model_ids()
+
+    assert "anthropic/claude-sonnet-4-6" in supported
+    assert "anthropic/claude-sonnet-4-6-20260217" not in supported
+
+    spec = get_model_spec("anthropic/claude-sonnet-4-6")
+    assert spec is not None
+    assert spec.context_window == 1_000_000
+    assert spec.max_tokens == 64_000
+    assert spec.cost_per_1k_tokens == {
+        "input": 0.003,
+        "output": 0.015,
+        "cached": 0.0003,
+        "cache_write": 0.00375,
+    }
+    assert spec.released_at == "2026-02-17"
+
+
+def test_display_model_ids_sort_anthropic_newest_first() -> None:
+    anthropic_models = [
+        model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "anthropic"
+    ]
+
+    assert anthropic_models == [
+        "anthropic/claude-opus-4-8",
+        "anthropic/claude-opus-4-7",
+        "anthropic/claude-sonnet-4-6",
+        "anthropic/claude-opus-4-6",
+        "anthropic/claude-opus-4-5-20251101",
+        "anthropic/claude-haiku-4-5-20251001",
+        "anthropic/claude-sonnet-4-5-20250929",
+        "anthropic/claude-opus-4-1-20250805",
+        "anthropic/claude-opus-4-20250522",
+        "anthropic/claude-sonnet-4-20250514",
+    ]
+
+
+def test_display_model_ids_sort_grok_families_newest_first() -> None:
+    xai_models = [
+        model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "xai"
+    ]
+
+    assert xai_models.index("xai/grok-4.3") < xai_models.index("xai/grok-4.20")
+    assert xai_models.index("xai/grok-4.20") < xai_models.index("xai/grok-4.20-0309-reasoning")
+    assert xai_models.index("xai/grok-4.20-0309-reasoning") < xai_models.index("xai/grok-4-1-fast-reasoning")
+    assert xai_models.index("xai/grok-4-1-fast-reasoning") < xai_models.index("xai/grok-4")
+    assert xai_models.index("xai/grok-4") < xai_models.index("xai/grok-3")
+    assert xai_models.index("xai/grok-3") < xai_models.index("xai/grok-3-mini")
 
 
 def test_old_google_gemini_model_ids_are_not_supported() -> None:
     assert is_supported_model("google/gemini-2.5-flash") is False
     assert get_model_spec("google/gemini-2.5-flash") is None
     assert get_model_spec("gemini/gemini-3-pro-preview") is None
-    assert get_model_spec("gemini/gemini-3.1-flash-lite") is None
+    assert get_model_spec("gemini/gemini-3.1-flash-lite-preview") is None
+    assert get_model_spec("gemini/gemini-3.5-flash-preview") is None
 
 
 def test_normalize_supported_model_id_rejects_stringified_null() -> None:
     assert normalize_supported_model_id(None) is None
-    assert normalize_supported_model_id(" openai/gpt-5.4 ") == "openai/gpt-5.4"
+    assert normalize_supported_model_id("openai/gpt-5.4") == "openai/gpt-5.4"
+
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        normalize_supported_model_id(" openai/gpt-5.4 ")
 
     with pytest.raises(ValueError, match="Unsupported model override 'null'"):
         normalize_supported_model_id("null", field_name="model override")
 
 
 def test_normalize_llm_config_validates_model_ids() -> None:
-    assert normalize_llm_config({"model": " openai/gpt-5.4-mini ", "temperature": 0.7, "max_tokens": None}) == {
+    assert normalize_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
         "model": "openai/gpt-5.4-mini",
         "temperature": 0.7,
     }
+
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        normalize_llm_config({"model": " openai/gpt-5.4-mini "})
 
     with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
         normalize_llm_config({"model": "null"})
@@ -165,3 +284,6 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 
     with pytest.raises(ValidationError, match="Unsupported model 'gpt-4.1'"):
         Request(model="gpt-4.1")
+
+    with pytest.raises(ValidationError, match="leading or trailing whitespace"):
+        Request(model=" openai/gpt-5.4 ")

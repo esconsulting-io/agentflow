@@ -103,7 +103,7 @@ def test_tool_cache_marks_last_tool_for_anthropic_openai_shape():
 
 def test_tool_cache_marks_last_tool_for_anthropic_responses_shape():
     tools = [_responses_tool("alpha"), _responses_tool("beta")]
-    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-haiku-4-5-20251101")
+    result = _apply_anthropic_tool_cache(tools, "anthropic/claude-haiku-4-5-20251001")
 
     assert result is not tools
     assert result[0] is tools[0]

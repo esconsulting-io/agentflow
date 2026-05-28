@@ -33,6 +33,7 @@ from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.model_registry import (
     get_model_provider,
     get_supported_model_ids,
+    sort_model_ids_for_display,
     supports_vision,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -153,7 +154,7 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     if provider:
         normalized = provider.strip().lower()
         model_ids = {model for model in model_ids if TenantLLMService._model_matches_provider(model, normalized)}
-    return sorted(model_ids)
+    return sort_model_ids_for_display(model_ids)
 
 
 def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
@@ -339,7 +340,7 @@ class TenantLLMService:
             )
 
         if mode == "byo":
-            sorted_allowed_models = sorted(allowed_models)
+            sorted_allowed_models = sort_model_ids_for_display(allowed_models)
             for use_case, platform_default in DEFAULT_MODELS_BY_USE_CASE.items():
                 if not platform_default or use_case in default_models:
                     continue
@@ -611,7 +612,9 @@ class TenantLLMService:
         require_vision: bool = False,
     ) -> ResolvedTenantModel:
         """Resolve the effective model under the tenant's model policy."""
-        requested = model.strip()
+        if model != model.strip():
+            raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
+        requested = model
         if not tenant_id:
             return ResolvedTenantModel(
                 model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset(), {})
@@ -641,16 +644,17 @@ class TenantLLMService:
             default_model = default_model or policy.default_models.get("chat")
         if default_model and byo_model_matches_use_case(default_model, normalized_use_case):
             candidates.append(default_model)
+        sorted_allowed_models = sort_model_ids_for_display(policy.allowed_models)
         if normalized_use_case in PROVIDER_LOCKED_USE_CASES:
             requested_provider = get_model_provider(requested, default="")
             candidates.extend(
                 model
-                for model in sorted(policy.allowed_models)
+                for model in sorted_allowed_models
                 if get_model_provider(model, default="") == requested_provider
                 and byo_model_matches_use_case(model, normalized_use_case)
             )
         else:
-            candidates.extend(model for model in sorted(policy.allowed_models) if is_byo_chat_model(model))
+            candidates.extend(model for model in sorted_allowed_models if is_byo_chat_model(model))
 
         for candidate in candidates:
             if candidate in policy.allowed_models and (not require_vision or supports_vision(candidate)):

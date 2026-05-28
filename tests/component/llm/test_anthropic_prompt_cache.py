@@ -26,7 +26,7 @@ def _short_ttl(monkeypatch):
 
 def test_is_anthropic_model_matches_provider_prefix():
     assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _is_anthropic_model("anthropic/claude-haiku-4-5-20251101") is True
+    assert _is_anthropic_model("anthropic/claude-haiku-4-5-20251001") is True
 
 
 def test_is_anthropic_model_rejects_other_providers_and_non_strings():

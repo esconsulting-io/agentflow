@@ -30,19 +30,19 @@ async def test_resolve_model_allows_explicit_byo_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=_byo_policy(
-            allowed={"anthropic/claude-haiku-4-5-20251101"},
-            defaults={"chat": "anthropic/claude-haiku-4-5-20251101"},
+            allowed={"anthropic/claude-haiku-4-5-20251001"},
+            defaults={"chat": "anthropic/claude-haiku-4-5-20251001"},
         )
     )
 
     resolved = await service.resolve_model(
         "tenant-a",
-        "anthropic/claude-haiku-4-5-20251101",
+        "anthropic/claude-haiku-4-5-20251001",
         use_case="chat",
         allow_fallback=False,
     )
 
-    assert resolved.model == "anthropic/claude-haiku-4-5-20251101"
+    assert resolved.model == "anthropic/claude-haiku-4-5-20251001"
     assert resolved.was_remapped is False
 
 
@@ -51,8 +51,8 @@ async def test_resolve_model_blocks_disallowed_explicit_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=_byo_policy(
-            allowed={"anthropic/claude-haiku-4-5-20251101"},
-            defaults={"chat": "anthropic/claude-haiku-4-5-20251101"},
+            allowed={"anthropic/claude-haiku-4-5-20251001"},
+            defaults={"chat": "anthropic/claude-haiku-4-5-20251001"},
         )
     )
 
@@ -63,6 +63,27 @@ async def test_resolve_model_blocks_disallowed_explicit_model() -> None:
             use_case="chat",
             allow_fallback=False,
         )
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_rejects_whitespace_repaired_model_id() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=_byo_policy(
+            allowed={"openai/gpt-5.4"},
+            defaults={"chat": "openai/gpt-5.4"},
+        )
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="leading or trailing whitespace"):
+        await service.resolve_model(
+            "tenant-a",
+            " openai/gpt-5.4 ",
+            use_case="chat",
+            allow_fallback=False,
+        )
+
+    service.get_model_policy.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -86,12 +107,35 @@ async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_model_fallback_uses_display_order_for_chat_models() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=_byo_policy(
+            allowed={
+                "anthropic/claude-haiku-4-5-20251001",
+                "anthropic/claude-opus-4-6",
+                "anthropic/claude-opus-4-8",
+            }
+        )
+    )
+
+    resolved = await service.resolve_model(
+        "tenant-a",
+        "openai/gpt-5.4",
+        use_case="chat",
+    )
+
+    assert resolved.model == "anthropic/claude-opus-4-8"
+    assert resolved.was_remapped is True
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=_byo_policy(
-            allowed={"anthropic/claude-haiku-4-5-20251101"},
-            defaults={"chat": "anthropic/claude-haiku-4-5-20251101"},
+            allowed={"anthropic/claude-haiku-4-5-20251001"},
+            defaults={"chat": "anthropic/claude-haiku-4-5-20251001"},
         )
     )
 
@@ -106,8 +150,8 @@ async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
 def test_validate_default_models_rejects_non_embedding_model_for_embedding_use_case() -> None:
     with pytest.raises(ValueError, match="not valid for use case"):
         TenantLLMService._validate_default_models(
-            {"embedding": "anthropic/claude-haiku-4-5-20251101"},
-            {"anthropic/claude-haiku-4-5-20251101"},
+            {"embedding": "anthropic/claude-haiku-4-5-20251001"},
+            {"anthropic/claude-haiku-4-5-20251001"},
         )
 
 
@@ -138,7 +182,7 @@ def test_build_model_policy_never_assigns_embedding_model_to_chat_defaults() -> 
                 key_source="tenant",
                 provider="anthropic",
                 encrypted_api_key="encrypted-anthropic",
-                allowed_models=["anthropic/claude-haiku-4-5-20251101"],
+                allowed_models=["anthropic/claude-haiku-4-5-20251001"],
                 default_models={},
                 model_preferences=None,
             ),
@@ -153,7 +197,7 @@ def test_build_model_policy_never_assigns_embedding_model_to_chat_defaults() -> 
         ],
     )
 
-    assert policy.default_models["chat"] == "anthropic/claude-haiku-4-5-20251101"
+    assert policy.default_models["chat"] == "anthropic/claude-haiku-4-5-20251001"
     assert policy.default_models["embedding"] == "openai/text-embedding-3-small"
 
 
@@ -321,13 +365,14 @@ def test_xai_byo_model_options_include_current_grok_models() -> None:
 
 @pytest.mark.asyncio
 async def test_get_model_policy_picks_default_chat_model_deterministically() -> None:
-    """Regression: provider-matching default selection must be deterministic.
+    """Regression: provider-matching default selection must be deterministic and current.
 
     With multiple OpenAI models in the BYO allowlist, ``get_model_policy``
     previously iterated a ``set`` to pick the first model whose provider matched
     the platform default's provider. Set iteration order varies across process
     restarts (PYTHONHASHSEED), so the auto-assigned default for ``chat`` could
-    flip between workers. Sorting before selection makes the choice stable.
+    flip between workers. Selector ordering before selection makes the choice
+    stable and consistent with the UI's newest-first model list.
     """
     allowed_openai_models = [
         "openai/gpt-5.4",
@@ -355,7 +400,7 @@ async def test_get_model_policy_picks_default_chat_model_deterministically() -> 
     assert len(chosen_chat_defaults) == 1, (
         f"default 'chat' model selection is non-deterministic: {chosen_chat_defaults}"
     )
-    assert chosen_chat_defaults == {min(allowed_openai_models)}
+    assert chosen_chat_defaults == {"openai/gpt-5.4-mini"}
 
 
 @pytest.mark.asyncio

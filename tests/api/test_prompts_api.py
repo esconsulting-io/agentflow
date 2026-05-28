@@ -968,7 +968,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
         json={
             "message": "Describe this",
             "attachment_ids": ["image-1"],
-            "model": "xai/grok-4.3",
+            "model": "xai/grok-4.20",
         },
     )
 

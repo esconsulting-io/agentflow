@@ -24,7 +24,7 @@ from typing import TypedDict
 
 from framework.llm.model_registry import get_model_spec
 
-PRICING_VERSION = "2026-05-07"
+PRICING_VERSION = "2026-05-28"
 
 
 class CostBreakdown(TypedDict):

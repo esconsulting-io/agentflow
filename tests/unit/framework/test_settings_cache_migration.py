@@ -161,11 +161,24 @@ async def test_update_user_settings_rejects_unsupported_models(monkeypatch, _iso
             "user-1",
             {
                 "model": {
-                    "selectedModel": " openai/gpt-5.4 ",
+                    "selectedModel": "openai/gpt-5.4",
                     "subAgentModel": "gpt-4.1",
                 }
             },
         )
+
+    assert stub_db.upserts == []
+
+
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_whitespace_repaired_model_ids(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    svc, stub_db = await _make_service(monkeypatch, override={})
+
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        await svc.update_user_settings("user-1", {"model": {"selectedModel": " openai/gpt-5.4 "}})
 
     assert stub_db.upserts == []
 
@@ -222,7 +235,7 @@ async def test_update_user_settings_dev_fallback_handles_database_errors(monkeyp
 
     merged = await svc.update_user_settings(
         "user-1",
-        {"model": {"subAgentModel": " openai/gpt-5.4-mini "}},
+        {"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
     )
 
     assert merged["model"]["subAgentModel"] == "openai/gpt-5.4-mini"

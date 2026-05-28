@@ -16,7 +16,12 @@ from fastapi import APIRouter, Depends
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
-from framework.llm.model_registry import get_model_provider, get_model_spec, get_supported_model_ids, supports_vision
+from framework.llm.model_registry import (
+    get_model_provider,
+    get_model_spec,
+    get_supported_model_ids_for_display,
+    supports_vision,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
@@ -99,7 +104,7 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
     available_models: list[dict] = []
     policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
 
-    for model_str in get_supported_model_ids():
+    for model_str in get_supported_model_ids_for_display():
         spec = get_model_spec(model_str)
         if not spec or "/" not in model_str:
             continue
@@ -134,6 +139,7 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
         if spec.max_tokens is not None:
             model_info["maxTokens"] = spec.max_tokens
+        model_info["releasedAt"] = spec.released_at
 
         available_models.append(model_info)
 

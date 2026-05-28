@@ -2,7 +2,8 @@
 Centralized registry of model specifications including context lengths and reasoning capabilities.
 """
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Mapping, TypeAlias
 
 from pydantic import BeforeValidator, Field
@@ -45,6 +46,8 @@ class ModelSpec:
     supports_vision: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
+    # ISO public release/snapshot date used for user-facing display order.
+    released_at: str = field(kw_only=True)
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
@@ -58,8 +61,21 @@ _PROVIDER_ALIASES = {"gemini": "google"}
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     # === OpenAI GPT-5.5 / GPT-5.4 Series ===
+    "openai/chat-latest": ModelSpec(
+        "GPT-5.5 Instant",
+        400000,
+        "openai",
+        "OpenAI's latest Instant model exposed through the chat-latest API alias",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": 0.005},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2026-05-05",
+    ),
     "openai/gpt-5.5": ModelSpec(
-        "GPT-5.5",
+        "GPT-5.5 Thinking",
         1050000,
         "openai",
         "OpenAI's best model for agents, coding, and long-context professional work",
@@ -73,6 +89,23 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        released_at="2026-04-23",
+    ),
+    "openai/gpt-5.5-pro": ModelSpec(
+        "GPT-5.5 Pro",
+        1050000,
+        "openai",
+        "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
+        ["none", "low", "medium", "high", "xhigh"],
+        # No discounted cached-input rate is published for Pro; bill cached tokens at input rate if reported.
+        cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.03, "cache_write": 0.03},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        released_at="2026-04-23",
     ),
     "openai/gpt-5.4": ModelSpec(
         "GPT-5.4",
@@ -89,6 +122,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        released_at="2026-03-05",
     ),
     "openai/gpt-5.4-mini": ModelSpec(
         "GPT-5.4 mini",
@@ -103,6 +137,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        released_at="2026-03-17",
     ),
     "openai/gpt-5.4-nano": ModelSpec(
         "GPT-5.4 nano",
@@ -117,6 +152,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        released_at="2026-03-17",
     ),
     # === Anthropic Claude 4+ ===
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
@@ -129,6 +165,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-20250522": ModelSpec(
         "Claude Opus 4",
@@ -140,6 +177,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-1-20250805": ModelSpec(
         "Claude Opus 4.1",
@@ -151,8 +189,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-08-05",
     ),
-    "anthropic/claude-opus-4-5-20251015": ModelSpec(
+    "anthropic/claude-opus-4-5-20251101": ModelSpec(
         "Claude Opus 4.5",
         200000,
         "anthropic",
@@ -162,17 +201,55 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-11-24",
     ),
     "anthropic/claude-opus-4-6": ModelSpec(
         "Claude Opus 4.6",
-        200000,
+        1000000,
         "anthropic",
         "Anthropic's most intelligent model for agents and coding",
         cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=8192,
+        max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2026-02-05",
+    ),
+    "anthropic/claude-sonnet-4-6": ModelSpec(
+        "Claude Sonnet 4.6",
+        1000000,
+        "anthropic",
+        "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        max_tokens=64000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2026-02-17",
+    ),
+    "anthropic/claude-opus-4-7": ModelSpec(
+        "Claude Opus 4.7",
+        1000000,
+        "anthropic",
+        "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        max_tokens=128000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2026-04-16",
+    ),
+    "anthropic/claude-opus-4-8": ModelSpec(
+        "Claude Opus 4.8",
+        1000000,
+        "anthropic",
+        "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        max_tokens=128000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2026-05-28",
     ),
     "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
         "Claude Sonnet 4.5",
@@ -184,8 +261,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-09-29",
     ),
-    "anthropic/claude-haiku-4-5-20251101": ModelSpec(
+    "anthropic/claude-haiku-4-5-20251001": ModelSpec(
         "Claude Haiku 4.5",
         200000,
         "anthropic",
@@ -195,6 +273,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-10-15",
     ),
     # === XAI Grok 3+ ===
     "xai/grok-3": ModelSpec(
@@ -207,6 +286,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-04-03",
     ),
     "xai/grok-3-mini": ModelSpec(
         "Grok 3 Mini",
@@ -219,6 +299,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-04-03",
     ),
     "xai/grok-4": ModelSpec(
         "Grok 4",
@@ -230,6 +311,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-07-09",
     ),
     "xai/grok-4.3": ModelSpec(
         "Grok 4.3",
@@ -241,6 +323,8 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_vision=True,
+        released_at="2026-05-15",
     ),
     "xai/grok-4.20": ModelSpec(
         "Grok 4.20",
@@ -252,6 +336,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-reasoning": ModelSpec(
         "Grok 4.20 0309 Reasoning",
@@ -263,6 +348,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-09",
     ),
     "xai/grok-4.20-non-reasoning": ModelSpec(
         "Grok 4.20 Non-Reasoning",
@@ -273,6 +359,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-non-reasoning": ModelSpec(
         "Grok 4.20 0309 Non-Reasoning",
@@ -283,6 +370,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-09",
     ),
     "xai/grok-4.20-multi-agent": ModelSpec(
         "Grok 4.20 Multi-Agent",
@@ -294,6 +382,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-10",
     ),
     "xai/grok-4.20-multi-agent-0309": ModelSpec(
         "Grok 4.20 Multi-Agent 0309",
@@ -305,6 +394,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        released_at="2026-03-09",
     ),
     "xai/grok-4-1-fast-reasoning": ModelSpec(
         "Grok 4.1 Fast Reasoning",
@@ -316,6 +406,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-11-19",
     ),
     "xai/grok-4-1-fast-non-reasoning": ModelSpec(
         "Grok 4.1 Fast",
@@ -327,6 +418,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        released_at="2025-11-19",
     ),
     # === Google Gemini 2.5+ ===
     "gemini/gemini-3.1-pro-preview": ModelSpec(
@@ -340,6 +432,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2026-02-19",
     ),
     "gemini/gemini-3-flash-preview": ModelSpec(
         "Gemini 3 Flash Preview",
@@ -350,9 +443,21 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2025-12-17",
     ),
-    "gemini/gemini-3.1-flash-lite-preview": ModelSpec(
-        "Gemini 3.1 Flash-Lite Preview",
+    "gemini/gemini-3.5-flash": ModelSpec(
+        "Gemini 3.5 Flash",
+        1048576,
+        "google",
+        "Google's most intelligent Flash model for sustained agentic and coding workflows",
+        cost_per_1k_tokens={"input": 0.0015, "output": 0.009, "cached": 0.00015, "cache_write": 0.0015},
+        max_tokens=65536,
+        default_temperature=0.7,
+        supports_vision=True,
+        released_at="2026-05-19",
+    ),
+    "gemini/gemini-3.1-flash-lite": ModelSpec(
+        "Gemini 3.1 Flash-Lite",
         1048576,
         "google",
         "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
@@ -360,6 +465,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2026-03-03",
     ),
     "gemini/gemini-2.5-pro": ModelSpec(
         "Gemini 2.5 Pro",
@@ -377,6 +483,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash": ModelSpec(
         "Gemini 2.5 Flash",
@@ -387,6 +494,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash-lite": ModelSpec(
         "Gemini 2.5 Flash-Lite",
@@ -397,10 +505,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        released_at="2025-07-22",
     ),
 }
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
+_PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "xai", "google")
+_PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
+_MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 # Build the lookup registry: both canonical "provider/model" and bare "model"
 # keys point to the same ModelSpec.
@@ -429,6 +541,51 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
     return list(_SUPPORTED_MODEL_ID_VALUES)
+
+
+def _model_category_for_display(model: str) -> str:
+    normalized = model.split("/", 1)[-1].lower()
+    if "embedding" in normalized:
+        return "embedding"
+    if "rerank" in normalized:
+        return "rerank"
+    return "chat"
+
+
+def _release_date_sort_rank(released_at: str | None) -> int:
+    if not released_at:
+        return 0
+    try:
+        return int(released_at.replace("-", ""))
+    except ValueError:
+        return 0
+
+
+def model_display_sort_key(model: str) -> tuple[int, int, int, str, str]:
+    """Sort models for user-facing selectors: provider groups, then newest first."""
+    provider = get_model_provider(model, default="unknown") or "unknown"
+    spec = get_model_spec(model)
+    category = _model_category_for_display(model)
+    release_rank = _release_date_sort_rank(spec.released_at if spec else None)
+    display_name = spec.name if spec else model
+
+    return (
+        _PROVIDER_DISPLAY_ORDER_INDEX.get(provider, len(_PROVIDER_DISPLAY_ORDER)),
+        _MODEL_CATEGORY_DISPLAY_ORDER.get(category, len(_MODEL_CATEGORY_DISPLAY_ORDER)),
+        -release_rank,
+        display_name.casefold(),
+        model,
+    )
+
+
+def sort_model_ids_for_display(model_ids: Iterable[str]) -> list[str]:
+    """Return model IDs in the deterministic order selectors should render."""
+    return sorted(model_ids, key=model_display_sort_key)
+
+
+def get_supported_model_ids_for_display() -> list[str]:
+    """Return supported model IDs in selector display order."""
+    return sort_model_ids_for_display(get_supported_model_ids())
 
 
 def is_supported_model(model: object) -> bool:
@@ -464,13 +621,16 @@ def normalize_supported_model_id(
             f"Unsupported {field_name} {model!r}. Supported models: {', '.join(get_supported_model_ids())}"
         )
 
-    normalized = model.strip()
-    if is_supported_model(normalized):
-        return normalized
+    if not model:
+        raise ValueError(
+            f"Unsupported {field_name} '{model}'. Supported models: {', '.join(get_supported_model_ids())}"
+        )
+    if model != model.strip():
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace.")
+    if is_supported_model(model):
+        return model
 
-    raise ValueError(
-        f"Unsupported {field_name} '{normalized}'. Supported models: {', '.join(get_supported_model_ids())}"
-    )
+    raise ValueError(f"Unsupported {field_name} '{model}'. Supported models: {', '.join(get_supported_model_ids())}")
 
 
 def _validate_supported_model_id_for_schema(model: object) -> str:

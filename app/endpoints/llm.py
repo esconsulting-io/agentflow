@@ -736,7 +736,7 @@ def _sanitize_provider_error(error: Exception) -> str:
 def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
     test_models = {
         "openai": "openai/gpt-5.4-nano",
-        "anthropic": "anthropic/claude-haiku-4-5-20251101",
+        "anthropic": "anthropic/claude-haiku-4-5-20251001",
         "google": "gemini/gemini-2.5-flash",
         "xai": "xai/grok-4.3",
     }

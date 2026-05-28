@@ -77,7 +77,7 @@ def test_pure_miss_emits_miss_event_and_creation_tokens(_mock_metrics_client):
     evicted / the prompt prefix is drifting faster than the 5-minute TTL.
     """
     _emit_anthropic_cache_metric(
-        "anthropic/claude-haiku-4-5-20251101",
+        "anthropic/claude-haiku-4-5-20251001",
         cache_read_tokens=0,
         cache_creation_tokens=800,
     )
@@ -146,7 +146,7 @@ def test_model_coarsened_to_bounded_family_set(_mock_metrics_client):
     a date suffix and would fragment the metric every time Anthropic
     rolls a new version."""
     _emit_anthropic_cache_metric("anthropic/claude-sonnet-4-5-20250929", 1, 0)
-    _emit_anthropic_cache_metric("anthropic/claude-haiku-4-5-20251101", 1, 0)
+    _emit_anthropic_cache_metric("anthropic/claude-haiku-4-5-20251001", 1, 0)
     _emit_anthropic_cache_metric("anthropic/claude-opus-4-5-20251101", 1, 0)
     _emit_anthropic_cache_metric("anthropic/claude-unknown-experimental-tag", 1, 0)
 

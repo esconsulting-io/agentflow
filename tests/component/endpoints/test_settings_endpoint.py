@@ -70,7 +70,7 @@ def test_get_settings_propagates_service_error_as_500():
     assert response.status_code == 500
 
 
-def test_update_settings_normalizes_supported_model_settings():
+def test_update_settings_accepts_supported_model_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -81,7 +81,7 @@ def test_update_settings_normalizes_supported_model_settings():
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
             "/settings",
-            json={"settings": {"model": {"subAgentModel": " openai/gpt-5.4-mini "}}},
+            json={"settings": {"model": {"subAgentModel": "openai/gpt-5.4-mini"}}},
         )
 
     assert response.status_code == 200
@@ -90,6 +90,23 @@ def test_update_settings_normalizes_supported_model_settings():
     assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
         "model": {"subAgentModel": "openai/gpt-5.4-mini"}
     }
+
+
+def test_update_settings_rejects_whitespace_repaired_model_settings():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    mock_svc = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch(
+            "/settings",
+            json={"settings": {"model": {"subAgentModel": " openai/gpt-5.4-mini "}}},
+        )
+
+    assert response.status_code == 422
+    assert "leading or trailing whitespace" in response.text
+    mock_svc.update_user_settings.assert_not_awaited()
 
 
 def test_update_settings_rejects_unsupported_model_settings():

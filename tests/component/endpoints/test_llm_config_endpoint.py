@@ -614,14 +614,14 @@ def test_test_api_key_rejects_model_outside_provider(monkeypatch):
         json={
             "provider": "openai",
             "api_key": "sk-test",
-            "models": ["anthropic/claude-haiku-4-5-20251101"],
+            "models": ["anthropic/claude-haiku-4-5-20251001"],
         },
     )
 
     assert response.status_code == 200
     assert response.json() == {
         "valid": False,
-        "error": "Model 'anthropic/claude-haiku-4-5-20251101' is not supported for provider 'openai'.",
+        "error": "Model 'anthropic/claude-haiku-4-5-20251001' is not supported for provider 'openai'.",
     }
 
 

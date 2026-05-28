@@ -37,12 +37,21 @@ def test_build_request_context_rejects_unsupported_sub_agent_model():
 def test_build_request_context_keeps_supported_sub_agent_model():
     context = _build_request_context(
         current_user=_user(),
-        user_settings={"model": {"subAgentModel": " openai/gpt-5.4-mini "}},
+        user_settings={"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
         client_timezone="America/New_York",
     )
 
     assert isinstance(context, RuntimeContext)
     assert context.sub_agent_model == "openai/gpt-5.4-mini"
+
+
+def test_build_request_context_rejects_whitespace_repaired_sub_agent_model():
+    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+        _build_request_context(
+            current_user=_user(),
+            user_settings={"model": {"subAgentModel": " openai/gpt-5.4-mini "}},
+            client_timezone="America/New_York",
+        )
 
 
 def test_runtime_context_helpers_centralize_private_prompt_state():

@@ -581,8 +581,11 @@ class TestModelOverrideValidation:
             ToolGenerationRequest(specification="Build a calculator", model="gpt-4.1")
 
     def test_agent_config_llm_config_model_is_supported_model(self):
-        request = AgentConfigUpdate(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
+        request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7})
         assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7}
+
+        with pytest.raises(ValueError, match="leading or trailing whitespace"):
+            AgentConfigUpdate(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
             AgentConfigUpdate(llm_config={"model": "null"})
@@ -594,12 +597,19 @@ class TestModelOverrideValidation:
         create_request = SubAgentCreateRequest(
             name="Research helper",
             description="Handles research",
-            llm_config={"model": " openai/gpt-5.4-mini "},
+            llm_config={"model": "openai/gpt-5.4-mini"},
         )
-        update_request = SubAgentUpdateRequest(llm_config={"model": " openai/gpt-5.4-mini "})
+        update_request = SubAgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini"})
 
         assert create_request.llm_config == {"model": "openai/gpt-5.4-mini"}
         assert update_request.llm_config == {"model": "openai/gpt-5.4-mini"}
+
+        with pytest.raises(ValueError, match="leading or trailing whitespace"):
+            SubAgentCreateRequest(
+                name="Research helper",
+                description="Handles research",
+                llm_config={"model": " openai/gpt-5.4-mini "},
+            )
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
             SubAgentUpdateRequest(llm_config={"model": "null"})
