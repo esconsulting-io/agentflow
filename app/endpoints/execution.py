@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime, timezone
 import re
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
@@ -107,6 +107,7 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
@@ -140,6 +141,7 @@ from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.utils.async_tasks import fire_and_forget
 
@@ -636,18 +638,65 @@ def _build_retrieval_search_params(
     )
 
 
+ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases"]
+ContextLoadingWarningCode = Literal[
+    "resolution_failed",
+    "resolution_timeout",
+    "search_failed",
+    "search_timeout",
+]
+
+
+class ContextLoadingWarning(NamedTuple):
+    source: ContextLoadingWarningSource
+    code: ContextLoadingWarningCode
+    message: str
+    requested_count: int | None = None
+
+    def as_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "source": self.source,
+            "code": self.code,
+            "message": self.message,
+        }
+        if self.requested_count is not None:
+            payload["requested_count"] = self.requested_count
+        return payload
+
+
+class ContextResolutionOutcome(NamedTuple):
+    entities: list[dict[str, Any]]
+    warnings: list[ContextLoadingWarning]
+
+
+class KnowledgeSearchOutcome(NamedTuple):
+    results: dict[str, Any] | None
+    warnings: list[ContextLoadingWarning]
+
+
 async def _resolve_context_refs_best_effort(
-    context_refs: Any,
+    context_refs: list[dict[str, Any]] | None,
     *,
     failure_label: str,
-) -> list[dict[str, Any]]:
+) -> ContextResolutionOutcome:
+    requested_count = len(context_refs) if context_refs else None
     try:
         if not context_refs:
-            return []
-        return await resolve_entities(context_refs)
+            return ContextResolutionOutcome([], [])
+        return ContextResolutionOutcome(await resolve_entities(context_refs), [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
-        return []
+        return ContextResolutionOutcome(
+            [],
+            [
+                ContextLoadingWarning(
+                    source="context_refs",
+                    code="resolution_failed",
+                    message="Selected context references could not be loaded for this turn.",
+                    requested_count=requested_count,
+                )
+            ],
+        )
 
 
 async def _search_knowledge_bases_best_effort(
@@ -656,9 +705,10 @@ async def _search_knowledge_bases_best_effort(
     *,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
-) -> dict[str, Any] | None:
+    warn_on_failure: bool,
+) -> KnowledgeSearchOutcome:
     if not allowed_kb_ids:
-        return None
+        return KnowledgeSearchOutcome(None, [])
     try:
         search_params = _build_retrieval_search_params(
             request,
@@ -672,7 +722,7 @@ async def _search_knowledge_bases_best_effort(
             limit=search_params.top_k,
         )
         if search_result.get("results") and search_result["total_results"] > 0:
-            return search_result
+            return KnowledgeSearchOutcome(search_result, [])
     except HTTPException:
         # Surface user-facing errors verbatim (e.g. the 409 raised by
         # `raise_if_any_website_requires_refresh` when a website KB needs a
@@ -681,7 +731,51 @@ async def _search_knowledge_bases_best_effort(
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
-    return None
+        if warn_on_failure:
+            return KnowledgeSearchOutcome(
+                None,
+                [
+                    ContextLoadingWarning(
+                        source="knowledge_bases",
+                        code="search_failed",
+                        message="Selected knowledge bases could not be searched for this turn.",
+                        requested_count=len(allowed_kb_ids),
+                    )
+                ],
+            )
+    return KnowledgeSearchOutcome(None, [])
+
+
+def _context_loading_timeout_warning(
+    source: ContextLoadingWarningSource,
+    *,
+    requested_count: int | None = None,
+) -> ContextLoadingWarning:
+    if source == "context_refs":
+        return ContextLoadingWarning(
+            source="context_refs",
+            code="resolution_timeout",
+            message="Selected context references timed out before they could be loaded for this turn.",
+            requested_count=requested_count,
+        )
+    if source == "knowledge_bases":
+        return ContextLoadingWarning(
+            source="knowledge_bases",
+            code="search_timeout",
+            message="Selected knowledge bases timed out before they could be searched for this turn.",
+            requested_count=requested_count,
+        )
+    raise ValueError(f"Unsupported context warning source: {source}")
+
+
+def _context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str | None:
+    if not warnings:
+        return None
+    lines = ["<context_loading_warnings>"]
+    for warning in warnings:
+        lines.append(f"- {warning.source} ({warning.code}): {warning.message}")
+    lines.append("</context_loading_warnings>")
+    return "\n".join(lines)
 
 
 def _prepare_enriched_llm_input(
@@ -1234,9 +1328,20 @@ async def _prepare_agent_chat_run(
                 allowed_kb_ids,
                 conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
                 failure_label=kb_failure_label,
+                warn_on_failure=request.knowledge_bases is not None,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
-            None,
+            KnowledgeSearchOutcome(
+                None,
+                [
+                    _context_loading_timeout_warning(
+                        "knowledge_bases",
+                        requested_count=len(allowed_kb_ids) if allowed_kb_ids else None,
+                    )
+                ]
+                if request.knowledge_bases is not None
+                else [],
+            ),
             timeout_label("kb_search"),
         )
 
@@ -1249,9 +1354,20 @@ async def _prepare_agent_chat_run(
                 allowed_kb_ids,
                 conversation_history_for_rewrite=None,
                 failure_label=kb_failure_label,
+                warn_on_failure=request.knowledge_bases is not None,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
-            None,
+            KnowledgeSearchOutcome(
+                None,
+                [
+                    _context_loading_timeout_warning(
+                        "knowledge_bases",
+                        requested_count=len(allowed_kb_ids) if allowed_kb_ids else None,
+                    )
+                ]
+                if request.knowledge_bases is not None
+                else [],
+            ),
             timeout_label("kb_search"),
         )
     )
@@ -1265,7 +1381,17 @@ async def _prepare_agent_chat_run(
                 failure_label=context_refs_failure_label,
             ),
             _GATHER_TIMEOUT_CONTEXT_REFS,
-            [],
+            ContextResolutionOutcome(
+                [],
+                [
+                    _context_loading_timeout_warning(
+                        "context_refs",
+                        requested_count=len(request.context_refs) if isinstance(request.context_refs, list) else None,
+                    )
+                ]
+                if request.context_refs
+                else [],
+            ),
             timeout_label("context_refs"),
         )
     )
@@ -1341,8 +1467,8 @@ async def _prepare_agent_chat_run(
     (
         conv_history_result,
         file_contents,
-        all_entities,
-        kb_results,
+        context_resolution,
+        kb_search,
         prompt_block_sources,
         sub_agent_prompt_block_sources,
         archival_recall_results,
@@ -1370,6 +1496,9 @@ async def _prepare_agent_chat_run(
     ) = conv_history_result  # type: ignore[misc]
     is_system_chat_run = _is_system_chat_origin(conversation_origin_type)
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+    all_entities = context_resolution.entities
+    kb_results = kb_search.results
+    context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
     context_snapshot_map = build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot)
     for sub_agent, sub_agent_id, sub_snapshot in sub_agent_prompt_block_sources:
         context_snapshot_map.update(build_context_snapshot_map(sub_agent, sub_agent_id, sub_snapshot))
@@ -1402,6 +1531,11 @@ async def _prepare_agent_chat_run(
         memory_reminder_blocks,
         enrichment_data,
     )
+    context_warning_block = _context_loading_warning_block(context_loading_warnings)
+    if context_warning_block is not None:
+        memory_reminder_blocks.append(context_warning_block)
+        enrichment_data = enrichment_data or {}
+        enrichment_data["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
 
     agent_input = build_user_content(
         enriched_text=llm_input,
@@ -1538,6 +1672,54 @@ def _exception_error_info(exc: Exception, request_id: str | None) -> dict[str, A
         exc=exc,
         request_id=request_id,
     )
+
+
+def _release_unhanded_sse_slot(acquired: bool, handed_off: bool) -> bool:
+    if acquired and not handed_off:
+        release_sse_slot()
+        return False
+    return acquired
+
+
+async def _finish_conversation_run_if_pending(
+    *,
+    run_id: str | None,
+    finalized: bool,
+    status: str,
+    error_info: dict[str, Any] | None = None,
+) -> bool:
+    if run_id and not finalized:
+        await agent_chat_runtime.finish_conversation_run_best_effort(
+            run_id=run_id,
+            status=status,
+            error_info=error_info,
+        )
+        return True
+    return finalized
+
+
+async def _finish_conversation_run_from_events(
+    *,
+    events: list[Any],
+    conversation_id: str,
+    user_id: str,
+    run_id: str | None,
+    root_call_id: str,
+) -> tuple[str, dict[str, Any] | None]:
+    for event in events:
+        await agent_chat_runtime.record_conversation_run_event_markers(
+            event=event,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            run_id=run_id,
+        )
+    final_status, error_info = agent_chat_runtime.derive_run_status_from_events(events, root_call_id=root_call_id)
+    await agent_chat_runtime.finish_conversation_run_best_effort(
+        run_id=run_id,
+        status=final_status,
+        error_info=error_info,
+    )
+    return final_status, error_info
 
 
 class _DetachedRunIdleWatchdog:
@@ -2456,20 +2638,12 @@ async def chat_with_agent(
                 raise
         else:
             events = await collect_events_to_json(event_generator)
-            for event in events:
-                await agent_chat_runtime.record_conversation_run_event_markers(
-                    event=event,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    run_id=_conversation_run_id,
-                )
-            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
-                events, root_call_id=runtime_call_id
-            )
-            await agent_chat_runtime.finish_conversation_run_best_effort(
+            final_status, error_info = await _finish_conversation_run_from_events(
+                events=events,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
                 run_id=_conversation_run_id,
-                status=final_status,
-                error_info=error_info,
+                root_call_id=runtime_call_id,
             )
             _conversation_run_finalized = True
             _execution_handed_off = True
@@ -2514,9 +2688,16 @@ async def chat_with_agent(
                 _request_lock_key[1],
                 owner_token=_request_lock_owner_token,
             )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="cancelled",
+            error_info={
+                "error_type": "CancelledError",
+                "error_message": "Agent chat request was cancelled.",
+            },
+        )
         raise
     except HTTPException as http_exc:
         http_error_info = _http_exception_error_info(http_exc, runtime_call_id)
@@ -2530,16 +2711,13 @@ async def chat_with_agent(
                 _request_lock_key[1],
                 owner_token=_request_lock_owner_token,
             )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info=http_error_info,
-            )
-            _conversation_run_finalized = True
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info=http_error_info,
+        )
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -2569,16 +2747,13 @@ async def chat_with_agent(
                 _request_lock_key[1],
                 owner_token=_request_lock_owner_token,
             )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info=history_error_info,
-            )
-            _conversation_run_finalized = True
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info=history_error_info,
+        )
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -2597,16 +2772,13 @@ async def chat_with_agent(
                 _request_lock_key[1],
                 owner_token=_request_lock_owner_token,
             )
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info=internal_error_info,
-            )
-            _conversation_run_finalized = True
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info=internal_error_info,
+        )
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -2720,7 +2892,6 @@ async def run_tool_directly(
     _sse_slot_handed_off = False
     _conversation_run_id: str | None = None
     _conversation_run_finalized = False
-    _direct_tool_conversation_id: str | None = None
     try:
         await _set_request_tool_context(
             current_user=current_user,
@@ -2768,6 +2939,23 @@ async def run_tool_directly(
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        if getattr(tool, "role", None) == ExecutionType.SUB_AGENT:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"'{tool.name}' is a sub-agent. Use "
+                    f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
+                ),
+            )
+        try:
+            require_tool_runtime_policy(
+                tool_name=tool.name,
+                auth=getattr(tool, "auth", None),
+                supports_async=getattr(tool, "supports_async", False),
+                blocking=True,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         agent_scope_id = _resolve_agent_db_id(agent, id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
@@ -2866,7 +3054,6 @@ async def run_tool_directly(
                 )
             ).conversation
             conversation_id = conversation.id
-            _direct_tool_conversation_id = conversation_id
             runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(runtime_call_id)
 
@@ -2936,20 +3123,12 @@ async def run_tool_directly(
                 return response
 
             events = await collect_events_to_json(event_generator)
-            for event in events:
-                await agent_chat_runtime.record_conversation_run_event_markers(
-                    event=event,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    run_id=_conversation_run_id,
-                )
-            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
-                events, root_call_id=runtime_call_id
-            )
-            await agent_chat_runtime.finish_conversation_run_best_effort(
+            await _finish_conversation_run_from_events(
+                events=events,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
                 run_id=_conversation_run_id,
-                status=final_status,
-                error_info=error_info,
+                root_call_id=runtime_call_id,
             )
             _conversation_run_finalized = True
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
@@ -2963,37 +3142,34 @@ async def run_tool_directly(
                 )
 
     except asyncio.CancelledError:
-        if _sse_slot_acquired and not _sse_slot_handed_off:
-            release_sse_slot()
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="cancelled",
-                error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
-            )
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _sse_slot_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="cancelled",
+            error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
+        )
         raise
     except HTTPException:
-        if _sse_slot_acquired and not _sse_slot_handed_off:
-            release_sse_slot()
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info={"error_type": "HTTPException", "error_message": "Direct tool request failed."},
-            )
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _sse_slot_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info={"error_type": "HTTPException", "error_message": "Direct tool request failed."},
+        )
         raise
     except Exception as e:
-        if _sse_slot_acquired and not _sse_slot_handed_off:
-            release_sse_slot()
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info={
-                    "error_type": redact_text(type(e).__name__, max_chars=256),
-                    "error_message": redact_text(str(e)),
-                },
-            )
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _sse_slot_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info={
+                "error_type": redact_text(type(e).__name__, max_chars=256),
+                "error_message": redact_text(str(e)),
+            },
+        )
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
@@ -3222,20 +3398,12 @@ async def run_sub_agent_directly(
                 raise
         else:
             events = await collect_events_to_json(event_generator)
-            for event in events:
-                await agent_chat_runtime.record_conversation_run_event_markers(
-                    event=event,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    run_id=_conversation_run_id,
-                )
-            final_status, error_info = agent_chat_runtime.derive_run_status_from_events(
-                events, root_call_id=runtime_call_id
-            )
-            await agent_chat_runtime.finish_conversation_run_best_effort(
+            await _finish_conversation_run_from_events(
+                events=events,
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
                 run_id=_conversation_run_id,
-                status=final_status,
-                error_info=error_info,
+                root_call_id=runtime_call_id,
             )
             _conversation_run_finalized = True
             if _request_lock_acquired and _request_lock_key is not None:
@@ -3249,32 +3417,26 @@ async def run_sub_agent_directly(
             _execution_handed_off = True
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
     except asyncio.CancelledError:
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="cancelled",
-                error_info={
-                    "error_type": "CancelledError",
-                    "error_message": "Direct sub-agent request was cancelled.",
-                },
-            )
-            _conversation_run_finalized = True
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="cancelled",
+            error_info={
+                "error_type": "CancelledError",
+                "error_message": "Direct sub-agent request was cancelled.",
+            },
+        )
         raise
     except HTTPException as http_exc:
         http_error_info = _http_exception_error_info(http_exc, runtime_call_id)
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info=http_error_info,
-            )
-            _conversation_run_finalized = True
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info=http_error_info,
+        )
         if _persisted_conversation_id:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
@@ -3285,17 +3447,14 @@ async def run_sub_agent_directly(
         raise
     except Exception as e:
         internal_error_info = _exception_error_info(e, runtime_call_id)
-        if _sse_slot_acquired and not _execution_handed_off:
-            release_sse_slot()
-            _sse_slot_acquired = False
+        _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _execution_handed_off)
         logger.exception("Error running sub-agent")
-        if _conversation_run_id and not _conversation_run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=_conversation_run_id,
-                status="failed",
-                error_info=internal_error_info,
-            )
-            _conversation_run_finalized = True
+        _conversation_run_finalized = await _finish_conversation_run_if_pending(
+            run_id=_conversation_run_id,
+            finalized=_conversation_run_finalized,
+            status="failed",
+            error_info=internal_error_info,
+        )
         if _persisted_conversation_id and not _execution_handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,

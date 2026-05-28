@@ -442,6 +442,20 @@ def _validate_auth_principal_context(auth_principal: AuthPrincipal, tenant_id: s
     return auth_principal
 
 
+def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> AuthPrincipal:
+    """Build the principal used by background workers acting through internal proxy auth."""
+    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    validated_user_id = _validate_required_context_value(user_id, "user_id")
+    return AuthPrincipal(
+        principal_type="internal_proxy",
+        subject="agentflow-background-worker",
+        user_id=validated_user_id,
+        tenant_id=validated_tenant_id,
+        scopes=("agentflow:background_async",),
+        token_use="internal_proxy",
+    )
+
+
 def set_full_context(
     bearer_token: str | None,
     tenant_id: str | None,

@@ -41,7 +41,7 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
 )
 from framework.cancellation import OperationCancelled, deregister_call, register_call
-from framework.context.tool_context import clear_context, get_user_id, set_full_context
+from framework.context.tool_context import build_internal_proxy_principal, clear_context, get_user_id, set_full_context
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
@@ -690,6 +690,10 @@ async def process_async_job(
         tenant_id=resolved_tenant_id,
         user_id=resolved_user_id,
         agent_id=resolved_agent_id,
+        auth_principal=build_internal_proxy_principal(
+            tenant_id=resolved_tenant_id,
+            user_id=resolved_user_id,
+        ),
     )
     try:
         from framework.agents.agent_factory import AgentFactory

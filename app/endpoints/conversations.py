@@ -1165,6 +1165,8 @@ async def _conversation_stream_events(
     )
 
     watched_root_call_ids: list[str] = []
+    attached_root_call_ids: list[str] = []
+    missing_watchdog_root_call_ids: list[str] = []
     in_flight_runs = await ConversationService.list_runs(
         conversation_id,
         statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
@@ -1173,7 +1175,11 @@ async def _conversation_stream_events(
         root_call_id = (run.root_call_id or "").strip()
         if root_call_id:
             watched_root_call_ids.append(root_call_id)
-            await detached_run_subscriber_attached(root_call_id)
+            watchdog = await detached_run_subscriber_attached(root_call_id)
+            if watchdog is None:
+                missing_watchdog_root_call_ids.append(root_call_id)
+            else:
+                attached_root_call_ids.append(root_call_id)
 
     try:
         while True:
@@ -1195,12 +1201,24 @@ async def _conversation_stream_events(
                     conversation_id,
                     snapshot,
                 )
-                if last_fingerprint is None and resume_cursor:
-                    event["recovery"] = {
-                        "mode": CONVERSATION_STREAM_RECOVERY_MODE,
-                        "requested_cursor": resume_cursor,
-                        "last_seen_seq": resume_seq,
-                    }
+                if last_fingerprint is None:
+                    recovery: dict[str, Any] = {}
+                    if resume_cursor:
+                        recovery.update(
+                            {
+                                "mode": CONVERSATION_STREAM_RECOVERY_MODE,
+                                "requested_cursor": resume_cursor,
+                                "last_seen_seq": resume_seq,
+                            }
+                        )
+                    if watched_root_call_ids:
+                        recovery["detached_run_watchdog"] = {
+                            "mode": "process_local_best_effort",
+                            "attached_root_call_ids": attached_root_call_ids,
+                            "missing_root_call_ids": missing_watchdog_root_call_ids,
+                        }
+                    if recovery:
+                        event["recovery"] = recovery
                 yield event
                 last_fingerprint = fingerprint
             last_probe_fingerprint = probe_fingerprint

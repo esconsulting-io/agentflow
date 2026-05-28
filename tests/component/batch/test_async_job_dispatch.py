@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -113,7 +113,13 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         tenant_id="tenant_a",
         user_id="auth0|user_123",
         agent_id="agent_db_1",
+        auth_principal=ANY,
     )
+    auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
+    assert auth_principal.principal_type == "internal_proxy"
+    assert auth_principal.subject == "agentflow-background-worker"
+    assert auth_principal.user_id == "auth0|user_123"
+    assert auth_principal.tenant_id == "tenant_a"
     process_tool_job_mock.assert_awaited_once_with(
         job_id="job_tool_1",
         tool_obj=tool_obj,
@@ -351,7 +357,12 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         tenant_id="tenant_a",
         user_id="auth0|user_456",
         agent_id="agent_db_1",
+        auth_principal=ANY,
     )
+    auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
+    assert auth_principal.principal_type == "internal_proxy"
+    assert auth_principal.user_id == "auth0|user_456"
+    assert auth_principal.tenant_id == "tenant_a"
     process_sub_agent_job_mock.assert_awaited_once_with(
         job_id="job_sub_1",
         sub_agent=sub_agent,

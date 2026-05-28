@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -85,6 +86,49 @@ def test_bounded_terminal_output_does_not_redact_actual_result_payload():
     assert output == {"token": "keep-visible-result"}
 
 
+@pytest.mark.asyncio
+async def test_execution_state_snapshot_scopes_call_id_to_conversation(monkeypatch):
+    started_at = datetime.now(timezone.utc)
+
+    class _FakeDB:
+        async def get_parts_by_call_id(self, _call_id: str):
+            return [
+                _part(
+                    "tool_request",
+                    id="wrong-conv-part",
+                    conversation_id="other_conv",
+                    status="running",
+                    seq=1,
+                    started_at=started_at,
+                    completed_at=None,
+                ),
+                _part(
+                    "tool_response",
+                    id="right-conv-part",
+                    conversation_id="conv_1",
+                    status="completed",
+                    seq=2,
+                    started_at=started_at,
+                    completed_at=started_at,
+                ),
+            ]
+
+    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_FakeDB()))
+
+    snapshot = await background_sub_agents._execution_state_snapshot(
+        {"conversation_id": "conv_1", "tool_call_id": "tool_call_1"}
+    )
+
+    assert snapshot == {
+        "part_id": "right-conv-part",
+        "part_type": "tool_response",
+        "status": "completed",
+        "seq": 2,
+        "started_at": started_at.isoformat(),
+        "completed_at": started_at.isoformat(),
+    }
+
+
 def test_message_mode_is_exact():
     with pytest.raises(ToolError, match="mode must be"):
         background_sub_agents._require_message_mode(" SEND ")
@@ -139,6 +183,11 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
     monkeypatch.setattr(
+        background_sub_agents,
+        "_execution_state_snapshot",
+        AsyncMock(return_value={"part_id": "sub_call_1", "status": "running", "seq": 12}),
+    )
+    monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         _get_parts,
     )
@@ -158,6 +207,9 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
     assert result["summary"] == "I reviewed notes and am checking risks."
     assert result["summary_mode"] == "llm"
     assert result["question"] == "What should I tell the user?"
+    assert result["next_check_after_seconds"] == 5
+    assert result["stale_after_seconds"] == 900
+    assert result["execution_state"] == {"part_id": "sub_call_1", "status": "running", "seq": 12}
     assert captured["tenant_id"] == "tenant_1"
     assert captured["messages"][-1] == {"role": "user", "content": "What should I tell the user?"}
 
@@ -185,6 +237,7 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
         raise AssertionError("queued progress must not load history")
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "_execution_state_snapshot", AsyncMock())
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         _unexpected_get_parts,
@@ -197,6 +250,8 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
 
     assert result["status"] == "queued"
     assert result["summary_mode"] == "status"
+    assert result["next_check_after_seconds"] == 5
+    assert result["stale_after_seconds"] == 900
     assert "queued" in result["summary"]
 
 
@@ -222,6 +277,11 @@ async def test_background_task_status_accepts_naive_database_timestamps(monkeypa
         }
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(
+        background_sub_agents,
+        "_execution_state_snapshot",
+        AsyncMock(return_value={"part_id": "tool_call_1", "status": "running", "seq": 3}),
+    )
 
     try:
         result = await background_sub_agents.get_background_sub_agent_result("task_1", conversation_id="conv_1")
@@ -230,6 +290,10 @@ async def test_background_task_status_accepts_naive_database_timestamps(monkeypa
 
     assert result["status"] == "running"
     assert result["running_for_seconds"] >= 0
+    assert result["operation"] == "tool_async"
+    assert result["conversation_id"] == "conv_1"
+    assert result["next_check_after_seconds"] == 5
+    assert result["execution_state"] == {"part_id": "tool_call_1", "status": "running", "seq": 3}
 
 
 @pytest.mark.asyncio

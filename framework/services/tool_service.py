@@ -226,7 +226,7 @@ class ToolService:
         tool_type: str = "custom",
     ) -> ToolData:
         """Create a new user tool."""
-        normalized_auth = validate_tool_execution_policy(
+        tool_auth = validate_tool_execution_policy(
             tool_name=name,
             auth=auth,
             supports_async=supports_async,
@@ -253,7 +253,7 @@ class ToolService:
             "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
             "evictable": evictable,
-            "auth": normalized_auth,
+            "auth": tool_auth,
             "supports_async": supports_async,
             "parameters": parameters or {},
         }
@@ -404,7 +404,7 @@ class ToolService:
             sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
         current_configuration = tool.configuration or {}
         if "auth" in sanitized_patch or "supports_async" in sanitized_patch:
-            normalized_auth = validate_tool_execution_policy(
+            tool_auth = validate_tool_execution_policy(
                 tool_name=tool.name,
                 auth=sanitized_patch.get("auth", current_configuration.get("auth")),
                 supports_async=sanitized_patch.get(
@@ -412,7 +412,7 @@ class ToolService:
                     current_configuration.get("supports_async", False),
                 ),
             )
-            sanitized_patch["auth"] = normalized_auth
+            sanitized_patch["auth"] = tool_auth
         updated_configuration = {**(tool.configuration or {}), **sanitized_patch}
         updated_description = tool.description if description is _UNSET else description
         updated_function_code = tool.function_code if function_code is _UNSET else function_code

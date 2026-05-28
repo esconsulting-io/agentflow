@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias, cast
 
+from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+from framework.services.graphql_client import get_internal_api_token
+
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
 TOOL_AUTH_VALUES: frozenset[str] = frozenset(("user", "service", "internal"))
 
 
-def normalize_tool_auth(auth: Any, *, tool_name: str) -> ToolAuth | None:
+def validate_tool_auth(auth: Any, *, tool_name: str) -> ToolAuth | None:
     if auth is None:
         return None
     if not isinstance(auth, str):
@@ -27,15 +30,54 @@ def validate_tool_execution_policy(
 ) -> ToolAuth | None:
     if not isinstance(supports_async, bool):
         raise TypeError(f"supports_async for tool {tool_name!r} must be a boolean")
-    normalized_auth = normalize_tool_auth(auth, tool_name=tool_name)
-    if supports_async and normalized_auth is None:
+    tool_auth = validate_tool_auth(auth, tool_name=tool_name)
+    if supports_async and tool_auth is None:
         raise ValueError(f"Tool {tool_name!r} must declare auth='service' or auth='internal' when supports_async=True")
-    if supports_async and normalized_auth == "user":
+    if supports_async and tool_auth == "user":
         raise ValueError(
             f"Tool {tool_name!r} cannot set auth='user' with supports_async=True; "
             "background jobs do not persist request bearer tokens"
         )
-    return normalized_auth
+    return tool_auth
 
 
-__all__ = ["TOOL_AUTH_VALUES", "ToolAuth", "normalize_tool_auth", "validate_tool_execution_policy"]
+def require_tool_runtime_policy(
+    *,
+    tool_name: str,
+    auth: Any,
+    supports_async: Any,
+    blocking: bool,
+) -> ToolAuth | None:
+    if not isinstance(blocking, bool):
+        raise TypeError(f"blocking for tool {tool_name!r} must be a boolean")
+
+    tool_auth = validate_tool_execution_policy(
+        tool_name=tool_name,
+        auth=auth,
+        supports_async=supports_async,
+    )
+    if not blocking and not supports_async:
+        raise ValueError(f"Tool '{tool_name}' does not support async execution; omit blocking=false.")
+    if tool_auth == "user":
+        bearer = get_bearer_token()
+        if not isinstance(bearer, str) or not bearer.strip():
+            raise ValueError(f"Tool '{tool_name}' requires user auth from the active request.")
+        if not blocking:
+            raise ValueError(f"Tool '{tool_name}' requires user auth and cannot run asynchronously.")
+    elif tool_auth == "internal":
+        tenant_id = get_tenant_id()
+        user_id = get_user_id()
+        if not tenant_id or not user_id:
+            raise ValueError(f"Tool '{tool_name}' requires tenant and user context for internal auth.")
+        if not get_internal_api_token():
+            raise ValueError(f"Tool '{tool_name}' requires INTERNAL_API_TOKEN for internal auth.")
+    return tool_auth
+
+
+__all__ = [
+    "TOOL_AUTH_VALUES",
+    "ToolAuth",
+    "validate_tool_auth",
+    "require_tool_runtime_policy",
+    "validate_tool_execution_policy",
+]

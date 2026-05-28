@@ -13,6 +13,7 @@ import math
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import tool
@@ -51,6 +52,8 @@ _MESSAGE_WAIT_POLL_SECONDS = 0.75
 _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
 _TASK_OUTPUT_PREVIEW_MAX_CHARS = 12000
+_TASK_STATUS_NEXT_CHECK_SECONDS = 5
+_TASK_STALE_AFTER_SECONDS = 900
 
 MessageMode = Literal["send", "send_and_wait"]
 ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
@@ -81,7 +84,10 @@ def _extract_job_config(
         expected_agent_id=get_agent_id(),
         expected_conversation_id=current_conversation_id,
     )
-    config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+    config = dict(metadata.get("config")) if isinstance(metadata.get("config"), dict) else {}
+    operation = metadata.get("operation")
+    if isinstance(operation, str) and operation:
+        config["operation"] = operation
     return config
 
 
@@ -196,6 +202,56 @@ def _redacted_job_error(job: dict[str, Any]) -> str | None:
     return redact_text(error.strip())
 
 
+def _task_follow_up_fields(raw_status: str) -> dict[str, Any]:
+    if not is_running_async_job_status(raw_status):
+        return {}
+    return {
+        "next_check_after_seconds": _TASK_STATUS_NEXT_CHECK_SECONDS,
+        "stale_after_seconds": _TASK_STALE_AFTER_SECONDS,
+    }
+
+
+def _task_identity_fields(config: dict[str, Any]) -> dict[str, Any]:
+    response: dict[str, Any] = {}
+    for field_name in ("operation", "conversation_id", "root_call_id"):
+        value = config.get(field_name)
+        if isinstance(value, str) and value:
+            response[field_name] = value
+    return response
+
+
+async def _execution_state_snapshot(config: dict[str, Any]) -> dict[str, Any] | None:
+    conversation_id = config.get("conversation_id")
+    tool_call_id = config.get("tool_call_id")
+    if not isinstance(conversation_id, str) or not conversation_id:
+        return None
+    if not isinstance(tool_call_id, str) or not tool_call_id:
+        return None
+
+    try:
+        from framework.database.connection import get_database
+
+        db = await get_database()
+        parts = [
+            part for part in await db.get_parts_by_call_id(tool_call_id) if part.conversation_id == conversation_id
+        ]
+    except (RuntimeError, SQLAlchemyError) as exc:
+        logger.warning(f"Failed to read execution state for background task {tool_call_id}: {exc}")
+        return None
+
+    if not parts:
+        return None
+    latest_part = max(parts, key=lambda part: part.seq)
+    return {
+        "part_id": latest_part.id,
+        "part_type": latest_part.part_type,
+        "status": latest_part.status,
+        "seq": latest_part.seq,
+        "started_at": latest_part.started_at.isoformat() if latest_part.started_at else None,
+        "completed_at": latest_part.completed_at.isoformat() if latest_part.completed_at else None,
+    }
+
+
 def _bounded_terminal_output(output: Any) -> tuple[Any, bool]:
     try:
         serialized = json.dumps(output, default=str, ensure_ascii=False)
@@ -296,6 +352,8 @@ async def get_background_sub_agent_result(
         "completed_at": job.get("completed_at").isoformat() if job.get("completed_at") else None,
         "error": _redacted_job_error(job),
     }
+    response.update(_task_identity_fields(config))
+    response.update(_task_follow_up_fields(raw_status))
     if is_running_async_job_status(raw_status):
         started_at = job.get("started_at") or job.get("created_at")
         elapsed = _elapsed_seconds_since(started_at)
@@ -304,7 +362,10 @@ async def get_background_sub_agent_result(
         heartbeat_age = _heartbeat_age_seconds(job)
         if heartbeat_age is not None:
             response["heartbeat_age_seconds"] = heartbeat_age
-            response["stale"] = heartbeat_age > 900
+            response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
+        execution_state = await _execution_state_snapshot(config)
+        if execution_state is not None:
+            response["execution_state"] = execution_state
 
     if include_output and is_terminal_async_job_status(raw_status):
         rows = await get_results(task_id, offset=0, limit=1)
@@ -365,6 +426,8 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
         "question": prompt_question,
         "summary_mode": "llm",
     }
+    response.update(_task_identity_fields(config))
+    response.update(_task_follow_up_fields(raw_status))
     if is_running_async_job_status(raw_status):
         started_at = job.get("started_at") or job.get("created_at")
         elapsed = _elapsed_seconds_since(started_at)
@@ -373,7 +436,7 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
         heartbeat_age = _heartbeat_age_seconds(job)
         if heartbeat_age is not None:
             response["heartbeat_age_seconds"] = heartbeat_age
-            response["stale"] = heartbeat_age > 900
+            response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
     if raw_status == "queued":
         response["summary"] = "I have not started yet. The background sub-agent task is still queued."
         response["summary_mode"] = "status"
@@ -405,6 +468,9 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
         conversation_id,
         parent_call_id=tool_call_id,
     )
+    execution_state = await _execution_state_snapshot(config)
+    if execution_state is not None:
+        response["execution_state"] = execution_state
     if not parts:
         response["summary"] = "I do not have recorded activity yet."
         response["summary_mode"] = "unavailable"

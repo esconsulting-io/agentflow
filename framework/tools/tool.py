@@ -507,13 +507,13 @@ class Tool(Executable):
             cache.pop(attr, None)
 
     def configure_execution_policy(self, *, auth: str | None, supports_async: bool) -> None:
-        normalized_auth = validate_tool_execution_policy(
+        tool_auth = validate_tool_execution_policy(
             tool_name=self.name,
             auth=auth,
             supports_async=supports_async,
         )
-        changed = self.auth != normalized_auth or self.supports_async != supports_async
-        self.auth = normalized_auth
+        changed = self.auth != tool_auth or self.supports_async != supports_async
+        self.auth = tool_auth
         self.supports_async = supports_async
         if changed:
             self._invalidate_openai_schema_cache()

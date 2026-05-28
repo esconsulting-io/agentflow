@@ -7,6 +7,7 @@ import pytest
 from framework.context.tool_context import (
     AuthPrincipal,
     bind_tool_approval_policies_from_request_context,
+    build_internal_proxy_principal,
     clear_context,
     get_agent_id,
     get_agent_name,
@@ -88,6 +89,19 @@ def test_set_full_context_accepts_explicit_auth_principal():
     )
 
     assert get_auth_principal() is principal
+
+
+def test_build_internal_proxy_principal_sets_background_identity():
+    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id="user-a")
+
+    assert principal == AuthPrincipal(
+        principal_type="internal_proxy",
+        subject="agentflow-background-worker",
+        user_id="user-a",
+        tenant_id="tenant-a",
+        scopes=("agentflow:background_async",),
+        token_use="internal_proxy",
+    )
 
 
 def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():

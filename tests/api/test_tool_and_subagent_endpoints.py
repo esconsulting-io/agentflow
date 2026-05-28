@@ -1467,6 +1467,49 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 
 
 @pytest.mark.asyncio
+async def test_tool_run_direct_rejects_sub_agent_entries(test_registry):
+    master = Agent(name="MainAgent", description="direct sub-agent boundary")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/Mini/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "is a sub-agent" in detail
+    assert f"/api/v1/agent/{agent_id}/subagents/{sub.id}/run" in detail
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_enforces_user_auth_policy(test_registry):
+    from framework.tools.tool import Tool
+
+    def user_auth_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct user auth policy")
+    master.register_tool(Tool(name="user_auth_tool", description="d", func=user_auth_tool, auth="user"))
+    agent_id = test_registry.register(master)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/user_auth_tool/run",
+            json={"arguments": {}, "stream": False},
+        )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Tool 'user_auth_tool' requires user auth from the active request."
+
+
+@pytest.mark.asyncio
 async def test_tool_run_generates_ids_when_omitted(test_registry, monkeypatch):
     from framework.tools.tool import Tool
 

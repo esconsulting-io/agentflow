@@ -1543,6 +1543,47 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
 
 
 @pytest.mark.asyncio
+async def test_conversation_stream_recovery_reports_process_local_watchdog_attachment():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 11},
+    }
+    runs = [
+        _make_run(run_id="run_attached", conversation_id="conv_resume", root_call_id="root-attached"),
+        _make_run(run_id="run_missing", conversation_id="conv_resume", root_call_id="root-missing"),
+    ]
+
+    async def _attach(root_call_id: str):
+        return object() if root_call_id == "root-attached" else None
+
+    detach = AsyncMock(return_value=None)
+    with (
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4",
+            )
+        ]
+
+    watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
+    assert watchdog_recovery == {
+        "mode": "process_local_best_effort",
+        "attached_root_call_ids": ["root-attached"],
+        "missing_root_call_ids": ["root-missing"],
+    }
+    assert detach.await_args_list[0].args == ("root-attached",)
+    assert detach.await_args_list[1].args == ("root-missing",)
+
+
+@pytest.mark.asyncio
 async def test_conversation_stream_stays_active_for_pending_tool_progress():
     conv = _make_conversation(conversation_id="conv_stream_tool_progress")
     user_part = _make_part(

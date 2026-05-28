@@ -21,7 +21,6 @@ from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_tool_approval_policies_from_request_context,
     ensure_request_cache,
-    get_bearer_token,
     get_tenant_id,
     get_user_id,
 )
@@ -49,7 +48,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
-from framework.tools.auth import validate_tool_execution_policy
+from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
 from framework.tools.result_summarizers import cache_large_result
@@ -174,29 +173,12 @@ def _require_background_internal_auth(*, operation: str, tool_name: str) -> str:
 
 
 def _require_tool_auth_policy(*, tool_obj: Any, tool_name: str, tool_blocking: bool) -> None:
-    supports_async = tool_obj.supports_async
-    auth = validate_tool_execution_policy(
+    require_tool_runtime_policy(
         tool_name=tool_name,
         auth=tool_obj.auth,
-        supports_async=supports_async,
+        supports_async=tool_obj.supports_async,
+        blocking=tool_blocking,
     )
-    if not tool_blocking and not supports_async:
-        raise ValueError(f"Tool '{tool_name}' does not support async execution; omit blocking=false.")
-    if auth == "user":
-        bearer = get_bearer_token()
-        if not isinstance(bearer, str) or not bearer.strip():
-            raise ValueError(f"Tool '{tool_name}' requires user auth from the active request.")
-        if not tool_blocking:
-            raise ValueError(f"Tool '{tool_name}' requires user auth and cannot run asynchronously.")
-    elif auth == "internal":
-        tenant_id = get_tenant_id()
-        user_id = get_user_id()
-        if not tenant_id or not user_id:
-            raise ValueError(f"Tool '{tool_name}' requires tenant and user context for internal auth.")
-        if not get_internal_api_token():
-            raise ValueError(f"Tool '{tool_name}' requires INTERNAL_API_TOKEN for internal auth.")
-    elif auth not in (None, "service"):
-        raise ValueError(f"Tool '{tool_name}' declares unsupported auth value {auth!r}.")
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:

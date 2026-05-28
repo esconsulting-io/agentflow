@@ -988,6 +988,55 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    persisted_user_parts: list[dict[str, Any]] = []
+
+    async def _capture_user_message(**kwargs):
+        persisted_user_parts.append(kwargs)
+        return 0
+
+    async def _failing_resolve_entities(_context_refs):
+        raise RuntimeError("crm resolver unavailable")
+
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _capture_user_message)
+    monkeypatch.setattr(exec_mod, "resolve_entities", _failing_resolve_entities)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(
+            exec_mod,
+            context_refs=[{"ref_system": "crm", "ref_type": "account", "ref_id": "acct-1"}],
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert len(persisted_user_parts) == 1
+    enrichment_data = persisted_user_parts[0]["enrichment_data"]
+    assert enrichment_data == {
+        "context_warnings": [
+            {
+                "source": "context_refs",
+                "code": "resolution_failed",
+                "message": "Selected context references could not be loaded for this turn.",
+                "requested_count": 1,
+            }
+        ]
+    }
+    turn_input = persisted_user_parts[0]["turn_input"]["content"]
+    assert "<context_loading_warnings>" in turn_input
+    assert "context_refs (resolution_failed)" in turn_input
+    request_context = fake_agent.run_kwargs[0]["request_context"]
+    assert any("context_refs (resolution_failed)" in block for block in request_context.user_prompt_reminder_blocks)
+
+
+@pytest.mark.asyncio
 async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -1332,3 +1381,44 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
 
     assert exc_info.value.status_code == 500
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _CancellingAgent(_FakeAgent):
+        async def run(self, **kwargs):  # noqa: ANN003
+            self.run_kwargs.append(kwargs)
+            raise asyncio.CancelledError()
+            if False:  # pragma: no cover
+                yield None
+
+    start_run_mock = AsyncMock(return_value="run-chat-cancelled")
+    finish_run_mock = AsyncMock(return_value=None)
+    _, release_lock_mock = _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        fake_agent=_CancellingAgent(),
+    )
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run_best_effort", start_run_mock)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+
+    with pytest.raises(asyncio.CancelledError):
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    finish_run_mock.assert_awaited_once_with(
+        run_id="run-chat-cancelled",
+        status="cancelled",
+        error_info={
+            "error_type": "CancelledError",
+            "error_message": "Agent chat request was cancelled.",
+        },
+    )
