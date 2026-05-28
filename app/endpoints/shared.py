@@ -50,6 +50,7 @@ CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
+TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 CONTEXT_REFS_MAX_ITEMS = 25
 CONTEXT_REF_MAX_FIELDS = 12
 CONTEXT_REF_SHORT_FIELD_MAX_CHARS = 64
@@ -323,6 +324,53 @@ def conversation_access_policy_to_grants(
         )
 
     return grants
+
+
+class ToolApprovalPolicyBucket(BaseModel):
+    """OpenAI-style per-tool approval policy filter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_names: list[str]
+
+    @field_validator("tool_names")
+    @classmethod
+    def validate_tool_names(cls, v: list[str]) -> list[str]:
+        tool_names = _validate_optional_id_list(
+            v,
+            "tool_approval_policies.tool_names",
+            max_items=SELECTED_TOOLS_MAX_ITEMS,
+        )
+        if not tool_names:
+            raise ValueError("'tool_approval_policies.tool_names' cannot be empty")
+        return tool_names
+
+
+class ToolApprovalPolicies(BaseModel):
+    """Run-scoped tool approval overrides.
+
+    This mirrors OpenAI MCP ``require_approval`` policy shape, with
+    ``always`` and ``never`` buckets for explicit per-tool overrides.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    always: ToolApprovalPolicyBucket | None = None
+    never: ToolApprovalPolicyBucket | None = None
+
+    @model_validator(mode="after")
+    def validate_no_conflicts(self) -> "ToolApprovalPolicies":
+        if self.always is None and self.never is None:
+            raise ValueError("'tool_approval_policies' must include 'always' or 'never'")
+        always = set(self.always.tool_names if self.always else [])
+        never = set(self.never.tool_names if self.never else [])
+        conflict = always & never
+        if conflict:
+            raise ValueError(f"'tool_approval_policies' has conflicting tool names: {sorted(conflict)}")
+        return self
+
+
+ToolApprovalPoliciesRequest = Literal["always", "never"] | ToolApprovalPolicies
 
 
 def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -862,6 +910,7 @@ class BaseAgentRequest(BaseModel):
 
     # Tool selection (for UI-based tool filtering)
     selected_tools: list[str] | None = None  # List of enabled tool names/IDs
+    tool_approval_policies: ToolApprovalPoliciesRequest | None = None
 
     # Client context
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
@@ -943,8 +992,22 @@ class BaseAgentRequest(BaseModel):
 
     @field_validator("selected_tools")
     @classmethod
-    def validate_selected_tools(cls, v: list[str] | None):
-        return _validate_optional_id_list(v, "selected_tools", max_items=SELECTED_TOOLS_MAX_ITEMS)
+    def validate_tool_filter_lists(cls, v: list[str] | None, info):
+        return _validate_optional_id_list(v, info.field_name, max_items=SELECTED_TOOLS_MAX_ITEMS)
+
+    @field_validator("tool_approval_policies")
+    @classmethod
+    def validate_tool_approval_policy_size(cls, v: ToolApprovalPoliciesRequest | None):
+        if v is None:
+            return None
+        encoded = json.dumps(
+            v if isinstance(v, str) else v.model_dump(exclude_none=True),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        if len(encoded.encode("utf-8")) > TOOL_APPROVAL_POLICIES_MAX_BYTES:
+            raise ValueError(f"'tool_approval_policies' cannot exceed {TOOL_APPROVAL_POLICIES_MAX_BYTES} bytes")
+        return v
 
     @field_validator("context_refs")
     @classmethod

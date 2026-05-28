@@ -9,7 +9,9 @@ Uses Python's contextvars for thread-safe, async-safe context propagation.
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+
+from framework.models.approval_models import ApprovalConfig
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ def _validate_required_context_value(value: str | None, field_name: str) -> str:
     return validated
 
 
-def _validate_context_string_list(values: list[str], field_name: str) -> list[str]:
+def _validate_context_string_list(values: Any, field_name: str) -> list[str]:
     """Validate a context allowlist without dropping or repairing entries."""
     if not isinstance(values, list):
         raise ValueError(f"{field_name} must be a list of strings")
@@ -227,7 +229,9 @@ def ensure_request_cache() -> dict[str, Any]:
 _REQUEST_CACHE_KNOWLEDGE_BASES_KEY = "scoped_knowledge_bases"
 _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
-_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY = "approval_bypass_tools"
+_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
+REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
+_TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 
 def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
@@ -288,32 +292,103 @@ def get_artifacts() -> list[str] | None:
     return list(ids) if isinstance(ids, list) else None
 
 
-def set_tool_approval_bypass_allowlist(tool_names: list[str] | None) -> None:
-    """Allow this run to bypass approval for explicitly selected tool names."""
-    cache = ensure_request_cache()
-    if tool_names is None:
-        cache.pop(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY, None)
-        return
-    if not isinstance(tool_names, list):
-        raise ValueError("tool_names must be a list of strings")
+def _tool_approval_policy_names(policy: dict[str, Any], key: Literal["always", "never"]) -> list[str]:
+    if key not in policy:
+        return []
+    values = policy[key]
+    if values is None:
+        raise ValueError(f"tool_approval_policies.{key} must be a list")
+    tool_names = _validate_context_string_list(values, f"tool_approval_policies.{key}")
     if not tool_names:
-        cache.pop(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY, None)
+        raise ValueError(f"tool_approval_policies.{key} cannot be empty")
+    return tool_names
+
+
+def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
+    """Set run-scoped tool approval policy overrides.
+
+    Accepted internal shape mirrors the request contract after endpoint
+    validation has resolved tool ids/names to runtime tool names:
+    - "always" / "never" for every enabled tool.
+    - {"always": [...], "never": [...]} for per-tool overrides.
+    """
+    cache = ensure_request_cache()
+    if policy is None:
+        cache.pop(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, None)
         return
 
-    cache[_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY] = _validate_context_string_list(tool_names, "tool_names")
+    if isinstance(policy, str):
+        if policy not in {"always", "never"}:
+            raise ValueError("tool approval policy must be 'always' or 'never'")
+        cache[_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY] = policy
+        return
+
+    if not isinstance(policy, dict):
+        raise ValueError("tool approval policy must be a string, object, or None")
+
+    unsupported_keys = sorted(repr(key) for key in policy if key not in _TOOL_APPROVAL_POLICY_KEYS)
+    if unsupported_keys:
+        raise ValueError(f"tool approval policy has unsupported keys: {', '.join(unsupported_keys)}")
+
+    always_require_approval = _tool_approval_policy_names(policy, "always")
+    never_require_approval = _tool_approval_policy_names(policy, "never")
+    if not always_require_approval and not never_require_approval:
+        raise ValueError("tool approval policy must include at least one tool name")
+    conflict = set(always_require_approval) & set(never_require_approval)
+    if conflict:
+        raise ValueError(f"tool approval policy has conflicting tool names: {sorted(conflict)}")
+
+    context_policy: dict[str, list[str]] = {}
+    if always_require_approval:
+        context_policy["always"] = always_require_approval
+    if never_require_approval:
+        context_policy["never"] = never_require_approval
+    cache[_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY] = context_policy
 
 
-def should_bypass_tool_approval(tool_name: str) -> bool:
-    """Return whether the current run may bypass approval for ``tool_name``."""
+def bind_tool_approval_policies_from_request_context(request_context: Any) -> None:
+    """Restore serialized approval policy overrides carried by background jobs."""
+    if hasattr(request_context, REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY):
+        set_tool_approval_policies(getattr(request_context, REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
+        return
+    if not isinstance(request_context, dict):
+        return
+    if REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY not in request_context:
+        return
+    set_tool_approval_policies(request_context.get(REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
+
+
+def get_tool_approval_policy(tool_name: str) -> str | None:
+    """Return the run-scoped approval policy for ``tool_name`` if one exists."""
     validated_tool_name = _validate_required_context_value(tool_name, "tool_name")
 
     cache = current_request_cache.get()
     if cache is None:
-        return False
-    tool_names = cache.get(_REQUEST_CACHE_APPROVAL_BYPASS_TOOLS_KEY)
-    if not isinstance(tool_names, list):
-        return False
-    return validated_tool_name in tool_names
+        return None
+    policy = cache.get(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY)
+    if isinstance(policy, str):
+        return policy if policy in {"always", "never"} else None
+    if not isinstance(policy, dict):
+        return None
+    never = policy.get("never")
+    if isinstance(never, list) and validated_tool_name in never:
+        return "never"
+    always = policy.get("always")
+    if isinstance(always, list) and validated_tool_name in always:
+        return "always"
+    return None
+
+
+def apply_tool_approval_policy(tool_name: str, approval_config: ApprovalConfig | None) -> ApprovalConfig | None:
+    """Apply request-scoped approval policy to a tool's default/agent config."""
+    policy = get_tool_approval_policy(tool_name)
+    if policy == "never":
+        return None
+    if policy == "always":
+        if approval_config is not None:
+            return approval_config.model_copy(update={"enabled": True})
+        return ApprovalConfig.model_validate({"enabled": True})
+    return approval_config
 
 
 def set_personalization(data: dict[str, Any] | None) -> None:
@@ -339,7 +414,7 @@ def get_memory_policy() -> dict[str, Any] | None:
 def _clear_request_scoped_state() -> None:
     """Reset data that must not leak between request roots."""
     current_agent_name.set(None)
-    # Includes run-scoped KB, skill, artifact, and approval-bypass filters.
+    # Includes run-scoped KB, skill, artifact, and approval policy filters.
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)

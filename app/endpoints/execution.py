@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime, timezone
 import re
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
@@ -88,6 +88,7 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_personalization,
     set_skills,
+    set_tool_approval_policies,
 )
 from framework.database.base import AGENT_TEXT_PART_TYPE, CONVERSATION_RUN_TERMINAL_STATUSES, ConversationData
 from framework.database.connection import get_database
@@ -788,6 +789,75 @@ def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | 
 
 def _is_system_chat_origin(origin_type: str | None) -> bool:
     return origin_type == SYSTEM_CHAT_ORIGIN_TYPE
+
+
+class _ToolCatalogResolver(Protocol):
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]: ...
+
+
+def _resolve_policy_tool_names(
+    tool_catalog: _ToolCatalogResolver, tool_names: list[str], *, field_name: str
+) -> set[str]:
+    resolved: set[str] = set()
+    unresolved: list[str] = []
+    for tool_name in tool_names:
+        names = tool_catalog.resolve_selected_tool_names([tool_name])
+        if not names:
+            unresolved.append(tool_name)
+        resolved.update(names)
+    if unresolved:
+        raise HTTPException(status_code=400, detail=f"{field_name} contains unknown tools: {sorted(unresolved)}")
+    return resolved
+
+
+def _bind_tool_approval_policies(
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: Auth0User,
+) -> str | dict[str, list[str]] | None:
+    policy = request.tool_approval_policies
+    if policy is None:
+        return None
+    if current_user.principal_type != "machine":
+        raise HTTPException(
+            status_code=403,
+            detail="tool_approval_policies can only be set by trusted workflow execution.",
+        )
+    if isinstance(policy, str):
+        set_tool_approval_policies(policy)
+        return policy
+
+    selected_tool_names = tool_catalog.resolve_selected_tool_names(request.selected_tools)
+    always_require_approval = _resolve_policy_tool_names(
+        tool_catalog,
+        policy.always.tool_names if policy.always else [],
+        field_name="tool_approval_policies.always.tool_names",
+    )
+    never_require_approval = _resolve_policy_tool_names(
+        tool_catalog,
+        policy.never.tool_names if policy.never else [],
+        field_name="tool_approval_policies.never.tool_names",
+    )
+    conflict = always_require_approval & never_require_approval
+    if conflict:
+        raise HTTPException(
+            status_code=400,
+            detail=f"tool_approval_policies contains conflicting tools: {sorted(conflict)}",
+        )
+    unavailable_tools = (always_require_approval | never_require_approval) - selected_tool_names
+    if unavailable_tools:
+        raise HTTPException(
+            status_code=400,
+            detail=f"tool_approval_policies can only reference enabled tools: {sorted(unavailable_tools)}",
+        )
+
+    resolved_policy: dict[str, list[str]] = {}
+    if always_require_approval:
+        resolved_policy["always"] = sorted(always_require_approval)
+    if never_require_approval:
+        resolved_policy["never"] = sorted(never_require_approval)
+    set_tool_approval_policies(resolved_policy)
+    return resolved_policy
 
 
 def _conversation_needs_auto_title(conversation: Any) -> bool:
@@ -2236,6 +2306,7 @@ async def chat_with_agent(
             set_artifacts(request.artifacts)
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)
+        tool_approval_policy_context = _bind_tool_approval_policies(agent, request, current_user)
 
         # Prime per-tenant artifact-type cache so streaming middleware
         # buffers tenant-created XML tags. Defaults stay available on failure.
@@ -2302,6 +2373,8 @@ async def chat_with_agent(
             is_new_conversation=is_new_conversation,
             origin_type=origin_type,
         )
+        if tool_approval_policy_context is not None:
+            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         _persisted_conversation_id = conversation_id
 
         kwargs = _build_runtime_kwargs(
@@ -3058,6 +3131,7 @@ async def run_sub_agent_directly(
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
+        tool_approval_policy_context = _bind_tool_approval_policies(sub_agent, request, current_user)
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
@@ -3080,6 +3154,8 @@ async def run_sub_agent_directly(
             context_refs_failure_label="Direct sub-agent context reference resolution",
             log_label="direct sub-agent",
         )
+        if tool_approval_policy_context is not None:
+            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         kwargs = _build_runtime_kwargs(
             request,
             # Pass through capability overrides so the

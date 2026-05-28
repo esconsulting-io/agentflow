@@ -9,6 +9,8 @@ Usage:
 """
 
 from framework.context.tool_context import (
+    apply_tool_approval_policy,
+    bind_tool_approval_policies_from_request_context,
     clear_context,
     get_agent_id,
     get_agent_name,
@@ -16,6 +18,7 @@ from framework.context.tool_context import (
     get_is_tenant_admin,
     get_tenant_context,
     get_tenant_id,
+    get_tool_approval_policy,
     get_user_id,
     set_agent_id,
     set_agent_name,
@@ -23,8 +26,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_is_tenant_admin,
     set_tenant_context,
-    set_tool_approval_bypass_allowlist,
-    should_bypass_tool_approval,
+    set_tool_approval_policies,
 )
 
 __all__ = [
@@ -40,8 +42,10 @@ __all__ = [
     "set_agent_name",
     "get_is_tenant_admin",
     "set_is_tenant_admin",
-    "set_tool_approval_bypass_allowlist",
-    "should_bypass_tool_approval",
+    "set_tool_approval_policies",
+    "bind_tool_approval_policies_from_request_context",
+    "get_tool_approval_policy",
+    "apply_tool_approval_policy",
     "clear_context",
     "set_full_context",
 ]

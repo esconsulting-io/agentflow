@@ -25,6 +25,7 @@ class RuntimeContext:
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
     browser_location: dict[str, Any] | None = None
+    tool_approval_policies: str | dict[str, list[str]] | None = None
     sub_agent_model: str | None = None
     sub_agent_reasoning_effort: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -49,6 +50,7 @@ class RuntimeContext:
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
+        self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
         self.sub_agent_reasoning_effort = _optional_string(
             self.sub_agent_reasoning_effort,
@@ -108,6 +110,7 @@ class RuntimeContext:
             "prompt_configs",
             "memory_policy",
             "browser_location",
+            "tool_approval_policies",
             "sub_agent_model",
             "sub_agent_reasoning_effort",
             "prompt_block_overrides",
@@ -228,6 +231,34 @@ def _optional_mapping_copy(value: Any, field_name: str) -> dict[str, Any] | None
     return copied or None
 
 
+def _tool_approval_policies(value: Any) -> str | dict[str, list[str]] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value not in {"always", "never"}:
+            raise ValueError("Runtime context field 'tool_approval_policies' must be 'always' or 'never'")
+        return value
+    raw = _mapping_copy(value, "tool_approval_policies")
+    unsupported = sorted(set(raw) - {"always", "never"})
+    if unsupported:
+        raise ValueError(
+            "Runtime context field 'tool_approval_policies' has unsupported keys: " + ", ".join(unsupported)
+        )
+    policy: dict[str, list[str]] = {}
+    for key in ("always", "never"):
+        if key not in raw:
+            continue
+        policy[key] = _exact_string_list(raw[key], f"tool_approval_policies.{key}")
+    if not policy:
+        raise ValueError("Runtime context field 'tool_approval_policies' must include 'always' or 'never'")
+    conflicts = sorted(set(policy.get("always", [])) & set(policy.get("never", [])))
+    if conflicts:
+        raise ValueError(
+            "Runtime context field 'tool_approval_policies' has conflicting tool names: " + ", ".join(conflicts)
+        )
+    return policy
+
+
 def _nested_mapping_copy(value: Any, field_name: str) -> dict[str, dict[str, Any]]:
     raw = _mapping_copy(value, field_name)
     nested: dict[str, dict[str, Any]] = {}
@@ -283,6 +314,23 @@ def _clean_string_list(values: list[Any] | None, field_name: str) -> list[str]:
         if stripped:
             cleaned.append(stripped)
     return cleaned
+
+
+def _exact_string_list(values: Any, field_name: str) -> list[str]:
+    if not isinstance(values, list):
+        raise ValueError(f"Runtime context field '{field_name}' must be a list")
+    names: list[str] = []
+    for index, value in enumerate(values):
+        if not isinstance(value, str):
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' must be a string")
+        if not value:
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot be empty")
+        if value != value.strip():
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot include surrounding whitespace")
+        names.append(value)
+    if not names:
+        raise ValueError(f"Runtime context field '{field_name}' cannot be empty")
+    return names
 
 
 __all__ = ["RuntimeContext"]

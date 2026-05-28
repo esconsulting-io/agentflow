@@ -19,6 +19,14 @@ TEST_USER = Auth0User(
     name="Prompt Tester",
 )
 
+TEST_MACHINE = Auth0User(
+    auth0_user_id="test-user",
+    tenant_name="syncly",
+    name="Syncly API",
+    principal_type="machine",
+    token_scopes=["agentflow:agent:chat"],
+)
+
 
 class _FakeAgent:
     def __init__(self) -> None:
@@ -265,6 +273,119 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
     assert exc_info.value.status_code == 409
     assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail
     release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.context.tool_context import clear_context, get_tool_approval_policy
+
+    class _ApprovalPolicyAgent(_FakeAgent):
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+            available_tools = {"send_slack_dm", "send_slack_message"}
+            if selected_tools is None:
+                return available_tools
+            return {tool for tool in selected_tools if tool in available_tools}
+
+        async def run(self, **kwargs):  # noqa: ANN003
+            self.run_kwargs.append(kwargs)
+            self.policy_checks = {
+                "send_slack_dm": get_tool_approval_policy("send_slack_dm"),
+                "send_slack_message": get_tool_approval_policy("send_slack_message"),
+            }
+            if False:
+                yield None
+            return
+
+    fake_agent = _ApprovalPolicyAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    try:
+        response = await exec_mod.chat_with_agent(
+            _build_request(
+                exec_mod,
+                selected_tools=["send_slack_dm", "send_slack_message"],
+                tool_approval_policies={
+                    "never": {"tool_names": ["send_slack_dm"]},
+                    "always": {"tool_names": ["send_slack_message"]},
+                },
+            ),
+            id="AnyAgent",
+            current_user=TEST_MACHINE,
+            credentials=None,
+        )
+    finally:
+        clear_context()
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert fake_agent.policy_checks == {
+        "send_slack_dm": "never",
+        "send_slack_message": "always",
+    }
+
+
+@pytest.mark.asyncio
+async def test_user_chat_cannot_set_tool_approval_policies(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.context.tool_context import clear_context
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await exec_mod.chat_with_agent(
+                _build_request(
+                    exec_mod,
+                    selected_tools=["send_slack_dm"],
+                    tool_approval_policies="never",
+                ),
+                id="AnyAgent",
+                current_user=TEST_USER,
+                credentials=None,
+            )
+    finally:
+        clear_context()
+
+    assert exc_info.value.status_code == 403
+    assert fake_agent.run_kwargs == []
+
+
+@pytest.mark.asyncio
+async def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.context.tool_context import clear_context
+
+    class _ApprovalAgent(_FakeAgent):
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+            available_tools = {"send_slack_dm", "send_slack_message"}
+            if selected_tools is None:
+                return available_tools
+            return {tool for tool in selected_tools if tool in available_tools}
+
+    fake_agent = _ApprovalAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await exec_mod.chat_with_agent(
+                _build_request(
+                    exec_mod,
+                    selected_tools=["send_slack_dm"],
+                    tool_approval_policies={
+                        "always": {"tool_names": ["send_slack_message"]},
+                    },
+                ),
+                id="AnyAgent",
+                current_user=TEST_MACHINE,
+                credentials=None,
+            )
+    finally:
+        clear_context()
+
+    assert exc_info.value.status_code == 400
+    assert "enabled tools" in exc_info.value.detail
+    assert fake_agent.run_kwargs == []
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tool_approval_bypass_allowlist
+from framework.context.tool_context import clear_context, set_tool_approval_policies
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
@@ -86,6 +86,18 @@ def _approval_calc_tool() -> Tool:
     )
 
 
+def _approval_optional_tool() -> Tool:
+    async def approval_optional(a: int, b: int) -> int:
+        return a + b
+
+    return Tool(
+        name="approval_optional",
+        description="approval optional",
+        func=approval_optional,
+        approval_config=None,
+    )
+
+
 @pytest.mark.asyncio
 async def test_tool_emits_approval_required_and_waits():
     t = _approval_calc_tool()
@@ -139,9 +151,9 @@ async def test_tool_emits_approval_required_and_waits():
 
 
 @pytest.mark.asyncio
-async def test_tool_bypasses_approval_when_current_run_allowlists_tool():
+async def test_tool_skips_approval_when_current_run_policy_is_never():
     clear_context()
-    set_tool_approval_bypass_allowlist(["approval_calc"])
+    set_tool_approval_policies({"never": ["approval_calc"]})
     t = _approval_calc_tool()
 
     try:
@@ -149,8 +161,40 @@ async def test_tool_bypasses_approval_when_current_run_allowlists_tool():
     finally:
         clear_context()
 
-    assert any(event.type == EventType.APPROVAL_BYPASSED for event in events)
     assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
+    result_delta = next(event for event in events if event.type == EventType.DELTA)
+    assert result_delta.content == 5
+
+
+@pytest.mark.asyncio
+async def test_tool_requires_approval_when_current_run_policy_is_always():
+    clear_context()
+    set_tool_approval_policies({"always": ["approval_optional"]})
+    t = _approval_optional_tool()
+
+    try:
+        agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+        approval_event = None
+        async for ev in agen:
+            if ev.type == EventType.APPROVAL_REQUIRED:
+                approval_event = ev
+                break
+
+        assert approval_event is not None
+        req_id = approval_event.content.get("id")
+        assert req_id is not None
+
+        await get_approval_manager().respond_to_approval(
+            req_id,
+            status=ApprovalStatus.APPROVED,
+            approver_id="tester",
+        )
+        events = [approval_event]
+        async for ev in agen:
+            events.append(ev)
+    finally:
+        clear_context()
+
     result_delta = next(event for event in events if event.type == EventType.DELTA)
     assert result_delta.content == 5
 

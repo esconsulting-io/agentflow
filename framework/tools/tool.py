@@ -25,7 +25,11 @@ import uuid
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import get_user_id, should_bypass_tool_approval
+from framework.context.tool_context import (
+    apply_tool_approval_policy,
+    bind_tool_approval_policies_from_request_context,
+    get_user_id,
+)
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
@@ -754,13 +758,14 @@ class Tool(Executable):
         Overrides the base Executable.run() method to provide enhanced metadata
         that includes inferred content_type and explicit icon_color.
         """
+        bind_tool_approval_policies_from_request_context(kwargs.get("request_context"))
+
         # Create enhanced metadata if not provided
         if metadata is None:
             additional: dict[str, Any] = {}
             override = kwargs.get("approval_config_override", _UNSET)
-            needs_approval = (
-                self.requires_approval() if override is _UNSET else (override is not None and override.enabled)
-            )
+            effective_config = self._effective_approval_config(override)
+            needs_approval = bool(effective_config and effective_config.enabled)
             if needs_approval:
                 additional["require_approval"] = True
             metadata = EventMetadata(
@@ -1146,6 +1151,15 @@ class Tool(Executable):
         except (TypeError, ValueError):
             return None
 
+    def _effective_approval_config(
+        self,
+        approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
+    ) -> ApprovalConfig | None:
+        effective_config: ApprovalConfig | None = (
+            self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
+        )
+        return apply_tool_approval_policy(self.name, effective_config)
+
     async def _handle_approval_workflow(
         self,
         validated_args: dict[str, Any],
@@ -1159,37 +1173,8 @@ class Tool(Executable):
                 agent_tools junction table. When provided (including None),
                 it takes priority over self.approval_config.
         """
-        effective_config: ApprovalConfig | None = (
-            self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
-        )
+        effective_config = self._effective_approval_config(approval_config_override)
         if not (effective_config and effective_config.enabled):
-            return
-
-        if should_bypass_tool_approval(self.name):
-            yield Event(
-                type=EventType.APPROVAL_BYPASSED,
-                call_id=context.call_id,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                content={
-                    "tool_name": self.name,
-                    "reason": "Tool was explicitly selected by a workflow node",
-                    "arguments": dict(validated_args),
-                },
-                metadata=EventMetadata(
-                    icon=self.icon or getattr(self, "_default_icon", None),
-                    display_name=self.label or self.name,
-                    description="Approval bypassed by workflow configuration",
-                    content_type="approval",
-                    icon_color=self.icon_color,
-                    animation_type=self.animation_type,
-                    show_prompt_to_user=self.show_prompt_to_user,
-                    show_in_timeline=self.show_in_timeline,
-                    show_in_panel=self.show_in_panel,
-                    source_type=self.source_type,
-                ),
-                seq=context.next_seq(),
-            )
             return
 
         mgr = get_approval_manager()

@@ -7,6 +7,7 @@ external services or databases.
 
 from unittest.mock import Mock
 
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
@@ -181,10 +182,10 @@ class TestAgentSelectedToolResolution:
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
 
-    def test_resolves_all_sentinel_to_runtime_names(self):
+    def test_selected_tools_does_not_support_all_sentinel(self):
         resolved_names = self.agent.resolve_selected_tool_names(["all"])
 
-        assert resolved_names == {"search_web", "send_slack_message", "list_tasks"}
+        assert resolved_names == set()
 
 
 @pytest.mark.unit
@@ -280,6 +281,58 @@ class TestBaseAgentRequestModel:
 
         request = BaseAgentRequest(**request_data)
         assert request.selected_tools == []
+
+    def test_base_agent_request_accepts_tool_approval_policies(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-123",
+            tool_approval_policies={
+                "always": {"tool_names": ["send_slack_message"]},
+                "never": {"tool_names": ["send_slack_dm"]},
+            },
+        )
+
+        assert request.tool_approval_policies is not None
+        assert request.tool_approval_policies.always.tool_names == ["send_slack_message"]
+        assert request.tool_approval_policies.never.tool_names == ["send_slack_dm"]
+
+    def test_base_agent_request_accepts_global_tool_approval_policy(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-123",
+            tool_approval_policies="never",
+        )
+
+        assert request.tool_approval_policies == "never"
+
+    def test_base_agent_request_rejects_empty_tool_approval_policy_object(self):
+        with pytest.raises(ValidationError):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                tool_approval_policies={},
+            )
+
+    def test_base_agent_request_requires_tool_names_for_policy_bucket(self):
+        with pytest.raises(ValidationError):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                tool_approval_policies={"never": {}},
+            )
+
+    def test_base_agent_request_rejects_empty_tool_names_for_policy_bucket(self):
+        with pytest.raises(ValidationError):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                tool_approval_policies={"never": {"tool_names": []}},
+            )
 
     def test_base_agent_request_selected_tools_validation(self):
         """Test BaseAgentRequest validates selected_tools as list of strings."""

@@ -719,8 +719,6 @@ class Agent(PromptMixin, Executable):
         if selected_tools is not None:
             if not selected_tools:
                 return []
-            if "all" in selected_tools:
-                return self.tool_definitions
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
         return self.tool_definitions
 

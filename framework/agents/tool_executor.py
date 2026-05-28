@@ -17,7 +17,14 @@ from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cach
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import ensure_request_cache, get_bearer_token, get_tenant_id, get_user_id
+from framework.context.tool_context import (
+    apply_tool_approval_policy,
+    bind_tool_approval_policies_from_request_context,
+    ensure_request_cache,
+    get_bearer_token,
+    get_tenant_id,
+    get_user_id,
+)
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -439,6 +446,7 @@ class ToolExecutor:
         self._presence_penalty_override = presence_penalty
         self._reasoning_effort = reasoning_effort
         self._request_context = request_context
+        bind_tool_approval_policies_from_request_context(request_context)
 
         if isinstance(context.conversation_history_seq_map, list) and len(context.conversation_history_seq_map) != len(
             context.conversation_history
@@ -984,7 +992,10 @@ class ToolExecutor:
             if not tool_blocking and tool_obj is not None:
                 extra_additional_data: dict[str, Any] | None = None
                 if not is_sub_agent:
-                    effective_approval = self.tool_manager.get_effective_approval_config(tool_name)
+                    effective_approval = apply_tool_approval_policy(
+                        tool_name,
+                        self.tool_manager.get_effective_approval_config(tool_name),
+                    )
                     if effective_approval and effective_approval.enabled:
                         extra_additional_data = {"require_approval": True}
                 existing_result = await self._resume_existing_non_blocking(
@@ -1229,7 +1240,10 @@ class ToolExecutor:
             elif tool_obj is not None:
                 if not tool_blocking:
                     _extra_data: dict[str, Any] | None = None
-                    _effective_approval = self.tool_manager.get_effective_approval_config(tool_name)
+                    _effective_approval = apply_tool_approval_policy(
+                        tool_name,
+                        self.tool_manager.get_effective_approval_config(tool_name),
+                    )
                     if _effective_approval and _effective_approval.enabled:
                         _extra_data = {"require_approval": True}
                     final_result = await self._dispatch_non_blocking(

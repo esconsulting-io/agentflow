@@ -6,6 +6,7 @@ import pytest
 
 from framework.context.tool_context import (
     AuthPrincipal,
+    bind_tool_approval_policies_from_request_context,
     clear_context,
     get_agent_id,
     get_agent_name,
@@ -18,6 +19,7 @@ from framework.context.tool_context import (
     get_personalization,
     get_skills,
     get_tenant_context,
+    get_tool_approval_policy,
     set_agent_id,
     set_agent_name,
     set_artifacts,
@@ -29,10 +31,10 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
     set_tenant_context,
-    set_tool_approval_bypass_allowlist,
-    should_bypass_tool_approval,
+    set_tool_approval_policies,
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
+from framework.execution.runtime_context import RuntimeContext
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -228,16 +230,48 @@ def test_clear_context_resets_agent_name():
     assert get_agent_name() is None
 
 
-def test_tool_approval_bypass_allowlist_rejects_malformed_names():
-    with pytest.raises(ValueError, match="tool_names\\[\\] cannot include leading or trailing whitespace"):
-        set_tool_approval_bypass_allowlist([" approval_calc "])
+def test_tool_approval_policies_reject_malformed_names():
+    with pytest.raises(
+        ValueError,
+        match="tool_approval_policies.never\\[\\] cannot include leading or trailing whitespace",
+    ):
+        set_tool_approval_policies({"never": [" approval_calc "]})
 
 
-def test_should_bypass_tool_approval_uses_exact_name():
-    set_tool_approval_bypass_allowlist(["approval_calc"])
+def test_tool_approval_policies_reject_null_bucket_values():
+    with pytest.raises(ValueError, match="tool_approval_policies.never must be a list"):
+        set_tool_approval_policies({"never": None})
 
-    assert should_bypass_tool_approval("approval_calc") is True
-    assert should_bypass_tool_approval("other_tool") is False
+
+def test_tool_approval_policies_reject_empty_bucket_values():
+    with pytest.raises(ValueError, match="tool_approval_policies.never cannot be empty"):
+        set_tool_approval_policies({"never": []})
+
+
+def test_tool_approval_policies_reject_unknown_keys():
+    with pytest.raises(ValueError, match="unsupported keys"):
+        set_tool_approval_policies({"sometimes": ["approval_calc"]})
+
+
+def test_tool_approval_policies_reject_empty_object_policy():
+    with pytest.raises(ValueError, match="tool approval policy must include at least one tool name"):
+        set_tool_approval_policies({})
+
+
+def test_tool_approval_policies_use_exact_name():
+    set_tool_approval_policies({"never": ["approval_calc"], "always": ["send_email"]})
+
+    assert get_tool_approval_policy("approval_calc") == "never"
+    assert get_tool_approval_policy("send_email") == "always"
+    assert get_tool_approval_policy("other_tool") is None
+
+
+def test_tool_approval_policies_bind_from_runtime_context():
+    request_context = RuntimeContext(tool_approval_policies={"never": ["approval_calc"]})
+
+    bind_tool_approval_policies_from_request_context(request_context)
+
+    assert get_tool_approval_policy("approval_calc") == "never"
 
 
 def test_run_scoped_catalog_allowlists_require_exact_strings():

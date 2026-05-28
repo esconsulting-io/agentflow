@@ -63,6 +63,16 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     assert context.agent_response_preferences == {"voice": "warm"}
 
 
+def test_runtime_context_serializes_tool_approval_policies():
+    context = RuntimeContext(tool_approval_policies={"never": ["send_slack_dm"]})
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["tool_approval_policies"] == {"never": ["send_slack_dm"]}
+    assert restored.tool_approval_policies == {"never": ["send_slack_dm"]}
+
+
 def test_runtime_context_from_payload_rejects_non_boolean_manager_flag():
     with pytest.raises(ValueError, match="user_is_manager.*boolean"):
         RuntimeContext.from_payload({"user_is_manager": "true"})
@@ -87,6 +97,19 @@ def test_runtime_context_from_payload_rejects_malformed_nested_values():
 
     with pytest.raises(ValueError, match="user_prompt_prefix_blocks.*string"):
         RuntimeContext.from_payload({"user_prompt_prefix_blocks": ["<context>ok</context>", 123]})
+
+    with pytest.raises(ValueError, match="tool_approval_policies.always.*surrounding whitespace"):
+        RuntimeContext.from_payload({"tool_approval_policies": {"always": [" send_slack_dm "]}})
+
+    with pytest.raises(ValueError, match="tool_approval_policies.*conflicting tool names"):
+        RuntimeContext.from_payload(
+            {
+                "tool_approval_policies": {
+                    "always": ["send_slack_dm"],
+                    "never": ["send_slack_dm"],
+                }
+            }
+        )
 
 
 def test_runtime_context_constructor_enforces_same_contract():
