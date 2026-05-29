@@ -279,11 +279,11 @@ class TestAPIEndpointToolSelection:
         assert "stream" not in kwargs
         assert "verbose" not in kwargs
 
-    def test_request_without_selected_tools_backward_compatible(self):
-        """Test that requests without selected_tools work unchanged."""
+    def test_request_without_selected_tools_uses_default_tool_catalog(self):
+        """Test that omitted selected_tools means the default all-tools catalog."""
         from framework.utils.kwargs_utils import build_execution_kwargs
 
-        # Create request without selected tools (old style)
+        # Create request without selected tools: this is the default all-tools contract.
         request_data = {
             "message": "Test message",
             "conversation_id": RealTestDataFactory.create_unique_id("conv"),

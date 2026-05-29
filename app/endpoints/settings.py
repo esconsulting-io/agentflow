@@ -14,7 +14,7 @@ from pydantic import BaseModel, field_validator
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.personalization import validate_personalization_update
-from framework.services.settings_service import get_settings_service, normalize_model_settings
+from framework.services.settings_service import get_settings_service, normalize_model_settings, validate_tool_settings
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -36,18 +36,24 @@ class SettingsUpdateRequest(BaseModel):
     @field_validator("settings")
     @classmethod
     def validate_settings(cls, settings: dict[str, Any]) -> dict[str, Any]:
-        normalized = dict(settings)
+        validated = dict(settings)
         model_settings = settings.get("model")
         if model_settings is not None:
             if not isinstance(model_settings, dict):
                 raise ValueError("'settings.model' must be an object")
-            normalized["model"] = normalize_model_settings(model_settings, strict=True)
+            validated["model"] = normalize_model_settings(model_settings, strict=True)
 
         personalization = settings.get("personalization")
         if personalization is not None:
-            normalized["personalization"] = validate_personalization_update(personalization)
+            validated["personalization"] = validate_personalization_update(personalization)
 
-        return normalized
+        tool_settings = settings.get("tools")
+        if tool_settings is not None:
+            if not isinstance(tool_settings, dict):
+                raise ValueError("'settings.tools' must be an object")
+            validated["tools"] = validate_tool_settings(tool_settings)
+
+        return validated
 
 
 @router.get("", response_model=SettingsResponse)
