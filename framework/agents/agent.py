@@ -719,6 +719,9 @@ class Agent(PromptMixin, Executable):
         if selected_tools is not None:
             if not selected_tools:
                 return []
+            unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
+            if unresolved:
+                raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
             return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
         return self.tool_definitions
 

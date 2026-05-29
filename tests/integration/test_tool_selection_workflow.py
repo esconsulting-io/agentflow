@@ -231,8 +231,8 @@ class TestToolSelectionWorkflow:
         assert len(captured_calls) == 1
 
     @pytest.mark.asyncio
-    async def test_agent_ignores_invalid_tool_selections(self):
-        """Test that agent ignores invalid tool names/IDs gracefully."""
+    async def test_agent_rejects_invalid_tool_selections(self):
+        """Test that selected-tool entries outside the registered catalog fail fast."""
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
             conversation_id=self.factory.create_unique_id("conv"),
@@ -240,34 +240,13 @@ class TestToolSelectionWorkflow:
             conversation_history=[],
         )
 
-        captured_calls = []
-
-        async def mock_chat(*_args, **kwargs):
-            captured_calls.append(kwargs)
-            tools = kwargs.get("tools", [])
-            tool_names = [tool["function"]["name"] for tool in tools]
-
-            # Should only have search_web (valid tool)
-            assert len(tools) == 1
-            assert "search_web" in tool_names
-
-            yield Event.delta(
-                call_id=context.call_id,
-                content="Using valid tool only.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-            )
-
-        with patch.object(self.agent, "chat", mock_chat):
-            # Mix valid and invalid tool selections
-            selected_tools = ["search_web", "nonexistent_tool", "another_invalid"]
-            events = []
-
+        selected_tools = ["search_web", "nonexistent_tool", "another_invalid"]
+        with pytest.raises(
+            ValueError,
+            match="Unknown selected_tools entries for agent 'TestAgent': nonexistent_tool, another_invalid",
+        ):
             async for event in self.agent._do(input="Help me search", context=context, selected_tools=selected_tools):
-                events.append(event)
-
-        assert len(events) > 0
-        assert len(captured_calls) == 1
+                pytest.fail(f"Unexpected event before selected_tools validation failed: {event}")
 
 
 @pytest.mark.integration

@@ -88,6 +88,13 @@ class TestToolManagerFiltering:
         result = self.tool_manager.get_filtered_tools(tool_filter=["nonexistent_tool"], format="names")
         assert result == []
 
+    def test_unresolved_tool_filter_entries_returns_unknown_names_once(self):
+        result = self.tool_manager.unresolved_tool_filter_entries(
+            ["tool_0", "tool-id-1", "missing_tool", "missing_tool", "all"]
+        )
+
+        assert result == ["missing_tool", "all"]
+
     def test_get_filtered_tools_openai_format(self):
         """Test filtering tools returns correct OpenAI format."""
         result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0"], format="openai")
@@ -178,14 +185,17 @@ class TestAgentSelectedToolResolution:
             self.agent.tool_manager.register_tool(mock_tool)
 
     def test_resolves_selected_tool_ids_to_runtime_names(self):
-        resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks", "missing-tool"])
+        resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
 
-    def test_selected_tools_does_not_support_all_sentinel(self):
-        resolved_names = self.agent.resolve_selected_tool_names(["all"])
+    def test_rejects_unknown_selected_tool_entries(self):
+        with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': missing-tool"):
+            self.agent.resolve_selected_tool_names(["send-slack-456", "missing-tool"])
 
-        assert resolved_names == set()
+    def test_selected_tools_does_not_support_all_sentinel(self):
+        with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': all"):
+            self.agent.resolve_selected_tool_names(["all"])
 
 
 @pytest.mark.unit

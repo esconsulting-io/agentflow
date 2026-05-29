@@ -35,6 +35,15 @@ class _FakeAgent:
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
+        self.available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
+
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        if selected_tools is None:
+            return set(self.available_tool_names)
+        unresolved = [tool_name for tool_name in selected_tools if tool_name not in self.available_tool_names]
+        if unresolved:
+            raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+        return set(selected_tools)
 
     async def run(
         self,
@@ -209,6 +218,15 @@ def _patch_direct_subagent_lock_dependencies(
     class _FakeSubAgent:
         name = "TestSubAgent"
         _db_agent_id = "sub-agent-db-id"
+        available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
+
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+            if selected_tools is None:
+                return set(self.available_tool_names)
+            unresolved = [tool_name for tool_name in selected_tools if tool_name not in self.available_tool_names]
+            if unresolved:
+                raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+            return set(selected_tools)
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
         return {}, SimpleNamespace(name="ParentAgent")
@@ -339,12 +357,6 @@ async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monke
     from framework.context.tool_context import clear_context, get_tool_approval_policy
 
     class _ApprovalPolicyAgent(_FakeAgent):
-        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
-            available_tools = {"send_slack_dm", "send_slack_message"}
-            if selected_tools is None:
-                return available_tools
-            return {tool for tool in selected_tools if tool in available_tools}
-
         async def run(self, **kwargs):  # noqa: ANN003
             self.run_kwargs.append(kwargs)
             self.policy_checks = {
@@ -410,18 +422,34 @@ async def test_user_chat_cannot_set_tool_approval_policies(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_rejects_unknown_selected_tools_before_agent_run(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(
+                exec_mod,
+                selected_tools=["all"],
+            ),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Unknown selected_tools entries for agent 'TestAgent': all"
+    assert fake_agent.run_kwargs == []
+
+
+@pytest.mark.asyncio
 async def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.context.tool_context import clear_context
 
-    class _ApprovalAgent(_FakeAgent):
-        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
-            available_tools = {"send_slack_dm", "send_slack_message"}
-            if selected_tools is None:
-                return available_tools
-            return {tool for tool in selected_tools if tool in available_tools}
-
-    fake_agent = _ApprovalAgent()
+    fake_agent = _FakeAgent()
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
 
     try:
@@ -478,6 +506,37 @@ async def test_direct_subagent_duplicate_request_returns_409_before_conversation
         message_id="msg-lock",
         ttl_sec=30,
     )
+    resolve_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_rejects_unknown_selected_tools_before_conversation_resolution(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    try_lock_mock, release_lock_mock, resolve_mock = _patch_direct_subagent_lock_dependencies(
+        monkeypatch,
+        exec_mod,
+    )
+    request = exec_mod.SubAgentCallRequest(
+        message="Need earlier context",
+        message_id="msg-lock",
+        stream=False,
+        selected_tools=["all"],
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.run_sub_agent_directly(
+            request,
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Unknown selected_tools entries for agent 'TestSubAgent': all"
+    try_lock_mock.assert_not_awaited()
     resolve_mock.assert_not_awaited()
     release_lock_mock.assert_not_awaited()
 

@@ -862,13 +862,25 @@ class _ToolCatalogResolver(Protocol):
     def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]: ...
 
 
+def _validate_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> None:
+    if request.selected_tools is None or not request.selected_tools:
+        return
+    try:
+        tool_catalog.resolve_selected_tool_names(request.selected_tools)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _resolve_policy_tool_names(
     tool_catalog: _ToolCatalogResolver, tool_names: list[str], *, field_name: str
 ) -> set[str]:
     resolved: set[str] = set()
     unresolved: list[str] = []
     for tool_name in tool_names:
-        names = tool_catalog.resolve_selected_tool_names([tool_name])
+        try:
+            names = tool_catalog.resolve_selected_tool_names([tool_name])
+        except ValueError:
+            names = set()
         if not names:
             unresolved.append(tool_name)
         resolved.update(names)
@@ -2453,6 +2465,7 @@ async def chat_with_agent(
             set_artifacts(request.artifacts)
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)
+        _validate_selected_tools_for_request(agent, request)
         tool_approval_policy_context = _bind_tool_approval_policies(agent, request, current_user)
 
         # Prime per-tenant artifact-type cache so streaming middleware
@@ -3200,6 +3213,8 @@ async def run_sub_agent_directly(
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
         sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
+        _validate_selected_tools_for_request(sub_agent, request)
+        tool_approval_policy_context = _bind_tool_approval_policies(sub_agent, request, current_user)
 
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
@@ -3298,7 +3313,6 @@ async def run_sub_agent_directly(
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
-        tool_approval_policy_context = _bind_tool_approval_policies(sub_agent, request, current_user)
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)

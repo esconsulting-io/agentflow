@@ -384,6 +384,23 @@ class ToolManager:
 
         return self._format_tools(filtered_tools, format=format)
 
+    def unresolved_tool_filter_entries(self, tool_filter: list[str]) -> list[str]:
+        """Return selected-tool entries that do not match a registered tool name or id."""
+        available_selectors: set[str] = set()
+        for tool in self._tools_by_id.values():
+            available_selectors.add(tool.name)
+            tool_id = getattr(tool, "id", None)
+            if isinstance(tool_id, str) and tool_id:
+                available_selectors.add(tool_id)
+
+        unresolved: list[str] = []
+        seen: set[str] = set()
+        for entry in tool_filter:
+            if entry not in available_selectors and entry not in seen:
+                unresolved.append(entry)
+                seen.add(entry)
+        return unresolved
+
     def _format_tools(self, tools: list[Executable], *, format: str) -> list[Any]:
         """Shared formatter used by list_tools and get_filtered_tools.
 
