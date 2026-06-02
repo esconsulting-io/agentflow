@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
 from framework.llm.utils import extract_provider
@@ -250,6 +251,35 @@ class TestKeyCaching:
         # Both caches should be invalidated
         assert ("t1", "openai") not in service._key_cache
         assert "t1" not in service._custom_keys_cache
+
+    async def test_save_tenant_key_integrity_retry_uses_byo_policy_gate(self, service):
+        """Concurrent insert recovery must not bypass BYO readiness validation."""
+        mock_session = MagicMock()
+        select_new_result = MagicMock()
+        select_new_result.scalar_one_or_none.return_value = None
+        select_existing_result = MagicMock()
+        existing_config = SimpleNamespace(provider="openai")
+        select_existing_result.scalar_one.return_value = existing_config
+        mock_session.execute = AsyncMock(side_effect=[select_new_result, select_existing_result])
+        mock_session.commit = AsyncMock(side_effect=[IntegrityError("INSERT", {}, Exception("duplicate key")), None])
+        mock_session.rollback = AsyncMock()
+        mock_session.refresh = AsyncMock()
+        mock_db = MagicMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=mock_session)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        mock_db.async_session_factory.return_value = ctx
+        service._get_encryption = MagicMock()
+        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        service.get_llm_key_mode = AsyncMock(return_value="platform")
+        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+        service._set_tenant_uses_custom_keys_in_session = AsyncMock()
+
+        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+            await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
+
+        assert service._apply_byo_mode_if_policy_ready_in_session.await_count == 2
+        service._set_tenant_uses_custom_keys_in_session.assert_not_awaited()
 
     async def test_delete_tenant_key_invalidates_cache(self, service):
         """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""

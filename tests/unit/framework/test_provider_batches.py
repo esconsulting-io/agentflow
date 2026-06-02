@@ -29,12 +29,11 @@ async def test_validate_provider_batch_request_resolves_tenant_model_without_fal
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, use_case: str, allow_fallback: bool):
+    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
         calls.append(
             {
                 "tenant_id": tenant_id,
                 "model": model,
-                "use_case": use_case,
                 "allow_fallback": allow_fallback,
             }
         )
@@ -58,7 +57,6 @@ async def test_validate_provider_batch_request_resolves_tenant_model_without_fal
         {
             "tenant_id": "tenant-a",
             "model": "tenant-default-model",
-            "use_case": "sentiment",
             "allow_fallback": False,
         }
     ]
@@ -69,12 +67,11 @@ async def test_validate_provider_batch_request_uses_tenant_default_when_model_is
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, use_case: str, allow_fallback: bool):
+    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
         calls.append(
             {
                 "tenant_id": tenant_id,
                 "model": model,
-                "use_case": use_case,
                 "allow_fallback": allow_fallback,
             }
         )
@@ -98,17 +95,15 @@ async def test_validate_provider_batch_request_uses_tenant_default_when_model_is
         {
             "tenant_id": "tenant-a",
             "model": provider_batches.DEFAULT_AGENT_LLM_MODEL,
-            "use_case": "sentiment",
             "allow_fallback": True,
         }
     ]
 
 
 async def test_submit_provider_batch_uses_resolved_tenant_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _resolve_tenant_model(tenant_id: str, model: str, *, use_case: str, allow_fallback: bool):
+    async def _resolve_tenant_model(tenant_id: str, model: str, *, allow_fallback: bool):
         assert tenant_id == "tenant-a"
         assert model == "tenant-default-model"
-        assert use_case == "purpose"
         assert allow_fallback is False
         return SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
 

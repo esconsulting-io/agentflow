@@ -11,22 +11,9 @@ from typing import Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
-    DEFAULT_AUTOCOMPLETE_LLM_MODEL,
-    DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_ENRICHMENT_LLM_MODEL,
-    DEFAULT_PLANNING_LLM_CONFIG,
-    DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
-    DEFAULT_RECOMMENDER_LLM_MODEL,
-    DEFAULT_REFLECTION_LLM_CONFIG,
-    DEFAULT_RERANKER_MODEL,
-    DEFAULT_TITLE_LLM_MODEL,
-    DEFAULT_TOOL_LLM_MODEL,
-    DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
-)
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database._sqlstate import PG_UNDEFINED_COLUMN, PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
@@ -52,7 +39,6 @@ _POLICY_CACHE_MAX = 500
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset({"openai", "anthropic", "google", "xai"})
-PROVIDER_LOCKED_USE_CASES = frozenset({"embedding", "rerank"})
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "openai": frozenset(
         model
@@ -65,37 +51,6 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     ),
 }
 BYOModelCategory = Literal["chat", "embedding", "rerank"]
-DEFAULT_MODELS_BY_USE_CASE: dict[str, str] = {
-    "chat": DEFAULT_AGENT_LLM_MODEL,
-    "agent": DEFAULT_AGENT_LLM_MODEL,
-    "raw_llm": DEFAULT_AGENT_LLM_MODEL,
-    "batch": DEFAULT_AGENT_LLM_MODEL,
-    "label": DEFAULT_AGENT_LLM_MODEL,
-    "extract": DEFAULT_AGENT_LLM_MODEL,
-    "summarize": DEFAULT_AGENT_LLM_MODEL,
-    "conversation_summary": DEFAULT_AGENT_LLM_MODEL,
-    "code_generation": DEFAULT_AGENT_LLM_MODEL,
-    "tool": DEFAULT_TOOL_LLM_MODEL,
-    "sub_agent": DEFAULT_TOOL_LLM_MODEL,
-    "title": DEFAULT_TITLE_LLM_MODEL,
-    "recommendation": DEFAULT_RECOMMENDER_LLM_MODEL,
-    "autocomplete": DEFAULT_AUTOCOMPLETE_LLM_MODEL,
-    "enrichment": DEFAULT_ENRICHMENT_LLM_MODEL,
-    "follow_up_questions": DEFAULT_ENRICHMENT_LLM_MODEL,
-    "query_processing": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
-    "query_rewrite": DEFAULT_AGENT_LLM_MODEL,
-    "planning": str(DEFAULT_PLANNING_LLM_CONFIG["model"]),
-    "reflection": str(DEFAULT_REFLECTION_LLM_CONFIG["model"]),
-    "research_planning": str(DEFAULT_PLANNING_LLM_CONFIG["model"]),
-    "research_reflection": str(DEFAULT_REFLECTION_LLM_CONFIG["model"]),
-    "research_synthesis": DEFAULT_AGENT_LLM_MODEL,
-    "status": DEFAULT_TOOL_LLM_MODEL,
-    "transcript_summary": DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
-    "summarize_transcript": DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL,
-    "embedding": DEFAULT_EMBEDDING_MODEL,
-    "rerank": DEFAULT_RERANKER_MODEL or "",
-    "vision": DEFAULT_AGENT_LLM_MODEL,
-}
 
 
 def byo_model_category(model_id: str) -> BYOModelCategory:
@@ -115,20 +70,11 @@ def is_byo_chat_model(model_id: str) -> bool:
     return byo_model_category(model_id) == "chat"
 
 
-def byo_model_matches_use_case(model_id: str, use_case: str) -> bool:
-    if use_case == "embedding":
-        return is_byo_embedding_model(model_id)
-    if use_case == "rerank":
-        return byo_model_category(model_id) == "rerank"
-    return is_byo_chat_model(model_id)
-
-
 @dataclass(frozen=True)
 class TenantModelPolicy:
     mode: Literal["platform", "byo"]
     configured_providers: frozenset[str]
     allowed_models: frozenset[str]
-    default_models: dict[str, str]
 
     @property
     def uses_byo(self) -> bool:
@@ -242,45 +188,6 @@ class TenantLLMService:
         return validated
 
     @staticmethod
-    def _validate_default_models(default_models: dict[str, str] | None, allowed_models: set[str]) -> dict[str, str]:
-        if not default_models:
-            return {}
-        validated: dict[str, str] = {}
-        for raw_use_case, raw_model in default_models.items():
-            if not isinstance(raw_use_case, str):
-                raise ValueError("Default model use cases must be strings.")
-            if not isinstance(raw_model, str):
-                raise ValueError("Default model ids must be strings.")
-            use_case = raw_use_case
-            model = raw_model
-            if not use_case:
-                raise ValueError("Default model use case cannot be empty.")
-            if not model:
-                raise ValueError("Default model id cannot be empty.")
-            if use_case != use_case.strip():
-                raise ValueError("Default model use case cannot include leading or trailing whitespace.")
-            if model != model.strip():
-                raise ValueError("Default model id cannot include leading or trailing whitespace.")
-            if use_case != use_case.lower():
-                raise ValueError("Default model use case must be lowercase.")
-            if use_case not in DEFAULT_MODELS_BY_USE_CASE:
-                raise ValueError(f"Unsupported default model use case: {use_case!r}")
-            if model not in allowed_models:
-                raise ValueError(f"Default model {model!r} for {use_case!r} must also be in allowed_models")
-            if not byo_model_matches_use_case(model, use_case):
-                raise ValueError(f"Default model {model!r} is not valid for use case {use_case!r}")
-            if use_case in PROVIDER_LOCKED_USE_CASES:
-                expected_provider = get_model_provider(DEFAULT_MODELS_BY_USE_CASE.get(use_case, ""), default="")
-                actual_provider = get_model_provider(model, default="")
-                if expected_provider and actual_provider != expected_provider:
-                    raise ValueError(
-                        f"Default model {model!r} for provider-locked use case {use_case!r} "
-                        f"must use provider {expected_provider!r}"
-                    )
-            validated[use_case] = model
-        return validated
-
-    @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
         stripped = api_key.strip()
         return stripped[-4:] if len(stripped) >= 4 else stripped, hashlib.sha256(stripped.encode()).hexdigest()
@@ -303,7 +210,6 @@ class TenantLLMService:
     ) -> TenantModelPolicy:
         configured_providers: set[str] = set()
         allowed_models: set[str] = set()
-        default_models: dict[str, str] = {}
         for config in configs:
             if str(getattr(config, "key_source", "")) != "tenant":
                 continue
@@ -317,55 +223,21 @@ class TenantLLMService:
             configured_providers.add(provider)
 
             explicit_allowed = config.allowed_models
-            explicit_defaults = config.default_models
             if explicit_allowed is None:
                 explicit_allowed = []
-            if explicit_defaults is None:
-                explicit_defaults = {}
             if not isinstance(explicit_allowed, list):
                 raise ValueError(f"allowed_models for provider {provider!r} must be a list.")
-            if not isinstance(explicit_defaults, dict):
-                raise ValueError(f"default_models for provider {provider!r} must be a mapping.")
 
             provider_allowed = self._validate_model_list(
                 explicit_allowed,
                 provider,
             )
             allowed_models.update(provider_allowed)
-            default_models.update(
-                self._validate_default_models(
-                    explicit_defaults,
-                    set(provider_allowed),
-                )
-            )
-
-        if mode == "byo":
-            sorted_allowed_models = sort_model_ids_for_display(allowed_models)
-            for use_case, platform_default in DEFAULT_MODELS_BY_USE_CASE.items():
-                if not platform_default or use_case in default_models:
-                    continue
-                provider = get_model_provider(platform_default, default="")
-                candidate = next(
-                    (
-                        model
-                        for model in sorted_allowed_models
-                        if get_model_provider(model, default="") == provider
-                        and byo_model_matches_use_case(model, use_case)
-                    ),
-                    None,
-                )
-                if candidate:
-                    default_models[use_case] = candidate
-                elif use_case not in PROVIDER_LOCKED_USE_CASES:
-                    fallback = next((model for model in sorted_allowed_models if is_byo_chat_model(model)), None)
-                    if fallback:
-                        default_models[use_case] = fallback
 
         return TenantModelPolicy(
             mode=mode,
             configured_providers=frozenset(configured_providers),
             allowed_models=frozenset(allowed_models),
-            default_models=default_models,
         )
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
@@ -375,9 +247,8 @@ class TenantLLMService:
         if not any(is_byo_chat_model(model) for model in policy.allowed_models):
             raise ValueError("BYO mode requires at least one chat model in the tenant model allowlist.")
 
-        embedding_default = DEFAULT_MODELS_BY_USE_CASE.get("embedding")
-        if embedding_default:
-            embedding_provider = get_model_provider(embedding_default, default="")
+        if DEFAULT_EMBEDDING_MODEL:
+            embedding_provider = get_model_provider(DEFAULT_EMBEDDING_MODEL, default="")
             has_embedding_model = any(
                 get_model_provider(model, default="") == embedding_provider and is_byo_embedding_model(model)
                 for model in policy.allowed_models
@@ -585,7 +456,7 @@ class TenantLLMService:
                 raise
 
     async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:
-        """Return tenant model policy with BYO allowlists/default mappings."""
+        """Return tenant model policy with BYO allowlists."""
         cached = self._policy_cache.get(tenant_id)
         if cached is not None:
             policy, expiry = cached
@@ -607,7 +478,6 @@ class TenantLLMService:
         tenant_id: str | None,
         model: str,
         *,
-        use_case: str = "chat",
         allow_fallback: bool = True,
         require_vision: bool = False,
     ) -> ResolvedTenantModel:
@@ -616,58 +486,40 @@ class TenantLLMService:
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
         if not tenant_id:
-            return ResolvedTenantModel(
-                model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset(), {})
-            )
+            return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
 
         policy = await self.get_model_policy(tenant_id)
         if not policy.uses_byo:
             return ResolvedTenantModel(model=requested, policy=policy)
 
-        normalized_use_case = use_case.strip().lower() or "chat"
-        if (
-            requested in policy.allowed_models
-            and byo_model_matches_use_case(requested, normalized_use_case)
-            and (not require_vision or supports_vision(requested))
-        ):
+        requested_category = byo_model_category(requested)
+        if requested in policy.allowed_models and (not require_vision or supports_vision(requested)):
             return ResolvedTenantModel(model=requested, policy=policy)
 
         if not allow_fallback:
             raise TenantModelPolicyError(
-                f"Model '{requested}' is not allowed for use case '{normalized_use_case}' in tenant '{tenant_id}'. "
+                f"Model '{requested}' is not allowed in tenant '{tenant_id}'. "
                 "Choose a model from the tenant BYO LLM policy."
             )
 
-        candidates: list[str] = []
-        default_model = policy.default_models.get(normalized_use_case)
-        if normalized_use_case not in PROVIDER_LOCKED_USE_CASES:
-            default_model = default_model or policy.default_models.get("chat")
-        if default_model and byo_model_matches_use_case(default_model, normalized_use_case):
-            candidates.append(default_model)
-        sorted_allowed_models = sort_model_ids_for_display(policy.allowed_models)
-        if normalized_use_case in PROVIDER_LOCKED_USE_CASES:
-            requested_provider = get_model_provider(requested, default="")
-            candidates.extend(
-                model
-                for model in sorted_allowed_models
-                if get_model_provider(model, default="") == requested_provider
-                and byo_model_matches_use_case(model, normalized_use_case)
-            )
-        else:
-            candidates.extend(model for model in sorted_allowed_models if is_byo_chat_model(model))
+        candidates = [
+            candidate
+            for candidate in sort_model_ids_for_display(policy.allowed_models)
+            if byo_model_category(candidate) == requested_category
+        ]
 
         for candidate in candidates:
             if candidate in policy.allowed_models and (not require_vision or supports_vision(candidate)):
                 logger.info(
-                    f"Remapped BYO tenant model for tenant={tenant_id} use_case={normalized_use_case} "
+                    f"Remapped BYO tenant model for tenant={tenant_id} category={requested_category} "
                     f"requested={requested} effective={candidate}"
                 )
                 return ResolvedTenantModel(model=candidate, policy=policy, was_remapped=candidate != requested)
 
         capability_hint = " with vision support" if require_vision else ""
         raise TenantModelPolicyError(
-            f"Tenant '{tenant_id}' is configured for BYO LLMs but has no allowed model{capability_hint} "
-            f"for use case '{normalized_use_case}'."
+            f"Tenant '{tenant_id}' is configured for BYO LLMs but has no allowed {requested_category} model"
+            f"{capability_hint}."
         )
 
     async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
@@ -770,7 +622,6 @@ class TenantLLMService:
         user_id: str,
         model_preferences: dict | None = None,
         allowed_models: list[str] | None = None,
-        default_models: dict[str, str] | None = None,
     ) -> LLMConfigurationModel:
         """
         Save or update tenant API key configuration.
@@ -789,8 +640,6 @@ class TenantLLMService:
         """
         provider = self._normalize_provider(provider)
         normalized_allowed = self._validate_model_list(allowed_models, provider)
-        allowed_for_defaults = set(normalized_allowed)
-        normalized_defaults = self._validate_default_models(default_models, allowed_for_defaults)
         normalized_api_key = api_key.strip()
         if not normalized_api_key:
             raise ValueError("API key cannot be empty.")
@@ -815,7 +664,6 @@ class TenantLLMService:
                 existing.key_source = "tenant"
                 existing.model_preferences = model_preferences
                 existing.allowed_models = normalized_allowed
-                existing.default_models = normalized_defaults
                 existing.key_last_four = key_last_four
                 existing.key_fingerprint = key_fingerprint
                 existing.updated_by_user_id = user_id
@@ -831,7 +679,6 @@ class TenantLLMService:
                     key_source="tenant",
                     model_preferences=model_preferences,
                     allowed_models=normalized_allowed,
-                    default_models=normalized_defaults,
                     key_last_four=key_last_four,
                     key_fingerprint=key_fingerprint,
                     is_active=True,
@@ -846,7 +693,30 @@ class TenantLLMService:
             # remove required chat or embedding coverage.
             await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
 
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            sa.func.lower(LLMConfigurationModel.provider) == provider,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                existing = result.scalar_one()
+                existing.encrypted_api_key = encrypted_key
+                existing.key_source = "tenant"
+                existing.model_preferences = model_preferences
+                existing.allowed_models = normalized_allowed
+                existing.key_last_four = key_last_four
+                existing.key_fingerprint = key_fingerprint
+                existing.updated_by_user_id = user_id
+                existing.is_active = True
+                existing.provider = provider
+                await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+                await session.commit()
             await session.refresh(existing)
             self._invalidate_tenant_policy_cache(tenant_id)
             return existing
@@ -879,7 +749,6 @@ class TenantLLMService:
         model_preferences: dict | None,
         user_id: str,
         allowed_models: list[str] | None = None,
-        default_models: dict[str, str] | None = None,
     ) -> LLMConfigurationModel:
         """Update model preferences for an existing tenant LLM configuration."""
         normalized_provider = self._normalize_provider(provider)
@@ -904,10 +773,6 @@ class TenantLLMService:
             config.model_preferences = model_preferences
             if normalized_allowed is not None:
                 config.allowed_models = normalized_allowed
-            if default_models is not None:
-                allowed_for_defaults = set(config.allowed_models or [])
-                normalized_defaults = self._validate_default_models(default_models, allowed_for_defaults)
-                config.default_models = normalized_defaults
             config.updated_by_user_id = user_id
             await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
             await session.commit()
@@ -1000,7 +865,6 @@ async def resolve_tenant_model(
     tenant_id: str | None,
     model: str,
     *,
-    use_case: str = "chat",
     allow_fallback: bool = True,
     require_vision: bool = False,
 ) -> ResolvedTenantModel:
@@ -1008,7 +872,6 @@ async def resolve_tenant_model(
     return await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
-        use_case=use_case,
         allow_fallback=allow_fallback,
         require_vision=require_vision,
     )

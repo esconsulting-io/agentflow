@@ -21,11 +21,13 @@ after SIGKILL — collides on that primary key and raises ``IntegrityError``.
 We treat the collision as "already applied" and return successfully so the
 outbox DELETE runs; at-least-once delivery stays at-most-once per logical
 segment. ``complete_execution_part`` is already keyed on the deterministic
-tool ``part_id`` and thus naturally idempotent. ``record_llm_usage`` rows
-use a DB-generated UUID PK and are append-only, so a retried handler
-produces a duplicate row rather than a collision — acceptable for billing
-telemetry where exactly-once semantics would require a distributed
-transaction we don't want on the hot path.
+tool ``part_id`` and thus naturally idempotent. ``record_llm_usage`` carries
+a writer-generated ``usage_event_key`` and the table has a partial unique
+index on ``(tenant_name, usage_event_key)``, so handler retries are at-most
+once per logical usage event without coupling the provider hot path to the
+tenant database transaction. The handler generates a stable key only for
+legacy rows queued before that idempotency field existed, allowing rolling
+deploys to drain old outbox work.
 
 **Terminal-violation contract.** A ``ForeignKeyViolationError`` means the
 ``conversations`` row the payload references is gone (test teardown dropped
@@ -38,6 +40,7 @@ exponential backoff handles transient faults.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from typing import Any
 
@@ -105,6 +108,7 @@ _LLM_USAGE_REQUIRED_FIELDS: tuple[str, ...] = (
     "model_name",
     "pricing_version",
 )
+_LLM_USAGE_IDEMPOTENCY_FIELD = "usage_event_key"
 
 # Token / cost columns the server defaults to 0, but the writer fills
 # explicitly so cost rollups always see a number rather than relying on
@@ -155,6 +159,27 @@ def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"Outbox {field_name} must be a JSON object")
     return value
+
+
+def _legacy_usage_event_key(payload: dict[str, Any]) -> str:
+    """Build a stable idempotency key for pre-0079 queued usage rows."""
+    key_material = {
+        "tenant_name": payload.get("tenant_name"),
+        "principal_type": payload.get("principal_type"),
+        "provider": payload.get("provider"),
+        "model_name": payload.get("model_name"),
+        "conversation_id": payload.get("conversation_id"),
+        "call_id": payload.get("call_id"),
+        "duration_ms": payload.get("duration_ms"),
+        "success": payload.get("success"),
+        "error_type": payload.get("error_type"),
+        "tokens": {col: payload.get(col, 0) for col in _LLM_USAGE_TOKEN_COLUMNS},
+        "costs": {col: payload.get(col, 0) for col in _LLM_USAGE_COST_COLUMNS},
+        "metadata": payload.get("metadata") or {},
+    }
+    canonical = json.dumps(key_material, sort_keys=True, default=str, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"legacy_llm_usage_{digest}"
 
 
 async def _complete_execution_part(payload: dict[str, Any]) -> None:
@@ -244,6 +269,8 @@ async def _record_llm_usage(payload: dict[str, Any]) -> None:
       on absence. Per engineering rules: no silent defaults for data we
       actually need. A payload that's missing these is a bug in the writer
       and should surface as a handler failure so the outbox retries + logs.
+      ``usage_event_key`` is generated only for old queued rows so a rolling
+      deploy can drain them idempotently.
     - ``metadata`` is encoded as JSON text and cast to jsonb at the DB
       boundary — matches the style used for ``persistence_outbox.payload``
       in ``outbox_service.py``. Defaults to empty dict so the NOT NULL
@@ -253,7 +280,21 @@ async def _record_llm_usage(payload: dict[str, Any]) -> None:
     if missing:
         raise KeyError(f"record_llm_usage payload missing required fields: {sorted(missing)}")
 
+    usage_event_key = payload.get(_LLM_USAGE_IDEMPOTENCY_FIELD)
+    if not usage_event_key:
+        usage_event_key = _legacy_usage_event_key(payload)
+        logger.warning(
+            "record_llm_usage payload missing usage_event_key; generated legacy compatibility key",
+            event="llm_usage.legacy_usage_event_key",
+            data={
+                "tenant_name": payload.get("tenant_name"),
+                "provider": payload.get("provider"),
+                "model_name": payload.get("model_name"),
+            },
+        )
+
     params: dict[str, Any] = {field: payload[field] for field in _LLM_USAGE_REQUIRED_FIELDS}
+    params[_LLM_USAGE_IDEMPOTENCY_FIELD] = usage_event_key
     # ``success`` has a DB default of FALSE, but the writer always knows
     # which branch it's on — require it to say so explicitly. Silently
     # defaulting here would mean a writer that forgets the flag records
@@ -279,7 +320,9 @@ async def _record_llm_usage(payload: dict[str, Any]) -> None:
     for col in _LLM_USAGE_OPTIONAL_COLUMNS:
         params[col] = payload.get(col)
 
-    metadata = payload.get("metadata") or {}
+    metadata = payload.get("metadata", {})
+    if metadata is None:
+        metadata = {}
     if not isinstance(metadata, dict):
         raise TypeError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
     # json.dumps up front so the driver receives a string we cast to jsonb
@@ -287,18 +330,30 @@ async def _record_llm_usage(payload: dict[str, Any]) -> None:
     # infer the column type and can collide with the explicit ``CAST(...
     # AS jsonb)`` in our SQL.
     params["metadata"] = json.dumps(metadata)
+    pricing_basis = payload.get("pricing_basis", {})
+    if pricing_basis is None:
+        pricing_basis = {}
+    if not isinstance(pricing_basis, dict):
+        raise TypeError(f"record_llm_usage payload 'pricing_basis' must be a dict, got {type(pricing_basis).__name__}")
+    params["pricing_basis"] = json.dumps(pricing_basis)
 
     columns = (
-        list(_LLM_USAGE_REQUIRED_FIELDS)
+        [_LLM_USAGE_IDEMPOTENCY_FIELD]
+        + list(_LLM_USAGE_REQUIRED_FIELDS)
         + ["success"]
         + list(_LLM_USAGE_TOKEN_COLUMNS)
         + list(_LLM_USAGE_COST_COLUMNS)
         + list(_LLM_USAGE_OPTIONAL_COLUMNS)
-        + ["metadata"]
+        + ["metadata", "pricing_basis"]
     )
-    # ``metadata`` needs a JSONB cast; the rest are simple binds.
-    values_sql = ", ".join(f"CAST(:{col} AS jsonb)" if col == "metadata" else f":{col}" for col in columns)
-    sql = f"INSERT INTO llm_usage_events ({', '.join(columns)}) VALUES ({values_sql})"
+    # JSONB columns need a cast; the rest are simple binds.
+    values_sql = ", ".join(
+        f"CAST(:{col} AS jsonb)" if col in {"metadata", "pricing_basis"} else f":{col}" for col in columns
+    )
+    sql = (
+        f"INSERT INTO llm_usage_events ({', '.join(columns)}) VALUES ({values_sql}) "
+        "ON CONFLICT (tenant_name, usage_event_key) WHERE usage_event_key IS NOT NULL DO NOTHING"
+    )
 
     db = await get_database()
     async with db.async_session_factory() as session:

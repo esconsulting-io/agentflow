@@ -954,7 +954,10 @@ class TestCreateResponse:
         """Missing chained response ids surface as invalid continuation pointers."""
         service = LiteLLMService()
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        ):
             mock_litellm.aresponses = AsyncMock(
                 side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
             )
@@ -978,6 +981,136 @@ class TestCreateResponse:
 
         assert exc_info.value.previous_response_id == "resp_prev"
         assert exc_info.value.model == "xai/grok-4-1-fast-non-reasoning"
+        usage_event.assert_awaited_once()
+        usage_payload = usage_event.await_args.kwargs
+        assert usage_payload["success"] is False
+        assert usage_payload["metadata"]["stream"] is True
+        assert usage_payload["metadata"]["invalid_previous_response_id"] is True
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_not_found_records_non_stream_failure_usage(self):
+        """Non-stream stale continuations must settle the budget reservation before raising."""
+        service = LiteLLMService()
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        ):
+            mock_litellm.aresponses = AsyncMock(
+                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
+            )
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            with pytest.raises(InvalidPreviousResponseIdError):
+                await service.create_response(
+                    messages=[
+                        {"role": "user", "content": "first question"},
+                        {"role": "assistant", "content": "first answer"},
+                        {"role": "user", "content": "follow-up"},
+                    ],
+                    model="xai/grok-4-1-fast-non-reasoning",
+                    temperature=0.7,
+                    stream=False,
+                    response_metadata={"previous_response_id": "resp_prev"},
+                )
+
+        usage_event.assert_awaited_once()
+        usage_payload = usage_event.await_args.kwargs
+        assert usage_payload["success"] is False
+        assert usage_payload["metadata"]["stream"] is False
+        assert usage_payload["metadata"]["invalid_previous_response_id"] is True
+
+    @pytest.mark.asyncio
+    async def test_non_stream_cost_uses_effective_service_tier(self):
+        """Responses API cost attribution uses the tier actually sent to the provider."""
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+        fake_breakdown = {
+            "input_cost_usd": 0.01,
+            "output_cost_usd": 0.02,
+            "cached_cost_usd": 0.0,
+            "cache_write_cost_usd": 0.0,
+            "total_cost_usd": 0.03,
+            "pricing_version": "test-pricing",
+            "pricing_basis": {"model_name": "xai/grok-4"},
+        }
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            ),
+            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
+            patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
+            patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+            patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.observability.metrics.MetricsClient.get"),
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_result)
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                service_tier="priority",
+                response_metadata={},
+            )
+
+        assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
+        assert compute_cost.call_args.kwargs["service_tier"] == "flex"
+
+    @pytest.mark.asyncio
+    async def test_create_response_releases_budget_when_api_key_resolution_fails(self):
+        service = LiteLLMService()
+        context = SimpleNamespace(user_id="auth0|alice")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            ),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_api_key",
+                new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
+            ),
+            patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
+            pytest.raises(RuntimeError, match="key lookup failed"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=False,
+                context=context,
+                tenant_id="tenant-123",
+                response_metadata={},
+            )
+
+        release_budget.assert_awaited_once_with("tenant-123", "auth0|alice")
 
     @pytest.mark.asyncio
     async def test_stream_open_rate_limit_surfaces_typed_litellm_error(self):
@@ -1419,6 +1552,7 @@ class TestCreateResponseLLMObs:
                     "cache_write_cost_usd": 0.0,
                     "total_cost_usd": 0.375,
                     "pricing_version": "test",
+                    "pricing_basis": {"model_name": "openai/gpt-5.4-mini", "pricing_version": "test"},
                 },
             ),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),

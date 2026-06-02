@@ -20,7 +20,9 @@ assertion.
 from __future__ import annotations
 
 import contextlib
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import json
 import os
 import uuid
@@ -547,6 +549,10 @@ async def test_budget_reflects_live_tenant_spend(authed_client):
     assert r.status_code == 200
     assert budget["limit_usd"] == 100.0
     assert budget["current_spend_usd"] == pytest.approx(23.45)
+    assert budget["live_spend_usd"] == pytest.approx(23.45)
+    assert budget["durable_spend_usd"] == pytest.approx(0.0)
+    assert budget["spend_source"] == "live"
+    assert budget["spend_drift_usd"] == pytest.approx(23.45)
     assert budget["remaining_usd"] == pytest.approx(76.55)
     assert budget["percent_used"] == pytest.approx(23.45)
 
@@ -614,6 +620,10 @@ async def test_by_user_includes_live_monthly_cap_and_spend(authed_client):
     assert alice["monthly_budget_usd"] == pytest.approx(12.5)
     assert alice["effective_monthly_budget_usd"] == pytest.approx(12.5)
     assert alice["monthly_spend_usd"] == pytest.approx(3.0)
+    assert alice["live_monthly_spend_usd"] == pytest.approx(3.0)
+    assert alice["durable_monthly_spend_usd"] == pytest.approx(1.25)
+    assert alice["monthly_spend_source"] == "live"
+    assert alice["monthly_spend_drift_usd"] == pytest.approx(1.75)
     assert alice["monthly_remaining_usd"] == pytest.approx(9.5)
     assert alice["monthly_percent_used"] == pytest.approx(24.0)
 
@@ -798,3 +808,69 @@ async def test_new_usage_events_cut_off_legacy_metrics_to_avoid_double_counting(
     totals = r.json()["totals"]
     assert totals["requests"] == 2
     assert totals["cost_usd"] == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
+async def test_legacy_cutoff_uses_global_first_usage_event_not_selected_range(authed_client):
+    now = datetime.now(timezone.utc)
+    await _insert_event(created_at=now - timedelta(days=45), total_cost_usd=3.0)
+    await _insert_legacy_metric(timestamp=now - timedelta(days=1), total_cost_usd=99.0)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    totals = r.json()["totals"]
+    assert totals["requests"] == 0
+    assert totals["cost_usd"] == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_usage_events_endpoint_returns_paginated_durable_events(authed_client):
+    await _insert_event(user_id="auth0|alice", model_name="claude-opus-4-7", total_cost_usd=1.25)
+    await _insert_event(user_id="auth0|bob", model_name="claude-sonnet-4-5", total_cost_usd=0.75)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/events?range=7d&limit=1&offset=0")
+
+    body = r.json()
+    assert r.status_code == 200
+    assert body["total"] == 2
+    assert body["limit"] == 1
+    assert len(body["events"]) == 1
+    assert body["events"][0]["pricing_version"] == "2026-04-23"
+
+
+@pytest.mark.asyncio
+async def test_usage_events_csv_export(authed_client):
+    await _insert_event(user_id="auth0|alice", model_name="claude-opus-4-7", total_cost_usd=1.25)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert "model_name" in r.text
+    assert "total_cost_usd" in r.text
+    assert "pricing_basis" in r.text
+    assert "metadata" in r.text
+    assert "claude-opus-4-7" in r.text
+
+
+@pytest.mark.asyncio
+async def test_usage_events_csv_export_neutralizes_formula_cells(authed_client):
+    await _insert_event(
+        user_id="=cmd|' /C calc'!A0",
+        agent_name="@malicious-agent",
+        model_name="+malicious-model",
+        total_cost_usd=1.25,
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert r.status_code == 200
+    row = next(csv.DictReader(io.StringIO(r.text)))
+    assert row["user_id"] == "'=cmd|' /C calc'!A0"
+    assert row["agent_name"] == "'@malicious-agent"
+    assert row["model_name"] == "'+malicious-model"

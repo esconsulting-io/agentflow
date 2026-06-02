@@ -89,7 +89,6 @@ async def _resolved_batch_model(request: CompletionRequest, tenant_id: str | Non
     resolved = await resolve_tenant_model(
         tenant_id,
         model,
-        use_case=(request.operation or "batch"),
         allow_fallback=not _has_explicit_model(request),
     )
     return resolved.model

@@ -22,9 +22,23 @@ Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 
 from typing import TypedDict
 
-from framework.llm.model_registry import get_model_spec
+from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 
 PRICING_VERSION = "2026-05-28"
+
+
+def _canonical_model_id(model_name: str) -> str:
+    """Return the provider-qualified registry id for bare aliases."""
+    if "/" in model_name:
+        return model_name
+
+    spec = get_model_spec(model_name)
+    if spec is None:
+        return model_name
+    for candidate in get_supported_model_ids():
+        if get_model_spec(candidate) is spec:
+            return candidate
+    return model_name
 
 
 class CostBreakdown(TypedDict):
@@ -40,6 +54,7 @@ class CostBreakdown(TypedDict):
     cache_write_cost_usd: float
     total_cost_usd: float
     pricing_version: str
+    pricing_basis: dict[str, object]
 
 
 def compute_cost(
@@ -49,6 +64,7 @@ def compute_cost(
     output_tokens: int,
     cached_tokens: int = 0,
     cache_write_tokens: int = 0,
+    service_tier: str | None = None,
 ) -> CostBreakdown:
     """Return per-call cost breakdown in USD.
 
@@ -76,18 +92,22 @@ def compute_cost(
         raise KeyError(f"No pricing for model: {model_name!r}")
     rates = spec.cost_per_1k_tokens
     billable_input_tokens = input_tokens + cached_tokens + cache_write_tokens
+    rate_tier = "standard"
     if (
         spec.long_context_token_threshold is not None
         and spec.long_context_cost_per_1k_tokens is not None
         and billable_input_tokens > spec.long_context_token_threshold
     ):
         rates = spec.long_context_cost_per_1k_tokens
+        rate_tier = "long_context"
 
     input_cost = (input_tokens / 1000) * rates["input"]
     output_cost = (output_tokens / 1000) * rates["output"]
     cached_cost = (cached_tokens / 1000) * rates["cached"]
     cache_write_cost = (cache_write_tokens / 1000) * rates["cache_write"]
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
+
+    canonical_model_name = _canonical_model_id(model_name)
 
     return {
         "input_cost_usd": input_cost,
@@ -96,4 +116,13 @@ def compute_cost(
         "cache_write_cost_usd": cache_write_cost,
         "total_cost_usd": total_cost,
         "pricing_version": PRICING_VERSION,
+        "pricing_basis": {
+            "model_name": canonical_model_name,
+            "provider": spec.provider,
+            "rate_tier": rate_tier,
+            "service_tier": service_tier or "default",
+            "billable_input_tokens": billable_input_tokens,
+            "long_context_token_threshold": spec.long_context_token_threshold,
+            "pricing_version": PRICING_VERSION,
+        },
     }

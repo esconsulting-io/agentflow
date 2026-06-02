@@ -63,9 +63,17 @@ from framework.services.user_budget_service import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+    pytest.mark.skipif(
+        not os.getenv("TENANT"),
+        reason="Explicit disposable TENANT required because budget config tables are mutated",
+    ),
+    pytest.mark.skipif(
+        os.getenv("TENANT", "").lower() == "syncly" and os.getenv("ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY") != "1",
+        reason="Refusing to mutate budget tables in TENANT=syncly without ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY=1",
+    ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "")
 OTHER_TENANT = "other-tenant"
 
 
@@ -334,6 +342,37 @@ async def test_list_user_budgets_blank_user_id_is_400(authed_client):
     async with authed_client as client:
         resp = await client.get("/api/v1/admin/budget/users", params={"user_id": "   "})
     assert resp.status_code == 400, resp.text
+
+
+async def test_query_user_budgets_accepts_body_for_large_user_sets(authed_client):
+    await set_user_monthly_budget("auth0|alice", 25.0, updated_by="auth0|admin")
+
+    async with authed_client as client:
+        resp = await client.post(
+            "/api/v1/admin/budget/users/query",
+            json={"user_ids": ["auth0|alice", "auth0|bob"]},
+        )
+
+    assert resp.status_code == 200, resp.text
+    rows = {row["user_id"]: row for row in resp.json()["users"]}
+    assert rows["auth0|alice"]["monthly_budget_usd"] == pytest.approx(25.0)
+    assert rows["auth0|bob"]["monthly_budget_usd"] is None
+
+
+async def test_put_user_budget_null_deletes_override_row(authed_client):
+    await set_user_monthly_budget("auth0|alice", 25.0, updated_by="auth0|admin")
+
+    async with authed_client as client:
+        resp = await client.put(
+            "/api/v1/admin/budget/users",
+            json={"user_id": "auth0|alice", "monthly_budget_usd": None},
+        )
+        assert resp.status_code == 200, resp.text
+        get_resp = await client.get("/api/v1/admin/budget/users")
+
+    assert resp.json()["monthly_budget_usd"] is None
+    assert get_resp.status_code == 200
+    assert get_resp.json()["users"] == []
 
 
 async def test_list_user_budgets_without_filter_is_capped():

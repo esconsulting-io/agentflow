@@ -211,27 +211,13 @@ class TestPromptBlockRegistryConcurrentEviction:
 # 3. Budget enforcement check-then-act race
 # ---------------------------------------------------------------------------
 #
-# Invariant the reviewer flagged and the *current* implementation does NOT
-# hold: concurrent requests on the same tenant must not overspend the budget
-# by more than ``single_request_max_cost`` (a check-then-act race with one
-# extra in-flight request is defensible; N-1 extra requests is not).
-#
-# The existing design does ``check_and_reserve_tenant_capacity`` → external LLM call →
-# ``record_tenant_spend``. With N concurrent checks all seeing ``spend < cap``
-# before any recording lands, the total can overshoot by
-# ``(N-1) × per_request_cost``. This test pins the CURRENT (buggy) behaviour
-# as ``xfail`` so landing a fix flips it green automatically and regressing
-# the fix flips it red again.
+# Invariant the reviewer flagged: concurrent requests on the same tenant must
+# not overspend the budget by more than one in-flight request's final cost.
+# A single legal request can cross the cap after preflight; N-1 extra requests
+# getting through the same stale check is the race this test guards against.
 
 
 class TestBudgetEnforcementRace:
-    @pytest.mark.xfail(
-        reason="Budget check-then-act race allows overspend up to "
-        "concurrent_requests x per_request_cost. Fix is a distributed atomic "
-        "check-and-incr (Redis Lua / mutex). This xfail pins current behaviour; "
-        "remove when the atomic primitive lands.",
-        strict=True,
-    )
     @pytest.mark.asyncio
     async def test_total_spend_does_not_exceed_budget_under_concurrent_requests(self, monkeypatch):
         from framework.llm import litellm_service as litsvc
@@ -262,8 +248,7 @@ class TestBudgetEnforcementRace:
 
         # Start just under the cap: one more request at $5 would be legal,
         # two would not. Firing 50 concurrent $5 requests should therefore
-        # raise on all but one — but the check-then-act race lets every
-        # request pass the check before any record lands.
+        # raise on all but one.
         spend[key] = 99.0
         per_request_cost = 5.0
         concurrent_requests = 50

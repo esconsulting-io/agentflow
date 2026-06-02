@@ -217,6 +217,40 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
     budget.assert_awaited_once_with("usage-tenant")
 
 
+async def test_embed_query_releases_budget_when_api_key_resolution_fails():
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    current_tenant_id.set("usage-tenant")
+    request_user_id.set("auth0|alice")
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+
+    with (
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity", new_callable=AsyncMock
+        ) as budget,
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("tenant key missing"),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.release_budget_reservation", new_callable=AsyncMock
+        ) as release,
+        patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
+        pytest.raises(RuntimeError, match="tenant key missing"),
+    ):
+        await embedder.embed_query("hello")
+
+    budget.assert_awaited_once_with("usage-tenant")
+    release.assert_awaited_once_with("usage-tenant", "auth0|alice")
+    aembedding.assert_not_awaited()
+    usage_event.assert_awaited_once()
+    assert usage_event.await_args.kwargs["success"] is False
+
+
 async def test_embed_documents_returns_result_when_usage_recording_fails():
     """A transient spend/Redis failure during post-success usage recording
     must not discard the embedding result. The chat-completion path

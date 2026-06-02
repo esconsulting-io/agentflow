@@ -36,7 +36,7 @@ class _StubRegistry:
 
 class _StubTenantLLMService:
     async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
-        return TenantModelPolicy("platform", frozenset(), frozenset(), {})
+        return TenantModelPolicy("platform", frozenset(), frozenset())
 
 
 @pytest.fixture

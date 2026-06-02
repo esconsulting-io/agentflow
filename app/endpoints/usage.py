@@ -28,10 +28,13 @@ Aggregations over ``llm_usage_events`` also carry an explicit
 
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timedelta, timezone
+import io
+import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
 
@@ -59,11 +62,10 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
 }
 
 _USAGE_ROWS_CTE = """
-WITH range_events AS (
+WITH tenant_first_event AS (
     SELECT MIN(created_at) AS first_event_at
     FROM llm_usage_events
     WHERE tenant_name = :tenant
-      AND created_at >= :since
 ),
 usage_rows AS (
     SELECT
@@ -121,7 +123,7 @@ usage_rows AS (
     FROM execution_metrics em
     JOIN conversations c ON c.id = em.conversation_id
     LEFT JOIN agents a ON a.id = c.agent_id
-    CROSS JOIN range_events re
+    CROSS JOIN tenant_first_event tfe
     CROSS JOIN LATERAL (
         SELECT COALESCE(
             NULLIF(em.custom_metrics ->> 'primary_model', ''),
@@ -139,7 +141,7 @@ usage_rows AS (
         ) AS raw_principal_type
     ) AS legacy_principal
     WHERE em.timestamp >= :legacy_since
-      AND (re.first_event_at IS NULL OR em.timestamp < (re.first_event_at AT TIME ZONE 'UTC'))
+      AND (tfe.first_event_at IS NULL OR em.timestamp < (tfe.first_event_at AT TIME ZONE 'UTC'))
       AND (
           COALESCE(em.llm_calls, 0) > 0
           OR COALESCE(em.total_cost, 0) > 0
@@ -196,6 +198,10 @@ class UsageTotals(BaseModel):
 class UsageBudget(BaseModel):
     limit_usd: float
     current_spend_usd: float
+    live_spend_usd: float = 0.0
+    durable_spend_usd: float = 0.0
+    spend_source: Literal["live", "durable"] = "live"
+    spend_drift_usd: float = 0.0
     remaining_usd: float
     percent_used: float
 
@@ -225,6 +231,10 @@ class UsageByUser(BaseModel):
     monthly_budget_usd: float | None = None
     effective_monthly_budget_usd: float | None = None
     monthly_spend_usd: float = 0.0
+    live_monthly_spend_usd: float = 0.0
+    durable_monthly_spend_usd: float = 0.0
+    monthly_spend_source: Literal["live", "durable"] = "live"
+    monthly_spend_drift_usd: float = 0.0
     monthly_remaining_usd: float | None = None
     monthly_percent_used: float | None = None
 
@@ -417,13 +427,57 @@ class UsageMetricsResponse(BaseModel):
     heatmap: list[UsageHeatmapBucket]
 
 
+class UsageEvent(BaseModel):
+    id: str
+    created_at: str
+    usage_event_key: str | None = None
+    tenant_name: str
+    user_id: str | None = None
+    principal_type: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    conversation_id: str | None = None
+    call_id: str | None = None
+    provider: str
+    model_name: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_cost_usd: float = 0.0
+    output_cost_usd: float = 0.0
+    cached_cost_usd: float = 0.0
+    cache_write_cost_usd: float = 0.0
+    total_cost_usd: float = 0.0
+    pricing_version: str
+    pricing_basis: dict[str, object] = Field(default_factory=dict)
+    duration_ms: int | None = None
+    success: bool
+    error_type: str | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class UsageEventsResponse(BaseModel):
+    range: RangeLiteral
+    since: str
+    limit: int
+    offset: int
+    total: int
+    events: list[UsageEvent]
+
+
 _DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 
-def _failed_tool_call_case(alias: str = "") -> str:
+def _failed_execution_call_case(alias: str = "") -> str:
     """SQL CASE for failed tool/sub-agent request rows."""
     prefix = f"{alias}." if alias else ""
     return f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') THEN 1 ELSE 0 END"
+
+
+def _failed_tool_call_case(alias: str = "") -> str:
+    return _failed_execution_call_case(alias)
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:
@@ -464,6 +518,7 @@ def _sub_agent_calls_cte() -> str:
         sub_agent_calls AS (
             SELECT
                 cp.id,
+                cp.conversation_id,
                 cp.call_id,
                 cp.tool_name,
                 cp.status,
@@ -484,6 +539,7 @@ def _sub_agent_tool_counts_cte() -> str:
             FROM sub_agent_calls sa
             LEFT JOIN conversation_parts tool_part
                 ON tool_part.part_type = 'tool_request'
+               AND tool_part.conversation_id = sa.conversation_id
                AND tool_part.parent_call_id = sa.call_id
             GROUP BY sa.id
         )"""
@@ -498,7 +554,8 @@ def _sub_agent_step_breakdown_ctes() -> str:
                 {_part_duration_ms_expr("child")} AS duration_ms
             FROM sub_agent_calls sa
             JOIN conversation_parts child
-                ON child.parent_call_id = sa.call_id
+                ON child.conversation_id = sa.conversation_id
+               AND child.parent_call_id = sa.call_id
                AND child.part_type IN ('agent_reasoning', 'agent_text', 'tool_request')
         ),
         sub_agent_step_breakdown AS (
@@ -597,6 +654,230 @@ def _heatmap_seed() -> dict[tuple[int, int], UsageHeatmapBucket]:
         for day in range(7)
         for hour in range(24)
     }
+
+
+def _event_filters(
+    *,
+    user_id: str | None,
+    agent_id: str | None,
+    provider: str | None,
+    model: str | None,
+    success: bool | None,
+) -> tuple[str, dict[str, object]]:
+    clauses = ["tenant_name = :tenant", "created_at >= :since"]
+    params: dict[str, object] = {}
+    if user_id is not None:
+        clauses.append("user_id = :user_id")
+        params["user_id"] = user_id
+    if agent_id is not None:
+        clauses.append("agent_id = :agent_id")
+        params["agent_id"] = agent_id
+    if provider is not None:
+        clauses.append("provider = :provider")
+        params["provider"] = provider
+    if model is not None:
+        clauses.append("model_name = :model")
+        params["model"] = model
+    if success is not None:
+        clauses.append("success = :success")
+        params["success"] = success
+    return " AND ".join(clauses), params
+
+
+def _usage_event_from_row(row: object) -> UsageEvent:
+    data = dict(row)
+    data["id"] = str(data["id"])
+    data["created_at"] = _iso_z(data["created_at"]) or ""
+    data["pricing_basis"] = data.get("pricing_basis") or {}
+    data["metadata"] = data.get("metadata") or {}
+    return UsageEvent(**data)
+
+
+async def _query_usage_events(
+    *,
+    current_user: Auth0User,
+    range_: RangeLiteral,
+    limit: int,
+    offset: int,
+    user_id: str | None,
+    agent_id: str | None,
+    provider: str | None,
+    model: str | None,
+    success: bool | None,
+) -> UsageEventsResponse:
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage events.")
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(range_, now)
+    where_sql, filter_params = _event_filters(
+        user_id=user_id,
+        agent_id=agent_id,
+        provider=provider,
+        model=model,
+        success=success,
+    )
+    params = {
+        "tenant": current_user.tenant_name,
+        "since": since,
+        "limit": limit,
+        "offset": offset,
+        **filter_params,
+    }
+    count_sql = sa.text(f"SELECT COUNT(*) AS total FROM llm_usage_events WHERE {where_sql}")
+    events_sql = sa.text(
+        f"""
+        SELECT
+            id,
+            created_at,
+            usage_event_key,
+            tenant_name,
+            user_id,
+            principal_type,
+            agent_id,
+            agent_name,
+            conversation_id,
+            call_id,
+            provider,
+            model_name,
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            input_cost_usd,
+            output_cost_usd,
+            cached_cost_usd,
+            cache_write_cost_usd,
+            total_cost_usd,
+            pricing_version,
+            pricing_basis,
+            duration_ms,
+            success,
+            error_type,
+            metadata
+        FROM llm_usage_events
+        WHERE {where_sql}
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        total = int((await session.execute(count_sql, params)).scalar_one())
+        rows = (await session.execute(events_sql, params)).mappings().all()
+    return UsageEventsResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        limit=limit,
+        offset=offset,
+        total=total,
+        events=[_usage_event_from_row(row) for row in rows],
+    )
+
+
+@router.get("/events", response_model=UsageEventsResponse)
+async def get_usage_events(
+    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user_id: str | None = None,
+    agent_id: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    success: bool | None = None,
+    current_user: Auth0User = Depends(get_current_user),
+) -> UsageEventsResponse:
+    """Return paginated durable LLM usage events for admin drilldown."""
+    return await _query_usage_events(
+        current_user=current_user,
+        range_=range_,
+        limit=limit,
+        offset=offset,
+        user_id=user_id,
+        agent_id=agent_id,
+        provider=provider,
+        model=model,
+        success=success,
+    )
+
+
+_CSV_FORMULA_CHARS = ("=", "+", "-", "@")
+_CSV_FORMULA_PREFIXES = (*_CSV_FORMULA_CHARS, "\t", "\r")
+
+
+def _csv_safe_cell(value: object) -> object:
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip()
+    if value.startswith(_CSV_FORMULA_PREFIXES) or (stripped and stripped[0] in _CSV_FORMULA_CHARS):
+        return f"'{value}"
+    return value
+
+
+@router.get("/events.csv")
+async def export_usage_events_csv(
+    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    limit: int = Query(500, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    user_id: str | None = None,
+    agent_id: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    success: bool | None = None,
+    current_user: Auth0User = Depends(get_current_user),
+) -> Response:
+    """Export durable LLM usage events as CSV for finance/audit workflows."""
+    payload = await _query_usage_events(
+        current_user=current_user,
+        range_=range_,
+        limit=limit,
+        offset=offset,
+        user_id=user_id,
+        agent_id=agent_id,
+        provider=provider,
+        model=model,
+        success=success,
+    )
+    output = io.StringIO()
+    fieldnames = [
+        "created_at",
+        "usage_event_key",
+        "user_id",
+        "principal_type",
+        "agent_id",
+        "agent_name",
+        "conversation_id",
+        "call_id",
+        "provider",
+        "model_name",
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens",
+        "input_cost_usd",
+        "output_cost_usd",
+        "cached_cost_usd",
+        "cache_write_cost_usd",
+        "total_cost_usd",
+        "pricing_version",
+        "pricing_basis",
+        "duration_ms",
+        "success",
+        "error_type",
+        "metadata",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for event in payload.events:
+        row = event.model_dump()
+        row["pricing_basis"] = json.dumps(row["pricing_basis"], sort_keys=True)
+        row["metadata"] = json.dumps(row["metadata"], sort_keys=True)
+        writer.writerow({field: _csv_safe_cell(row.get(field)) for field in fieldnames})
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="agentflow-usage-events.csv"'},
+    )
 
 
 @router.get("/summary", response_model=UsageSummaryResponse)
@@ -771,7 +1052,11 @@ async def get_usage_summary(
         user_budget = monthly_budget if monthly_budget is not None else LLM_BUDGET_PER_USER
         effective_budget = min(user_budget, cap) if user_id else None
         live_user_spend = user_spends.get(user_id, 0.0) if user_id else 0.0
-        monthly_spend = max(live_user_spend, durable_user_spends.get(user_id, 0.0)) if user_id else 0.0
+        durable_user_spend = durable_user_spends.get(user_id, 0.0) if user_id else 0.0
+        monthly_spend = max(live_user_spend, durable_user_spend) if user_id else 0.0
+        monthly_spend_source: Literal["live", "durable"] = (
+            "live" if live_user_spend >= durable_user_spend else "durable"
+        )
         by_user.append(
             UsageByUser(
                 user_id=user_id,
@@ -781,6 +1066,10 @@ async def get_usage_summary(
                 monthly_budget_usd=monthly_budget,
                 effective_monthly_budget_usd=effective_budget,
                 monthly_spend_usd=monthly_spend,
+                live_monthly_spend_usd=live_user_spend,
+                durable_monthly_spend_usd=durable_user_spend,
+                monthly_spend_source=monthly_spend_source,
+                monthly_spend_drift_usd=abs(live_user_spend - durable_user_spend),
                 monthly_remaining_usd=max(effective_budget - monthly_spend, 0.0)
                 if effective_budget is not None
                 else None,
@@ -799,7 +1088,10 @@ async def get_usage_summary(
         for row in by_agent_rows
     ]
 
-    current_spend = max(await get_tenant_spend(tenant), float(monthly_spend_row["cost_usd"]))
+    live_spend = await get_tenant_spend(tenant)
+    durable_spend = float(monthly_spend_row["cost_usd"])
+    current_spend = max(live_spend, durable_spend)
+    spend_source: Literal["live", "durable"] = "live" if live_spend >= durable_spend else "durable"
     # Use the effective per-tenant cap (admin override or env fallback) so
     # the dashboard reflects what enforcement actually uses. Reading
     # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
@@ -807,6 +1099,10 @@ async def get_usage_summary(
     budget = UsageBudget(
         limit_usd=cap,
         current_spend_usd=current_spend,
+        live_spend_usd=live_spend,
+        durable_spend_usd=durable_spend,
+        spend_source=spend_source,
+        spend_drift_usd=abs(live_spend - durable_spend),
         remaining_usd=max(cap - current_spend, 0.0),
         percent_used=(current_spend / cap * 100.0) if cap > 0 else 0.0,
     )
@@ -838,6 +1134,7 @@ async def get_usage_summary(
 @router.get("/metrics", response_model=UsageMetricsResponse)
 async def get_usage_metrics(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    top_limit: int = Query(100, ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup."),
     current_user: Auth0User = Depends(get_current_user),
 ) -> UsageMetricsResponse:
     """Aggregate non-cost operational usage metrics for tenant admins."""
@@ -845,7 +1142,7 @@ async def get_usage_metrics(
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
-    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since)}
+    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since), "top_limit": top_limit}
     conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
     conversation_part_duration_ms = _part_duration_ms_expr("cp")
 
@@ -895,7 +1192,7 @@ async def get_usage_metrics(
         SELECT
             COUNT(*) AS tool_calls,
             COALESCE(
-                SUM({_failed_tool_call_case()}),
+                SUM({_failed_execution_call_case()}),
                 0
             ) AS failed_tool_calls,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_tool_duration_ms,
@@ -1119,7 +1416,7 @@ async def get_usage_metrics(
             to_char(date_trunc('day', started_at), 'YYYY-MM-DD') AS day,
             COUNT(*) AS tool_calls,
             COALESCE(
-                SUM({_failed_tool_call_case()}),
+                SUM({_failed_execution_call_case()}),
                 0
             ) AS failed_tool_calls
         FROM conversation_parts
@@ -1178,6 +1475,7 @@ async def get_usage_metrics(
         FROM usage_rows
         GROUP BY provider, model_name
         ORDER BY requests DESC, model_name ASC
+        LIMIT :top_limit
         """
     )
     by_tool_sql = sa.text(
@@ -1187,7 +1485,7 @@ async def get_usage_metrics(
             tool_name,
             COUNT(*) AS calls,
             COALESCE(
-                SUM({_failed_tool_call_case()}),
+                SUM({_failed_execution_call_case()}),
                 0
             ) AS failed_calls,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
@@ -1197,6 +1495,7 @@ async def get_usage_metrics(
         FROM tool_call_rows
         GROUP BY 1
         ORDER BY calls DESC, tool_name ASC
+        LIMIT :top_limit
         """
     )
     by_sub_agent_sql = sa.text(
@@ -1233,6 +1532,7 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_step_breakdown ssb ON ssb.sub_agent_part_id = sa.id
         GROUP BY 1
         ORDER BY calls DESC, sub_agent_name ASC
+        LIMIT :top_limit
         """
     )
     usage_by_user_sql = _usage_query(
@@ -1252,6 +1552,7 @@ async def get_usage_metrics(
         FROM usage_rows
         GROUP BY COALESCE(user_id, principal_type), user_id
         ORDER BY requests DESC
+        LIMIT :top_limit
         """
     )
     conversations_by_user_sql = sa.text(
@@ -1269,7 +1570,7 @@ async def get_usage_metrics(
             c.owner_user_id AS user_id,
             COUNT(*) AS tool_calls,
             COALESCE(
-                SUM({_failed_tool_call_case("cp")}),
+                SUM({_failed_execution_call_case("cp")}),
                 0
             ) AS failed_tool_calls
         FROM conversation_parts cp
@@ -1341,7 +1642,7 @@ async def get_usage_metrics(
             a.name AS agent_name,
             COUNT(*) AS tool_calls,
             COALESCE(
-                SUM({_failed_tool_call_case("cp")}),
+                SUM({_failed_execution_call_case("cp")}),
                 0
             ) AS failed_tool_calls
         FROM conversation_parts cp
@@ -1676,7 +1977,7 @@ async def get_usage_metrics(
             -(item.requests + item.conversations + item.tool_calls + item.sub_agent_calls),
             item.user_id or "",
         ),
-    )
+    )[:top_limit]
 
     by_agent_index: dict[str, UsageMetricsByAgent] = {}
 
@@ -1727,7 +2028,7 @@ async def get_usage_metrics(
             -(item.requests + item.conversations + item.tool_calls + item.sub_agent_calls),
             item.agent_name or item.agent_id or "",
         ),
-    )
+    )[:top_limit]
 
     heatmap_index = _heatmap_seed()
     for row in usage_heatmap_rows:

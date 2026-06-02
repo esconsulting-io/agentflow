@@ -442,7 +442,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
         ["miss one"],
         ["miss two"],
     ]
-    capacity.assert_awaited_once()
+    assert capacity.await_count == 3
 
     cache_metric_tags = [
         call.kwargs["tags"]

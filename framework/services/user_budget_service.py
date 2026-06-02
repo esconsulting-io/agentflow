@@ -24,10 +24,11 @@ _cache: dict[tuple[str, str], tuple[float | None, float]] = {}
 
 
 def _normalize_user_id(user_id: str) -> str:
-    normalized = user_id.strip() if isinstance(user_id, str) else ""
-    if not normalized:
+    if not isinstance(user_id, str) or not user_id:
         raise ValueError("user_id must be a non-empty string")
-    return normalized
+    if user_id != user_id.strip():
+        raise ValueError("user_id must not contain leading or trailing whitespace")
+    return user_id
 
 
 def _tenant_cache_key(user_id: str) -> tuple[str, str]:
@@ -109,7 +110,12 @@ async def list_user_monthly_budgets(
     returned, capped so an accidental unfiltered admin call cannot scan the
     whole tenant table.
     """
-    normalized_ids = list(dict.fromkeys(_normalize_user_id(user_id) for user_id in (user_ids or [])))
+    if user_ids is not None:
+        normalized_ids = list(dict.fromkeys(_normalize_user_id(user_id) for user_id in user_ids))
+        if not normalized_ids:
+            return {}
+    else:
+        normalized_ids = []
     resolved_limit = max(1, min(limit, _MAX_UNFILTERED_USER_BUDGETS))
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -151,21 +157,28 @@ async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_
     normalized_user_id = _normalize_user_id(user_id)
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text(
-                """
-                INSERT INTO user_budget_config (user_id, monthly_budget_usd, updated_by_user_id, updated_at)
-                VALUES (:user_id, :value, :updated_by, NOW())
-                ON CONFLICT (user_id) DO UPDATE SET
-                    monthly_budget_usd = EXCLUDED.monthly_budget_usd,
-                    updated_by_user_id = EXCLUDED.updated_by_user_id,
-                    updated_at = NOW()
-                RETURNING monthly_budget_usd
-                """
-            ),
-            {"user_id": normalized_user_id, "value": value, "updated_by": updated_by},
-        )
-        stored_value = result.scalar_one()
+        if value is None:
+            await session.execute(
+                sa_text("DELETE FROM user_budget_config WHERE user_id = :user_id"),
+                {"user_id": normalized_user_id},
+            )
+            stored_value = None
+        else:
+            result = await session.execute(
+                sa_text(
+                    """
+                    INSERT INTO user_budget_config (user_id, monthly_budget_usd, updated_by_user_id, updated_at)
+                    VALUES (:user_id, :value, :updated_by, NOW())
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        monthly_budget_usd = EXCLUDED.monthly_budget_usd,
+                        updated_by_user_id = EXCLUDED.updated_by_user_id,
+                        updated_at = NOW()
+                    RETURNING monthly_budget_usd
+                    """
+                ),
+                {"user_id": normalized_user_id, "value": value, "updated_by": updated_by},
+            )
+            stored_value = result.scalar_one()
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_user_budget_cache(normalized_user_id)

@@ -191,7 +191,7 @@ class LiteLLMReranker(BaseReranker):
         # LiteLLM rerank accepts either strings or dicts with "text" key
         doc_texts = [doc.content for doc in documents]
 
-        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="rerank")
+        resolved_model = await resolve_tenant_model(tenant_id, self.model)
         self._require_rerank_pricing(resolved_model.model)
         await check_and_reserve_tenant_capacity(tenant_id)
 

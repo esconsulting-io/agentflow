@@ -257,7 +257,6 @@ class TenantExternalApiKeyService:
                 existing.key_source = "tenant"
                 existing.model_preferences = None
                 existing.allowed_models = []
-                existing.default_models = {}
                 existing.key_last_four = key_last_four
                 existing.key_fingerprint = key_fingerprint
                 existing.updated_by_user_id = user_id
@@ -272,7 +271,6 @@ class TenantExternalApiKeyService:
                     key_source="tenant",
                     model_preferences=None,
                     allowed_models=[],
-                    default_models={},
                     key_last_four=key_last_four,
                     key_fingerprint=key_fingerprint,
                     is_active=True,

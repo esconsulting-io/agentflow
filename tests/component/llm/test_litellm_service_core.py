@@ -451,6 +451,47 @@ async def test_missing_role_raises(service):
         )
 
 
+@pytest.mark.asyncio
+async def test_invalid_chat_message_does_not_reserve_budget(service):
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()) as reserve,
+        pytest.raises(ValueError, match="missing required 'role' field"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"content": "no role"}],
+            model="openai/gpt-5.4",
+            tenant_id="tenant-a",
+            temperature=0.7,
+        )
+
+    reserve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_invalid_responses_message_does_not_reserve_budget(service):
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch.object(service, "_supports_previous_response_id", return_value=True),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()) as reserve,
+        pytest.raises(ValueError, match="missing required 'role' field"),
+    ):
+        await service.create_response(
+            messages=[{"content": "no role"}],
+            model="openai/gpt-5.4",
+            tenant_id="tenant-a",
+            temperature=0.7,
+        )
+
+    reserve.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # 7. JSON response_format prepends guardrail system message
 # ---------------------------------------------------------------------------
@@ -579,6 +620,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         "cache_write_cost_usd": 0.004,
         "total_cost_usd": 0.037,
         "pricing_version": "test-pricing",
+        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
     }
 
     user_token = request_user_id.set("auth0|alice")
@@ -592,7 +634,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 "framework.llm.litellm_service.resolve_tenant_model",
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
             ),
-            patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
+            patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
             patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
             patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()) as user_spend,
             patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
@@ -613,6 +655,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 temperature=0.7,
                 stream=False,
                 tenant_id="tenant-123",
+                service_tier="priority",
             )
     finally:
         request_principal_type.reset(principal_token)
@@ -638,6 +681,89 @@ async def test_non_stream_completion_enqueues_usage_event(service):
     assert payload["total_cost_usd"] == pytest.approx(0.037)
     assert payload["pricing_version"] == "test-pricing"
     assert payload["success"] is True
+    assert compute_cost.call_args.kwargs["service_tier"] == "priority"
+
+
+@pytest.mark.asyncio
+async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupported_provider(service):
+    """Audit data must reflect the tier actually sent to the provider."""
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    fake_breakdown = {
+        "input_cost_usd": 0.01,
+        "output_cost_usd": 0.02,
+        "cached_cost_usd": 0.0,
+        "cache_write_cost_usd": 0.0,
+        "total_cost_usd": 0.03,
+        "pricing_version": "test-pricing",
+        "pricing_basis": {"model_name": "anthropic/claude-sonnet-4-20250514"},
+    }
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span"),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="anthropic/claude-sonnet-4-20250514",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-123",
+            service_tier="priority",
+        )
+
+    assert "service_tier" not in mock_litellm.acompletion.call_args.kwargs
+    assert compute_cost.call_args.kwargs["service_tier"] is None
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_releases_budget_when_api_key_resolution_fails(service):
+    context = SimpleNamespace(user_id="auth0|alice")
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_api_key",
+            new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
+        ),
+        patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
+        pytest.raises(RuntimeError, match="key lookup failed"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-123",
+            context=context,
+        )
+
+    release_budget.assert_awaited_once_with("tenant-123", "auth0|alice")
 
 
 def test_usage_agent_name_ignores_generic_event_metadata():
@@ -718,6 +844,7 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
     assert scoped_tenants == ["tenant-a"]
     enqueue.assert_awaited_once()
     assert enqueue.await_args.args[1]["tenant_name"] == "tenant-a"
+    assert enqueue.await_args.args[1]["usage_event_key"].startswith("llm_usage_")
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 from app.endpoints.usage import (
     _USAGE_ROWS_CTE,
+    _csv_safe_cell,
     _failed_tool_call_case,
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
@@ -50,3 +51,10 @@ def test_usage_rows_by_agent_select_prefers_conversation_agent() -> None:
 def test_usage_rows_cte_uses_conversation_owner_user_id() -> None:
     assert "c.owner_user_id AS user_id" in _USAGE_ROWS_CTE
     assert "c.user_id" not in _USAGE_ROWS_CTE
+
+
+def test_csv_safe_cell_neutralizes_formula_prefixes() -> None:
+    assert _csv_safe_cell("=cmd|' /C calc'!A0") == "'=cmd|' /C calc'!A0"
+    assert _csv_safe_cell("  @SUM(A1:A2)") == "'  @SUM(A1:A2)"
+    assert _csv_safe_cell("plain text") == "plain text"
+    assert _csv_safe_cell(42) == 42

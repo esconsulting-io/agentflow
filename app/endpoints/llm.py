@@ -218,7 +218,6 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         tenant_id=tenant_id,
         model=model,
         requested_model=request.model,
-        use_case="raw_llm",
     )
 
     # Non-streaming path
@@ -465,7 +464,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         tenant_id=current_user.tenant_name,
         model=model,
         requested_model=request.model,
-        use_case="recommendation",
     )
     result = await llm_service.create_chat_completion(
         messages=messages,
@@ -556,7 +554,6 @@ Rules:
         tenant_id=current_user.tenant_name,
         model=model,
         requested_model=request.model,
-        use_case="autocomplete",
     )
     llm_start = time.perf_counter()
     result = await llm_service.create_chat_completion(
@@ -590,14 +587,12 @@ Rules:
 class SaveLLMConfigRequest(BaseModel):
     """Request to save a tenant LLM or external API key configuration."""
 
+    model_config = ConfigDict(extra="forbid")
+
     provider: str = Field(..., description="LLM provider or external API key provider")
     api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
-    model_preferences: dict | None = Field(None, description="Model preferences for different use cases")
+    model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
-    default_models: dict[str, str] | None = Field(
-        None,
-        description="Default model mapping by backend use case, e.g. chat/tool/title/enrichment",
-    )
 
 
 class LLMConfigResponse(BaseModel):
@@ -609,7 +604,6 @@ class LLMConfigResponse(BaseModel):
     has_custom_key: bool
     model_preferences: dict | None
     allowed_models: list[str]
-    default_models: dict[str, str]
     key_last_four: str | None = None
     is_active: bool
 
@@ -628,7 +622,6 @@ class LLMConfigListResponse(BaseModel):
     mode: str
     configurations: list[LLMConfigResponse]
     allowed_models: list[str]
-    default_models: dict[str, str]
     provider_options: list[APIKeyProviderOption]
 
 
@@ -646,11 +639,16 @@ class BYOModelOption(BaseModel):
     name: str
     category: str
     supports_vision: bool
+    cost_per_1k_tokens: dict[str, float] | None = None
+    long_context_token_threshold: int | None = None
+    long_context_cost_per_1k_tokens: dict[str, float] | None = None
+    context_window: int | None = None
+    max_tokens: int | None = None
+    supported_reasoning_efforts: list[str] | None = None
 
 
 class BYOModelOptionsResponse(BaseModel):
     models: list[BYOModelOption]
-    use_cases: list[str]
 
 
 class TestAPIKeyRequest(BaseModel):
@@ -715,7 +713,6 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=config.model_preferences,
         allowed_models=list(getattr(config, "allowed_models", None) or []),
-        default_models=dict(getattr(config, "default_models", None) or {}),
         key_last_four=getattr(config, "key_last_four", None),
         is_active=config.is_active,
     )
@@ -790,12 +787,10 @@ async def _resolve_request_model(
     tenant_id: str,
     model: str,
     requested_model: str | None,
-    use_case: str,
 ) -> str:
     resolved = await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
-        use_case=use_case,
         allow_fallback=requested_model is None,
     )
     return resolved.model
@@ -825,7 +820,7 @@ async def save_llm_configuration(
         request_provider = request.provider.strip().lower()
         if is_external_api_key_provider(request_provider):
             provider = normalize_external_api_key_provider(request_provider)
-            if request.model_preferences or request.allowed_models or request.default_models:
+            if request.model_preferences or request.allowed_models:
                 raise HTTPException(
                     status_code=400,
                     detail="Model preferences can only be configured for LLM providers.",
@@ -863,7 +858,6 @@ async def save_llm_configuration(
                 user_id=current_user.auth0_user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
-                default_models=request.default_models,
             )
         elif existing:
             # Update model preferences only (no API key change)
@@ -873,7 +867,6 @@ async def save_llm_configuration(
                 model_preferences=request.model_preferences,
                 user_id=current_user.auth0_user_id,
                 allowed_models=request.allowed_models,
-                default_models=request.default_models,
             )
         else:
             # No config exists and no API key provided - can't create without key
@@ -904,7 +897,6 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
         mode=policy.mode,
         configurations=[_configuration_response(config) for config in configs],
         allowed_models=sorted(policy.allowed_models),
-        default_models=policy.default_models,
         provider_options=_api_key_provider_options(),
     )
 
@@ -928,7 +920,6 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
 async def get_llm_model_options(current_user: Auth0User = Depends(get_current_principal)):
     """Return model ids admins can include in the tenant BYO policy."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    from framework.services.tenant_llm_service import DEFAULT_MODELS_BY_USE_CASE
 
     options: list[BYOModelOption] = []
     for model_id in get_supported_byo_model_ids():
@@ -941,12 +932,15 @@ async def get_llm_model_options(current_user: Auth0User = Depends(get_current_pr
                 name=spec.name if spec else model_id.split("/", 1)[-1],
                 category=byo_model_category(model_id),
                 supports_vision=supports_vision(model_id),
+                cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
+                long_context_token_threshold=spec.long_context_token_threshold if spec else None,
+                long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
+                context_window=spec.context_window if spec else None,
+                max_tokens=spec.max_tokens if spec else None,
+                supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,
             )
         )
-    return BYOModelOptionsResponse(
-        models=options,
-        use_cases=sorted(use_case for use_case, default_model in DEFAULT_MODELS_BY_USE_CASE.items() if default_model),
-    )
+    return BYOModelOptionsResponse(models=options)
 
 
 @router.post("/config/test-key")
@@ -973,7 +967,6 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         test_models = _models_to_test(request.models, provider)
     except ValueError as e:
         return {"valid": False, "error": str(e)}
-
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 
@@ -983,9 +976,11 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         # heal) and goes straight to ``litellm.acompletion``, so we
         # need to install/refresh the shared client here too.
         install_shared_http_client(litellm)
+        tested_models: list[str] = []
         for test_model in test_models:
             await _test_litellm_api_key_model(model=test_model, api_key=api_key)
-        return {"valid": True, "error": None}
+            tested_models.append(test_model)
+        return {"valid": True, "error": None, "tested_models": tested_models}
     except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
         logger.debug(f"API key test failed for {provider}: {type(e).__name__}")
         return {"valid": False, "error": _sanitize_provider_error(e)}

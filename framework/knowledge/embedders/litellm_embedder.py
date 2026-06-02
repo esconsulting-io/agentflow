@@ -35,7 +35,9 @@ from framework.llm.litellm_service import (
     record_llm_usage_event,
     record_tenant_spend,
     record_user_spend,
+    release_budget_reservation,
     resolve_usage_user_id,
+    suppress_budget_reservation_settlement,
 )
 from framework.llm.usage_helpers import model_cost_candidates, usage_int
 from framework.logging.enhanced_logger import get_logger
@@ -300,7 +302,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # model the policy actually picks. Resolve *before* the pricing
             # guard so a BYO remap to an unpriced model is rejected at
             # preflight (the post-call cost recorder uses the resolved name).
-            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+            resolved_model = await resolve_tenant_model(tenant_id, self.model)
             # Reserve budget + RPM capacity once per logical request, not per
             # provider batch. Per-batch reservation would consume one shared
             # rate-limit slot per chunk, so a single ``embed_documents`` call
@@ -309,20 +311,23 @@ class LiteLLMEmbedder(BaseEmbedder):
             # path also gates once at the top of the request — mirror it here.
             self._require_embedding_pricing(resolved_model.model)
             await check_and_reserve_tenant_capacity(tenant_id)
+            try:
+                # Split into batches to avoid API payload limits
+                batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
 
-            # Split into batches to avoid API payload limits
-            batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
+                if len(batches) == 1:
+                    return await self._embed_batch(batches[0], tenant_id=tenant_id, resolved_model=resolved_model)
 
-            if len(batches) == 1:
-                return await self._embed_batch(batches[0], tenant_id=tenant_id, resolved_model=resolved_model)
+                # Multiple batches — run concurrently with bounded parallelism
+                from framework.knowledge.internals.concurrency import semaphore_gather
 
-            # Multiple batches — run concurrently with bounded parallelism
-            from framework.knowledge.internals.concurrency import semaphore_gather
-
-            batch_results = await semaphore_gather(
-                *[self._embed_batch(b, tenant_id=tenant_id, resolved_model=resolved_model) for b in batches],
-                max_concurrent=5,
-            )
+                with suppress_budget_reservation_settlement():
+                    batch_results = await semaphore_gather(
+                        *[self._embed_batch(b, tenant_id=tenant_id, resolved_model=resolved_model) for b in batches],
+                        max_concurrent=5,
+                    )
+            finally:
+                await release_budget_reservation(tenant_id, resolve_usage_user_id())
 
             # Flatten results preserving order
             embeddings: list[list[float]] = []
@@ -379,12 +384,12 @@ class LiteLLMEmbedder(BaseEmbedder):
             elif "voyage" in resolved_model.model.lower():
                 kwargs["input_type"] = "document"
 
-        tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-        if tenant_api_key:
-            kwargs["api_key"] = tenant_api_key
-
         request_start = time.perf_counter()
         try:
+            tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+            if tenant_api_key:
+                kwargs["api_key"] = tenant_api_key
+
             response = await litellm.aembedding(**kwargs)
         except Exception as exc:
             await self._safe_record_embedding_usage(
@@ -455,12 +460,12 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
 
-        tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-        if tenant_api_key:
-            kwargs["api_key"] = tenant_api_key
-
         request_start = time.perf_counter()
         try:
+            tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+            if tenant_api_key:
+                kwargs["api_key"] = tenant_api_key
+
             response = await litellm.aembedding(**kwargs)
         except Exception as exc:
             await self._safe_record_embedding_usage(
@@ -474,15 +479,19 @@ class LiteLLMEmbedder(BaseEmbedder):
                 error_type=type(exc).__name__,
             )
             raise
-        await self._safe_record_embedding_usage(
-            tenant_id=tenant_id,
-            resolved_model=resolved_model.model,
-            response=response,
-            input_count=1,
-            input_type=kwargs.get("input_type"),
-            duration_ms=int((time.perf_counter() - request_start) * 1000),
-            success=True,
-        )
+        else:
+            await self._safe_record_embedding_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model.model,
+                response=response,
+                input_count=1,
+                input_type=kwargs.get("input_type"),
+                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                success=True,
+            )
+        finally:
+            if reserve_budget:
+                await release_budget_reservation(tenant_id, resolve_usage_user_id())
         embedding = response.data[0]["embedding"]
 
         self._query_cache[cache_key] = list(embedding)
@@ -521,7 +530,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # different effective model). Cache hits skip the rest of the
             # request — including budget reservation, since no provider
             # spend will occur.
-            resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+            resolved_model = await resolve_tenant_model(tenant_id, self.model)
             return await self._embed_query_resolved(
                 query,
                 tenant_id=tenant_id,
@@ -559,7 +568,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         # surfaces as itself instead of a NameError from the fallback handler
         # referencing names that were never bound.
         tenant_id = get_tenant_id()
-        resolved_model = await resolve_tenant_model(tenant_id, self.model, use_case="embedding")
+        resolved_model = await resolve_tenant_model(tenant_id, self.model)
 
         embeddings: list[list[float] | None] = [None] * len(queries)
         miss_indices: list[int] = []
@@ -585,48 +594,50 @@ class LiteLLMEmbedder(BaseEmbedder):
 
             self._require_embedding_pricing(resolved_model.model)
             await check_and_reserve_tenant_capacity(tenant_id)
-
-            kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
-
-            tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-            if tenant_api_key:
-                kwargs["api_key"] = tenant_api_key
-
-            request_start = time.perf_counter()
             try:
-                response = await litellm.aembedding(**kwargs)
-            except Exception as exc:
+                kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
+
+                tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+                if tenant_api_key:
+                    kwargs["api_key"] = tenant_api_key
+
+                request_start = time.perf_counter()
+                try:
+                    response = await litellm.aembedding(**kwargs)
+                except Exception as exc:
+                    await self._safe_record_embedding_usage(
+                        tenant_id=tenant_id,
+                        resolved_model=resolved_model.model,
+                        response=None,
+                        input_count=len(miss_queries),
+                        input_type=kwargs.get("input_type"),
+                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        success=False,
+                        error_type=type(exc).__name__,
+                    )
+                    raise
                 await self._safe_record_embedding_usage(
                     tenant_id=tenant_id,
                     resolved_model=resolved_model.model,
-                    response=None,
+                    response=response,
                     input_count=len(miss_queries),
                     input_type=kwargs.get("input_type"),
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=False,
-                    error_type=type(exc).__name__,
+                    success=True,
                 )
-                raise
-            await self._safe_record_embedding_usage(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model.model,
-                response=response,
-                input_count=len(miss_queries),
-                input_type=kwargs.get("input_type"),
-                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                success=True,
-            )
 
-            for offset, item in enumerate(response.data):
-                idx = miss_indices[offset]
-                embedding = item["embedding"]
-                embeddings[idx] = embedding
-                cache_key = (resolved_model.model, queries[idx])
-                self._query_cache[cache_key] = list(embedding)
-                if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
-                    self._query_cache.popitem(last=False)
+                for offset, item in enumerate(response.data):
+                    idx = miss_indices[offset]
+                    embedding = item["embedding"]
+                    embeddings[idx] = embedding
+                    cache_key = (resolved_model.model, queries[idx])
+                    self._query_cache[cache_key] = list(embedding)
+                    if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                        self._query_cache.popitem(last=False)
 
-            return embeddings
+                return embeddings
+            finally:
+                await release_budget_reservation(tenant_id, resolve_usage_user_id())
 
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
@@ -642,7 +653,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                         tenant_id=tenant_id,
                         resolved_model=resolved_model,
                         emit_cache_metric=False,
-                        reserve_budget=False,
+                        reserve_budget=True,
                     )
                     for query in miss_queries
                 ),

@@ -23,6 +23,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     _absorb_integrity_error,
+    _legacy_usage_event_key,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -109,3 +110,21 @@ def test_propagates_when_pgcode_is_unknown() -> None:
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
     assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+
+
+def test_legacy_usage_event_key_is_stable_for_same_payload() -> None:
+    payload = {
+        "tenant_name": "tenant-a",
+        "principal_type": "human",
+        "provider": "openai",
+        "model_name": "openai/gpt-5.4-mini",
+        "conversation_id": "conv_123",
+        "call_id": "call_123",
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "total_cost_usd": 0.01,
+        "success": True,
+        "metadata": {"operation": "chat_completion"},
+    }
+
+    assert _legacy_usage_event_key(payload) == _legacy_usage_event_key(dict(payload))

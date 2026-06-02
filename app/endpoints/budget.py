@@ -18,13 +18,14 @@ for machine principals.
 from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import LLM_BUDGET_PER_USER
+from config.settings import LLM_BUDGET_PER_USER, LLM_BUDGET_RESERVATION_USD
 from framework.llm.litellm_service import get_user_spend, get_user_spends, next_month_reset_utc
 from framework.services.tenant_config_service import (
     get_effective_monthly_budget,
@@ -52,6 +53,10 @@ class BudgetResponse(BaseModel):
         ..., description="The cap actually enforced on LLM calls (override or env fallback)."
     )
     period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
+    enforcement_mode: Literal["reserved_soft_cap"] = Field(
+        "reserved_soft_cap", description="How runtime budget enforcement is applied."
+    )
+    reservation_usd: float = Field(..., description="Preflight reservation applied to each in-flight LLM call.")
 
 
 class BudgetUpdateRequest(BaseModel):
@@ -81,6 +86,11 @@ class UserBudgetListResponse(BaseModel):
     users: list[UserBudgetResponse]
 
 
+class UserBudgetQueryRequest(BaseModel):
+    user_ids: list[str] | None = Field(None, description="User ids to resolve. Omit to return configured overrides.")
+    limit: int = Field(500, ge=1, le=500)
+
+
 class UserBudgetUpdateRequest(BaseModel):
     user_id: str
     monthly_budget_usd: float | None
@@ -101,11 +111,15 @@ def _normalize_monthly_budget(monthly_budget_usd: float | None) -> float | None:
     return float(value.quantize(_BUDGET_CENT, rounding=ROUND_HALF_UP))
 
 
-def _normalize_user_id_for_request(user_id: str) -> str:
-    normalized = user_id.strip()
-    if not normalized:
+def _validate_user_id_for_request(user_id: str) -> str:
+    if not user_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_id is required.")
-    return normalized
+    if user_id != user_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="user_id must not contain leading or trailing whitespace.",
+        )
+    return user_id
 
 
 async def _current_budget_payload() -> BudgetResponse:
@@ -116,6 +130,7 @@ async def _current_budget_payload() -> BudgetResponse:
         monthly_budget_usd=override,
         effective_monthly_budget_usd=effective,
         period_resets_at=reset_iso,
+        reservation_usd=max(LLM_BUDGET_RESERVATION_USD, 0.0),
     )
 
 
@@ -181,8 +196,30 @@ async def list_user_budgets(
 ) -> UserBudgetListResponse:
     """Return per-user budget caps for requested users or configured users."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    normalized_user_ids = [_normalize_user_id_for_request(value) for value in user_id] if user_id else None
-    values = await list_user_monthly_budgets(normalized_user_ids)
+    normalized_user_ids = [_validate_user_id_for_request(value) for value in user_id] if user_id else None
+    return await _list_user_budgets_payload(current_user, normalized_user_ids)
+
+
+@router.post("/users/query", response_model=UserBudgetListResponse)
+async def query_user_budgets(
+    request: UserBudgetQueryRequest,
+    current_user: Auth0User = Depends(get_current_user),
+) -> UserBudgetListResponse:
+    """Return per-user budget caps using a JSON body for large tenant user sets."""
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
+    normalized_user_ids = (
+        [_validate_user_id_for_request(value) for value in request.user_ids] if request.user_ids is not None else None
+    )
+    return await _list_user_budgets_payload(current_user, normalized_user_ids, limit=request.limit)
+
+
+async def _list_user_budgets_payload(
+    current_user: Auth0User,
+    normalized_user_ids: list[str] | None,
+    *,
+    limit: int = 500,
+) -> UserBudgetListResponse:
+    values = await list_user_monthly_budgets(normalized_user_ids, limit=limit)
     if not values:
         return UserBudgetListResponse(users=[])
 
@@ -210,7 +247,7 @@ async def update_user_budget(
 ) -> UserBudgetResponse:
     """Upsert a user's monthly LLM budget override."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    user_id = _normalize_user_id_for_request(request.user_id)
+    user_id = _validate_user_id_for_request(request.user_id)
     monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
     monthly_budget = await set_user_monthly_budget(
         user_id,

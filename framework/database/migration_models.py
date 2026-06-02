@@ -1324,7 +1324,6 @@ class LLMConfigurationModel(Base):
     key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
     allowed_models = Column(JSONB, nullable=True)
-    default_models = Column(JSONB, nullable=True)
     key_last_four = Column(String(16), nullable=True)
     key_fingerprint = Column(String(64), nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"), index=True)

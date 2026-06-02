@@ -130,11 +130,6 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
             "available": is_allowed,
             "byoAllowed": is_allowed,
         }
-        default_for = sorted(
-            use_case for use_case, default_model in policy.default_models.items() if default_model == model_str
-        )
-        if default_for:
-            model_info["defaultFor"] = default_for
         if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
         if spec.max_tokens is not None:

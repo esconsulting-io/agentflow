@@ -73,6 +73,7 @@ def test_gpt_55_long_context_pricing_threshold():
     assert result["input_cost_usd"] == pytest.approx(2.73, abs=1e-10)
     assert result["output_cost_usd"] == pytest.approx(0.045, abs=1e-10)
     assert result["total_cost_usd"] == pytest.approx(2.775, abs=1e-10)
+    assert result["pricing_basis"]["rate_tier"] == "long_context"
 
 
 def test_gpt_55_pro_pricing_known_math():
@@ -231,6 +232,18 @@ def test_pricing_version_is_stamped_on_every_return():
     assert result["pricing_version"] == PRICING_VERSION
     assert isinstance(result["pricing_version"], str)
     assert result["pricing_version"]
+    assert result["pricing_basis"]["pricing_version"] == PRICING_VERSION
+
+
+def test_pricing_basis_records_service_tier_for_auditability():
+    result = compute_cost(
+        model_name="openai/gpt-5.4-mini",
+        input_tokens=500,
+        output_tokens=200,
+        service_tier="priority",
+    )
+    assert result["pricing_basis"]["service_tier"] == "priority"
+    assert result["pricing_basis"]["rate_tier"] == "standard"
 
 
 def test_total_equals_sum_of_components():

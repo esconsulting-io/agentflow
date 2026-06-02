@@ -534,6 +534,25 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     )
     await _insert_part(
         conversation_id=alice_conv_id,
+        part_type="sub_agent_request",
+        seq=4,
+        call_id="usage_metrics_sub_agent_alice",
+        tool_name="Research",
+        duration_ms=800,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=bob_conv_id,
+        part_type="sub_agent_request",
+        seq=4,
+        call_id="usage_metrics_sub_agent_bob",
+        tool_name="Research",
+        status="failed",
+        duration_ms=1200,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=alice_conv_id,
         part_type="agent_text",
         seq=8,
         call_id=main_root_call_id,
@@ -864,3 +883,94 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     assert all_totals["tool_calls"] == 2
     assert all_totals["sub_agent_calls"] == 2
     assert all_totals["feedback_total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(authed_client):
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    agent_id = "usage_metrics_agent_main"
+    owning_conv_id = "usage_metrics_conv_scoped_owner"
+    other_conv_id = "usage_metrics_conv_scoped_other"
+
+    await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics MainAgent")
+    await _insert_conversation(
+        conversation_id=owning_conv_id,
+        user_id="auth0|alice",
+        agent_id=agent_id,
+        created_at=now,
+    )
+    await _insert_conversation(
+        conversation_id=other_conv_id,
+        user_id="auth0|bob",
+        agent_id=agent_id,
+        created_at=now,
+    )
+    await _insert_part(
+        conversation_id=owning_conv_id,
+        part_type="sub_agent_request",
+        seq=1,
+        call_id="usage_metrics_shared_sub_call",
+        tool_name="Research",
+        duration_ms=1000,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=owning_conv_id,
+        part_type="tool_request",
+        seq=2,
+        parent_call_id="usage_metrics_shared_sub_call",
+        tool_name="nested_search",
+        duration_ms=200,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=other_conv_id,
+        part_type="tool_request",
+        seq=1,
+        parent_call_id="usage_metrics_shared_sub_call",
+        tool_name="unrelated_collision",
+        duration_ms=800,
+        started_at=now,
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    sub_agent = resp.json()["by_sub_agent"][0]
+    assert sub_agent["sub_agent_name"] == "Research"
+    assert sub_agent["avg_tool_calls_per_call"] == pytest.approx(1.0)
+    assert sub_agent["avg_nested_tool_duration_ms"] == pytest.approx(200.0)
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_by_sub_agent_respects_top_limit(authed_client):
+    now = datetime.now(timezone.utc)
+    agent_id = "usage_metrics_agent_sub_agent_limit"
+    conversation_id = "usage_metrics_conv_sub_agent_limit"
+    await _insert_agent(agent_id=agent_id, agent_name="Sub-agent Limit Agent")
+    await _insert_conversation(
+        conversation_id=conversation_id,
+        user_id="auth0|alice",
+        agent_id=agent_id,
+        created_at=now,
+    )
+    for idx in range(11):
+        await _insert_part(
+            conversation_id=conversation_id,
+            part_type="sub_agent_request",
+            seq=idx,
+            call_id=f"usage_metrics_sub_agent_limit_{idx}",
+            tool_name=f"SubAgent{idx:02d}",
+            duration_ms=100 + idx,
+            started_at=now,
+        )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d&top_limit=10")
+
+    assert resp.status_code == 200, resp.text
+    names = [row["sub_agent_name"] for row in resp.json()["by_sub_agent"]]
+    assert len(names) == 10
+    assert "SubAgent00" in names
+    assert "SubAgent10" not in names

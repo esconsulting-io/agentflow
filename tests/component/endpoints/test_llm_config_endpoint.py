@@ -131,7 +131,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         encrypted_api_key="encrypted-openai",
         model_preferences={},
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"chat": "openai/gpt-5.4-mini"},
         key_last_four="test",
         is_active=True,
     )
@@ -144,7 +143,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
             "provider": "openai",
             "api_key": "sk-test",
             "allowed_models": ["openai/gpt-5.4-mini"],
-            "default_models": {"chat": "openai/gpt-5.4-mini"},
         },
     )
 
@@ -156,7 +154,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         user_id="service-user",
         model_preferences=None,
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"chat": "openai/gpt-5.4-mini"},
     )
 
 
@@ -168,7 +165,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     tenant_service = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(mode="platform", allowed_models=frozenset(), default_models={})
+        return_value=SimpleNamespace(mode="platform", allowed_models=frozenset())
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -180,7 +177,6 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "mode": "platform",
         "configurations": [],
         "allowed_models": [],
-        "default_models": {},
         "provider_options": expected_provider_options,
     }
 
@@ -193,7 +189,6 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
         encrypted_api_key=None,
         model_preferences={},
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"chat": "openai/gpt-5.4-mini"},
         key_last_four=None,
         is_active=True,
     )
@@ -247,6 +242,25 @@ def test_save_llm_configuration_rejects_non_admin_user_principal():
     assert response.json() == {"detail": "This endpoint requires a tenant admin principal."}
 
 
+def test_save_llm_configuration_rejects_default_models(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/llm/config",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "allowed_models": ["openai/gpt-5.4-mini"],
+            "default_models": {"chat": "openai/gpt-5.4-mini"},
+        },
+    )
+
+    assert response.status_code == 422
+
+
 def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
@@ -262,7 +276,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"chat": "openai/gpt-5.4-mini"},
         key_last_four="test",
         is_active=True,
     )
@@ -276,7 +289,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
             "api_key": "sk-new",
             "model_preferences": {"chat": "balanced"},
             "allowed_models": ["openai/gpt-5.4-mini"],
-            "default_models": {"chat": "openai/gpt-5.4-mini"},
         },
     )
 
@@ -288,7 +300,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         "has_custom_key": True,
         "model_preferences": {"chat": "balanced"},
         "allowed_models": ["openai/gpt-5.4-mini"],
-        "default_models": {"chat": "openai/gpt-5.4-mini"},
         "key_last_four": "test",
         "is_active": True,
     }
@@ -299,7 +310,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         user_id="auth0|user_123",
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"chat": "openai/gpt-5.4-mini"},
     )
 
 
@@ -316,7 +326,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "old"},
         allowed_models=[],
-        default_models={},
         key_last_four=None,
         is_active=True,
         updated_by_user_id=None,
@@ -331,7 +340,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         encrypted_api_key="encrypted-openai",
         model_preferences={"chat": "new"},
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"tool": "openai/gpt-5.4-mini"},
         key_last_four=None,
         is_active=True,
     )
@@ -344,7 +352,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
             "provider": "openai",
             "model_preferences": {"chat": "new"},
             "allowed_models": ["openai/gpt-5.4-mini"],
-            "default_models": {"tool": "openai/gpt-5.4-mini"},
         },
     )
 
@@ -356,7 +363,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         "has_custom_key": True,
         "model_preferences": {"chat": "new"},
         "allowed_models": ["openai/gpt-5.4-mini"],
-        "default_models": {"tool": "openai/gpt-5.4-mini"},
         "key_last_four": None,
         "is_active": True,
     }
@@ -366,7 +372,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         model_preferences={"chat": "new"},
         user_id="auth0|user_123",
         allowed_models=["openai/gpt-5.4-mini"],
-        default_models={"tool": "openai/gpt-5.4-mini"},
     )
     tenant_service.save_tenant_key.assert_not_called()
 
@@ -386,7 +391,6 @@ def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
         encrypted_api_key="encrypted-perplexity",
         model_preferences=None,
         allowed_models=[],
-        default_models={},
         key_last_four="pplx",
         is_active=True,
     )
@@ -410,7 +414,6 @@ def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
         "has_custom_key": True,
         "model_preferences": None,
         "allowed_models": [],
-        "default_models": {},
         "key_last_four": "pplx",
         "is_active": True,
     }
@@ -524,9 +527,26 @@ def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.json() == {"valid": True, "error": None}
+    assert response.json() == {"valid": True, "error": None, "tested_models": ["xai/grok-4.3"]}
     assert captured["model"] == "xai/grok-4.3"
     assert captured["api_key"] == "xai-test"
+
+
+def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.get("/llm/config/model-options")
+
+    assert response.status_code == 200
+    body = response.json()
+    gpt_model = next(model for model in body["models"] if model["id"] == "openai/gpt-5.4")
+    assert gpt_model["cost_per_1k_tokens"]["input"] > 0
+    assert gpt_model["context_window"] > 0
+    assert "use_cases" not in body
+    assert "use_case_options" not in body
 
 
 def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch):
@@ -560,7 +580,11 @@ def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch)
     )
 
     assert response.status_code == 200
-    assert response.json() == {"valid": True, "error": None}
+    assert response.json() == {
+        "valid": True,
+        "error": None,
+        "tested_models": ["openai/gpt-5.4-mini", "openai/text-embedding-3-small"],
+    }
     assert [call["model"] for call in completions] == ["openai/gpt-5.4-mini"]
     assert [call["model"] for call in embeddings] == ["openai/text-embedding-3-small"]
     assert completions[0]["api_key"] == "sk-test"

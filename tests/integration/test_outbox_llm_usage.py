@@ -3,9 +3,9 @@
 Exercises the end-to-end contract against a real tenant Postgres:
 - ``enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)`` lands a row in
   ``llm_usage_events`` with every column populated from the payload.
-- Required-field validation fails loud rather than silently defaulting —
-  a payload missing a mandatory attribution field produces a handler
-  error (which the outbox retries + logs).
+- Required attribution-field validation fails loud rather than silently
+  defaulting; legacy rows missing the newer usage_event_key receive a stable
+  generated idempotency key so rolling deploys can drain old work.
 - Optional attribution columns pass through as NULL when omitted.
 - ``metadata`` round-trips through JSONB unchanged.
 - Cost columns preserve NUMERIC(14, 8) precision without float drift.
@@ -67,10 +67,10 @@ async def _fetch_all_rows() -> list[dict]:
         result = await session.execute(
             sa.text(
                 "SELECT tenant_name, user_id, principal_type, agent_id, agent_name, "
-                "conversation_id, call_id, provider, model_name, "
+                "conversation_id, call_id, usage_event_key, provider, model_name, "
                 "input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens, "
                 "input_cost_usd, output_cost_usd, cached_cost_usd, cache_write_cost_usd, "
-                "total_cost_usd, pricing_version, duration_ms, success, error_type, metadata "
+                "total_cost_usd, pricing_version, pricing_basis, duration_ms, success, error_type, metadata "
                 "FROM llm_usage_events "
                 "ORDER BY created_at ASC"
             )
@@ -88,6 +88,7 @@ def _minimal_payload(**overrides) -> dict:
         "agent_name": "MainAgent",
         "conversation_id": "conv_xyz",
         "call_id": "call_123",
+        "usage_event_key": "usage_test_call_123",
         "provider": "anthropic",
         "model_name": "claude-sonnet-4-5-20250929",
         "input_tokens": 1500,
@@ -101,6 +102,7 @@ def _minimal_payload(**overrides) -> dict:
         "cache_write_cost_usd": 0.0,
         "total_cost_usd": 0.01206,
         "pricing_version": "2026-04-23",
+        "pricing_basis": {"service_tier": "default", "rate_tier": "standard"},
         "duration_ms": 1234,
         "success": True,
         "error_type": None,
@@ -126,6 +128,7 @@ class TestRecordLlmUsageHandler:
         assert row["agent_name"] == "MainAgent"
         assert row["conversation_id"] == "conv_xyz"
         assert row["call_id"] == "call_123"
+        assert row["usage_event_key"] == "usage_test_call_123"
         assert row["provider"] == "anthropic"
         assert row["model_name"] == "claude-sonnet-4-5-20250929"
         assert row["input_tokens"] == 1500
@@ -138,6 +141,7 @@ class TestRecordLlmUsageHandler:
         assert row["output_cost_usd"] == Decimal("0.00750000")
         assert row["total_cost_usd"] == Decimal("0.01206000")
         assert row["pricing_version"] == "2026-04-23"
+        assert row["pricing_basis"] == {"service_tier": "default", "rate_tier": "standard"}
         assert row["duration_ms"] == 1234
         assert row["success"] is True
         assert row["error_type"] is None
@@ -220,6 +224,17 @@ class TestRecordLlmUsageHandler:
         assert rows[0]["metadata"] == {}
 
     @pytest.mark.asyncio
+    async def test_duplicate_usage_event_key_is_idempotent(self):
+        payload = _minimal_payload(usage_event_key="usage_test_duplicate")
+
+        await _record_llm_usage(payload)
+        await _record_llm_usage(payload)
+
+        rows = await _fetch_all_rows()
+        assert len(rows) == 1
+        assert rows[0]["usage_event_key"] == "usage_test_duplicate"
+
+    @pytest.mark.asyncio
     async def test_missing_required_field_raises(self):
         """Payload missing ``model_name`` raises — no silent write."""
         payload = _minimal_payload()
@@ -227,6 +242,17 @@ class TestRecordLlmUsageHandler:
         with pytest.raises(KeyError, match="missing required fields"):
             await _record_llm_usage(payload)
         assert await _fetch_all_rows() == []
+
+    @pytest.mark.asyncio
+    async def test_missing_usage_event_key_generates_legacy_key(self):
+        """Pre-0079 queued usage rows drain with a generated idempotency key."""
+        payload = _minimal_payload()
+        del payload["usage_event_key"]
+        await _record_llm_usage(payload)
+
+        rows = await _fetch_all_rows()
+        assert len(rows) == 1
+        assert rows[0]["usage_event_key"].startswith("legacy_llm_usage_")
 
     @pytest.mark.asyncio
     async def test_missing_success_flag_raises(self):

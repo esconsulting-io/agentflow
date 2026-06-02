@@ -34,9 +34,12 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import contextlib
+import contextvars
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
 import math
@@ -45,6 +48,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, TypedDict, cast
 from urllib.parse import urlparse
+import uuid
 import warnings
 
 import litellm
@@ -54,6 +58,7 @@ from config.settings import (
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LLM_BUDGET_PER_USER,
+    LLM_BUDGET_RESERVATION_USD,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
@@ -423,10 +428,12 @@ def _emit_anthropic_cache_metric(
 
 _tenant_spend: dict[str, float] = {}
 _rate_limit_counts: dict[str, tuple[int, float]] = {}
+_budget_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 _budget_redis: Any = None
 _budget_redis_checked = False
 
 _BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
+_BUDGET_LOCK_MAX_KEYS = 4096
 _RATE_LIMIT_WINDOW_SECONDS = 60
 
 
@@ -454,6 +461,22 @@ def _alert_inmemory_budget_fallback(*, operation: str, reason: str) -> None:
         "llm_budget.inmemory_fallback",
         tags=[f"operation:{operation}", f"reason:{reason}"],
     )
+
+
+@dataclass(frozen=True)
+class _BudgetReservation:
+    key: str
+    amount: float
+
+
+_tenant_budget_reservations: contextvars.ContextVar[tuple[_BudgetReservation, ...]] = contextvars.ContextVar(
+    "tenant_budget_reservations",
+    default=(),
+)
+_user_budget_reservations: contextvars.ContextVar[tuple[_BudgetReservation, ...]] = contextvars.ContextVar(
+    "user_budget_reservations",
+    default=(),
+)
 
 
 def _get_budget_redis() -> Any:
@@ -494,8 +517,247 @@ def _budget_key(tenant_id: str) -> str:
     return f"budget:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
+def _budget_key_prefix(tenant_id: str) -> str:
+    return f"budget:{tenant_id}:"
+
+
 def _user_budget_key(tenant_id: str, user_id: str) -> str:
     return f"budget:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+
+
+def _user_budget_key_prefix(tenant_id: str, user_id: str) -> str:
+    return f"budget:user:{tenant_id}:{user_id}:"
+
+
+def _budget_reservation_amount(cap: float, current: float) -> float:
+    if LLM_BUDGET_RESERVATION_USD <= 0 or cap <= current:
+        return 0.0
+    return max(0.0, min(LLM_BUDGET_RESERVATION_USD, cap - current))
+
+
+def _budget_lock_month(key: str) -> str | None:
+    suffix = key.rsplit(":", 1)[-1]
+    if len(suffix) == 7 and suffix[4] == "-" and suffix[:4].isdigit() and suffix[5:].isdigit():
+        return suffix
+    return None
+
+
+def _prune_budget_locks(*, protected_key: str | None = None) -> None:
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    for key, lock in list(_budget_locks.items()):
+        month = _budget_lock_month(key)
+        if key != protected_key and month is not None and month < current_month and not lock.locked():
+            _budget_locks.pop(key, None)
+
+    attempts = 0
+    while len(_budget_locks) > _BUDGET_LOCK_MAX_KEYS and attempts < len(_budget_locks):
+        attempts += 1
+        key, lock = next(iter(_budget_locks.items()))
+        if key == protected_key or lock.locked():
+            _budget_locks.move_to_end(key)
+            continue
+        _budget_locks.pop(key, None)
+
+
+def _budget_lock(key: str) -> asyncio.Lock:
+    _prune_budget_locks()
+    lock = _budget_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _budget_locks[key] = lock
+        _prune_budget_locks(protected_key=key)
+    else:
+        _budget_locks.move_to_end(key)
+    return lock
+
+
+async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, float]:
+    """Atomically reserve the remaining preflight allowance for one request.
+
+    Returns ``(reserved, current_after_check, reserved_amount)``. The reserved
+    amount is intentionally capped to the remaining budget so one legal request
+    may cross the cap by its final true cost, while concurrent requests see the
+    reserved counter and fail before multiplying the overshoot.
+    """
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            result = await r.eval(
+                """
+                local key = KEYS[1]
+                local cap = tonumber(ARGV[1])
+                local desired = tonumber(ARGV[2])
+                local ttl = tonumber(ARGV[3])
+                local current = tonumber(redis.call('GET', key) or '0')
+                if current >= cap then
+                  return {0, tostring(current), '0'}
+                end
+                local remaining = cap - current
+                local amount = desired
+                if amount > remaining then
+                  amount = remaining
+                end
+                if amount < 0 then
+                  amount = 0
+                end
+                if amount > 0 then
+                  current = redis.call('INCRBYFLOAT', key, amount)
+                  redis.call('EXPIRE', key, ttl)
+                end
+                return {1, tostring(current), tostring(amount)}
+                """,
+                1,
+                key,
+                cap,
+                LLM_BUDGET_RESERVATION_USD,
+                _BUDGET_KEY_TTL,
+            )
+            reserved = bool(int(result[0]))
+            return reserved, float(result[1]), float(result[2])
+        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
+            logger.error(
+                f"Redis budget reservation failed for key={key}; refusing in-memory fallback after "
+                f"an indeterminate Redis mutation: {e}",
+                event="budget.reservation.redis_failed",
+                data={"budget_key": key, "error": str(e)},
+            )
+            raise RuntimeError("Redis budget reservation failed") from e
+
+    _alert_inmemory_budget_fallback(
+        operation="reserve_budget",
+        reason=_budget_no_client_fallback_reason(),
+    )
+    async with _budget_lock(key):
+        current = _tenant_spend.get(key, 0.0)
+        if current >= cap:
+            return False, current, 0.0
+        amount = _budget_reservation_amount(cap, current)
+        if amount > 0:
+            current += amount
+            _tenant_spend[key] = current
+        return True, current, amount
+
+
+async def _adjust_budget_counter(key: str, delta: float) -> None:
+    if delta == 0:
+        return
+    r = _get_budget_redis()
+    if r is not None:
+        try:
+            await r.eval(
+                """
+                local key = KEYS[1]
+                local delta = tonumber(ARGV[1])
+                local ttl = tonumber(ARGV[2])
+                local current = tonumber(redis.call('GET', key) or '0') + delta
+                if current < 0 then
+                  current = 0
+                end
+                redis.call('SET', key, current)
+                redis.call('EXPIRE', key, ttl)
+                return tostring(current)
+                """,
+                1,
+                key,
+                delta,
+                _BUDGET_KEY_TTL,
+            )
+            return
+        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
+            logger.error(
+                f"Redis budget adjustment failed for key={key}; refusing in-memory fallback after "
+                f"an indeterminate Redis mutation: {e}",
+                event="budget.adjustment.redis_failed",
+                data={"budget_key": key, "delta": delta, "error": str(e)},
+            )
+            raise RuntimeError("Redis budget adjustment failed") from e
+
+    _alert_inmemory_budget_fallback(
+        operation="adjust_budget",
+        reason=_budget_no_client_fallback_reason(),
+    )
+    async with _budget_lock(key):
+        _tenant_spend[key] = max(0.0, _tenant_spend.get(key, 0.0) + delta)
+
+
+def _push_reservation(
+    var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
+    reservation: _BudgetReservation,
+) -> None:
+    var.set((*var.get(), reservation))
+
+
+def _pop_reservation(
+    var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
+    key: str,
+    *,
+    fallback_key_prefix: str | None = None,
+) -> _BudgetReservation | None:
+    reservations = list(var.get())
+    for index in range(len(reservations) - 1, -1, -1):
+        reservation = reservations[index]
+        if reservation.key == key:
+            reservations.pop(index)
+            var.set(tuple(reservations))
+            return reservation
+    if fallback_key_prefix is not None:
+        for index in range(len(reservations) - 1, -1, -1):
+            reservation = reservations[index]
+            if reservation.key.startswith(fallback_key_prefix):
+                reservations.pop(index)
+                var.set(tuple(reservations))
+                return reservation
+    return None
+
+
+async def _settle_budget_reservation(
+    var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
+    key: str,
+    actual_cost: float,
+    *,
+    fallback_key_prefix: str | None = None,
+) -> bool:
+    reservation = _pop_reservation(var, key, fallback_key_prefix=fallback_key_prefix)
+    if reservation is None:
+        return False
+    await _adjust_budget_counter(reservation.key, actual_cost - reservation.amount)
+    return True
+
+
+async def release_budget_reservation(tenant_id: str | None, user_id: str | None = None) -> None:
+    """Release active preflight reservations for failed or zero-cost calls."""
+    if not tenant_id:
+        return
+    await _settle_budget_reservation(
+        _tenant_budget_reservations,
+        _budget_key(tenant_id),
+        0.0,
+        fallback_key_prefix=_budget_key_prefix(tenant_id),
+    )
+    if user_id:
+        await _settle_budget_reservation(
+            _user_budget_reservations,
+            _user_budget_key(tenant_id, user_id),
+            0.0,
+            fallback_key_prefix=_user_budget_key_prefix(tenant_id, user_id),
+        )
+
+
+@contextlib.contextmanager
+def suppress_budget_reservation_settlement():
+    """Run child work without inherited budget reservations.
+
+    ``ContextVar`` values are copied into ``asyncio`` child tasks. A parent
+    request that reserves once and then fans out provider calls must not let
+    every child task settle the same copied reservation.
+    """
+    tenant_token = _tenant_budget_reservations.set(())
+    user_token = _user_budget_reservations.set(())
+    try:
+        yield
+    finally:
+        _user_budget_reservations.reset(user_token)
+        _tenant_budget_reservations.reset(tenant_token)
 
 
 def _rate_limit_key(*, scope: str, tenant_id: str, user_id: str | None = None, now: float | None = None) -> str:
@@ -794,17 +1056,20 @@ async def get_user_spends(tenant_id: str | None, user_ids: list[str]) -> dict[st
 async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
     if not tenant_id or not user_id:
         return
-    current = await get_user_spend(tenant_id, user_id)
     cap = await _effective_user_budget_cap(tenant_id, user_id)
     if cap is None:
         return
-    if current >= cap:
+    key = _user_budget_key(tenant_id, user_id)
+    reserved, current, amount = await _reserve_budget_amount(key, cap=cap)
+    if not reserved:
         raise UserBudgetExceeded(
             tenant_id=tenant_id,
             user_id=user_id,
             current_spend=current,
             limit=cap,
         )
+    if amount > 0:
+        _push_reservation(_user_budget_reservations, _BudgetReservation(key=key, amount=amount))
 
 
 def _require_model_pricing(model_name: str) -> None:
@@ -953,6 +1218,7 @@ async def record_llm_usage_event(
     cache_write_cost_usd: float = 0.0,
     total_cost_usd: float = 0.0,
     pricing_version: str = PRICING_VERSION,
+    pricing_basis: dict[str, Any] | None = None,
     duration_ms: int | None = None,
     success: bool,
     error_type: str | None = None,
@@ -960,7 +1226,10 @@ async def record_llm_usage_event(
 ) -> None:
     if not tenant_id:
         return
+    if total_cost_usd <= 0:
+        await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
     payload = {
+        "usage_event_key": f"llm_usage_{uuid.uuid4().hex}",
         "tenant_name": tenant_id,
         "user_id": resolve_usage_user_id(context),
         "principal_type": request_principal_type.get(),
@@ -981,6 +1250,7 @@ async def record_llm_usage_event(
         "cache_write_cost_usd": cache_write_cost_usd,
         "total_cost_usd": total_cost_usd,
         "pricing_version": pricing_version,
+        "pricing_basis": pricing_basis or {},
         "duration_ms": duration_ms,
         "success": success,
         "error_type": error_type,
@@ -1000,11 +1270,12 @@ async def record_llm_usage_event(
 
 
 async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any | None = None) -> None:
-    # Budget is a best-effort preflight: final cost is only known after the
-    # provider returns. Shared RPM limits below reduce concurrent bursts, and
-    # spend is recorded immediately after completion for the next preflight.
+    # Budget preflight reserves the remaining allowance for one in-flight
+    # request before touching the provider. Final cost is settled by
+    # record_tenant_spend/record_user_spend after completion; failures release
+    # the reservation through record_llm_usage_event(success=False).
     #
-    # Budget checks (read-only) run BEFORE the rate-limit reservation
+    # Budget checks run BEFORE the rate-limit reservation
     # (counter-mutating), so a budget-exceeded request never consumes the
     # shared RPM allocation that other in-budget users depend on.
     #
@@ -1025,35 +1296,37 @@ async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any 
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
-    r = _get_budget_redis()
-    if r is not None:
-        try:
-            current = float(await r.get(key) or 0.0)
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
-            _alert_inmemory_budget_fallback(operation="check_tenant_capacity", reason="redis_error")
-            current = _tenant_spend.get(key, 0.0)
-    else:
-        _alert_inmemory_budget_fallback(
-            operation="check_tenant_capacity",
-            reason=_budget_no_client_fallback_reason(),
-        )
-        current = _tenant_spend.get(key, 0.0)
     cap = await _effective_budget_cap(tenant_id)
-    if current >= cap:
+    reserved, current, amount = await _reserve_budget_amount(key, cap=cap)
+    if not reserved:
         raise TenantBudgetExceeded(
             tenant_id=tenant_id,
             current_spend=current,
             limit=cap,
         )
-    await check_user_budget(tenant_id, _resolve_usage_user_id(context))
-    await check_llm_rate_limit(tenant_id, context=context)
+    if amount > 0:
+        _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=key, amount=amount))
+    try:
+        await check_user_budget(tenant_id, _resolve_usage_user_id(context))
+        await check_llm_rate_limit(tenant_id, context=context)
+    except Exception:
+        await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
+        raise
 
 
 async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
-    if not tenant_id or cost <= 0:
+    if not tenant_id:
         return
     key = _budget_key(tenant_id)
+    if await _settle_budget_reservation(
+        _tenant_budget_reservations,
+        key,
+        max(cost, 0.0),
+        fallback_key_prefix=_budget_key_prefix(tenant_id),
+    ):
+        return
+    if cost <= 0:
+        return
     r = _get_budget_redis()
     reason = _budget_no_client_fallback_reason()
     if r is not None:
@@ -1064,16 +1337,30 @@ async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
             await pipe.execute()
             return
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.warning(f"Redis budget write failed, using in-memory fallback: {e}")
-            reason = "redis_error"
+            logger.error(
+                f"Redis budget write failed for key={key}; refusing in-memory fallback after "
+                f"an indeterminate Redis mutation: {e}",
+                event="budget.write.redis_failed",
+                data={"budget_key": key, "cost": cost, "error": str(e)},
+            )
+            raise RuntimeError("Redis budget write failed") from e
     _alert_inmemory_budget_fallback(operation="record_tenant_spend", reason=reason)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
 
 async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: float) -> None:
-    if not tenant_id or not user_id or cost <= 0:
+    if not tenant_id or not user_id:
         return
     key = _user_budget_key(tenant_id, user_id)
+    if await _settle_budget_reservation(
+        _user_budget_reservations,
+        key,
+        max(cost, 0.0),
+        fallback_key_prefix=_user_budget_key_prefix(tenant_id, user_id),
+    ):
+        return
+    if cost <= 0:
+        return
     r = _get_budget_redis()
     reason = _budget_no_client_fallback_reason()
     if r is not None:
@@ -1084,8 +1371,13 @@ async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: fl
             await pipe.execute()
             return
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.warning(f"Redis user budget write failed, using in-memory fallback: {e}")
-            reason = "redis_error"
+            logger.error(
+                f"Redis user budget write failed for key={key}; refusing in-memory fallback after "
+                f"an indeterminate Redis mutation: {e}",
+                event="user_budget.write.redis_failed",
+                data={"budget_key": key, "cost": cost, "error": str(e)},
+            )
+            raise RuntimeError("Redis user budget write failed") from e
     _alert_inmemory_budget_fallback(operation="record_user_spend", reason=reason)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
 
@@ -2030,6 +2322,7 @@ class LiteLLMService:
         llmobs_reasoning_summary: str | None = None,
         llmobs_operation: str = "responses_api",
         tenant_id: str | None = None,
+        service_tier: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -2222,6 +2515,7 @@ class LiteLLMService:
             cached_cost = 0.0
             cache_write_cost = 0.0
             pricing_version = PRICING_VERSION
+            pricing_basis: dict[str, Any] = {}
             if self.enable_cost_tracking and total_tokens > 0 and model:
                 # compute_cost wants the *non-cached* input token count —
                 # provider usage reports cache_read / cache_creation as
@@ -2242,6 +2536,7 @@ class LiteLLMService:
                         output_tokens=output_tokens,
                         cached_tokens=cache_read_tokens,
                         cache_write_tokens=cache_creation_tokens,
+                        service_tier=service_tier,
                     )
                 except KeyError:
                     logger.warning(
@@ -2265,6 +2560,7 @@ class LiteLLMService:
                     cache_write_cost = breakdown["cache_write_cost_usd"]
                     total_cost = breakdown["total_cost_usd"]
                     pricing_version = breakdown["pricing_version"]
+                    pricing_basis = breakdown["pricing_basis"]
 
             if total_cost is not None:
                 await record_tenant_spend(tenant_id, total_cost)
@@ -2285,6 +2581,7 @@ class LiteLLMService:
                 cache_write_cost_usd=float(cache_write_cost),
                 total_cost_usd=float(total_cost or 0.0),
                 pricing_version=pricing_version,
+                pricing_basis=pricing_basis,
                 duration_ms=int((time.perf_counter() - stream_start) * 1000),
                 success=completed,
                 error_type=stream_error_type,
@@ -2426,7 +2723,7 @@ class LiteLLMService:
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
-        model_use_case: str = "chat",
+        model_use_case: str = "chat",  # noqa: ARG002 - accepted for call-site compatibility
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -2463,7 +2760,6 @@ class LiteLLMService:
         resolved_model = await resolve_tenant_model(
             tenant_id,
             target_model,
-            use_case=model_use_case,
             allow_fallback=allow_model_policy_fallback,
             require_vision=require_vision_model,
         )
@@ -2476,8 +2772,6 @@ class LiteLLMService:
         # spent money.
         if self.enable_cost_tracking:
             _require_model_pricing(target_model)
-
-        await check_and_reserve_tenant_capacity(tenant_id, context=context)
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -2583,8 +2877,12 @@ class LiteLLMService:
                 if "anthropic" in target_model.lower() or "claude" in target_model.lower():
                     litellm_params["temperature"] = 1.0
 
-        # Inject tenant-aware API key if tenant_id is provided
-        api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        await check_and_reserve_tenant_capacity(tenant_id, context=context)
+        try:
+            api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        except Exception:
+            await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
+            raise
         if api_key:
             litellm_params["api_key"] = api_key
 
@@ -2702,6 +3000,7 @@ class LiteLLMService:
                                 llmobs_model_provider=_cc_model_provider,
                                 llmobs_operation="chat_completion",
                                 tenant_id=tenant_id,
+                                service_tier=effective_service_tier,
                             )
                             return self._managed_stream_response(metrics_stream, _slot.slot_stream)
 
@@ -2783,6 +3082,7 @@ class LiteLLMService:
                     cached_cost = 0.0
                     cache_write_cost = 0.0
                     pricing_version = PRICING_VERSION
+                    pricing_basis: dict[str, Any] = {}
                     if self.enable_cost_tracking and result:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                         # Same defense-in-depth as the streaming path above:
@@ -2797,6 +3097,7 @@ class LiteLLMService:
                                 output_tokens=output_tokens,
                                 cached_tokens=cache_read_tokens,
                                 cache_write_tokens=cache_creation_tokens,
+                                service_tier=effective_service_tier,
                             )
                         except KeyError:
                             logger.warning(
@@ -2822,6 +3123,7 @@ class LiteLLMService:
                             cache_write_cost = breakdown["cache_write_cost_usd"]
                             cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
+                            pricing_basis = breakdown["pricing_basis"]
 
                     await record_tenant_spend(tenant_id, cost)
                     await record_user_spend(tenant_id, _resolve_usage_user_id(context), cost)
@@ -2840,6 +3142,7 @@ class LiteLLMService:
                         cache_write_cost_usd=float(cache_write_cost),
                         total_cost_usd=float(cost or 0.0),
                         pricing_version=pricing_version,
+                        pricing_basis=pricing_basis,
                         duration_ms=int(request_duration * 1000),
                         success=True,
                         metadata={
@@ -3469,7 +3772,6 @@ class LiteLLMService:
         resolved_model = await resolve_tenant_model(
             tenant_id,
             target_model,
-            use_case=model_use_case,
             allow_fallback=allow_model_policy_fallback,
             require_vision=require_vision_model,
         )
@@ -3520,8 +3822,6 @@ class LiteLLMService:
                 require_vision_model=require_vision_model,
                 request_timeout=effective_request_timeout,
             )
-
-        await check_and_reserve_tenant_capacity(tenant_id, context=context)
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         install_shared_http_client(_litellm_any)
@@ -3662,7 +3962,12 @@ class LiteLLMService:
                 params["reasoning"] = {"effort": mapped, "summary": effective_summary}
                 params["reasoning_effort"] = mapped
 
-        api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        await check_and_reserve_tenant_capacity(tenant_id, context=context)
+        try:
+            api_key = await resolve_tenant_api_key(tenant_id, target_model)
+        except Exception:
+            await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
+            raise
         if api_key:
             params["api_key"] = api_key
 
@@ -3756,6 +4061,7 @@ class LiteLLMService:
                     cached_cost = 0.0
                     cache_write_cost = 0.0
                     pricing_version = PRICING_VERSION
+                    pricing_basis: dict[str, Any] = {}
                     if self.enable_cost_tracking and total_tokens > 0:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                         try:
@@ -3765,6 +4071,7 @@ class LiteLLMService:
                                 output_tokens=output_tokens,
                                 cached_tokens=cache_read_tokens,
                                 cache_write_tokens=cache_creation_tokens,
+                                service_tier=effective_service_tier,
                             )
                         except KeyError:
                             logger.warning(
@@ -3785,6 +4092,7 @@ class LiteLLMService:
                             cache_write_cost = breakdown["cache_write_cost_usd"]
                             total_cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
+                            pricing_basis = breakdown["pricing_basis"]
 
                     if total_cost is not None:
                         await record_tenant_spend(tenant_id, total_cost)
@@ -3805,6 +4113,7 @@ class LiteLLMService:
                         cache_write_cost_usd=float(cache_write_cost),
                         total_cost_usd=float(total_cost or 0.0),
                         pricing_version=pricing_version,
+                        pricing_basis=pricing_basis,
                         duration_ms=int(request_duration * 1000),
                         success=True,
                         metadata={
@@ -3896,6 +4205,24 @@ class LiteLLMService:
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                        await _record_llm_usage_event(
+                            tenant_id=tenant_id,
+                            context=context,
+                            model=target_model,
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_tokens=0,
+                            cache_write_tokens=0,
+                            duration_ms=int((time.perf_counter() - request_start) * 1000),
+                            success=False,
+                            error_type=type(e).__name__,
+                            metadata={
+                                "operation": "responses_api",
+                                "stream": False,
+                                "reasoning_effort": reasoning_effort,
+                                "invalid_previous_response_id": True,
+                            },
+                        )
                         raise InvalidPreviousResponseIdError(
                             model=target_model,
                             previous_response_id=previous_response_id,
@@ -4002,6 +4329,7 @@ class LiteLLMService:
                             llmobs_model_provider=llmobs_model_provider,
                             llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
                             tenant_id=tenant_id,
+                            service_tier=effective_service_tier,
                         )
                         return self._managed_stream_response(metrics_stream, _slot.slot_stream)
 
@@ -4014,6 +4342,24 @@ class LiteLLMService:
             if llmobs_span_handle is not None:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                await _record_llm_usage_event(
+                    tenant_id=tenant_id,
+                    context=context,
+                    model=target_model,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_tokens=0,
+                    cache_write_tokens=0,
+                    duration_ms=int((time.perf_counter() - request_start) * 1000),
+                    success=False,
+                    error_type=type(e).__name__,
+                    metadata={
+                        "operation": "responses_api",
+                        "stream": True,
+                        "reasoning_effort": reasoning_effort,
+                        "invalid_previous_response_id": True,
+                    },
+                )
                 logger.warning(
                     f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
                 )

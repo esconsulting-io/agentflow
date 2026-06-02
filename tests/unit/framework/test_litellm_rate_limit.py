@@ -1,3 +1,5 @@
+import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -9,17 +11,39 @@ from framework.llm.litellm_service import (
     UserBudgetExceeded,
     check_and_reserve_tenant_capacity,
     check_llm_rate_limit,
+    record_tenant_spend,
+    record_user_spend,
+    release_budget_reservation,
+    suppress_budget_reservation_settlement,
 )
 
 
 @pytest.fixture(autouse=True)
 def _isolate_rate_limit_state(monkeypatch):
     litellm_service._rate_limit_counts.clear()
+    litellm_service._budget_locks.clear()
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: None)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 0)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", 0)
     yield
     litellm_service._rate_limit_counts.clear()
+    litellm_service._budget_locks.clear()
+
+
+class _FailingRedisPipeline:
+    def incrbyfloat(self, *_args):
+        return None
+
+    def expire(self, *_args):
+        return None
+
+    async def execute(self):
+        raise TimeoutError("redis write result unknown")
+
+
+class _FailingRedisPipelineClient:
+    def pipeline(self):
+        return _FailingRedisPipeline()
 
 
 async def test_tenant_rate_limit_blocks_after_configured_limit(monkeypatch):
@@ -130,6 +154,91 @@ async def test_user_budget_rejection_does_not_consume_rate_limit(monkeypatch):
     assert user_key not in litellm_service._rate_limit_counts
 
 
+async def test_suppressed_reservations_do_not_double_settle_child_tasks(monkeypatch):
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+    monkeypatch.setattr(litellm_service, "LLM_BUDGET_RESERVATION_USD", 1.0)
+
+    async def _fake_cap(_tenant_id: str) -> float:
+        return 100.0
+
+    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _fake_cap)
+
+    tenant_id = "tenant-a"
+    key = litellm_service._budget_key(tenant_id)
+    await check_and_reserve_tenant_capacity(tenant_id)
+    assert spend[key] == pytest.approx(1.0)
+
+    async def child_record() -> None:
+        await record_tenant_spend(tenant_id, 0.25)
+
+    with suppress_budget_reservation_settlement():
+        await asyncio.gather(child_record(), child_record())
+
+    assert spend[key] == pytest.approx(1.5)
+    await release_budget_reservation(tenant_id)
+    assert spend[key] == pytest.approx(0.5)
+
+
+async def test_budget_reservation_settles_original_month_key(monkeypatch):
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+
+    old_key = "budget:tenant-a:2099-01"
+    spend[old_key] = 1.0
+    token = litellm_service._tenant_budget_reservations.set(
+        (litellm_service._BudgetReservation(key=old_key, amount=1.0),)
+    )
+    try:
+        await record_tenant_spend("tenant-a", 0.25)
+    finally:
+        litellm_service._tenant_budget_reservations.reset(token)
+
+    assert spend[old_key] == pytest.approx(0.25)
+
+
+async def test_redis_budget_mutation_failures_do_not_fall_back_to_memory(monkeypatch):
+    class _FailingRedis:
+        async def eval(self, *_args):
+            raise TimeoutError("redis mutation result unknown")
+
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: _FailingRedis())
+
+    async def _fake_cap(_tenant_id: str) -> float:
+        return 100.0
+
+    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _fake_cap)
+
+    with pytest.raises(RuntimeError, match="Redis budget reservation failed"):
+        await check_and_reserve_tenant_capacity("tenant-a")
+
+    assert spend == {}
+
+
+async def test_redis_tenant_spend_write_failure_does_not_fall_back_to_memory(monkeypatch):
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: _FailingRedisPipelineClient())
+
+    with pytest.raises(RuntimeError, match="Redis budget write failed"):
+        await record_tenant_spend("tenant-a", 0.25)
+
+    assert spend == {}
+
+
+async def test_redis_user_spend_write_failure_does_not_fall_back_to_memory(monkeypatch):
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: _FailingRedisPipelineClient())
+
+    with pytest.raises(RuntimeError, match="Redis user budget write failed"):
+        await record_user_spend("tenant-a", "auth0|alice", 0.25)
+
+    assert spend == {}
+
+
 async def test_redis_ttl_failure_does_not_double_count_in_memory(monkeypatch):
     """Bugbot regression: a Redis `incr` that succeeds followed by an
     `expire`/`ttl` failure must NOT fall through to the in-memory counter.
@@ -168,3 +277,41 @@ async def test_redis_ttl_failure_does_not_double_count_in_memory(monkeypatch):
     assert redis.counts[tenant_key] == 1
     # Crucial: the in-memory counter must NOT have been incremented.
     assert tenant_key not in litellm_service._rate_limit_counts
+
+
+def test_budget_lock_prunes_unlocked_prior_month_keys():
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    old_key = "budget:tenant-a:2000-01"
+    current_key = f"budget:tenant-a:{current_month}"
+    litellm_service._budget_locks[old_key] = asyncio.Lock()
+
+    current_lock = litellm_service._budget_lock(current_key)
+
+    assert old_key not in litellm_service._budget_locks
+    assert litellm_service._budget_locks[current_key] is current_lock
+
+
+async def test_budget_lock_prune_keeps_locked_prior_month_keys():
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    old_key = "budget:tenant-a:2000-01"
+    current_key = f"budget:tenant-a:{current_month}"
+    old_lock = asyncio.Lock()
+    await old_lock.acquire()
+    litellm_service._budget_locks[old_key] = old_lock
+    try:
+        litellm_service._budget_lock(current_key)
+    finally:
+        old_lock.release()
+
+    assert litellm_service._budget_locks[old_key] is old_lock
+
+
+def test_budget_lock_map_is_bounded_by_lru(monkeypatch):
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    monkeypatch.setattr(litellm_service, "_BUDGET_LOCK_MAX_KEYS", 2)
+
+    for index in range(3):
+        litellm_service._budget_lock(f"budget:tenant-{index}:{current_month}")
+
+    assert len(litellm_service._budget_locks) == 2
+    assert f"budget:tenant-0:{current_month}" not in litellm_service._budget_locks
