@@ -74,14 +74,28 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     artifact = _artifact()
     state_updates: list[dict] = []
     content_updates: list[dict] = []
+    content_state_updates: list[dict] = []
 
     async def _update_state(_artifact_id: str, state: dict):
         state_updates.append(state)
         return artifact
 
-    async def _update_content(_artifact_id: str, content: dict, updated_by_part_id: str, **_kwargs):
+    async def _update_content_state(
+        _artifact_id: str,
+        content: dict,
+        state: dict,
+        updated_by_part_id: str,
+        **_kwargs,
+    ):
         content_updates.append(content)
-        return artifact.model_copy(update={"content": content, "updated_by_part_id": updated_by_part_id})
+        content_state_updates.append(state)
+        return artifact.model_copy(
+            update={
+                "content": content,
+                "state": {**artifact.state, **state},
+                "updated_by_part_id": updated_by_part_id,
+            }
+        )
 
     synthesize_segments = AsyncMock(return_value=[b"segment-a", b"segment-b"])
     ingest_bytes = AsyncMock(
@@ -96,12 +110,15 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     access_mock = AsyncMock()
     monkeypatch.setattr(podcast_actions, "require_conversation_access", access_mock)
     monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_state", _update_state)
-    monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_content", _update_content)
+    monkeypatch.setattr(
+        podcast_actions.ArtifactService,
+        "update_artifact_content_state_with_context",
+        _update_content_state,
+    )
     monkeypatch.setattr(podcast_actions.podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
     monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
     monkeypatch.setattr(podcast_actions.podcast_tool, "_stitch_mp3_segments", lambda _chunks: (b"mp3", 18.5))
     monkeypatch.setattr(podcast_actions, "ingest_bytes", ingest_bytes)
-    monkeypatch.setattr(podcast_actions, "_write_artifact_context_best_effort", AsyncMock())
 
     response = await podcast_actions.regenerate_podcast_episode_audio(
         artifact_id=artifact.id,
@@ -118,7 +135,7 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     assert content_updates[-1]["script"][0]["voice_id"] == "eve"
     assert content_updates[-1]["script"][1]["voice_id"] == "leo"
     assert state_updates[0]["stream_status"] == "executing"
-    assert state_updates[-1]["stream_status"] == "complete"
+    assert content_state_updates == [{"stream_status": "complete", "status_label": None, "progress_phase": None}]
     access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
     synthesize_segments.assert_awaited_once()
     synthesized_content = synthesize_segments.await_args.args[0]

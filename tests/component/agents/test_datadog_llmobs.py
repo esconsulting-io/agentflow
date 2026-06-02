@@ -65,6 +65,8 @@ class _FakeMemoryManager:
 
 class _FakeTool:
     name = "search_web"
+    auth = None
+    supports_async = False
     icon = None
     icon_color = None
     animation_type = None
@@ -89,6 +91,8 @@ class _FakeTool:
 
 class _CancelledTool:
     name = "cancel_me"
+    auth = None
+    supports_async = False
     icon = None
     icon_color = None
     animation_type = None

@@ -93,10 +93,11 @@ async def test_sync_review_marker_creates_marker_for_completed_artifact(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_sync_review_marker_skips_unusable_streaming_artifact(monkeypatch):
+@pytest.mark.parametrize("stream_status", ["in_progress", "executing"])
+async def test_sync_review_marker_skips_pending_streaming_artifact(monkeypatch, stream_status):
     deps = _patch_dependencies(monkeypatch)
 
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(state={"stream_status": "in_progress"}))
+    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(state={"stream_status": stream_status}))
 
     deps.get_database.assert_not_awaited()
     deps.get_artifact.assert_not_awaited()
@@ -104,6 +105,21 @@ async def test_sync_review_marker_skips_unusable_streaming_artifact(monkeypatch)
     deps.create_marker.assert_not_awaited()
     deps.update_marker.assert_not_awaited()
     deps.resolve_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_status", ["error", "cancelled"])
+async def test_sync_review_marker_resolves_terminal_unusable_streaming_artifact(monkeypatch, stream_status):
+    deps = _patch_dependencies(monkeypatch)
+
+    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(state={"stream_status": stream_status}))
+
+    deps.get_database.assert_not_awaited()
+    deps.get_artifact.assert_not_awaited()
+    deps.get_marker.assert_not_awaited()
+    deps.create_marker.assert_not_awaited()
+    deps.update_marker.assert_not_awaited()
+    deps.resolve_marker.assert_awaited_once_with(artifact_review_markers.review_marker_id("conv_1", "art_email_1"))
 
 
 @pytest.mark.asyncio

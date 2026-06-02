@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+from datetime import datetime, timedelta, timezone
 import json
 import threading
 import time
@@ -16,6 +17,7 @@ from framework.tools.clean_validation import (
     create_model_from_signature,
     parse_tool_input_to_args,
 )
+from framework.tools.result_cache import CachedResultRef
 from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
 from framework.tools.tool import Tool
 
@@ -237,13 +239,15 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
     pre-encoded string plus its byte length without re-serializing."""
     result = {"items": [1, 2, 3]}
     store_calls: list[tuple[str, int]] = []
+    cached_at = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
+    expires_at = cached_at + timedelta(hours=1)
 
-    async def _store(conversation_id, encoded_data, encoded_byte_length, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
+    async def _store_ref(conversation_id, encoded_data, encoded_byte_length, *, items_key=None, ttl_seconds=None):  # noqa: ARG001
         store_calls.append((encoded_data, encoded_byte_length))
-        return "cr_test"
+        return CachedResultRef(cache_id="cr_000000abcdef", cached_at=cached_at, expires_at=expires_at)
 
     class _Cache:
-        store = staticmethod(_store)
+        store_ref = staticmethod(_store_ref)
 
     tool_name = f"always_cache_{uuid.uuid4().hex}"
     register_cached_tool(
@@ -275,7 +279,13 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
 
     cached = await cache_large_result(result, tool_name, "conv-1")
 
-    assert cached == {"cache_id": "cr_test", "tool_name": tool_name, "summary": {"count": 3}}
+    assert cached == {
+        "cache_id": "cr_000000abcdef",
+        "tool_name": tool_name,
+        "summary": {"count": 3},
+        "cached_at": "2026-05-31T12:00:00+00:00",
+        "expires_at": "2026-05-31T13:00:00+00:00",
+    }
     # Exactly one json.dumps of the payload, and it ran inside to_thread.
     assert payload_dumps_calls == 1
     assert to_thread_calls == [json.dumps]

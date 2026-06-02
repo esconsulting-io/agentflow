@@ -146,6 +146,10 @@ class TestPattern:
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact_summary id="art_abc">x</artifact_summary>')
         assert match is None
 
+    def test_does_not_match_overlong_artifact_ref_id(self):
+        match = ARTIFACT_REF_TAG_PATTERN.search(f'<artifact ref="art_{"a" * 129}" />')
+        assert match is None
+
     def test_does_not_match_open_tag(self):
         # An opening ``<artifact>`` (no slash) is malformed under the contract;
         # the resolver only handles self-closing.
@@ -363,29 +367,59 @@ class TestStreamingOrder:
         assert second.endswith(" Done.")
 
     @pytest.mark.asyncio
-    async def test_partial_artifact_underscore_tag_streams_through(self, middleware, monkeypatch):
-        """A partial ``<artifact_*>`` tag must not pay buffer latency for the ref-tag guard.
+    async def test_ref_tag_split_inside_tag_name_is_buffered(self, middleware, monkeypatch):
+        artifact = _artifact(
+            artifact_id="art_name_split",
+            artifact_type="draft_email",
+            content={"subject": "Split name"},
+            state={"stream_status": "complete"},
+        )
+        _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        ``<artifact_summary>`` and friends are runtime-injected context tags
-        the resolver doesn't handle; only the literal ``<artifact ref=... />``
-        ref tag needs partial-tag buffering. An earlier prefix-based check
-        (``ARTIFACT_REF_TAG_NAME.startswith(partial_name)``) was symmetric in
-        the wrong direction — it held back any partial whose name was a proper
-        prefix of ``"artifact"`` (``<a``, ``<ar``, ``<art``, ...) for one
-        chunk of unnecessary latency. Exact equality keeps the buffering for
-        real ref-tag partials only.
-        """
+        first = await middleware.process_chunk("Draft: <art")
+        assert first == "Draft: "
+
+        second = await middleware.process_chunk(f'ifact ref="{artifact.id}" /> done.')
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="complete",
+                has_renderable_payload=True,
+            )
+            in second
+        )
+        assert second.endswith(" done.")
+
+    @pytest.mark.asyncio
+    async def test_partial_artifact_underscore_tag_flushes_once_disambiguated(self, middleware, monkeypatch):
+        """A partial ``<artifact_*>`` tag is held only until the name is known."""
         _install_artifact_lookup(monkeypatch, store={})
 
-        # A proper prefix of "artifact" — under the old prefix check this was
-        # buffered; under exact equality it streams immediately.
         result = await middleware.process_chunk("Some prose <art")
-        assert result == "Some prose <art"
+        assert result == "Some prose "
 
-        # Continuing into ``<artifact_summary>`` (a tag the resolver doesn't
-        # touch) completes without ever being held back as a ref-tag partial.
         rest = await middleware.process_chunk("ifact_summary>body</artifact_summary> done.")
-        assert rest == "ifact_summary>body</artifact_summary> done."
+        assert rest == "<artifact_summary>body</artifact_summary> done."
+
+    @pytest.mark.asyncio
+    async def test_malformed_artifact_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
+        captured = _install_artifact_lookup(monkeypatch, store={})
+
+        result = await middleware.process_chunk('Before <artifact ref="art_bad/../id" /> after.')
+
+        assert result == "Before  after."
+        assert captured["lookups"] == []
+
+    @pytest.mark.asyncio
+    async def test_overlong_artifact_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
+        captured = _install_artifact_lookup(monkeypatch, store={})
+        overlong_id = f"art_{'a' * 129}"
+
+        result = await middleware.process_chunk(f'Before <artifact ref="{overlong_id}" /> after.')
+
+        assert result == "Before  after."
+        assert captured["lookups"] == []
 
     @pytest.mark.asyncio
     async def test_in_progress_state_passes_through_to_marker(self, middleware, monkeypatch):
@@ -498,6 +532,29 @@ class TestTypeDefaults:
                 artifact_type="draft_email",
                 artifact_id=artifact.id,
                 stream_status="in_progress",
+                has_renderable_payload=False,
+            )
+            in result
+        )
+
+    @pytest.mark.asyncio
+    async def test_cancelled_state_passes_through_to_marker(self, middleware, monkeypatch):
+        """Cancelled is a terminal stream status, not a status to coerce to complete."""
+        artifact = _artifact(
+            artifact_id="art_cancelled001",
+            artifact_type="draft_email",
+            content={},
+            state={"stream_status": "cancelled"},
+        )
+        _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
+
+        result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
+
+        assert (
+            _expected_marker(
+                artifact_type="draft_email",
+                artifact_id=artifact.id,
+                stream_status="cancelled",
                 has_renderable_payload=False,
             )
             in result

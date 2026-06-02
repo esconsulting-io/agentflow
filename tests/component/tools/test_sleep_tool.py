@@ -13,8 +13,14 @@ from tools.scheduling.sleep import sleep
 def test_sleep_is_main_agent_only_and_approval_gated():
     tool = sleep.get()
 
-    assert tool in tool_registry.get_tools_for_agent(MAIN_AGENT_NAME)
-    assert tool not in tool_registry.get_tools_for_agent("RecordsAgent")
+    main_agent_tool_names = {
+        registered_tool.name for registered_tool in tool_registry.get_tools_for_agent(MAIN_AGENT_NAME)
+    }
+    records_agent_tool_names = {
+        registered_tool.name for registered_tool in tool_registry.get_tools_for_agent("RecordsAgent")
+    }
+    assert tool.name in main_agent_tool_names
+    assert tool.name not in records_agent_tool_names
     assert tool.approval_config is not None
     assert tool.approval_config.enabled is True
 

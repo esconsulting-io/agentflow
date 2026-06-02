@@ -12,8 +12,9 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from inspect import isawaitable
 import json
 from typing import Any, cast as typing_cast
 import uuid
@@ -39,6 +40,7 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     CONVERSATION_TENANT_GRANTEE_ID,
     EXECUTION_REQUEST_PART_TYPES,
+    SYSTEM_EVENT_PART_TYPE,
     ArtifactData,
     AttachmentData,
     AttachmentLinkingError,
@@ -1460,6 +1462,62 @@ class PostgreSQLDatabase(DatabaseInterface):
             },
         )
 
+    async def _touch_conversation_for_artifact(self, session: AsyncSession, conversation_id: str) -> None:
+        """Bump durable stream/replay cursors after an artifact row changes."""
+        await session.execute(
+            text(
+                "UPDATE conversations "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "    replay_version = replay_version + 1 "
+                "WHERE id = :conversation_id"
+            ),
+            {"now": utc_now_naive(), "conversation_id": conversation_id},
+        )
+
+    async def _upsert_system_events_or_touch(
+        self,
+        session: AsyncSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        if system_events:
+            await self._upsert_system_event_parts(
+                session,
+                conversation_id=conversation_id,
+                system_events=system_events,
+            )
+        else:
+            await self._touch_conversation_for_artifact(session, conversation_id)
+
+    @staticmethod
+    async def _build_system_events(
+        builder: Callable[..., Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]]] | None,
+        *args: Any,
+    ) -> Sequence[dict[str, Any]]:
+        if builder is None:
+            return ()
+        result = builder(*args)
+        if isawaitable(result):
+            return await result
+        return result
+
+    @staticmethod
+    def _raise_if_artifact_version_mismatch(
+        db_artifact: ArtifactInstance,
+        artifact_id: str,
+        expected_version: int | None,
+    ) -> None:
+        if expected_version is None:
+            return
+        stored = db_artifact.content
+        stored_ver = stored.get("version") if isinstance(stored, dict) else None
+        if stored_ver != expected_version:
+            raise ValueError(
+                f"Optimistic lock failed: artifact {artifact_id} version is "
+                f"{stored_ver!r}, expected {expected_version} (concurrent update?)"
+            )
+
     async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
         """Create a new conversation part record.
 
@@ -1988,6 +2046,32 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get parts by call_id {call_id}: {e}")
             raise
 
+    async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
+        """Get the active tool_response part for a call_id scoped to one conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.call_id == call_id,
+                        ConversationPart.part_type == "tool_response",
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                    .limit(1)
+                )
+                result = await session.execute(stmt)
+                part = result.scalar_one_or_none()
+                return self._conversation_part_to_data(part) if part is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool_response by call_id {call_id} conversation {conversation_id}: {e}")
+            raise
+
     async def get_sub_agent_history_parts(
         self,
         conversation_id: str,
@@ -2466,11 +2550,42 @@ class PostgreSQLDatabase(DatabaseInterface):
                     updated_by_part_id=artifact.updated_by_part_id,
                 )
                 session.add(db_artifact)
+                await self._touch_conversation_for_artifact(session, artifact.conversation_id)
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to create artifact {artifact.id}: {e}")
+            raise
+
+    async def create_artifact_with_system_events(
+        self,
+        artifact: ArtifactData,
+        system_events: Sequence[dict[str, Any]],
+    ) -> ArtifactData:
+        """Create an artifact and its deterministic replay context in one transaction."""
+        try:
+            async with self.async_session_factory() as session:
+                db_artifact = ArtifactInstance(
+                    id=artifact.id,
+                    conversation_id=artifact.conversation_id,
+                    artifact_type=artifact.artifact_type,
+                    content=artifact.content,
+                    state=artifact.state,
+                    created_by_part_id=artifact.created_by_part_id,
+                    updated_by_part_id=artifact.updated_by_part_id,
+                )
+                session.add(db_artifact)
+                await self._upsert_system_events_or_touch(
+                    session,
+                    conversation_id=artifact.conversation_id,
+                    system_events=system_events,
+                )
+                await session.commit()
+                return self._artifact_to_data(db_artifact)
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create artifact and system events {artifact.id}: {e}")
             raise
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -2536,19 +2651,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to update artifact state {artifact_id}: {e}")
             raise
 
-    async def update_artifact_state_with_previous(
-        self,
-        artifact_id: str,
-        state: dict[str, Any],
-    ) -> tuple[ArtifactData | None, dict[str, Any]]:
-        """Update artifact state and return the pre-update state snapshot."""
-        try:
-            return await self._update_artifact_state_locked(artifact_id, state)
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact state {artifact_id}: {e}")
-            raise
-
     async def update_artifact_state_if_matches(
         self,
         artifact_id: str,
@@ -2570,12 +2672,17 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not matches:
                     return self._artifact_to_data(db_artifact), previous_state, False
 
-                db_artifact.state = self._merge_artifact_state(
+                next_state = self._merge_artifact_state(
                     db_artifact.artifact_type,
                     previous_state,
                     state,
                 )
+                if next_state == previous_state:
+                    return self._artifact_to_data(db_artifact), previous_state, True
+
+                db_artifact.state = next_state
                 db_artifact.updated_at = utc_now_aware()
+                await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact), previous_state, True
@@ -2600,15 +2707,145 @@ class PostgreSQLDatabase(DatabaseInterface):
             previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
 
             # Lock and merge in one transaction so concurrent PATCHes serialize.
-            db_artifact.state = self._merge_artifact_state(
+            next_state = self._merge_artifact_state(
                 db_artifact.artifact_type,
                 previous_state,
                 state,
             )
+            if next_state == previous_state:
+                return self._artifact_to_data(db_artifact), previous_state
+
+            db_artifact.state = next_state
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
+            await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
 
             await session.commit()
             return self._artifact_to_data(db_artifact), previous_state
+
+    async def update_artifact_state_and_system_events(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder: Callable[
+            [ArtifactData, dict[str, Any]],
+            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+        ]
+        | None = None,
+    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+        """Update artifact state and upsert deterministic system-event parts atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
+                if not db_artifact:
+                    return None, {}
+
+                previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+                next_state = self._merge_artifact_state(
+                    db_artifact.artifact_type,
+                    previous_state,
+                    state,
+                )
+                state_changed = next_state != previous_state
+                if state_changed:
+                    db_artifact.state = next_state
+                    db_artifact.updated_at = utc_now_aware()
+                updated_artifact = self._artifact_to_data(db_artifact)
+                resolved_system_events = await self._build_system_events(
+                    system_event_builder,
+                    updated_artifact,
+                    previous_state,
+                )
+                resolved_system_events = [*resolved_system_events, *system_events]
+
+                if state_changed:
+                    await self._upsert_system_events_or_touch(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+                elif resolved_system_events:
+                    await self._upsert_system_event_parts(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+
+                await session.commit()
+                return updated_artifact, previous_state
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact state and system events {artifact_id}: {e}")
+            raise
+
+    async def update_artifact_state_and_system_events_if_matches(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder: Callable[
+            [ArtifactData, dict[str, Any]],
+            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+        ]
+        | None = None,
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        """Update artifact state and upsert deterministic system-event parts atomically if state matches."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
+                if not db_artifact:
+                    return None, {}, False
+
+                previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+                matches = all(previous_state.get(key) == value for key, value in expected_state.items())
+                if not matches:
+                    return self._artifact_to_data(db_artifact), previous_state, False
+
+                next_state = self._merge_artifact_state(
+                    db_artifact.artifact_type,
+                    previous_state,
+                    state,
+                )
+                state_changed = next_state != previous_state
+                if state_changed:
+                    db_artifact.state = next_state
+                    db_artifact.updated_at = utc_now_aware()
+                updated_artifact = self._artifact_to_data(db_artifact)
+                resolved_system_events = await self._build_system_events(
+                    system_event_builder,
+                    updated_artifact,
+                    previous_state,
+                )
+                resolved_system_events = [*resolved_system_events, *system_events]
+
+                if state_changed:
+                    await self._upsert_system_events_or_touch(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+                elif resolved_system_events:
+                    await self._upsert_system_event_parts(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+
+                await session.commit()
+                return updated_artifact, previous_state, True
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to conditionally update artifact state and system events {artifact_id}: {e}")
+            raise
 
     @staticmethod
     def _merge_artifact_state(
@@ -2628,22 +2865,23 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
             async with self.async_session_factory() as session:
-                db_artifact = await session.get(ArtifactInstance, artifact_id)
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None
 
-                if expected_version is not None:
-                    stored = db_artifact.content
-                    stored_ver = stored.get("version") if isinstance(stored, dict) else None
-                    if stored_ver is not None and stored_ver != expected_version:
-                        raise ValueError(
-                            f"Optimistic lock failed: artifact {artifact_id} version is "
-                            f"{stored_ver}, expected {expected_version} (concurrent update?)"
-                        )
+                self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+
+                current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
+                if content == current_content:
+                    return self._artifact_to_data(db_artifact)
 
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
+                await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
@@ -2651,6 +2889,235 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact content {artifact_id}: {e}")
             raise
+
+    async def update_artifact_content_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        preserve_content_keys: Sequence[str] = (),
+        *,
+        system_event_builder: Callable[
+            [ArtifactData],
+            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+        ]
+        | None = None,
+    ) -> ArtifactData | None:
+        """Update artifact content and upsert deterministic system-event parts atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
+                if not db_artifact:
+                    return None
+
+                self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+
+                current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
+                if preserve_content_keys:
+                    preserved_content = {
+                        key: current_content[key] for key in preserve_content_keys if key in current_content
+                    }
+                    content = {**content, **preserved_content}
+                content_changed = content != current_content
+                if content_changed:
+                    db_artifact.content = content
+                    db_artifact.updated_by_part_id = updated_by_part_id
+                    db_artifact.updated_at = utc_now_aware()
+                updated_artifact = self._artifact_to_data(db_artifact)
+                resolved_system_events = await self._build_system_events(system_event_builder, updated_artifact)
+                resolved_system_events = [*resolved_system_events, *system_events]
+
+                if content_changed:
+                    await self._upsert_system_events_or_touch(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+                elif resolved_system_events:
+                    await self._upsert_system_event_parts(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+
+                await session.commit()
+                return updated_artifact
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact content and system events {artifact_id}: {e}")
+            raise
+
+    async def update_artifact_content_state_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        state: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        *,
+        system_event_builder: Callable[
+            [ArtifactData],
+            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+        ]
+        | None = None,
+    ) -> ArtifactData | None:
+        """Update artifact content/state and upsert deterministic system-event parts atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                db_artifact = result.scalar_one_or_none()
+                if not db_artifact:
+                    return None
+
+                self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+
+                previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
+                current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
+                next_state = self._merge_artifact_state(db_artifact.artifact_type, previous_state, state)
+                content_changed = content != current_content
+                state_changed = next_state != previous_state
+                if content_changed:
+                    db_artifact.content = content
+                    db_artifact.updated_by_part_id = updated_by_part_id
+                if state_changed:
+                    db_artifact.state = next_state
+                if content_changed or state_changed:
+                    db_artifact.updated_at = utc_now_aware()
+                updated_artifact = self._artifact_to_data(db_artifact)
+                resolved_system_events = await self._build_system_events(system_event_builder, updated_artifact)
+                resolved_system_events = [*resolved_system_events, *system_events]
+
+                if content_changed or state_changed:
+                    await self._upsert_system_events_or_touch(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+                elif resolved_system_events:
+                    await self._upsert_system_event_parts(
+                        session,
+                        conversation_id=updated_artifact.conversation_id,
+                        system_events=resolved_system_events,
+                    )
+
+                await session.commit()
+                return updated_artifact
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update artifact content/state and system events {artifact_id}: {e}")
+            raise
+
+    async def _upsert_system_event_parts(
+        self,
+        session: AsyncSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        for event_payload in system_events:
+            part_id = event_payload.get("part_id")
+            content = event_payload.get("content")
+            extra_metadata = event_payload.get("extra_metadata")
+            if not isinstance(part_id, str) or not part_id:
+                raise ValueError("Artifact system event payload requires non-empty part_id")
+            if not isinstance(content, str):
+                raise ValueError("Artifact system event payload requires string content")
+            if not isinstance(extra_metadata, dict):
+                raise ValueError("Artifact system event payload requires object extra_metadata")
+
+            now = utc_now_naive()
+            db_part = await session.get(ConversationPart, part_id)
+            if db_part is not None:
+                db_part_conversation_id = typing_cast(str, db_part.conversation_id)
+                db_part_type = typing_cast(str, db_part.part_type)
+                if db_part_conversation_id != conversation_id:
+                    raise ValueError(
+                        f"System event part {part_id} belongs to conversation {db_part_conversation_id}, "
+                        f"not {conversation_id}"
+                    )
+                if db_part_type != SYSTEM_EVENT_PART_TYPE:
+                    raise ValueError(f"Conversation part {part_id} is not a system_event part")
+                current_content = typing_cast(str | None, db_part.content)
+                current_extra_metadata = typing_cast(dict[str, Any] | None, db_part.extra_metadata)
+                if current_content == content and current_extra_metadata == extra_metadata:
+                    continue
+                db_part.content = content
+                db_part.extra_metadata = extra_metadata
+                db_part.completed_at = now
+                await self._touch_conversation_for_artifact(session, conversation_id)
+                continue
+
+            reserved_seq_result = await session.execute(
+                text(
+                    """
+                    UPDATE conversations
+                    SET next_conversation_part_seq = next_conversation_part_seq + 1
+                    WHERE id = :conversation_id
+                    RETURNING next_conversation_part_seq - 1 AS seq
+                    """
+                ),
+                {"conversation_id": conversation_id},
+            )
+            reserved_seq_row = reserved_seq_result.first()
+            if reserved_seq_row is None:
+                raise ValueError(f"Conversation not found: {conversation_id}")
+
+            upsert_stmt = (
+                pg_insert(ConversationPart)
+                .values(
+                    id=part_id,
+                    conversation_id=conversation_id,
+                    part_type=SYSTEM_EVENT_PART_TYPE,
+                    seq=int(reserved_seq_row.seq),
+                    content=content,
+                    extra_metadata=extra_metadata,
+                    started_at=now,
+                    completed_at=now,
+                )
+                .on_conflict_do_update(
+                    index_elements=[ConversationPart.id],
+                    set_={
+                        "content": content,
+                        "extra_metadata": extra_metadata,
+                        "completed_at": now,
+                    },
+                    where=and_(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.part_type == SYSTEM_EVENT_PART_TYPE,
+                    ),
+                )
+                .returning(ConversationPart.id)
+            )
+            upsert_result = await session.execute(upsert_stmt)
+            if upsert_result.first() is None:
+                db_part = await session.get(ConversationPart, part_id)
+                if db_part is None:
+                    raise ValueError(f"System event part {part_id} could not be upserted")
+                db_part_conversation_id = typing_cast(str, db_part.conversation_id)
+                if db_part_conversation_id != conversation_id:
+                    raise ValueError(
+                        f"System event part {part_id} belongs to conversation {db_part_conversation_id}, "
+                        f"not {conversation_id}"
+                    )
+                raise ValueError(f"Conversation part {part_id} is not a system_event part")
+
+            await session.execute(
+                text(
+                    "UPDATE conversations "
+                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                    "    replay_version = replay_version + 1 "
+                    "WHERE id = :conversation_id"
+                ),
+                {"now": now, "conversation_id": conversation_id},
+            )
 
     def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
         return ArtifactData(

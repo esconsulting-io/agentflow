@@ -17,10 +17,8 @@ and assert the persisted artifact's terminal ``stream_status``:
 - accept  -> ``complete`` (a real reviewable artifact; no regression)
 - no reflection -> ``complete`` (path unchanged)
 - cancel mid-draft-with-artifact under ``will_reflect`` -> the supersede
-  path is never entered (reflection never ran), so the artifact keeps the
-  exact pristine es/main terminal state — this PR adds no regression and
-  no new orphan on the cancel path (see the test's NOTE re: #80 C4 not
-  being merged into es/main)
+  path is never entered (reflection never ran), so the artifact is rescued
+  into the terminal ``cancelled`` state instead of remaining reviewable.
 """
 
 from __future__ import annotations
@@ -90,12 +88,16 @@ class _FakeArtifactStore:
         created_by_part_id: str,  # noqa: ARG002
         artifact_id: str | None = None,
         state: dict | None = None,
+        validate_content: bool = True,  # noqa: ARG002
     ) -> SimpleNamespace:
         self._counter += 1
         aid = artifact_id or f"art_fake_{self._counter:03d}"
         row = self._row(aid, artifact_type, dict(content), dict(state or {}))
         self.artifacts[aid] = row
         return row
+
+    async def create_artifact_with_context(self, **kwargs: Any) -> SimpleNamespace:
+        return await self.create_artifact(**kwargs)
 
     async def get_artifact(self, artifact_id: str) -> SimpleNamespace | None:
         return self.artifacts.get(artifact_id)
@@ -106,12 +108,34 @@ class _FakeArtifactStore:
         artifact_id: str,
         content: dict,
         updated_by_part_id: str,  # noqa: ARG002
+        validate_content: bool = True,  # noqa: ARG002
     ) -> SimpleNamespace | None:
         row = self.artifacts.get(artifact_id)
         if row is None:
             return None
         row.content = dict(content)
         row.updated_at = datetime.now(timezone.utc)
+        return row
+
+    async def update_artifact_content_state_with_context(
+        self,
+        *,
+        artifact_id: str,
+        content: dict,
+        state: dict,
+        updated_by_part_id: str,
+        validate_content: bool = True,
+        write_context: bool = True,  # noqa: ARG002
+    ) -> SimpleNamespace | None:
+        row = await self.update_artifact_content(
+            artifact_id=artifact_id,
+            content=content,
+            updated_by_part_id=updated_by_part_id,
+            validate_content=validate_content,
+        )
+        if row is None:
+            return None
+        await self.update_artifact_state(artifact_id, state)
         return row
 
     async def update_artifact_state(self, artifact_id: str, state: dict) -> SimpleNamespace | None:
@@ -204,13 +228,15 @@ def fake_store(monkeypatch) -> _FakeArtifactStore:
     Patched in the ``artifact_middleware`` module namespace, which is the
     namespace ``supersede_streamed_artifacts`` resolves through too, so the
     middleware persistence AND the reject-path supersede share one store.
-    ``write_artifact_context`` is a no-op: the system_context part is a
-    separate conversation row, not the artifact under test.
     """
     store = _FakeArtifactStore()
     monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
         store.create_artifact,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        store.create_artifact_with_context,
     )
     monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
@@ -221,16 +247,16 @@ def fake_store(monkeypatch) -> _FakeArtifactStore:
         store.update_artifact_content,
     )
     monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        store.update_artifact_content_state_with_context,
+    )
+    monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
         store.update_artifact_state,
     )
     monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.is_internal_artifact_type",
         store.is_internal_artifact_type,
-    )
-    monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactMiddleware._write_artifact_context",
-        AsyncMock(return_value=None),
     )
     return store
 
@@ -387,11 +413,8 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
     pristine es/main produces for an interrupted stream, unchanged by this
     PR.
 
-    NOTE: on pristine es/main the interrupted artifact is left at
-    ``stream_status="executing"`` (the #80 C4 cancel-rescue that would drive
-    it to terminal ``error`` is NOT merged into es/main). That pre-existing
-    gap is out of scope for this S1 fix; this test asserts only that this
-    PR introduces no regression and no new orphan on the cancel path.
+    NOTE: cancelled artifacts are excluded from the review marker gate, like
+    error artifacts, but preserve the more precise lifecycle reason.
     """
     cancel_token = asyncio.Event()
 
@@ -444,12 +467,9 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
     ), "cancellation must surface as a terminal OperationCancelled error event"
 
     # Reflection never ran (the draft was cancelled before it completed), so
-    # the reject-supersede path was never entered: the artifact keeps the
-    # exact terminal state pristine es/main leaves it in. This PR adds no
-    # new orphan and changes nothing on the cancel path.
+    # the reject-supersede path was never entered. The stream rescue path
+    # still marks the in-flight artifact terminal and non-reviewable.
     assert agent._reflect_outcomes == [(True, "")], "reflect() must not have been consumed — cancel precedes reflection"
     artifact = fake_store.sole_artifact()
-    assert artifact.state.get("stream_status") == "executing", (
-        "cancel-mid-draft must keep the pristine es/main terminal state "
-        f"(this PR introduces no change on the cancel path), got {artifact.state}"
-    )
+    assert artifact.state.get("stream_status") == "cancelled"
+    assert artifact.state.get("failure_reason", "").startswith("stream_exception: OperationCancelled")

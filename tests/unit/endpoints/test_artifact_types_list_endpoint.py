@@ -112,7 +112,11 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
     assert by_name["draft_agent_automation"]["action_metadata"]["create"] == {
         "route": "backend",
         "triggers_follow_up": False,
+        "method": "POST",
+        "path": "/artifacts/{artifact_id}/agent-automation",
     }
+    assert by_name["draft_agent_automation"]["action_metadata"]["pause"]["payload"] == {"active": False}
+    assert by_name["draft_agent_automation"]["action_metadata"]["resume"]["payload"] == {"active": True}
 
 
 @pytest.mark.asyncio

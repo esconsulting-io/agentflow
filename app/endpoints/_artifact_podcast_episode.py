@@ -25,7 +25,6 @@ logger = get_logger()
 
 _ARTIFACT_TYPE = "podcast_episode"
 _ACTION_SOURCE = "podcast_audio"
-_READY_STATUS = "Podcast episode ready."
 
 
 class RegeneratePodcastEpisodeAudioRequest(BaseModel):
@@ -134,21 +133,6 @@ async def _set_progress(artifact_id: str, *, index: int, phase: str, status: str
     )
 
 
-async def _write_artifact_context_best_effort(artifact: ArtifactData) -> None:
-    try:
-        from framework.artifacts.context_writer import write_artifact_context
-
-        await write_artifact_context(
-            conversation_id=artifact.conversation_id,
-            artifact_id=artifact.id,
-            artifact_type=artifact.artifact_type,
-            content=artifact.content if isinstance(artifact.content, dict) else {},
-            state=artifact.state if isinstance(artifact.state, dict) else {},
-        )
-    except (RuntimeError, OSError) as exc:
-        logger.warning(f"Failed to write podcast artifact context for {artifact.id}: {exc}")
-
-
 async def regenerate_podcast_episode_audio(
     *,
     artifact_id: str,
@@ -217,20 +201,15 @@ async def regenerate_podcast_episode_audio(
                 "size_bytes": result["size"],
             }
         )
-        updated = await ArtifactService.update_artifact_content(
+        updated = await ArtifactService.update_artifact_content_state_with_context(
             artifact_id,
             content,
+            {"stream_status": "complete", "status_label": None, "progress_phase": None},
             updated_by_part_id=current_user.auth0_user_id,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-        await _set_progress(artifact_id, index=4, phase="ready", status=_READY_STATUS)
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {"stream_status": "complete", "status_label": None, "progress_phase": None},
-        )
-        await _write_artifact_context_best_effort(updated)
         return RegeneratePodcastEpisodeAudioResponse(
             success=True,
             message="Podcast audio regenerated successfully",

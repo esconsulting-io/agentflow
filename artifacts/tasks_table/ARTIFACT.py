@@ -30,7 +30,7 @@ class TaskUpdatedSummary(TaskActionSummary):
     # Events are per-event, not state transitions: each user mutation posts
     # to ``POST /artifacts/{id}/action`` with its own ``at``. ``EventAction``
     # routes them to the ``/action`` endpoint and away from the state-diff
-    # path (``_write_action_context_if_transitioned``).
+    # action-event path.
     actions={
         "task_created": EventAction(summary_schema=TaskActionSummary),
         "task_updated": EventAction(summary_schema=TaskUpdatedSummary),

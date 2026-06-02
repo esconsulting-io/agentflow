@@ -1151,19 +1151,13 @@ class ConversationService:
     ) -> ConversationPartData | None:
         """Return the ``tool_response`` part for ``call_id`` scoped to the conversation.
 
-        ``conversation_id`` filtering is enforced in this layer so a call_id
-        from another conversation never leaks across tenants. Returns ``None``
-        when no matching tool_response exists.
+        ``conversation_id`` filtering is enforced in the database query so a
+        call_id from another conversation is never loaded only to be discarded
+        in application code. Returns ``None`` when no matching tool_response
+        exists.
         """
         db = await get_database()
-        parts = await db.get_parts_by_call_id(call_id)
-        for part in parts:
-            if part.conversation_id != conversation_id:
-                continue
-            if part.part_type != "tool_response":
-                continue
-            return part
-        return None
+        return await db.get_tool_response_by_call_id(conversation_id, call_id)
 
     @staticmethod
     async def mark_parts_replaced_from_seq(

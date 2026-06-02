@@ -629,20 +629,37 @@ class TestGlobalToolRegistry:
 
     def test_registry_clear_functionality(self, isolated_service_registry):  # noqa: ARG002
         """Test registry clear functionality."""
+        original_tools_by_name = dict(tool_registry._tools_by_name)
+        original_tools_by_id = dict(tool_registry._tools_by_id)
+        original_tool_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+        original_sub_agent_evictability = dict(tool_registry._sub_agent_evictability)
+        original_tenant_states = dict(tool_registry._tenant_states)
 
-        # Create a tool
-        @tool(name="clearable_tool")
-        async def clearable_function():
-            return "clearable"
+        try:
+            # Create a tool
+            @tool(name="clearable_tool")
+            async def clearable_function():
+                return "clearable"
 
-        # Verify tool is registered
-        assert tool_registry.get_tool("clearable_tool") is not None
+            # Verify tool is registered
+            assert tool_registry.get_tool("clearable_tool") is not None
 
-        # Clear registry
-        tool_registry.clear()
+            # Clear registry
+            tool_registry.clear()
 
-        # Verify tool is gone
-        assert tool_registry.get_tool("clearable_tool") is None
+            # Verify tool is gone
+            assert tool_registry.get_tool("clearable_tool") is None
+        finally:
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name.update(original_tools_by_name)
+            tool_registry._tools_by_id.clear()
+            tool_registry._tools_by_id.update(original_tools_by_id)
+            tool_registry._tool_target_agents.clear()
+            tool_registry._tool_target_agents.update(original_tool_targets)
+            tool_registry._sub_agent_evictability.clear()
+            tool_registry._sub_agent_evictability.update(original_sub_agent_evictability)
+            tool_registry._tenant_states.clear()
+            tool_registry._tenant_states.update(original_tenant_states)
 
 
 class TestAgentToolRegistration:

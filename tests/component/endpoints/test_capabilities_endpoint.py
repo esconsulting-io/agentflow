@@ -32,6 +32,7 @@ def _build_test_app():
 
 
 class _RetrievalAgent:
+    name = "MainAgent"
     _db_agent_id = "agent_123"
 
     def __init__(self) -> None:

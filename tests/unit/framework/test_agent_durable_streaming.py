@@ -702,21 +702,22 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "exc",
+    ("exc", "expected_status"),
     [
-        StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk"),  # PR #44 idle-timeout (subclasses TimeoutError)
-        OperationCancelled("call_c4"),  # user cancel mid-artifact
-        asyncio.CancelledError(),  # task cancellation
+        (StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk"), "error"),
+        (OperationCancelled("call_c4"), "cancelled"),
+        (asyncio.CancelledError(), "cancelled"),
     ],
     ids=["idle_timeout", "operation_cancelled", "cancelled_error"],
 )
 @pytest.mark.asyncio
-async def test_c4_stream_interrupt_mid_artifact_marks_terminal_error_and_acloses(
+async def test_c4_stream_interrupt_mid_artifact_marks_terminal_status_and_acloses(
     monkeypatch,
     exc,
+    expected_status,
 ):
     """C4: an idle-timeout / cancel mid-``<magazine>`` must drive the streaming
-    artifact to a terminal ``error`` (no leaked ``in_progress``/``executing``),
+    artifact to a terminal status (no leaked ``in_progress``/``executing``),
     clean middleware state, re-raise the original, and still aclose the stream
     (compose with PR #44's ``contextlib.aclosing`` slot release)."""
     captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4")
@@ -737,11 +738,11 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_error_and_acloses
     # PR #44 composition: the stream was aclose()d on the cancel/timeout path.
     assert llm.aclosed is True, "stream not aclose()d — PR #44 slot teardown regressed"
 
-    # The streaming artifact reached a terminal error state — not stuck in
+    # The streaming artifact reached a terminal state — not stuck in
     # in_progress/executing (the spinner-never-clears leak C4 fixes).
     assert captured["states"], "rescue_on_exception did not run on the cancel/timeout path"
     final_state = captured["states"][-1]
-    assert final_state.get("stream_status") == "error"
+    assert final_state.get("stream_status") == expected_status
     assert "failure_reason" in final_state
     assert all(s.get("stream_status") != "in_progress" for s in captured["states"][-1:])
     assert final_state.get("stream_status") not in {"in_progress", "executing"}
@@ -749,8 +750,8 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_error_and_acloses
     emitted_text = "".join(
         event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
     )
-    assert 'stream_status="error"' in emitted_text
-    assert emitted_text.rfind('stream_status="error"') > emitted_text.rfind('stream_status="in_progress"')
+    assert f'stream_status="{expected_status}"' in emitted_text
+    assert emitted_text.rfind(f'stream_status="{expected_status}"') > emitted_text.rfind('stream_status="in_progress"')
 
 
 @pytest.mark.asyncio

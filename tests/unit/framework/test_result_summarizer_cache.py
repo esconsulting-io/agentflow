@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 
 import pytest
 
 from framework.tools import result_summarizers
+from framework.tools.result_cache import CachedResultRef
+
+_CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
+_EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)
 
 
 @pytest.mark.asyncio
@@ -28,9 +33,9 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cache_large_result_is_best_effort_when_store_fails(monkeypatch):
+async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatch):
     class _FailingCache:
-        async def store(self, *_args, **_kwargs):
+        async def store_ref(self, *_args, **_kwargs):
             raise RuntimeError("cache unavailable")
 
     def _summarize(result: dict) -> dict:
@@ -54,6 +59,68 @@ async def test_cache_large_result_is_best_effort_when_store_fails(monkeypatch):
         result_summarizers._REGISTRY.pop("cache_failure_fixture", None)
 
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monkeypatch):
+    class _SkippingCache:
+        async def store_ref(self, *_args, **_kwargs):
+            return None
+
+    def _summarize(result: dict) -> dict:
+        return {"total": len(result["items"])}
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _SkippingCache())
+    result_summarizers._REGISTRY["cache_skip_fixture"] = result_summarizers._CacheConfig(
+        _summarize,
+        "items",
+        cache_threshold=result_summarizers.ALWAYS_CACHE,
+    )
+
+    try:
+        result = await result_summarizers.cache_large_result(
+            result={"items": [1, 2, 3]},
+            tool_name="cache_skip_fixture",
+            conversation_id="conv_1",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("cache_skip_fixture", None)
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_cache_limit(monkeypatch):
+    class _OversizedCache:
+        async def store_ref(self, *_args, **_kwargs):
+            raise ValueError("Cached tool result exceeds 123 bytes")
+
+    def _summarize(result: dict) -> dict:
+        return {"total": len(result["items"])}
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _OversizedCache())
+    result_summarizers._REGISTRY["cache_oversize_fixture"] = result_summarizers._CacheConfig(
+        _summarize,
+        "items",
+        cache_threshold=result_summarizers.ALWAYS_CACHE,
+    )
+
+    try:
+        result = await result_summarizers.cache_large_result(
+            result={"items": [1, 2, 3]},
+            tool_name="cache_oversize_fixture",
+            conversation_id="conv_1",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("cache_oversize_fixture", None)
+
+    assert result is not None
+    assert result["tool_name"] == "cache_oversize_fixture"
+    assert result["summary"] == {"total": 3}
+    assert "cache_error" in result
+    assert "narrower query" in result["cache_error"]
 
 
 @pytest.mark.asyncio
@@ -167,13 +234,13 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
             captured["conversation_id"] = conversation_id
             captured["encoded_data"] = encoded_data
             captured["encoded_byte_length"] = encoded_byte_length
             captured["items_key"] = items_key
             captured["ttl_seconds"] = ttl_seconds
-            return "cr_recorded0001"
+            return CachedResultRef(cache_id="cr_abc123def456", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 
     real_dumps = json.dumps
     payload_dumps_calls = 0
@@ -215,9 +282,11 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
     assert captured["items_key"] == "items"
     assert captured["ttl_seconds"] == result_summarizers.TTL_CRM
     assert summary == {
-        "cache_id": "cr_recorded0001",
+        "cache_id": "cr_abc123def456",
         "tool_name": "serialize_once_fixture",
         "summary": {"total": 6000},
+        "cached_at": "2026-05-31T12:00:00+00:00",
+        "expires_at": "2026-05-31T12:30:00+00:00",
     }
 
 
@@ -238,9 +307,9 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
             captured["encoded_data"] = encoded_data
-            return "cr_unbounded0001"
+            return CachedResultRef(cache_id="cr_123456abcdef", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())

@@ -11,7 +11,6 @@ plus the carrier-set gate that lets non-attachment drafts pass through untouched
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -74,27 +73,6 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
         "framework.streaming.artifact_middleware.search_attachment_files",
         _empty_search,
     )
-
-
-@pytest.fixture
-def capture_warnings():
-    """Capture EnhancedLogger warnings (propagation is disabled by default)."""
-    records: list[logging.LogRecord] = []
-
-    class _ListHandler(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _ListHandler(level=logging.WARNING)
-    target = logging.getLogger("agent_framework")
-    prior_level = target.level
-    target.addHandler(handler)
-    target.setLevel(logging.WARNING)
-    try:
-        yield records
-    finally:
-        target.removeHandler(handler)
-        target.setLevel(prior_level)
 
 
 async def test_attachment_carrier_set_contains_all_three_draft_types() -> None:
@@ -180,12 +158,11 @@ async def test_draft_meeting_invite_auto_materializes_art_id(
     assert "format" not in att
 
 
-async def test_draft_slack_message_strips_art_id_on_failure(
+async def test_draft_slack_message_fails_on_materialization_failure(
     middleware: ArtifactMiddleware,
     _patch_search_attachments: None,
-    capture_warnings: list[logging.LogRecord],
 ) -> None:
-    """Materializer failure for a slack draft logs a warning + strips ``art_id``/``format``."""
+    """Materializer failure for a slack draft aborts the artifact save."""
     artifact = _artifact(artifact_id="art_dead_slack", artifact_type="report")
     boom = AsyncMock(side_effect=RuntimeError("S3 down"))
 
@@ -195,27 +172,19 @@ async def test_draft_slack_message_strips_art_id_on_failure(
             "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
+        pytest.raises(RuntimeError, match="S3 down"),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        await middleware._enrich_attachment_carrying_content(
             "draft_slack_message",
             {"attachments": [{"art_id": "art_dead_slack"}]},
         )
 
-    [att] = enriched["attachments"]
-    assert "art_id" not in att
-    assert "format" not in att
-    failure_events = [
-        r for r in capture_warnings if getattr(r, "event", None) == "draft_slack_message.auto_attach.failed"
-    ]
-    assert failure_events, "expected a draft_slack_message.auto_attach.failed warning"
 
-
-async def test_draft_meeting_invite_strips_art_id_on_failure(
+async def test_draft_meeting_invite_fails_on_materialization_failure(
     middleware: ArtifactMiddleware,
     _patch_search_attachments: None,
-    capture_warnings: list[logging.LogRecord],
 ) -> None:
-    """Materializer failure for a meeting draft logs a warning + strips ``art_id``/``format``."""
+    """Materializer failure for a meeting draft aborts the artifact save."""
     artifact = _artifact(artifact_id="art_dead_meeting", artifact_type="magazine")
     boom = AsyncMock(side_effect=RuntimeError("S3 down"))
 
@@ -225,19 +194,12 @@ async def test_draft_meeting_invite_strips_art_id_on_failure(
             "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
+        pytest.raises(RuntimeError, match="S3 down"),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        await middleware._enrich_attachment_carrying_content(
             "draft_meeting_invite",
             {"attachments": [{"art_id": "art_dead_meeting"}]},
         )
-
-    [att] = enriched["attachments"]
-    assert "art_id" not in att
-    assert "format" not in att
-    failure_events = [
-        r for r in capture_warnings if getattr(r, "event", None) == "draft_meeting_invite.auto_attach.failed"
-    ]
-    assert failure_events, "expected a draft_meeting_invite.auto_attach.failed warning"
 
 
 async def test_draft_email_still_works_post_generalization(
@@ -283,32 +245,76 @@ async def test_draft_email_still_works_post_generalization(
 async def test_lookup_failed_event_uses_carrier_type(
     middleware: ArtifactMiddleware,
     _patch_search_attachments: None,
-    capture_warnings: list[logging.LogRecord],
     carrier_type: str,
 ) -> None:
-    """``_infer_format_from_art_id`` discriminates its lookup-failed event by carrier type.
-
-    Metrics dashboards filter on ``{carrier_type}.auto_attach.*`` per carrier; a
-    shared event name would silently miss those filters.
-    """
+    """Artifact lookup failures are not silently converted into dropped attachments."""
     boom = AsyncMock(side_effect=RuntimeError("DB blip"))
 
-    with patch(
-        "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-        new=boom,
+    with (
+        patch(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            new=boom,
+        ),
+        pytest.raises(RuntimeError, match="DB blip"),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
+        await middleware._enrich_attachment_carrying_content(
             carrier_type,
             {"attachments": [{"art_id": f"art_lookup_{carrier_type}"}]},
         )
 
-    [att] = enriched["attachments"]
-    assert "art_id" not in att
-    assert "format" not in att
-    lookup_events = [
-        r for r in capture_warnings if getattr(r, "event", None) == f"{carrier_type}.auto_attach.lookup_failed"
-    ]
-    assert lookup_events, f"expected a {carrier_type}.auto_attach.lookup_failed warning"
+
+@pytest.mark.parametrize(
+    "carrier_type",
+    ["draft_email", "draft_slack_message", "draft_meeting_invite"],
+)
+async def test_cross_conversation_art_id_attachment_fails_before_materialization(
+    middleware: ArtifactMiddleware,
+    _patch_search_attachments: None,
+    carrier_type: str,
+) -> None:
+    """Resolved artifacts from another conversation are not valid attachment refs."""
+    artifact = _artifact(
+        artifact_id=f"art_cross_conversation_{carrier_type}",
+        artifact_type="report",
+        conversation_id="conv_other",
+    )
+    materialize = AsyncMock()
+
+    with (
+        patch.object(save_as_file_module, "materialize_artifact_attachment", new=materialize),
+        patch(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            new=AsyncMock(return_value=artifact),
+        ),
+        pytest.raises(ValueError, match="no resolvable format"),
+    ):
+        await middleware._enrich_attachment_carrying_content(
+            carrier_type,
+            {"attachments": [{"art_id": f"art_cross_conversation_{carrier_type}"}]},
+        )
+
+    materialize.assert_not_awaited()
+
+
+async def test_malformed_art_id_attachment_fails_before_lookup(
+    middleware: ArtifactMiddleware,
+    _patch_search_attachments: None,
+) -> None:
+    get_artifact = AsyncMock()
+
+    with (
+        patch(
+            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+            new=get_artifact,
+        ),
+        pytest.raises(ValueError, match="invalid format"),
+    ):
+        await middleware._enrich_attachment_carrying_content(
+            "draft_email",
+            {"attachments": [{"art_id": "not an artifact id"}]},
+        )
+
+    get_artifact.assert_not_awaited()
 
 
 async def test_non_attachment_carrying_artifact_is_not_routed_through_middleware() -> None:

@@ -81,3 +81,29 @@ async def test_get_cached_result_rejects_oversized_id_before_lookup(monkeypatch)
 
     with pytest.raises(ToolError, match="cache_id must be a non-empty ID"):
         await get_cached_result("a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1), conversation_id="conv_current")
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_rejects_malformed_result_cache_id_before_lookup(monkeypatch):
+    class _Cache:
+        async def get(self, *_args, **_kwargs):
+            raise AssertionError("cache lookup should not run for malformed cr_ IDs")
+
+    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+
+    with pytest.raises(ToolError, match="cr_<12 lowercase hex characters>"):
+        await get_cached_result("cr_not-a-cache-id", conversation_id="conv_current")
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(monkeypatch):
+    async def _get_artifact(_artifact_id: str):
+        raise AssertionError("artifact lookup should not run for malformed art_ IDs")
+
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.get_artifact",
+        _get_artifact,
+    )
+
+    with pytest.raises(ToolError, match="art_<1-128 URL-safe characters>"):
+        await get_cached_result("art_bad/../id", conversation_id="conv_current")

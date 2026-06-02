@@ -27,9 +27,27 @@ def test_draft_agent_automation_manifest_exposes_backend_actions_and_state_schem
     assert manifest["display"] == "Automation"
     assert manifest["actions"] == ["create", "pause", "resume", "delete"]
     assert set(manifest["action_metadata"]) == set(manifest["actions"])
-    assert manifest["action_metadata"]["create"] == {"route": "backend", "triggers_follow_up": False}
+    assert manifest["action_metadata"]["create"] == {
+        "route": "backend",
+        "triggers_follow_up": False,
+        "method": "POST",
+        "path": "/artifacts/{artifact_id}/agent-automation",
+    }
     assert manifest["preview"] is True
-    assert manifest["routes"]["backend"] == ["create", "pause", "resume", "delete"]
+    assert manifest["routes"]["backend"] == {
+        "create": {"method": "POST", "path": "/artifacts/{artifact_id}/agent-automation"},
+        "pause": {
+            "method": "POST",
+            "path": "/artifacts/{artifact_id}/agent-automation/active",
+            "payload": {"active": False},
+        },
+        "resume": {
+            "method": "POST",
+            "path": "/artifacts/{artifact_id}/agent-automation/active",
+            "payload": {"active": True},
+        },
+        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/agent-automation"},
+    }
     assert manifest["state"]["properties"]["automation_id"]["anyOf"][0]["type"] == "string"
     assert set(manifest["state"]["properties"]["status"]["enum"]) == {"draft", "active", "paused", "deleted"}
 

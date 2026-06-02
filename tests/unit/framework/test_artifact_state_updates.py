@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.specs import ArtifactContentValidationError
+from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
@@ -43,6 +45,7 @@ class _FakeArtifactDatabase:
         )
         self.get_calls = 0
         self.update_states: list[dict[str, Any]] = []
+        self.system_events: list[dict[str, Any]] = []
         self.verify_calls: list[tuple[str, str, str]] = []
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -59,15 +62,63 @@ class _FakeArtifactDatabase:
         self.verify_calls.append((conversation_id, user_id, required_access_level))
         return True
 
-    async def update_artifact_state_with_previous(
+    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
+        artifact, _previous = await self.update_artifact_state_and_system_events(artifact_id, state, [])
+        return artifact
+
+    async def _apply_state_with_events(
+        self,
+        state: dict[str, Any],
+        previous: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder=None,
+    ) -> ArtifactData:
+        self.update_states.append(dict(state))
+        self.artifact = _artifact({**previous, **state}, artifact_type=self.artifact.artifact_type)
+        if system_event_builder is not None:
+            resolved = await system_event_builder(self.artifact, previous)
+            self.system_events = [*resolved, *system_events]
+        else:
+            self.system_events = list(system_events)
+        return self.artifact
+
+    async def update_artifact_state_and_system_events(
         self,
         artifact_id: str,
         state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder=None,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
-        self.update_states.append(dict(state))
         previous = dict(self.artifact.state)
-        self.artifact = _artifact({**previous, **state})
+        self.artifact = await self._apply_state_with_events(
+            state,
+            previous,
+            system_events,
+            system_event_builder=system_event_builder,
+        )
         return self.artifact, previous
+
+    async def update_artifact_state_and_system_events_if_matches(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder=None,
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        previous = dict(self.artifact.state)
+        if not all(previous.get(key) == value for key, value in expected_state.items()):
+            return self.artifact, previous, False
+        self.artifact = await self._apply_state_with_events(
+            state,
+            previous,
+            system_events,
+            system_event_builder=system_event_builder,
+        )
+        return self.artifact, previous, True
 
 
 def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeArtifactDatabase) -> None:
@@ -77,27 +128,165 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     async def _sync_review_marker(_artifact: ArtifactData | None) -> None:
         return None
 
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return None, None
+
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    monkeypatch.setattr(artifact_service_module, "_build_artifact_summary_events", AsyncMock(return_value=[]))
     monkeypatch.setattr(ArtifactService, "_sync_review_marker", staticmethod(_sync_review_marker))
 
 
-async def test_artifact_service_state_update_with_previous_passes_only_delta(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_artifact_service_state_update_passes_only_delta(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeArtifactDatabase()
     _patch_artifact_service_database(monkeypatch, db)
 
-    await ArtifactService.update_artifact_state_with_previous("art_1", {"active": True})
+    await ArtifactService.update_artifact_state("art_1", {"active": True})
 
     assert db.get_calls == 0
     assert db.update_states == [{"active": True}]
 
 
+async def test_artifact_service_action_state_records_transition_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact(
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+        artifact_type="draft_email",
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return spec, lambda _content: {"subject": "Hello"}
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    updated = await ArtifactService.update_artifact_state_and_record_action_events(
+        "art_1",
+        {"sent": False, "sent_at": None},
+    )
+
+    assert updated is not None
+    assert updated.state["sent"] is False
+    assert db.update_states == [{"sent": False, "sent_at": None}]
+    assert len(db.system_events) == 1
+    event = db.system_events[0]
+    assert event["part_id"] == "ctx_action_art_1_sent"
+    assert event["extra_metadata"]["trigger_type"] == "artifact_action"
+    assert 'action="sent"' in event["content"]
+    assert "false" in event["content"]
+
+
+def test_artifact_action_event_builder_does_not_mutate_summarizer_result() -> None:
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    artifact = _content_artifact("draft_email", {"subject": "Hello"})
+    shared_summary = {"subject": "Hello"}
+
+    events = artifact_service_module._build_artifact_action_events_from_spec(
+        spec,
+        lambda _content: shared_summary,
+        artifact,
+        {"sent": False},
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+    )
+
+    assert len(events) == 1
+    assert shared_summary == {"subject": "Hello"}
+    assert events[0]["part_id"] == "ctx_action_art_1_sent"
+
+
+async def test_artifact_service_conditional_action_state_records_events_when_state_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact(
+        {"sent": False, "sending": True, "sending_at": "claim_1"},
+        artifact_type="draft_email",
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return spec, lambda _content: {"subject": "Hello"}
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    artifact, previous, updated = await ArtifactService.update_artifact_state_and_record_action_events_if_matches(
+        "art_1",
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z", "sending": False},
+        {"sending": True, "sending_at": "claim_1"},
+        system_events=(
+            {
+                "part_id": "ctx_action_art_1_explicit",
+                "content": "<system_event>explicit</system_event>",
+                "extra_metadata": {"trigger_type": "artifact_action"},
+            },
+        ),
+    )
+
+    assert updated is True
+    assert previous["sending_at"] == "claim_1"
+    assert artifact is not None
+    assert artifact.state["sent"] is True
+    assert db.update_states == [{"sent": True, "sent_at": "2026-03-29T12:00:00Z", "sending": False}]
+    assert len(db.system_events) == 2
+    assert 'action="sent"' in db.system_events[0]["content"]
+    assert db.system_events[1]["part_id"] == "ctx_action_art_1_explicit"
+
+
+async def test_artifact_service_conditional_action_state_skips_events_when_state_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact(
+        {"sent": False, "sending": True, "sending_at": "claim_2"},
+        artifact_type="draft_email",
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    artifact, previous, updated = await ArtifactService.update_artifact_state_and_record_action_events_if_matches(
+        "art_1",
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z", "sending": False},
+        {"sending": True, "sending_at": "claim_1"},
+    )
+
+    assert updated is False
+    assert artifact is not None
+    assert previous["sending_at"] == "claim_2"
+    assert db.update_states == []
+    assert db.system_events == []
+
+
+async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact(
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
+        artifact_type="draft_email",
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return spec, lambda _content: {"subject": "Hello"}
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    await ArtifactService.update_artifact_state_and_record_action_events(
+        "art_1",
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z", "panel_open": False},
+    )
+
+    assert db.update_states == [{"sent": True, "sent_at": "2026-03-29T12:00:00Z", "panel_open": False}]
+    assert db.system_events == []
+
+
 async def test_artifact_service_user_state_update_passes_only_delta_after_access_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _FakeArtifactDatabase()
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
     _patch_artifact_service_database(monkeypatch, db)
 
-    await ArtifactService.update_artifact_state_for_user_with_previous("art_1", {"active": True}, "user_1")
+    await ArtifactService.update_artifact_state_for_user("art_1", {"active": True}, "user_1")
 
     assert db.get_calls == 1
     assert db.verify_calls == [("conv_1", "user_1", "editor")]
@@ -109,7 +298,11 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     [
         ("draft_agent_automation", {"automation_id": "journey_1"}, ["automation_id"]),
         ("draft_agent_automation", {"trigger_id": "trigger_1"}, ["trigger_id"]),
-        ("draft_scheduled_task", {"scheduled_task_uuid": "task_1"}, ["scheduled_task_uuid"]),
+        ("draft_agent_automation", {"automation_created": True}, ["automation_created"]),
+        ("draft_agent_automation", {"active": False}, ["active"]),
+        ("draft_scheduled_task", {"task_uuid": "task_1"}, ["task_uuid"]),
+        ("draft_scheduled_task", {"scheduled": True}, ["scheduled"]),
+        ("draft_scheduled_task", {"active": False}, ["active"]),
     ],
 )
 async def test_artifact_service_user_state_update_rejects_server_managed_linkage_keys(
@@ -122,12 +315,32 @@ async def test_artifact_service_user_state_update_rejects_server_managed_linkage
     _patch_artifact_service_database(monkeypatch, db)
 
     with pytest.raises(ArtifactStatePermissionError) as exc_info:
-        await ArtifactService.update_artifact_state_for_user_with_previous("art_1", state_delta, "user_1")
+        await ArtifactService.update_artifact_state_for_user("art_1", state_delta, "user_1")
 
     assert exc_info.value.artifact_type == artifact_type
     assert exc_info.value.forbidden_keys == forbidden_keys
     assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.update_states == []
+
+
+async def test_artifact_service_action_state_rejects_non_boolean_transition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact({"sent": False}, artifact_type="draft_email")
+    _patch_artifact_service_database(monkeypatch, db)
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return spec, lambda _content: {"subject": "Hello"}
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    with pytest.raises(ArtifactStateValidationError) as exc_info:
+        await ArtifactService.update_artifact_state_and_record_action_events("art_1", {"sent": "false"})
+
+    assert exc_info.value.type_name == "draft_email"
+    assert exc_info.value.errors[0]["loc"] == ("sent",)
 
 
 class _FakeContentDatabase:
@@ -136,6 +349,7 @@ class _FakeContentDatabase:
     def __init__(self, artifact: ArtifactData) -> None:
         self.artifact = artifact
         self.persisted_content: dict[str, Any] | None = None
+        self.locked_content: dict[str, Any] | None = None
         self.verify_calls: list[tuple[str, str, str]] = []
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -157,8 +371,29 @@ class _FakeContentDatabase:
         content: dict[str, Any],
         updated_by_part_id: str,
     ) -> ArtifactData:
+        return await self.update_artifact_content_with_system_events(artifact_id, content, updated_by_part_id, [])
+
+    async def update_artifact_content_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        preserve_content_keys: Sequence[str] = (),
+        *,
+        system_event_builder=None,
+    ) -> ArtifactData:
+        if preserve_content_keys:
+            current_content = self.locked_content
+            if current_content is None:
+                current_content = self.artifact.content if isinstance(self.artifact.content, dict) else {}
+            preserved_content = {key: current_content[key] for key in preserve_content_keys if key in current_content}
+            content = {**content, **preserved_content}
         self.persisted_content = content
         self.artifact = _artifact_with(self.artifact, content=content)
+        if system_event_builder is not None:
+            await system_event_builder(self.artifact)
         return self.artifact
 
 
@@ -195,11 +430,6 @@ def _content_artifact(artifact_type: str, content: dict[str, Any]) -> ArtifactDa
 async def test_user_content_update_rejects_server_managed_content_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression: a user cannot overwrite backend-owned ``podcast_episode`` keys.
-
-    Pristine es/main had no ``_preserve_server_managed_content`` — a user
-    PATCH could clobber ``audio_file_id`` and orphan the rendered MP3.
-    """
     db = _FakeContentDatabase(
         _content_artifact("podcast_episode", {"title": "Ep 1", "audio_file_id": "att_real"}),
     )
@@ -239,15 +469,66 @@ async def test_user_content_update_preserves_unspecified_server_managed_keys(
     assert db.persisted_content["audio_file_id"] == "att_real"
 
 
+async def test_user_content_update_preserves_locked_server_managed_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("podcast_episode", {"title": "Ep 1", "audio_file_id": "att_old"}),
+    )
+    db.locked_content = {"title": "Ep 1", "audio_file_id": "att_regenerated"}
+    _patch_artifact_service_database(monkeypatch, db)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={"title": "Ep 1 (edited)"},
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.persisted_content is not None
+    assert db.persisted_content["title"] == "Ep 1 (edited)"
+    assert db.persisted_content["audio_file_id"] == "att_regenerated"
+
+
+async def test_user_content_update_builds_summary_with_current_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
+    _patch_artifact_service_database(monkeypatch, db)
+    seen_databases: list[_FakeContentDatabase] = []
+
+    async def _load_artifact_context_spec(
+        db_arg: _FakeContentDatabase,
+        _artifact_type: str,
+    ) -> tuple[None, None]:
+        seen_databases.append(db_arg)
+        return None, None
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={"title": "Ep 1 (edited)"},
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert seen_databases == [db]
+
+
 async def test_user_content_update_validates_against_content_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression: schema-violating content is rejected, not silently persisted.
+    from pydantic import BaseModel
 
-    Pristine es/main had no ``normalize_artifact_content`` on the user path,
-    so a ``report`` with no ``content`` body persisted unchecked.
-    """
-    db = _FakeContentDatabase(_content_artifact("report", {"title": "R", "content": "# Body"}))
+    from framework.artifacts import specs
+
+    class StrictContent(BaseModel):
+        content: str
+
+    monkeypatch.setitem(specs._CONTENT_SCHEMAS, "test_content_validation", StrictContent)
+
+    db = _FakeContentDatabase(_content_artifact("test_content_validation", {"content": "# Body"}))
     _patch_artifact_service_database(monkeypatch, db)
 
     with pytest.raises(ArtifactContentValidationError):
@@ -280,25 +561,37 @@ class _FakeSession:
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         return None
 
-    async def execute(self, _stmt: object) -> _ScalarResult:
+    async def execute(self, _stmt: object, *_args: object, **_kwargs: object) -> _ScalarResult:
         return _ScalarResult(self.artifact)
 
     async def commit(self) -> None:
         self.committed = True
 
 
-async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+def _db_artifact(
+    *,
+    artifact_type: str = "draft_plan",
+    content: dict[str, Any] | None = None,
+    state: dict[str, Any] | None = None,
+) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
-    db_artifact = SimpleNamespace(
+    return SimpleNamespace(
         id="art_1",
         conversation_id="conv_1",
-        artifact_type="draft_agent_automation",
-        content={},
-        state={"status": "paused", "active": False, "concurrent": "keep"},
+        artifact_type=artifact_type,
+        content=content or {},
+        state=state or {},
         created_by_part_id="part_1",
         updated_by_part_id=None,
         created_at=now,
         updated_at=now,
+    )
+
+
+async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(
+        artifact_type="draft_agent_automation",
+        state={"status": "paused", "active": False, "concurrent": "keep"},
     )
     session = _FakeSession(db_artifact)
     database = PostgreSQLDatabase(
@@ -328,20 +621,34 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
     assert artifact.state == db_artifact.state
 
 
+async def test_postgres_content_update_rejects_missing_expected_version() -> None:
+    db_artifact = _db_artifact(
+        artifact_type="draft_plan",
+        content={"steps": []},
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    with pytest.raises(ValueError, match="version is None, expected 1"):
+        await database.update_artifact_content(
+            "art_1",
+            {"version": 2, "steps": []},
+            "part_2",
+            expected_version=1,
+        )
+
+    assert session.committed is False
+
+
 async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime.now(timezone.utc)
-    db_artifact = SimpleNamespace(
-        id="art_1",
-        conversation_id="conv_1",
+    db_artifact = _db_artifact(
         artifact_type="draft_agent_automation",
-        content={},
         state={"status": "paused", "active": False, "concurrent": "keep"},
-        created_by_part_id="part_1",
-        updated_by_part_id=None,
-        created_at=now,
-        updated_at=now,
     )
     session = _FakeSession(db_artifact)
     database = PostgreSQLDatabase(
@@ -374,3 +681,116 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     assert db_artifact.state == {"status": "paused", "active": True, "concurrent": "keep", "normalized": True}
     assert artifact is not None
     assert artifact.state == db_artifact.state
+
+
+async def test_postgres_content_update_appends_explicit_system_events_to_builder_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_artifact = _db_artifact(content={"version": 1}, state={"status": "draft"})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    builder_event = {"part_id": "ctx_summary", "content": "<system_event>summary</system_event>"}
+    explicit_event = {"part_id": "ctx_explicit", "content": "<system_event>explicit</system_event>"}
+    recorded_events: list[dict[str, Any]] = []
+
+    async def _record_events(
+        _session: _FakeSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        assert conversation_id == "conv_1"
+        recorded_events.extend(system_events)
+
+    async def _builder(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+        assert updated_artifact.content == {"version": 2}
+        return [builder_event]
+
+    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+
+    await database.update_artifact_content_with_system_events(
+        "art_1",
+        {"version": 2},
+        "part_2",
+        system_events=(explicit_event,),
+        system_event_builder=_builder,
+    )
+
+    assert recorded_events == [builder_event, explicit_event]
+    assert session.committed is True
+
+
+async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(content={"title": "Ep 1", "audio_file_id": "att_locked"})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    async def _record_events(
+        _session: _FakeSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        assert conversation_id == "conv_1"
+        assert list(system_events) == []
+
+    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+
+    await database.update_artifact_content_with_system_events(
+        "art_1",
+        {"title": "Ep 1 (edited)", "audio_file_id": "att_stale"},
+        "part_2",
+        preserve_content_keys=("audio_file_id",),
+    )
+
+    assert db_artifact.content == {"title": "Ep 1 (edited)", "audio_file_id": "att_locked"}
+    assert session.committed is True
+
+
+async def test_postgres_content_state_update_appends_explicit_system_events_to_builder_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_artifact = _db_artifact(content={"version": 1}, state={"status": "draft"})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    builder_event = {"part_id": "ctx_summary", "content": "<system_event>summary</system_event>"}
+    explicit_event = {"part_id": "ctx_explicit", "content": "<system_event>explicit</system_event>"}
+    recorded_events: list[dict[str, Any]] = []
+
+    async def _record_events(
+        _session: _FakeSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        assert conversation_id == "conv_1"
+        recorded_events.extend(system_events)
+
+    async def _builder(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+        assert updated_artifact.content == {"version": 2}
+        assert updated_artifact.state["status"] == "published"
+        return [builder_event]
+
+    monkeypatch.setattr(postgresql_module, "normalize_artifact_state", lambda _type_name, state: state)
+    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+
+    await database.update_artifact_content_state_with_system_events(
+        "art_1",
+        {"version": 2},
+        {"status": "published"},
+        "part_2",
+        system_events=(explicit_event,),
+        system_event_builder=_builder,
+    )
+
+    assert recorded_events == [builder_event, explicit_event]
+    assert session.committed is True

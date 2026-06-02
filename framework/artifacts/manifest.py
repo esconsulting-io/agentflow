@@ -41,7 +41,11 @@ def artifact_manifest(type_name: str) -> dict[str, Any] | None:
         "routes": {
             "state": bool(state_actions),
             "event": bool(event_actions),
-            "backend": list(backend_actions),
+            "backend": {
+                action_name: action_surface.backend_action_routes[action_name]
+                for action_name in backend_actions
+                if action_name in action_surface.backend_action_routes
+            },
         },
     }
 

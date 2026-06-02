@@ -7,7 +7,7 @@ to add backend abstractions without a second concrete implementation.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias
 
@@ -116,6 +116,14 @@ ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_
 
 JsonObjectBag: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
 StrictIntValue: TypeAlias = Annotated[int, Field(strict=True)]
+ArtifactStateSystemEventBuilder: TypeAlias = Callable[
+    [Any, dict[str, Any]],
+    Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+]
+ArtifactSystemEventBuilder: TypeAlias = Callable[
+    [Any],
+    Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+]
 
 
 class AttachmentLinkingError(ValueError):
@@ -678,7 +686,7 @@ class ArtifactData(BaseModel):
     conversation_id: str
     artifact_type: str  # e.g., "draft_email", "draft_meeting_invite"
     content: dict[str, Any]  # Structured artifact data
-    state: dict[str, Any] = {}  # User interaction state (sent, cancelled, etc.)
+    state: dict[str, Any] = Field(default_factory=dict)  # User interaction state (sent, cancelled, etc.)
     created_by_part_id: str | None = None
     updated_by_part_id: str | None = None
     created_at: datetime | None = None
@@ -1041,6 +1049,11 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
+        pass
+
+    @abstractmethod
+    async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
+        """Get the active tool_response part for a call_id scoped to one conversation."""
         pass
 
     @abstractmethod
@@ -1721,6 +1734,15 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def create_artifact_with_system_events(
+        self,
+        artifact: "ArtifactData",
+        system_events: Sequence[dict[str, Any]],
+    ) -> "ArtifactData":
+        """Create a new artifact and upsert deterministic system-event parts in one transaction."""
+        pass
+
+    @abstractmethod
     async def get_artifact(self, artifact_id: str) -> "ArtifactData | None":
         """Get an artifact by ID."""
         pass
@@ -1745,12 +1767,28 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def update_artifact_state_with_previous(
+    async def update_artifact_state_and_system_events(
         self,
         artifact_id: str,
         state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder: ArtifactStateSystemEventBuilder | None = None,
     ) -> tuple["ArtifactData | None", dict[str, Any]]:
-        """Update artifact state and return the pre-update state snapshot."""
+        """Update artifact state and upsert deterministic system-event parts in one transaction."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_state_and_system_events_if_matches(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        system_event_builder: ArtifactStateSystemEventBuilder | None = None,
+    ) -> tuple["ArtifactData | None", dict[str, Any], bool]:
+        """Update artifact state and system events only when selected current state values match."""
         pass
 
     @abstractmethod
@@ -1777,4 +1815,34 @@ class DatabaseInterface(ABC):
             expected_version: If set, reject when the stored content's ``version``
                 field doesn't match (optimistic locking within the same transaction).
         """
+        pass
+
+    @abstractmethod
+    async def update_artifact_content_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        preserve_content_keys: Sequence[str] = (),
+        *,
+        system_event_builder: ArtifactSystemEventBuilder | None = None,
+    ) -> "ArtifactData | None":
+        """Update artifact content and upsert deterministic system-event parts in one transaction."""
+        pass
+
+    @abstractmethod
+    async def update_artifact_content_state_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        state: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        *,
+        system_event_builder: ArtifactSystemEventBuilder | None = None,
+    ) -> "ArtifactData | None":
+        """Update artifact content/state and upsert deterministic system-event parts in one transaction."""
         pass

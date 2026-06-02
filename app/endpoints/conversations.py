@@ -842,6 +842,7 @@ _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
         "pending_execution_count",
         "pending_execution_signature",
         "marker_signatures",
+        "conversation_replay_version",
     }
 )
 
@@ -1010,6 +1011,7 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
             "pending_execution_count": pending_execution_count,
             "pending_execution_signature": parts_stats.get("pending_execution_signature"),
             "marker_signatures": [_conversation_marker_to_response(marker).model_dump() for marker in markers],
+            "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
         },
     }
 
@@ -1086,12 +1088,13 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
             "pending_execution_count": len(pending_execution_parts),
             "pending_execution_signature": pending_execution_signature(pending_execution_parts),
             "marker_signatures": marker_payloads,
+            "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
         },
     }
 
 
-def _conversation_stream_sse_id(conversation_id: str, max_seq: int) -> str:
-    return f"conversation:{conversation_id}:seq:{max_seq}"
+def _conversation_stream_sse_id(conversation_id: str, max_seq: int, replay_version: int = 0) -> str:
+    return f"conversation:{conversation_id}:seq:{max_seq}:replay:{replay_version}"
 
 
 def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
@@ -1121,9 +1124,11 @@ def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
 
 
 def _conversation_stream_event(event_type: str, conversation_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-    max_seq = snapshot["cursor"]["max_seq"]
+    cursor = snapshot["cursor"]
+    max_seq = cursor["max_seq"]
+    replay_version = int(cursor.get("conversation_replay_version") or 0)
     return {
-        "event_id": _conversation_stream_sse_id(conversation_id, max_seq),
+        "event_id": _conversation_stream_sse_id(conversation_id, max_seq, replay_version),
         "type": event_type,
         "conversation_id": conversation_id,
         "content": snapshot,
@@ -1232,7 +1237,12 @@ async def _conversation_stream_events(
                 # numeric `max_seq` via `rfind(":seq:")`, so resume cursors
                 # built from this id continue to work.
                 yield {
-                    "event_id": _conversation_stream_sse_id(conversation_id, max_seq) + ":complete",
+                    "event_id": _conversation_stream_sse_id(
+                        conversation_id,
+                        max_seq,
+                        int(snapshot["cursor"].get("conversation_replay_version") or 0),
+                    )
+                    + ":complete",
                     "type": "conversation_stream_complete",
                     "conversation_id": conversation_id,
                     "content": {

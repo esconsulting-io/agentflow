@@ -12,8 +12,6 @@ Covers:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-import logging
 from unittest.mock import patch
 
 import pytest
@@ -21,32 +19,6 @@ import pytest
 from framework.artifacts import context_writer
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
-
-
-@pytest.fixture
-def framework_log_records() -> Iterator[list[logging.LogRecord]]:
-    """Capture WARNING-and-above records on the ``agent_framework`` logger.
-
-    ``EnhancedLogger`` sets ``propagate=False`` so pytest's ``caplog`` never
-    sees its records — attach a handler directly for the duration of the
-    test.
-    """
-    records: list[logging.LogRecord] = []
-
-    class _ListHandler(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _ListHandler(level=logging.WARNING)
-    target = logging.getLogger("agent_framework")
-    prior_level = target.level
-    target.addHandler(handler)
-    target.setLevel(logging.WARNING)
-    try:
-        yield records
-    finally:
-        target.removeHandler(handler)
-        target.setLevel(prior_level)
 
 
 class _RecordingAdd:
@@ -241,54 +213,24 @@ async def test_write_artifact_action_part_escapes_xml_in_summary():
 
 
 @pytest.mark.asyncio
-async def test_write_artifact_action_part_swallows_db_errors():
-    """``add_system_event_part`` failures must not propagate.
+async def test_write_artifact_action_part_propagates_db_errors():
+    """``add_system_event_part`` failures propagate to the caller.
 
-    The artifact-action state itself is already persisted by the
-    user-action endpoint before this fires; the system event is best-effort
-    LLM-context bookkeeping. A DB hiccup or oversized content shouldn't
-    turn a successful user-action endpoint into a 500. Failures are
-    logged structurally instead.
+    Action-context writes now happen in the same persistence path as the
+    artifact mutation, so a system-event failure must fail loud instead of
+    silently dropping the LLM-visible lifecycle event.
     """
 
     async def _raise(**_kwargs):
         raise RuntimeError("db down")
 
-    with patch.object(
-        context_writer.ConversationService,
-        "add_system_event_part",
-        new=_raise,
-    ):
-        part_id = await context_writer.write_artifact_action_part(
-            conversation_id="conv_1",
-            artifact_id="art_email_1",
-            artifact_type="draft_email",
-            label="Email",
-            action_name="sent",
-            timestamp="2026-04-24T00:00:00Z",
-            summary='{"to":"alice@example.com"}',
-        )
-    # Even on DB failure, the deterministic part_id is returned so callers
-    # that record it (e.g. follow-up queuing) keep a consistent id.
-    assert part_id == "ctx_action_art_email_1_sent"
-
-
-@pytest.mark.asyncio
-async def test_write_artifact_action_part_logs_structured_event_on_db_error(
-    framework_log_records: list[logging.LogRecord],
-):
-    """Failures emit a structured ``event=artifact_event_write_failed`` log
-    so monitoring can alert on dropped LLM-context events without depending
-    on free-form message scraping.
-    """
-
-    async def _raise(**_kwargs):
-        raise OSError("disk full")
-
-    with patch.object(
-        context_writer.ConversationService,
-        "add_system_event_part",
-        new=_raise,
+    with (
+        patch.object(
+            context_writer.ConversationService,
+            "add_system_event_part",
+            new=_raise,
+        ),
+        pytest.raises(RuntimeError, match="db down"),
     ):
         await context_writer.write_artifact_action_part(
             conversation_id="conv_1",
@@ -299,68 +241,6 @@ async def test_write_artifact_action_part_logs_structured_event_on_db_error(
             timestamp="2026-04-24T00:00:00Z",
             summary='{"to":"alice@example.com"}',
         )
-
-    matching = [r for r in framework_log_records if getattr(r, "event", None) == "artifact_event_write_failed"]
-    assert matching, f"Expected a structured event log, got records: {[r.message for r in framework_log_records]}"
-    record = matching[-1]
-    assert record.data["kind"] == "action"
-    assert record.data["artifact_id"] == "art_email_1"
-    assert record.data["artifact_type"] == "draft_email"
-    assert record.data["action_name"] == "sent"
-
-
-@pytest.mark.asyncio
-async def test_write_artifact_summary_part_swallows_db_errors():
-    """Same best-effort contract as ``write_artifact_action_part``: the
-    artifact is persisted upstream, so a DB hiccup writing the summary
-    event mustn't turn the user-action / streaming write into a 500.
-    """
-
-    async def _raise(**_kwargs):
-        raise RuntimeError("db down")
-
-    with patch.object(
-        context_writer.ConversationService,
-        "add_system_event_part",
-        new=_raise,
-    ):
-        # Should return cleanly rather than raising.
-        await context_writer.write_artifact_summary_part(
-            conversation_id="conv_1",
-            artifact_id="art_email_1",
-            artifact_type="draft_email",
-            label="Email",
-            status="draft",
-            summary='{"subject": "Hi"}',
-        )
-
-
-@pytest.mark.asyncio
-async def test_write_artifact_summary_part_logs_structured_event_on_db_error(
-    framework_log_records: list[logging.LogRecord],
-):
-    async def _raise(**_kwargs):
-        raise ValueError("payload too large")
-
-    with patch.object(
-        context_writer.ConversationService,
-        "add_system_event_part",
-        new=_raise,
-    ):
-        await context_writer.write_artifact_summary_part(
-            conversation_id="conv_1",
-            artifact_id="art_email_1",
-            artifact_type="draft_email",
-            label="Email",
-            status="draft",
-            summary='{"subject": "Hi"}',
-        )
-
-    matching = [r for r in framework_log_records if getattr(r, "event", None) == "artifact_event_write_failed"]
-    assert matching, f"Expected a structured event log, got records: {[r.message for r in framework_log_records]}"
-    record = matching[-1]
-    assert record.data["kind"] == "summary"
-    assert record.data["artifact_id"] == "art_email_1"
 
 
 @pytest.mark.asyncio

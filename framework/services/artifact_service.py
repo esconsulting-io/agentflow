@@ -7,11 +7,22 @@ and user interaction state.
 """
 
 from datetime import datetime, timezone
-from typing import Any
+import json
+from typing import Any, Sequence
 import uuid
 
+from framework.artifacts.context_writer import (
+    _artifact_id_hint,
+    build_artifact_action_event_payload,
+    build_artifact_summary_event_payload,
+)
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
+from framework.artifacts.specs import (
+    ArtifactContentValidationError,
+    ArtifactStateValidationError,
+    normalize_artifact_content,
+    normalize_artifact_state,
+)
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -23,8 +34,49 @@ APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
-    "draft_agent_automation": frozenset({"automation_id", "trigger_id"}),
-    "draft_scheduled_task": frozenset({"scheduled_task_uuid"}),
+    "draft_agent_automation": frozenset(
+        {
+            "stream_status",
+            "progress_phase",
+            "status_label",
+            "failure_reason",
+            "automation_id",
+            "status",
+            "automation_created",
+            "automation_creating",
+            "automation_creating_at",
+            "automation_create_failed_at",
+            "deleted",
+            "active",
+            "trigger_id",
+            "next_run_at",
+            "route",
+            "backend_status",
+            "active_version",
+            "source_cache_id",
+        }
+    ),
+    "draft_scheduled_task": frozenset(
+        {
+            "stream_status",
+            "progress_phase",
+            "status_label",
+            "failure_reason",
+            "scheduled",
+            "deleted",
+            "active",
+            "task_uuid",
+            "last_run_at",
+            "next_run_at",
+            "last_error",
+            "schedule_kind",
+            "backend_updated_at",
+            "saving",
+            "saving_at",
+            "save_failed_at",
+            "source_cache_id",
+        }
+    ),
 }
 _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     "podcast_episode": frozenset(
@@ -107,12 +159,153 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
     return normalized
 
 
+async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any | None, Any | None]:
+    from framework.artifacts import get_artifact
+    from framework.artifacts.summarizers import get_summarizer
+
+    spec = await get_artifact(db, artifact_type)
+    if not spec:
+        return None, None
+    return spec, get_summarizer(spec.summarizer_name)
+
+
+def _build_artifact_summary_events_from_spec(
+    spec: Any | None,
+    summarizer: Any | None,
+    artifact: ArtifactData,
+    content: dict[str, Any],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    from framework.artifacts import derive_status
+
+    if spec is None or summarizer is None:
+        return []
+    summary_dict = summarizer(content)
+    if not summary_dict:
+        return []
+
+    summary = f"{_artifact_id_hint(artifact.id, artifact.artifact_type)}\n" + json.dumps(
+        summary_dict, ensure_ascii=False, default=str
+    )
+    return [
+        build_artifact_summary_event_payload(
+            artifact_id=artifact.id,
+            artifact_type=artifact.artifact_type,
+            label=spec.label,
+            status=derive_status(spec, state),
+            summary=summary,
+        )
+    ]
+
+
+async def _build_artifact_summary_events(
+    db: Any,
+    artifact: ArtifactData,
+    content: dict[str, Any],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+    return _build_artifact_summary_events_from_spec(spec, summarizer, artifact, content, state)
+
+
+def _build_artifact_action_events_from_spec(
+    spec: Any | None,
+    summarizer: Any | None,
+    artifact: ArtifactData,
+    old_state: dict[str, Any],
+    new_state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    if spec is None or summarizer is None or not spec.actions:
+        return []
+    events: list[dict[str, Any]] = []
+    for action_name, timestamp_key in spec.actions.items():
+        new_value = new_state.get(action_name)
+        old_value = old_state.get(action_name)
+        new_flag = _state_action_flag(artifact.artifact_type, action_name, new_value)
+        old_flag = _state_action_flag(artifact.artifact_type, action_name, old_value)
+        if new_flag == old_flag:
+            continue
+
+        content_dict = artifact.content if isinstance(artifact.content, dict) else {}
+        summary_dict = summarizer(content_dict)
+        timestamp = new_state.get(timestamp_key) if timestamp_key else None
+        if summary_dict and isinstance(summary_dict, dict):
+            summary_dict = dict(summary_dict)
+            summary_dict["action"] = action_name
+            summary_dict["value"] = new_flag
+            if timestamp:
+                summary_dict["at"] = str(timestamp)
+        summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
+        events.append(
+            build_artifact_action_event_payload(
+                artifact_id=artifact.id,
+                artifact_type=artifact.artifact_type,
+                label=spec.label,
+                action_name=action_name,
+                timestamp=str(timestamp) if timestamp else None,
+                summary=summary,
+            )
+        )
+    return events
+
+
+def _state_action_flag(type_name: str, action_name: str, value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    raise ArtifactStateValidationError(
+        type_name,
+        [
+            {
+                "loc": (action_name,),
+                "msg": "State action values must be booleans",
+                "type": "bool_type",
+            }
+        ],
+    )
+
+
+def _build_artifact_action_event_builder(spec: Any | None, summarizer: Any | None):
+    async def _build_locked_action_events(
+        artifact: ArtifactData,
+        previous_state: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        new_state = artifact.state if isinstance(artifact.state, dict) else {}
+        return _build_artifact_action_events_from_spec(spec, summarizer, artifact, previous_state, new_state)
+
+    return _build_locked_action_events
+
+
 def _serialize_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _new_artifact_data(
+    *,
+    conversation_id: str,
+    artifact_type: str,
+    content: dict[str, Any],
+    created_by_part_id: str,
+    artifact_id: str | None,
+    state: dict[str, Any],
+) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+        conversation_id=conversation_id,
+        artifact_type=artifact_type,
+        content=content,
+        state=state,
+        created_by_part_id=created_by_part_id,
+        updated_by_part_id=None,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 class ArtifactService:
@@ -149,21 +342,49 @@ class ArtifactService:
         Returns:
             The created ArtifactData
         """
-        now = datetime.now(timezone.utc)
         normalized_content = _normalize_content_for_persistence(artifact_type, content) if validate_content else content
-        artifact = ArtifactData(
-            id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+        normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
+        artifact = _new_artifact_data(
             conversation_id=conversation_id,
             artifact_type=artifact_type,
             content=normalized_content,
-            state=state or {},
             created_by_part_id=created_by_part_id,
-            updated_by_part_id=None,
-            created_at=now,
-            updated_at=now,
+            artifact_id=artifact_id,
+            state=normalized_state,
         )
         db = await get_database()
         created = await db.create_artifact(artifact)
+        await ArtifactService._sync_review_marker(created)
+        return created
+
+    @staticmethod
+    async def create_artifact_with_context(
+        conversation_id: str,
+        artifact_type: str,
+        content: dict[str, Any],
+        created_by_part_id: str,
+        artifact_id: str | None = None,
+        state: dict[str, Any] | None = None,
+        validate_content: bool = True,
+        write_context: bool = True,
+    ) -> ArtifactData:
+        """Create a new artifact and persist its replay summary in the same transaction."""
+        normalized_content = _normalize_content_for_persistence(artifact_type, content) if validate_content else content
+        normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
+        artifact = _new_artifact_data(
+            conversation_id=conversation_id,
+            artifact_type=artifact_type,
+            content=normalized_content,
+            created_by_part_id=created_by_part_id,
+            artifact_id=artifact_id,
+            state=normalized_state,
+        )
+        db = await get_database()
+        if write_context:
+            system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
+            created = await db.create_artifact_with_system_events(artifact, system_events)
+        else:
+            created = await db.create_artifact(artifact)
         await ArtifactService._sync_review_marker(created)
         return created
 
@@ -211,15 +432,50 @@ class ArtifactService:
         return artifact
 
     @staticmethod
-    async def update_artifact_state_with_previous(
+    async def update_artifact_state_and_record_action_events(
         artifact_id: str,
         state: dict[str, Any],
-    ) -> tuple[ArtifactData | None, dict[str, Any]]:
-        """Update artifact state and return the pre-update state snapshot."""
+        system_events: Sequence[dict[str, Any]] = (),
+    ) -> ArtifactData | None:
+        """Merge backend action state and record derived action events atomically."""
         db = await get_database()
-        artifact, previous = await db.update_artifact_state_with_previous(artifact_id, state)
+        current = await db.get_artifact(artifact_id)
+        if current is None:
+            return None
+        spec, summarizer = await _load_artifact_context_spec(db, current.artifact_type)
+
+        artifact, _previous = await db.update_artifact_state_and_system_events(
+            artifact_id,
+            state,
+            system_events=system_events,
+            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+        )
         await ArtifactService._sync_review_marker(artifact)
-        return artifact, previous
+        return artifact
+
+    @staticmethod
+    async def update_artifact_state_and_record_action_events_if_matches(
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        """Merge backend action state and record derived action events when current state matches."""
+        db = await get_database()
+        current = await db.get_artifact(artifact_id)
+        if current is None:
+            return None, {}, False
+        spec, summarizer = await _load_artifact_context_spec(db, current.artifact_type)
+
+        artifact, previous, updated = await db.update_artifact_state_and_system_events_if_matches(
+            artifact_id,
+            state,
+            expected_state,
+            system_events=system_events,
+            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+        )
+        await ArtifactService._sync_review_marker(artifact if updated else None)
+        return artifact, previous, updated
 
     @staticmethod
     async def update_artifact_state_if_matches(
@@ -243,30 +499,13 @@ class ArtifactService:
         state: dict[str, Any],
         user_id: str,
     ) -> ArtifactData | None:
-        """Update artifact state only when artifact is accessible to user.
-
-        Returns None when the artifact does not exist or is not accessible.
-        """
-        artifact, _previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
-            artifact_id,
-            state,
-            user_id,
-        )
-        return artifact
-
-    @staticmethod
-    async def update_artifact_state_for_user_with_previous(
-        artifact_id: str,
-        state: dict[str, Any],
-        user_id: str,
-    ) -> tuple[ArtifactData | None, dict[str, Any]]:
-        """Update artifact state for an authorized user and return the prior state."""
+        """Update artifact state for an authorized user and record action events."""
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
-            return None, {}
+            return None
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-            return None, {}
+            return None
 
         has_access = await db.verify_conversation_access(
             artifact.conversation_id,
@@ -274,13 +513,19 @@ class ArtifactService:
             required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
         )
         if not has_access:
-            return None, {}
+            return None
 
         _reject_server_managed_user_state(artifact.artifact_type, state)
 
-        artifact, previous = await db.update_artifact_state_with_previous(artifact_id, state)
+        spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+
+        artifact, _previous = await db.update_artifact_state_and_system_events(
+            artifact_id,
+            state,
+            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+        )
         await ArtifactService._sync_review_marker(artifact)
-        return artifact, previous
+        return artifact
 
     @staticmethod
     async def update_artifact_content(
@@ -319,6 +564,50 @@ class ArtifactService:
                 return None
             content = _normalize_content_for_persistence(current.artifact_type, content)
         artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact
+
+    @staticmethod
+    async def update_artifact_content_state_with_context(
+        artifact_id: str,
+        content: dict[str, Any],
+        state: dict[str, Any],
+        updated_by_part_id: str,
+        *,
+        validate_content: bool = True,
+        write_context: bool = True,
+    ) -> ArtifactData | None:
+        """Replace content, merge state, and persist summary context atomically."""
+        db = await get_database()
+        current = await db.get_artifact(artifact_id)
+        if current is None:
+            return None
+
+        normalized_content = (
+            _normalize_content_for_persistence(current.artifact_type, content) if validate_content else content
+        )
+        spec, summarizer = (
+            await _load_artifact_context_spec(db, current.artifact_type) if write_context else (None, None)
+        )
+
+        async def _build_locked_summary_events(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+            updated_state = updated_artifact.state if isinstance(updated_artifact.state, dict) else {}
+            updated_content = updated_artifact.content if isinstance(updated_artifact.content, dict) else {}
+            return _build_artifact_summary_events_from_spec(
+                spec,
+                summarizer,
+                updated_artifact,
+                updated_content,
+                updated_state,
+            )
+
+        artifact = await db.update_artifact_content_state_with_system_events(
+            artifact_id,
+            normalized_content,
+            state,
+            updated_by_part_id,
+            system_event_builder=_build_locked_summary_events if write_context else None,
+        )
         await ArtifactService._sync_review_marker(artifact)
         return artifact
 
@@ -415,6 +704,7 @@ class ArtifactService:
         content: dict[str, Any],
         updated_by_part_id: str,
         user_id: str,
+        expected_version: int | None = None,
     ) -> ArtifactData | None:
         """Update artifact content only when artifact is accessible to user.
 
@@ -438,7 +728,30 @@ class ArtifactService:
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
         safe_content = _preserve_server_managed_content(artifact.artifact_type, current_content, content)
         normalized_content = _normalize_content_for_persistence(artifact.artifact_type, safe_content)
-        artifact = await db.update_artifact_content(artifact_id, normalized_content, updated_by_part_id)
+        server_managed_content_keys = tuple(
+            _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact.artifact_type, frozenset())
+        )
+        spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+
+        async def _build_locked_summary_events(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+            updated_state = updated_artifact.state if isinstance(updated_artifact.state, dict) else {}
+            updated_content = updated_artifact.content if isinstance(updated_artifact.content, dict) else {}
+            return _build_artifact_summary_events_from_spec(
+                spec,
+                summarizer,
+                updated_artifact,
+                updated_content,
+                updated_state,
+            )
+
+        artifact = await db.update_artifact_content_with_system_events(
+            artifact_id,
+            normalized_content,
+            updated_by_part_id,
+            preserve_content_keys=server_managed_content_keys,
+            system_event_builder=_build_locked_summary_events,
+            expected_version=expected_version,
+        )
         await ArtifactService._sync_review_marker(artifact)
         return artifact
 

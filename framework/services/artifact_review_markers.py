@@ -16,7 +16,9 @@ from framework.services.conversation_service import ConversationService
 logger = get_logger()
 
 _NEEDS_REVIEW_KIND = "needs_review"
-_UNUSABLE_STREAM_STATUSES = frozenset({"in_progress", "executing", "error"})
+_PENDING_STREAM_STATUSES = frozenset({"in_progress", "executing"})
+_TERMINAL_UNUSABLE_STREAM_STATUSES = frozenset({"error", "cancelled"})
+_UNUSABLE_STREAM_STATUSES = _PENDING_STREAM_STATUSES | _TERMINAL_UNUSABLE_STREAM_STATUSES
 
 
 def review_marker_id(conversation_id: str, artifact_id: str) -> str:
@@ -61,7 +63,10 @@ async def resolve_review_marker_for_action(artifact: ArtifactData | None, action
 async def _sync_review_marker_for_artifact(artifact: ArtifactData) -> None:
     state = artifact.state if isinstance(artifact.state, dict) else {}
     stream_status = state.get("stream_status")
-    if isinstance(stream_status, str) and stream_status in _UNUSABLE_STREAM_STATUSES:
+    if isinstance(stream_status, str) and stream_status in _PENDING_STREAM_STATUSES:
+        return
+    if isinstance(stream_status, str) and stream_status in _TERMINAL_UNUSABLE_STREAM_STATUSES:
+        await ConversationService.resolve_marker(review_marker_id(artifact.conversation_id, artifact.id))
         return
 
     db = await get_database()

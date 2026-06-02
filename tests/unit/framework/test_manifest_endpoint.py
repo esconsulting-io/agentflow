@@ -166,7 +166,11 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
     assert result[0]["action_metadata"]["create"] == {
         "route": "backend",
         "triggers_follow_up": False,
+        "method": "POST",
+        "path": "/artifacts/{artifact_id}/agent-automation",
     }
+    assert result[0]["action_metadata"]["pause"]["payload"] == {"active": False}
+    assert result[0]["action_metadata"]["resume"]["payload"] == {"active": True}
 
 
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:

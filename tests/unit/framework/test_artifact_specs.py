@@ -799,11 +799,52 @@ class TestGroupBContentSchemas:
         assert get_content_schema("draft_scheduled_task") is not None
         normalized = normalize_artifact_content(
             "draft_scheduled_task",
-            {"name": "Nightly", "scheduleKind": "recurring"},
+            {
+                "name": "Nightly",
+                "instructions": "Send the report",
+                "scheduleKind": "RECURRING",
+                "schedule": "0 0 * * *",
+                "timezone": "America/New_York",
+            },
         )
         assert normalized["scheduleKind"] == "RECURRING"
         with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content("draft_scheduled_task", {"scheduleKind": "weekly"})
+            normalize_artifact_content(
+                "draft_scheduled_task",
+                {
+                    "name": "Nightly",
+                    "instructions": "Send the report",
+                    "scheduleKind": "recurring",
+                    "schedule": "0 0 * * *",
+                    "timezone": "America/New_York",
+                },
+            )
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content(
+                "draft_scheduled_task",
+                {"name": "Nightly", "instructions": "Send the report", "scheduleKind": "weekly"},
+            )
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content(
+                "draft_scheduled_task",
+                {
+                    "name": "Nightly",
+                    "instructions": "Send the report",
+                    "scheduleKind": "ONCE",
+                    "runAt": "   ",
+                },
+            )
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content(
+                "draft_scheduled_task",
+                {
+                    "name": "Nightly",
+                    "instructions": "Send the report",
+                    "scheduleKind": "RECURRING",
+                    "schedule": "0 0 * * *",
+                    "timezone": " Mars/Base ",
+                },
+            )
 
     def test_draft_task_priority_literal(self):
         assert get_content_schema("draft_task") is not None

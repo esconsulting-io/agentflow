@@ -18,7 +18,7 @@ from framework.artifacts.task_payloads import (
     extract_task_uuids,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.result_cache import get_result_cache
+from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
 
 logger = get_logger()
 
@@ -424,28 +424,53 @@ async def cache_large_result(
 
     cache = get_result_cache()
     try:
-        cache_id = await cache.store(
+        cache_ref = await cache.store_ref(
             conversation_id,
             encoded,
             encoded_byte_length,
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )
-    except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
+    except ValueError as exc:
+        if "exceeds" in str(exc):
+            logger.warning(
+                f"Cache store rejected oversized result for {tool_name}; returning bounded summary",
+                data={
+                    "tool_name": tool_name,
+                    "encoded_byte_length": encoded_byte_length,
+                    "max_result_cache_bytes": MAX_RESULT_CACHE_BYTES,
+                },
+            )
+            return {
+                "tool_name": tool_name,
+                "summary": summary,
+                "cache_error": (
+                    f"Full result was {encoded_byte_length} bytes, above the "
+                    f"{MAX_RESULT_CACHE_BYTES} byte cache limit. Ask for a narrower query."
+                ),
+            }
         logger.warning(
-            f"Cache store failed for {tool_name}, skipping cache",
+            f"Cache store rejected result for {tool_name}, leaving full result in tool history",
             data={"tool_name": tool_name, "error": str(exc)},
         )
         return None
-    if cache_id is None:
-        # No tenant context: ResultCache skipped the write. Returning a summary
-        # with a null cache_id would hand the LLM an unresolvable reference, so
-        # skip caching and let the caller use the full result.
+    except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
+        logger.warning(
+            f"Cache store failed for {tool_name}, leaving full result in tool history",
+            data={"tool_name": tool_name, "error": str(exc)},
+        )
+        return None
+    if cache_ref is None:
+        logger.warning(
+            f"Cache store skipped for {tool_name}, leaving full result in tool history",
+            data={"tool_name": tool_name},
+        )
         return None
     return {
-        "cache_id": cache_id,
+        "cache_id": cache_ref.cache_id,
         "tool_name": tool_name,
         "summary": summary,
+        **cache_ref.as_summary_metadata(),
     }
 
 

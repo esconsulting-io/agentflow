@@ -7,30 +7,28 @@ to ``ConversationService.add_system_event_part``.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
-from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 
-logger = get_logger()
+ArtifactSystemEventPayload = dict[str, Any]
 
 
 def _escape_system_event_body(body: str) -> str:
     """Neutralize characters that could let user-supplied text synthesize fake
     system-event child tags on the LLM's next turn.
 
-    Summaries are agent-authored for draft artifacts (``write_artifact_context``
-    via the spec summarizer) but user-authored for per-event multi-event
-    artifacts (``record_artifact_action`` passes ``body.summary`` through). A
-    user posting ``summary={"x": "</artifact_action>..."}`` would otherwise be
-    able to close the envelope early and inject new directives into the
-    replayed history. Escape the three XML-significant characters the replay
-    envelope is built from - exactly what ``xml.sax.saxutils.escape`` does
-    when called without the optional ``entities`` mapping.
+    Summaries are agent-authored for draft artifacts but user-authored for
+    per-event multi-event artifacts (``record_artifact_action`` passes
+    ``body.summary`` through). A user posting
+    ``summary={"x": "</artifact_action>..."}`` would otherwise be able to close
+    the envelope early and inject new directives into the replayed history.
+    Escape the three XML-significant characters the replay envelope is built
+    from - exactly what ``xml.sax.saxutils.escape`` does when called without the
+    optional ``entities`` mapping.
     """
     return xml_escape(body)
 
@@ -56,93 +54,63 @@ def _artifact_id_hint(artifact_id: str, artifact_type: str) -> str:
     )
 
 
-async def write_artifact_context(
-    conversation_id: str,
-    artifact_id: str,
-    artifact_type: str,
-    content: dict[str, Any],
-    state: dict[str, Any],
-) -> None:
-    """Write a system event summary for a draft or PATCH-updated artifact.
-
-    Only called for non-cache-ref paths: draft artifact creation and
-    user-initiated refresh via PATCH. Cache-ref artifacts skip this
-    entirely - the agent has the summary from the tool response.
-    """
-    from framework.artifacts import derive_status, get_artifact
-    from framework.artifacts.summarizers import get_summarizer
-    from framework.database.connection import get_database
-
-    db = await get_database()
-    spec = await get_artifact(db, artifact_type)
-    if not spec:
-        return
-
-    summarizer = get_summarizer(spec.summarizer_name)
-    summary_dict = summarizer(content)
-    if not summary_dict:
-        return
-
-    summary = f"{_artifact_id_hint(artifact_id, artifact_type)}\n" + json.dumps(
-        summary_dict, ensure_ascii=False, default=str
-    )
-
-    status = derive_status(spec, state)
-    await write_artifact_summary_part(
-        conversation_id=conversation_id,
-        artifact_id=artifact_id,
-        artifact_type=artifact_type,
-        label=spec.label,
-        status=status,
-        summary=summary,
-    )
-
-
-async def write_artifact_summary_part(
-    conversation_id: str,
+def build_artifact_summary_event_payload(
+    *,
     artifact_id: str,
     artifact_type: str,
     label: str,
     status: str,
     summary: str,
-) -> None:
-    """Persist a system event with an artifact summary.
-
-    The artifact itself is already persisted before this fires; the system
-    event is best-effort LLM-context bookkeeping. A DB hiccup or oversized
-    content shouldn't turn a successful user-action endpoint into a 500.
-    Failures are logged structurally so monitoring can alert without
-    propagating to the request handler — matches the compaction-write
-    pattern in ``framework/agents/conversation_memory.py``.
-    """
+) -> ArtifactSystemEventPayload:
     part_content = system_event_block(
         "artifact_summary",
         _escape_system_event_body(summary),
         {"id": artifact_id, "type": artifact_type, "status": status},
     )
-    try:
-        await ConversationService.add_system_event_part(
-            conversation_id=conversation_id,
-            content=part_content,
-            part_id=f"ctx_summary_{artifact_id}",
-            extra_metadata={
-                "trigger_type": "artifact_summary",
-                "trigger_display": f"{label} rendered",
-                "show_in_timeline": False,
-            },
-        )
-    except (RuntimeError, ValueError, OSError) as e:
-        logger.warning(
-            f"Failed to write artifact summary system event for {artifact_type}:{artifact_id}: {e}",
-            event="artifact_event_write_failed",
-            data={
-                "kind": "summary",
-                "conversation_id": conversation_id,
-                "artifact_id": artifact_id,
-                "artifact_type": artifact_type,
-                "error": str(e),
-            },
-        )
+    return {
+        "part_id": f"ctx_summary_{artifact_id}",
+        "content": part_content,
+        "extra_metadata": {
+            "trigger_type": "artifact_summary",
+            "trigger_display": f"{label} rendered",
+            "show_in_timeline": False,
+        },
+    }
+
+
+def build_artifact_action_event_payload(
+    *,
+    artifact_id: str,
+    artifact_type: str,
+    label: str,
+    action_name: str,
+    timestamp: str | None,
+    summary: str,
+    unique_suffix: str | None = None,
+) -> ArtifactSystemEventPayload:
+    if unique_suffix is not None and not unique_suffix:
+        # Fail loud per the "no silent defaults for required data" rule:
+        # an empty-string suffix would collapse to the terminal-action slot
+        # and overwrite a prior event. Callers that don't want a suffix
+        # pass ``None`` (or omit the arg) explicitly.
+        raise ValueError("unique_suffix must be non-empty when provided")
+
+    part_content = system_event_block(
+        "artifact_action",
+        _escape_system_event_body(summary),
+        {"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+    )
+    part_id = f"ctx_action_{artifact_id}_{action_name}"
+    if unique_suffix:
+        part_id = f"{part_id}_{unique_suffix}"
+    return {
+        "part_id": part_id,
+        "content": part_content,
+        "extra_metadata": {
+            "trigger_type": "artifact_action",
+            "trigger_display": f"{label} {action_name}",
+        },
+    }
 
 
 async def write_artifact_action_part(
@@ -168,51 +136,21 @@ async def write_artifact_action_part(
     sees every event in history instead of only the most recent one.
 
     Returns the resolved ``part_id`` so callers can ack the write without
-    re-deriving the content-addressed id. The artifact-action state itself
-    is already persisted before this fires; the system event is best-effort
-    LLM-context bookkeeping. A DB hiccup or oversized content shouldn't
-    turn a successful user-action endpoint into a 500. Failures are logged
-    structurally so monitoring can alert without propagating to the
-    request handler — matches the compaction-write pattern in
-    ``framework/agents/conversation_memory.py``.
+    re-deriving the content-addressed id.
     """
-    if unique_suffix is not None and not unique_suffix:
-        # Fail loud per the "no silent defaults for required data" rule:
-        # an empty-string suffix would collapse to the terminal-action slot
-        # and overwrite a prior event. Callers that don't want a suffix
-        # pass ``None`` (or omit the arg) explicitly.
-        raise ValueError("unique_suffix must be non-empty when provided")
-
-    part_content = system_event_block(
-        "artifact_action",
-        _escape_system_event_body(summary),
-        {"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+    payload = build_artifact_action_event_payload(
+        artifact_id=artifact_id,
+        artifact_type=artifact_type,
+        label=label,
+        action_name=action_name,
+        timestamp=timestamp,
+        summary=summary,
+        unique_suffix=unique_suffix,
     )
-    part_id = f"ctx_action_{artifact_id}_{action_name}"
-    if unique_suffix:
-        part_id = f"{part_id}_{unique_suffix}"
-    try:
-        await ConversationService.add_system_event_part(
-            conversation_id=conversation_id,
-            content=part_content,
-            part_id=part_id,
-            extra_metadata={
-                "trigger_type": "artifact_action",
-                "trigger_display": f"{label} {action_name}",
-            },
-        )
-    except (RuntimeError, ValueError, OSError) as e:
-        logger.warning(
-            f"Failed to write artifact action system event for {artifact_type}:{artifact_id} ({action_name}): {e}",
-            event="artifact_event_write_failed",
-            data={
-                "kind": "action",
-                "conversation_id": conversation_id,
-                "artifact_id": artifact_id,
-                "artifact_type": artifact_type,
-                "action_name": action_name,
-                "part_id": part_id,
-                "error": str(e),
-            },
-        )
-    return part_id
+    await ConversationService.add_system_event_part(
+        conversation_id=conversation_id,
+        content=str(payload["content"]),
+        part_id=str(payload["part_id"]),
+        extra_metadata=dict(payload["extra_metadata"]),
+    )
+    return str(payload["part_id"])

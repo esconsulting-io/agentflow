@@ -35,6 +35,7 @@ from framework.artifacts.progress import (
 )
 from framework.artifacts.task_payloads import normalize_tasks_table_payload
 from framework.attachments import search_attachment_files
+from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
@@ -148,6 +149,8 @@ _CHART_SLOT_PLACEHOLDER = (
     'stroke-width="1" stroke-dasharray="4 4" /></svg>'
 )
 
+RESULT_CACHE_ID_PATTERN = re.compile(r"^cr_[a-f0-9]{12}$")
+
 
 def _parse_html_attrs(attr_text: str) -> dict[str, str]:
     """Parse a small HTML attribute list.
@@ -182,7 +185,9 @@ PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_]+)(?:\s+[^<>]*)?$")
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
-ID_ATTR_PATTERN = re.compile(r'id=["\']([^"\']+)["\']')
+PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES = 2048
+ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
+ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
 
 # Self-closing tags with a cache ref attribute, e.g.
 # ``<meetings ref="cr_abc123def456" />`` (the prompt requires self-closing).
@@ -190,7 +195,16 @@ CACHE_REF_TAG_PATTERN = re.compile(
     r"<(\w+)"  # group 1: tag name
     r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
     r'\s+ref=["\']'
-    r"(cr_[a-f0-9]+)"  # group 3: cache_id
+    r"(cr_[a-f0-9]{12})"  # group 3: cache_id
+    r'["\']'
+    r"((?:\s+[^>]*?)?)"  # group 4: trailing attributes (optional)
+    r"\s*/>"
+)
+CACHE_REF_TAG_CANDIDATE_PATTERN = re.compile(
+    r"<(\w+)"  # group 1: tag name
+    r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
+    r'\s+ref=["\']'
+    r"(cr_[^\"']*)"  # group 3: cache_id candidate
     r'["\']'
     r"((?:\s+[^>]*?)?)"  # group 4: trailing attributes (optional)
     r"\s*/>"
@@ -205,7 +219,16 @@ ARTIFACT_REF_TAG_PATTERN = re.compile(
     r"<" + ARTIFACT_REF_TAG_NAME + r"(?![a-zA-Z0-9_])"  # name must not bleed into another tag
     r"((?:\s+[^>]*?)?)"  # group 1: leading attributes (optional)
     r'\s+ref=["\']'
-    r"(art_[A-Za-z0-9_-]+)"  # group 2: artifact_id
+    r"(art_[A-Za-z0-9_-]{1,128})"  # group 2: artifact_id
+    r'["\']'
+    r"((?:\s+[^>]*?)?)"  # group 3: trailing attributes (optional)
+    r"\s*/>"
+)
+ARTIFACT_REF_TAG_CANDIDATE_PATTERN = re.compile(
+    r"<" + ARTIFACT_REF_TAG_NAME + r"(?![a-zA-Z0-9_])"  # name must not bleed into another tag
+    r"((?:\s+[^>]*?)?)"  # group 1: leading attributes (optional)
+    r'\s+ref=["\']'
+    r"(art_[^\"']*)"  # group 2: artifact_id candidate
     r'["\']'
     r"((?:\s+[^>]*?)?)"  # group 3: trailing attributes (optional)
     r"\s*/>"
@@ -233,13 +256,14 @@ ARTIFACT_MARKER_TAG_PATTERN = re.compile(
 # ``{art_id: "art_..."}`` reference regardless of the carrier draft type.
 _ATTACHMENT_CARRIER_TYPES: frozenset[str] = frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"})
 
-VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error"}
+VALID_STREAM_STATUSES = {"in_progress", "executing", "complete", "error", "cancelled"}
 ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
     None: {"in_progress"},
-    "in_progress": {"in_progress", "executing", "complete", "error"},
-    "executing": {"executing", "complete", "error"},
+    "in_progress": {"in_progress", "executing", "complete", "error", "cancelled"},
+    "executing": {"executing", "complete", "error", "cancelled"},
     "complete": {"complete"},
     "error": {"error"},
+    "cancelled": {"cancelled"},
 }
 # Stream statuses an artifact must NOT linger in to be a real, user-facing
 # record. ``framework.services.artifact_review_markers`` mirrors this set as
@@ -256,7 +280,7 @@ def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str,
     exact patch the streaming finalize/rescue paths write.
     """
     state: dict[str, Any] = {"stream_status": stream_status}
-    if stream_status in {"complete", "error"} and artifact_uses_progress_stream(
+    if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(
         artifact_type,
         artifact_default=get_artifact_default(artifact_type),
     ):
@@ -351,6 +375,7 @@ class ArtifactMiddleware:
         self.last_emitted_artifact_marker: str | None = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
+        self.last_partial_persisted_body_size = 0
         self.current_artifact_stream_status: str | None = None
         self._queued_live_stream_payloads: list[dict[str, Any]] = []
         self._artifact_progress_index = -1
@@ -423,17 +448,21 @@ class ArtifactMiddleware:
                 f"Possible unclosed tag or very large content."
             )
 
-        # In-tag overflow is enforced before parsing: a tag that has already
-        # blown the cap without a close tag will never close, so rescuing it
-        # now is equivalent to rescuing it after another _process_tag_buffer
-        # pass — and avoids one more O(buffer) close scan on every subsequent
-        # delta of a runaway tag.
+        # In-tag overflow is enforced before parsing unless the chunk that
+        # crossed the cap also completed the tag. That close-tag check keeps a
+        # valid large artifact from being marked failed just because its final
+        # bytes tipped the buffer over the runaway-tag ceiling.
         if self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
-            logger.error(
-                f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
-                f"Flushing incomplete tag as raw content."
-            )
-            return await self._resolve_magazine_payload(await self._rescue_partial_artifact("buffer_overflow"))
+            closing_tag = f"</{self.tag_type}>" if self.tag_type else ""
+            if closing_tag and self._find_closing_tag(closing_tag) != -1:
+                output = await self._process_tag_buffer()
+                return await self._resolve_magazine_payload(output)
+            else:
+                logger.error(
+                    f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
+                    f"Flushing incomplete tag as raw content."
+                )
+                return await self._resolve_magazine_payload(await self._rescue_partial_artifact("buffer_overflow"))
 
         if self.in_tag:
             output = await self._process_tag_buffer()
@@ -484,7 +513,8 @@ class ArtifactMiddleware:
             return output
 
         reason = f"stream_exception: {type(exc).__name__}: {redact_text(str(exc), max_chars=512)}"
-        return await self._rescue_partial_artifact(reason)
+        stream_status = "cancelled" if isinstance(exc, (asyncio.CancelledError, OperationCancelled)) else "error"
+        return await self._rescue_partial_artifact(reason, stream_status=stream_status)
 
     async def _expand_cache_refs(self) -> None:
         """Expand self-closing tags with ref="cr_..." into inline data.
@@ -503,7 +533,7 @@ class ArtifactMiddleware:
 
         cache = get_result_cache()
 
-        matches = list(CACHE_REF_TAG_PATTERN.finditer(self.buffer))
+        matches = list(CACHE_REF_TAG_CANDIDATE_PATTERN.finditer(self.buffer))
         if not matches:
             return
 
@@ -513,14 +543,25 @@ class ArtifactMiddleware:
         # one round-trip, not N.
         fetch_tasks: list[tuple[int, str, str, re.Match, asyncio.Task]] = []
         prefetched: dict[int, Any] = {}
+        invalid_refs: set[int] = set()
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
             tag_name = match.group(1)
-            is_artifact_type = tag_name in get_artifact_types()
-            if not is_artifact_type and not self.expand_cache_refs:
-                continue
             cache_id = match.group(3)
+            if RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
+                logger.warning(
+                    "Malformed cache ref tag; dropping tag",
+                    data={
+                        "cache_id": cache_id,
+                        "conversation_id": self.conversation_id,
+                        "tag_name": tag_name,
+                    },
+                )
+                invalid_refs.add(i)
+                continue
+            if not self.expand_cache_refs:
+                continue
             cache_key = (tag_name, cache_id)
             if cache_key in self._resolved_cache_refs:
                 prefetched[i] = self._resolved_cache_refs[cache_key]
@@ -552,7 +593,9 @@ class ArtifactMiddleware:
         for i, match in enumerate(matches):
             parts.append(self.buffer[last_end : match.start()])
 
-            if i not in fetched:
+            if i in invalid_refs:
+                pass
+            elif i not in fetched:
                 parts.append(match.group(0))
             else:
                 tag_name = match.group(1)
@@ -601,17 +644,27 @@ class ArtifactMiddleware:
         artifact id costs one DB round-trip even when referenced multiple
         times in a single stream.
         """
-        matches = list(ARTIFACT_REF_TAG_PATTERN.finditer(self.buffer))
+        matches = list(ARTIFACT_REF_TAG_CANDIDATE_PATTERN.finditer(self.buffer))
         if not matches:
             return
 
         # Map match index -> artifact_id, skipping matches inside markdown code
         # (literal text, leave the tag alone).
         match_id_by_idx: dict[int, str] = {}
+        invalid_refs: set[int] = set()
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
-            match_id_by_idx[i] = match.group(2)
+            artifact_id = match.group(2)
+            if ARTIFACT_ID_PATTERN.fullmatch(artifact_id) is None:
+                logger.warning(
+                    f"Malformed artifact ref {artifact_id}; dropping tag",
+                    event="artifact.ref.malformed",
+                    data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
+                )
+                invalid_refs.add(i)
+                continue
+            match_id_by_idx[i] = artifact_id
 
         # Distinct ids needing a DB lookup (skip ids already memoised). Use a
         # list to preserve order so the zip with gather results is correct —
@@ -651,7 +704,9 @@ class ArtifactMiddleware:
         for i, match in enumerate(matches):
             parts.append(self.buffer[last_end : match.start()])
 
-            if i not in match_id_by_idx:
+            if i in invalid_refs:
+                pass
+            elif i not in match_id_by_idx:
                 # Inside markdown code — leave the literal tag in place.
                 parts.append(match.group(0))
             else:
@@ -903,6 +958,18 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(before)
             accumulated.append(before + tag)
 
+        if not self.expand_cache_refs:
+            while True:
+                cache_ref_match = self._find_first_match_outside_markdown_code(CACHE_REF_TAG_PATTERN)
+                if not cache_ref_match:
+                    break
+
+                before = self.buffer[: cache_ref_match.start()]
+                tag = cache_ref_match.group(0)
+                self.buffer = self.buffer[cache_ref_match.end() :]
+                self._advance_markdown_code_context(before)
+                accumulated.append(before + tag)
+
         prefix = "".join(accumulated)
 
         # Check if we have an opening tag for content-bearing tags
@@ -921,7 +988,15 @@ class ArtifactMiddleware:
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if self.tag_type in get_artifact_types():
-                output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
+                try:
+                    output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
+                except ValueError as exc:
+                    logger.warning(
+                        f"Malformed artifact id on streaming <{self.tag_type}> tag: {exc}",
+                        event="artifact.stream.malformed_id",
+                        data={"conversation_id": self.conversation_id, "message_id": self.message_id},
+                    )
+                    return prefix + output + await self._rescue_partial_artifact("malformed_artifact_id")
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
@@ -1045,7 +1120,7 @@ class ArtifactMiddleware:
         if not name_match:
             return False
         partial_name = name_match.group(0)
-        if partial_name == ARTIFACT_REF_TAG_NAME:
+        if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
             return True
         return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
 
@@ -1212,18 +1287,11 @@ class ArtifactMiddleware:
         the same core materializer the tool uses. Entries that already carry
         ``file_id`` pass through unchanged.
 
-        Failures are logged loudly but do not abort the draft. ``art_id`` and
-        ``format`` are stripped from every entry that carried them — downstream
-        send paths don't consume those keys, so we never persist them as draft
-        debris regardless of the materialization outcome.
+        ``art_id`` is a structured reference. If it is malformed, cross-conversation,
+        or cannot be materialized, fail finalization instead of silently saving a
+        draft with the attachment removed.
         """
         from tools.attachments.save_as_file import materialize_artifact_attachment
-
-        def _strip_art_id_keys(entry: dict[str, Any]) -> dict[str, Any]:
-            stripped = dict(entry)
-            stripped.pop("art_id", None)
-            stripped.pop("format", None)
-            return stripped
 
         tenant_id, _ = get_tenant_context()
         resolved: list[Any] = []
@@ -1236,49 +1304,31 @@ class ArtifactMiddleware:
                 resolved.append(att)
                 continue
 
-            cleaned_art_id = art_id.strip()
+            if art_id != art_id.strip():
+                raise ValueError(f"{carrier_type} attachment art_id must not contain surrounding whitespace")
+            cleaned_art_id = art_id
+            if not ARTIFACT_ID_PATTERN.fullmatch(cleaned_art_id):
+                raise ValueError(f"{carrier_type} attachment art_id has invalid format")
             fmt = att.get("format") or await self._infer_format_from_art_id(cleaned_art_id, carrier_type)
             if not fmt:
-                logger.warning(
-                    f"{carrier_type} attachment art_id has no resolvable format; stripping art_id",
-                    event=f"{carrier_type}.auto_attach.format_unresolved",
-                    data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
-                )
-                resolved.append(_strip_art_id_keys(att))
-                continue
+                raise ValueError(f"{carrier_type} attachment art_id '{cleaned_art_id}' has no resolvable format")
+            if not isinstance(fmt, str) or fmt != fmt.strip():
+                raise ValueError(f"{carrier_type} attachment format must be a non-empty string without whitespace")
 
             if not tenant_id:
-                logger.warning(
-                    f"{carrier_type} attachment auto-materialize requires tenant context; stripping art_id",
-                    event=f"{carrier_type}.auto_attach.missing_tenant",
-                    data={"art_id": cleaned_art_id, "conversation_id": self.conversation_id},
-                )
-                resolved.append(_strip_art_id_keys(att))
-                continue
+                raise RuntimeError(f"{carrier_type} attachment auto-materialize requires tenant context")
 
-            try:
-                materialized = await materialize_artifact_attachment(
-                    artifact_id=cleaned_art_id,
-                    fmt=fmt,
-                    conversation_id=self.conversation_id,
-                    tenant=tenant_id,
-                )
-            except Exception as exc:  # noqa: BLE001 — keep the draft alive; send-time surfaces the missing file_id
-                logger.warning(
-                    "Failed to auto-materialize art_id attachment",
-                    event=f"{carrier_type}.auto_attach.failed",
-                    data={
-                        "art_id": cleaned_art_id,
-                        "fmt": fmt,
-                        "conversation_id": self.conversation_id,
-                        "error": str(exc),
-                    },
-                )
-                resolved.append(_strip_art_id_keys(att))
-                continue
+            materialized = await materialize_artifact_attachment(
+                artifact_id=cleaned_art_id,
+                fmt=fmt,
+                conversation_id=self.conversation_id,
+                tenant=tenant_id,
+            )
 
             merged: dict[str, Any] = {**att, **materialized}
-            resolved.append(_strip_art_id_keys(merged))
+            merged.pop("art_id", None)
+            merged.pop("format", None)
+            resolved.append(merged)
 
         return resolved
 
@@ -1290,22 +1340,14 @@ class ArtifactMiddleware:
         """
         from tools.attachments.save_as_file import infer_default_format
 
+        _ = carrier_type
         if not hasattr(self, "_art_id_format_cache"):
             self._art_id_format_cache: dict[str, str | None] = {}
         cache = self._art_id_format_cache
         if art_id in cache:
             return cache[art_id]
 
-        try:
-            artifact = await ArtifactService.get_artifact(art_id)
-        except Exception as exc:  # noqa: BLE001 — never blow up the draft on inference
-            logger.warning(
-                "Artifact lookup failed during draft attachment format inference",
-                event=f"{carrier_type}.auto_attach.lookup_failed",
-                data={"art_id": art_id, "conversation_id": self.conversation_id, "error": str(exc)},
-            )
-            cache[art_id] = None
-            return None
+        artifact = await ArtifactService.get_artifact(art_id)
 
         if not artifact or artifact.conversation_id != self.conversation_id:
             cache[art_id] = None
@@ -1316,12 +1358,11 @@ class ArtifactMiddleware:
         return fmt
 
     def _normalize_stream_status(self, stream_status: str) -> str:
-        normalized = stream_status.strip().lower()
-        if normalized not in VALID_STREAM_STATUSES:
+        if stream_status not in VALID_STREAM_STATUSES:
             raise ValueError(
                 f"Invalid stream status '{stream_status}'. Expected one of {sorted(VALID_STREAM_STATUSES)}"
             )
-        return normalized
+        return stream_status
 
     def _assert_stream_status_transition(self, next_status: str) -> str:
         normalized_next = self._normalize_stream_status(next_status)
@@ -1588,6 +1629,12 @@ class ArtifactMiddleware:
             and partial_content_signature == self.last_partial_content_signature
         ):
             return ""
+        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
+        if (
+            renderable_unit_count == self.last_partial_renderable_unit_count
+            and body_size - self.last_partial_persisted_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+        ):
+            return ""
 
         try:
             artifact = await ArtifactService.update_artifact_content(
@@ -1601,6 +1648,7 @@ class ArtifactMiddleware:
 
             self.last_partial_renderable_unit_count = renderable_unit_count
             self.last_partial_content_signature = partial_content_signature
+            self.last_partial_persisted_body_size = body_size
             self._queue_artifact_result_delta(
                 artifact,
                 content=partial_content,
@@ -1636,6 +1684,7 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             artifact_default=artifact_default,
             index=index,
+            conversation_id=self.conversation_id,
         )
         if payload:
             self._queued_live_stream_payloads.append(payload)
@@ -1701,8 +1750,9 @@ class ArtifactMiddleware:
         reason: str,
         *,
         extra_state: dict[str, Any] | None = None,
+        stream_status: str = "error",
     ) -> str:
-        """Mark the active streaming artifact as error and return its terminal marker.
+        """Mark the active streaming artifact terminal and return its marker.
 
         Callers must prepend the returned marker to their flushed output so the SPA
         transitions cleanly out of loading. Returns an empty string when there is
@@ -1719,15 +1769,15 @@ class ArtifactMiddleware:
         artifact_id = self.active_artifact_id
         artifact_type = self.tag_type or "unknown"
         try:
-            self._assert_stream_status_transition("error")
+            self._assert_stream_status_transition(stream_status)
         except ValueError as transition_error:
             logger.warning(
-                "Skipping incomplete streaming artifact error transition for "
+                f"Skipping incomplete streaming artifact {stream_status} transition for "
                 f"{artifact_type}:{artifact_id} ({reason}): {transition_error}"
             )
             return ""
 
-        state_update = self._terminal_artifact_state(artifact_type, "error")
+        state_update = self._terminal_artifact_state(artifact_type, stream_status)
         if extra_state:
             state_update.update(extra_state)
 
@@ -1738,14 +1788,14 @@ class ArtifactMiddleware:
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
-                "Failed to mark incomplete streaming artifact as error for "
+                f"Failed to mark incomplete streaming artifact as {stream_status} for "
                 f"{artifact_type}:{artifact_id} ({reason}): {e}"
             )
 
         return self._build_artifact_marker(
             artifact_type=artifact_type,
             artifact_id=artifact_id,
-            stream_status="error",
+            stream_status=stream_status,
             has_renderable_payload=False,
         )
 
@@ -1798,7 +1848,7 @@ class ArtifactMiddleware:
                 f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason}): {e}"
             )
 
-    async def _rescue_partial_artifact(self, failure_reason: str) -> str:
+    async def _rescue_partial_artifact(self, failure_reason: str, *, stream_status: str = "error") -> str:
         """Persist the partial artifact, drain the buffer, and return the fallback payload.
 
         Shared rescue path for every mid-tag interrupt: buffer overflow, stream
@@ -1812,6 +1862,7 @@ class ArtifactMiddleware:
         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
             failure_reason,
             extra_state={"failure_reason": failure_reason},
+            stream_status=stream_status,
         )
         output = error_marker if self.tag_type in get_artifact_types() else self.buffer + self._synthesize_close_tag()
         self.buffer = ""
@@ -1822,7 +1873,12 @@ class ArtifactMiddleware:
         opening_end = xml_fragment.find(">")
         opening_tag = xml_fragment if opening_end == -1 else xml_fragment[:opening_end]
         id_match = ID_ATTR_PATTERN.search(opening_tag)
-        return id_match.group(1) if id_match else None
+        if not id_match:
+            return None
+        artifact_id = id_match.group(1)
+        if not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
+            raise ValueError(f"Malformed artifact id {artifact_id!r}; expected art_ plus URL-safe characters")
+        return artifact_id
 
     async def _get_reusable_artifact(
         self,
@@ -1876,6 +1932,7 @@ class ArtifactMiddleware:
         self.last_emitted_artifact_marker = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature = None
+        self.last_partial_persisted_body_size = 0
         self.current_artifact_stream_status = None
         self._artifact_progress_index = -1
         self._close_scan_start = 0
@@ -1953,38 +2010,6 @@ class ArtifactMiddleware:
             has_renderable_payload=has_renderable_payload,
         )
 
-    async def _write_artifact_context(
-        self,
-        artifact_type: str,
-        artifact_id: str,
-        content: dict[str, Any],
-        state: dict[str, Any],
-        cache_id: str | None = None,
-    ) -> None:
-        """Write a system_context summary part for a successfully persisted artifact.
-
-        Skipped for cache-ref artifacts — the agent already has the data
-        summary from the tool response, and the frontend has the artifact_id
-        from the stream marker. New data = new tool call = new artifact
-        (standard chat behavior). The refresh button on the card handles
-        in-place updates without agent involvement.
-        """
-        if cache_id:
-            return
-
-        from framework.artifacts.context_writer import write_artifact_context
-
-        try:
-            await write_artifact_context(
-                conversation_id=self.conversation_id,
-                artifact_id=artifact_id,
-                artifact_type=artifact_type,
-                content=content,
-                state=state,
-            )
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to write artifact context for {artifact_type}:{artifact_id}: {e}")
-
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         artifact_type = self.tag_type
         if not artifact_type:
@@ -2001,36 +2026,31 @@ class ArtifactMiddleware:
             content = await self._enrich_attachment_carrying_content(artifact_type, content)
 
         cache_id = content.pop("_cache_id", None)
+        write_context = not (isinstance(cache_id, str) and cache_id)
 
         artifact_id = self.active_artifact_id
         if artifact_id:
-            artifact = await ArtifactService.update_artifact_content(
+            self._assert_stream_status_transition("complete")
+            terminal_state = self._terminal_artifact_state(artifact_type, "complete")
+            if isinstance(cache_id, str) and cache_id:
+                terminal_state["source_cache_id"] = cache_id
+            artifact = await ArtifactService.update_artifact_content_state_with_context(
                 artifact_id=artifact_id,
                 content=content,
+                state=terminal_state,
                 updated_by_part_id=self.message_id,
+                write_context=write_context,
             )
             if artifact:
-                self._assert_stream_status_transition("complete")
-                terminal_state = self._terminal_artifact_state(artifact_type, "complete")
-                state_artifact = await ArtifactService.update_artifact_state(
-                    artifact_id=artifact.id,
-                    state=terminal_state,
-                )
-                artifact_for_delta = state_artifact or artifact
-                has_renderable_payload, _ = self._compute_artifact_render_meta(artifact_type, content)
+                persisted_content = artifact.content if isinstance(artifact.content, dict) else content
+                persisted_state = artifact.state if isinstance(artifact.state, dict) else terminal_state
+                has_renderable_payload, _ = self._compute_artifact_render_meta(artifact_type, persisted_content)
                 if self._artifact_streams_result(artifact_type):
                     self._queue_artifact_result_delta(
-                        artifact_for_delta,
-                        content=content,
-                        state=terminal_state,
+                        artifact,
+                        content=persisted_content,
+                        state=persisted_state,
                     )
-                await self._write_artifact_context(
-                    artifact_type,
-                    artifact.id,
-                    content,
-                    terminal_state,
-                    cache_id=cache_id,
-                )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=artifact_type,
                     artifact_id=artifact.id,
@@ -2083,6 +2103,7 @@ class ArtifactMiddleware:
             content = await self._enrich_attachment_carrying_content(self.tag_type, content)
 
         cache_id = content.pop("_cache_id", None)
+        write_context = not (isinstance(cache_id, str) and cache_id)
 
         if existing_id:
             # Agent is updating an existing artifact
@@ -2091,36 +2112,29 @@ class ArtifactMiddleware:
                 artifact_type=self.tag_type,
             )
             if artifact is not None:
-                artifact = await ArtifactService.update_artifact_content(
+                state_update = (
+                    self._terminal_artifact_state(self.tag_type, stream_status_to_emit) if stream_status else {}
+                )
+                if isinstance(cache_id, str) and cache_id:
+                    state_update["source_cache_id"] = cache_id
+                artifact = await ArtifactService.update_artifact_content_state_with_context(
                     artifact_id=artifact.id,
                     content=content,
+                    state=state_update,
                     updated_by_part_id=self.message_id,
+                    write_context=write_context,
                 )
             if artifact:
                 self._track_streamed_artifact(artifact.id)
                 context_state = artifact.state
-                if stream_status:
-                    state_update = self._terminal_artifact_state(self.tag_type, stream_status_to_emit)
-                    state_artifact = await ArtifactService.update_artifact_state(
-                        artifact_id=artifact.id,
-                        state=state_update,
-                    )
-                    artifact = state_artifact or artifact
-                    context_state = state_update
-                has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
+                persisted_content = artifact.content if isinstance(artifact.content, dict) else content
+                has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, persisted_content)
                 if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
                     self._queue_artifact_result_delta(
                         artifact,
-                        content=content,
+                        content=persisted_content,
                         state=context_state,
                     )
-                await self._write_artifact_context(
-                    self.tag_type,
-                    artifact.id,
-                    content,
-                    context_state,
-                    cache_id=cache_id,
-                )
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=self.tag_type,
                     artifact_id=artifact.id,
@@ -2131,7 +2145,7 @@ class ArtifactMiddleware:
                 logger.warning(f"Artifact {existing_id} not found for update, creating new")
 
         # Create new artifact
-        artifact = await ArtifactService.create_artifact(
+        artifact = await ArtifactService.create_artifact_with_context(
             conversation_id=self.conversation_id,
             artifact_type=self.tag_type,
             content=content,
@@ -2139,24 +2153,20 @@ class ArtifactMiddleware:
             artifact_id=existing_id if can_create_with_id else None,
             state={
                 **self._terminal_artifact_state(self.tag_type, stream_status_to_emit),
+                **({"source_cache_id": cache_id} if isinstance(cache_id, str) and cache_id else {}),
             },
+            write_context=write_context,
         )
         self._track_streamed_artifact(artifact.id)
 
-        has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, content)
+        persisted_content = artifact.content if isinstance(artifact.content, dict) else content
+        has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, persisted_content)
         if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
             self._queue_artifact_result_delta(
                 artifact,
-                content=content,
+                content=persisted_content,
                 state=artifact.state,
             )
-        await self._write_artifact_context(
-            self.tag_type,
-            artifact.id,
-            content,
-            artifact.state,
-            cache_id=cache_id,
-        )
         return self._emit_artifact_marker_if_changed(
             artifact_type=self.tag_type,
             artifact_id=artifact.id,

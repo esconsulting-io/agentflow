@@ -109,6 +109,7 @@ def _make_conversation(
     last_message_at: datetime | None = None,
     has_active_generation: bool = False,
     attention_status: str | None = None,
+    replay_version: int = 0,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -127,6 +128,7 @@ def _make_conversation(
         last_message_at=last_message_at,
         has_active_generation=has_active_generation,
         attention_status=attention_status,
+        replay_version=replay_version,
     )
 
 
@@ -1502,6 +1504,7 @@ def test_conversation_stream_cursor_seq_accepts_plain_and_sse_ids():
     assert conversations._conversation_stream_cursor_seq("12") == 12
     assert conversations._conversation_stream_cursor_seq("seq:13") == 13
     assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14") == 14
+    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3") == 14
     assert conversations._conversation_stream_cursor_seq("not-a-cursor") is None
 
 
@@ -1531,7 +1534,7 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
         ]
 
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
-    assert events[0]["event_id"] == "conversation:conv_resume:seq:9"
+    assert events[0]["event_id"] == "conversation:conv_resume:seq:9:replay:0"
     assert events[0]["recovery"] == {
         "mode": "snapshot",
         "requested_cursor": "conversation:conv_resume:seq:4",
@@ -1539,7 +1542,7 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
     }
     # Complete sentinel suffixes `:complete` so a reconnecting client's
     # `Last-Event-ID` distinguishes it from the snapshot at the same `seq`.
-    assert events[1]["event_id"] == "conversation:conv_resume:seq:9:complete"
+    assert events[1]["event_id"] == "conversation:conv_resume:seq:9:replay:0:complete"
 
 
 @pytest.mark.asyncio
@@ -1749,11 +1752,11 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
     feedback_updated_at = datetime(2026, 4, 24, 12, 1, tzinfo=timezone.utc)
     final_updated_at = datetime(2026, 4, 24, 12, 2, tzinfo=timezone.utc)
 
-    conv_initial = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_initial = _make_conversation(conversation_id="conv_stream_feedback", replay_version=1)
     conv_initial.updated_at = initial_updated_at
-    conv_feedback = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_feedback = _make_conversation(conversation_id="conv_stream_feedback", replay_version=2)
     conv_feedback.updated_at = feedback_updated_at
-    conv_final = _make_conversation(conversation_id="conv_stream_feedback")
+    conv_final = _make_conversation(conversation_id="conv_stream_feedback", replay_version=3)
     conv_final.updated_at = final_updated_at
 
     user_part = _make_part(
@@ -1870,6 +1873,16 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
         if event["type"] != "conversation_stream_complete"
     ]
     assert feedback_values == [None, "thumbs_up", "thumbs_up"]
+    assert [
+        event["content"]["cursor"]["conversation_replay_version"]
+        for event in events
+        if event["type"] != "conversation_stream_complete"
+    ] == [1, 2, 3]
+    assert [event["event_id"] for event in events if event["type"] != "conversation_stream_complete"] == [
+        "conversation:conv_stream_feedback:seq:1:replay:1",
+        "conversation:conv_stream_feedback:seq:1:replay:2",
+        "conversation:conv_stream_feedback:seq:1:replay:3",
+    ]
 
 
 @pytest.mark.asyncio

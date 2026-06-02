@@ -15,6 +15,7 @@ import pytest
 from framework.streaming.artifact_middleware import (
     _MAGAZINE_CHART_SLOT_PATTERN,
     ArtifactMiddleware,
+    ArtifactService,
 )
 
 pytestmark = [pytest.mark.component, pytest.mark.unit]
@@ -84,13 +85,46 @@ def make_middleware(monkeypatch):
             artifact_store.updated_state.append({"artifact_id": artifact_id, "state": state})
             return type("Artifact", (), {"id": artifact_id, "state": state})()
 
+        async def fake_create_artifact_with_context(**kwargs):
+            return await ArtifactService.create_artifact(**kwargs)
+
+        async def fake_update_artifact_content_state_with_context(
+            *,
+            artifact_id: str,
+            content: dict,
+            state: dict,
+            updated_by_part_id: str,
+            validate_content: bool = True,
+            write_context: bool = True,  # noqa: ARG001
+        ):
+            artifact = await ArtifactService.update_artifact_content(
+                artifact_id=artifact_id,
+                content=content,
+                updated_by_part_id=updated_by_part_id,
+                validate_content=validate_content,
+            )
+            if artifact is None:
+                return None
+            if state:
+                await ArtifactService.update_artifact_state(artifact_id, state)
+                artifact.state = {**(getattr(artifact, "state", {}) or {}), **state}
+            return artifact
+
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+            fake_create_artifact_with_context,
+        )
+        monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
             fake_update_artifact_content,
+        )
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+            fake_update_artifact_content_state_with_context,
         )
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",

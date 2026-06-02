@@ -180,9 +180,8 @@ class TestResolveUsersValidation:
         self,
         resolve_users_tool: Tool,
     ) -> None:
-        """Empty ``names`` list raises ``ToolError`` inside the tool body, which
-        the framework converts into an ERROR event rather than a Python
-        exception leaking to the caller.
+        """Empty ``names`` list is rejected by the schema before the GraphQL
+        call, surfacing as a structured validation ERROR event.
         """
         # Install a mock that *would* return one user so we can prove the tool
         # never reaches the GraphQL call when validation fails.
@@ -193,8 +192,8 @@ class TestResolveUsersValidation:
         assert len(error_events) == 1
         err_content = error_events[0].content
         assert isinstance(err_content, dict)
-        assert err_content.get("error_type") == "ToolError"
-        assert "names is required" in err_content.get("error_message", "")
+        assert err_content.get("error_type") == "ToolValidationError"
+        assert "at least 1 item" in err_content.get("error_message", "")
         # Validation fails before the HTTP layer is touched.
         assert captured == []
 

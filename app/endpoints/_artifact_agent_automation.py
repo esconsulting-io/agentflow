@@ -5,19 +5,32 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import (
+    InvalidBackendPayload,
     RequireArtifact,
-    WriteActionContext,
-    apply_artifact_state_delta as _apply_state_delta,
+    apply_artifact_state_delta_if_matches as _apply_state_delta_if_matches,
+    backend_action_event,
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.endpoints.shared import NonBlankStr, get_artifact_lock, release_artifact_lock
+from app.endpoints.shared import get_artifact_lock, release_artifact_lock
 from app.middleware.auth0_middleware import Auth0User
 from framework.artifacts.state_models import DraftAgentAutomationState
 from framework.database.base import ArtifactData
@@ -30,6 +43,7 @@ from framework.utils.graphql_helper import execute_graphql
 logger = get_logger()
 
 AUTOMATION_CREATING_STALE_SECONDS = 300
+_AGENT_AUTOMATION_LABEL = "Agent Automation"
 
 _CREATE_LOCKS: dict[str, asyncio.Lock] = {}
 _CREATE_LOCKS_GUARD = asyncio.Lock()
@@ -94,55 +108,71 @@ mutation DeleteAgentAutomationFromArtifact($journeyUuid: ID!) {
 class CreateAgentAutomationFromArtifactRequest(BaseModel):
     """Request body for creating an Agent Playbook automation from a review artifact."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, extra="forbid", populate_by_name=True)
 
-    name: NonBlankStr
-    instructions: NonBlankStr
-    schedule: NonBlankStr
-    timezone: NonBlankStr
-    run_immediately: bool | None = None
-    selected_tools: list[str] | None = None
-    knowledge_bases: list[str] | None = None
-    skills: list[str] | None = None
-    artifacts: list[str] | None = None
-    model: str | None = None
-    temperature: float | None = None
-    max_tokens: int | None = None
-    max_turns: int | None = None
-    enable_planning: bool | None = None
-    enable_reflection: bool | None = None
-    reasoning_effort: str | None = None
-    verbose: bool | None = None
+    name: StrictStr
+    instructions: StrictStr
+    schedule: StrictStr
+    timezone: StrictStr
+    run_immediately: StrictBool = False
+    selected_tools: list[StrictStr] | None = None
+    knowledge_bases: list[StrictStr] | None = None
+    skills: list[StrictStr] | None = None
+    artifacts: list[StrictStr] | None = None
+    model: StrictStr | None = None
+    temperature: StrictFloat | None = None
+    max_tokens: StrictInt | None = None
+    max_turns: StrictInt | None = None
+    enable_planning: StrictBool | None = None
+    enable_reflection: StrictBool | None = None
+    reasoning_effort: StrictStr | None = None
+    verbose: StrictBool | None = None
 
     @field_validator(
+        "name",
+        "instructions",
+        "schedule",
+        "timezone",
         "model",
         "reasoning_effort",
-        mode="before",
     )
     @classmethod
-    def _strip_optional_string(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
+    def _reject_blank_or_padded_text(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return value
+        if not value:
+            raise ValueError(f"'{info.field_name}' cannot be blank")
+        if value != value.strip():
+            raise ValueError(f"'{info.field_name}' cannot include leading or trailing whitespace")
         return value
 
     @field_validator("selected_tools", "knowledge_bases", "skills", "artifacts", mode="before")
     @classmethod
-    def _strip_optional_list(cls, value: Any, info: ValidationInfo) -> Any:
+    def _validate_optional_list(cls, value: Any, info: ValidationInfo) -> Any:
         if not isinstance(value, list):
             return value
         if any(not isinstance(item, str) for item in value):
             raise ValueError(f"'{info.field_name}' entries must be strings")
-        normalized = [item.strip() for item in value if item.strip()]
-        return normalized or None
+        if any(item != item.strip() or not item for item in value):
+            raise ValueError(f"'{info.field_name}' entries must be non-empty strings without surrounding whitespace")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("'timezone' must be an IANA timezone") from exc
+        return value
 
 
 class ToggleAgentAutomationActiveRequest(BaseModel):
     """Request body for toggling an automation active state."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, extra="forbid", populate_by_name=True)
 
-    active: bool
+    active: StrictBool
 
 
 class AgentAutomationFromArtifactResponse(BaseModel):
@@ -156,6 +186,34 @@ class AgentAutomationFromArtifactResponse(BaseModel):
     active: bool | None = None
     next_run_at: str | None = None
     route: str | None = None
+
+
+class AgentAutomationBackendPayload(BaseModel):
+    """Validated Syncly API payload for an agent-automation mutation."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    success: StrictBool
+    message: StrictStr | None = None
+    error: StrictStr | None = None
+    journey_uuid: StrictStr | None = Field(default=None, alias="journeyUuid")
+    trigger_uuid: StrictStr | None = Field(default=None, alias="triggerUuid")
+    active: StrictBool | None = None
+    next_execution_at: StrictStr | None = Field(default=None, alias="nextExecutionAt")
+    route: StrictStr | None = None
+    backend_status: StrictStr | None = Field(default=None, alias="status")
+    active_version: StrictInt | None = Field(default=None, alias="activeVersion")
+
+    @field_validator("journey_uuid", "trigger_uuid", "next_execution_at", "route", "backend_status")
+    @classmethod
+    def _reject_blank_or_padded_state_text(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return value
+        if not value:
+            raise ValueError(f"{info.field_name} cannot be blank")
+        if value != value.strip():
+            raise ValueError(f"{info.field_name} cannot include leading or trailing whitespace")
+        return value
 
 
 _DELETE_STATE_DELTA: dict[str, Any] = {
@@ -186,74 +244,57 @@ def _automation_creating_is_stale(state: dict[str, Any]) -> bool:
     return elapsed >= AUTOMATION_CREATING_STALE_SECONDS
 
 
-async def _mark_creation_started(artifact_id: str) -> None:
-    claimed_at = datetime.now(timezone.utc).isoformat()
-    updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
-        artifact_id,
-        {
-            "automation_creating": True,
-            "automation_creating_at": claimed_at,
-            "automation_create_failed_at": None,
-        },
-    )
-    if updated_artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    if _state_automation_id(previous_state) is not None:
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {
-                "automation_creating": False,
-                "automation_creating_at": None,
-                "automation_create_failed_at": None,
-            },
-        )
-        raise HTTPException(status_code=400, detail="Artifact already has an automation")
-    if previous_state.get("automation_creating") and not _automation_creating_is_stale(previous_state):
-        await _restore_previous_creation_claim_if_current(
-            artifact_id=artifact_id,
-            claimed_at=claimed_at,
-            previous_state=previous_state,
-        )
-        raise AutomationCreationInProgressError
+async def _mark_creation_started(artifact_id: str) -> str:
+    for _attempt in range(2):
+        artifact = await ArtifactService.get_artifact(artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        current_state = _automation_state_from_artifact(artifact, artifact_id)
+        if current_state.automation_id is not None:
+            raise HTTPException(status_code=400, detail="Artifact already has an automation")
+        if current_state.automation_creating and not _automation_creating_is_stale(current_state.to_delta()):
+            raise AutomationCreationInProgressError
 
-
-async def _restore_previous_creation_claim_if_current(
-    *,
-    artifact_id: str,
-    claimed_at: str,
-    previous_state: dict[str, Any],
-) -> None:
-    try:
-        await ArtifactService.update_artifact_state_if_matches(
+        claimed_at = datetime.now(timezone.utc).isoformat()
+        _updated_artifact, _previous_state, updated = await ArtifactService.update_artifact_state_if_matches(
             artifact_id,
-            {
-                "automation_creating": previous_state.get("automation_creating"),
-                "automation_creating_at": previous_state.get("automation_creating_at"),
-                "automation_create_failed_at": previous_state.get("automation_create_failed_at"),
-            },
             {
                 "automation_creating": True,
                 "automation_creating_at": claimed_at,
+                "automation_create_failed_at": None,
+            },
+            {
+                "automation_id": current_state.automation_id,
+                "automation_creating": current_state.automation_creating,
+                "automation_creating_at": current_state.automation_creating_at,
             },
         )
-    except (RuntimeError, OSError):
-        logger.warning(
-            f"Failed to restore previous automation creation claim for artifact_id={artifact_id}",
-            exc_info=True,
-        )
+        if updated:
+            return claimed_at
+    raise AutomationCreationInProgressError
 
 
-async def _clear_creation_started(artifact_id: str) -> None:
+def _reject_fresh_creation_claim(state: DraftAgentAutomationState) -> None:
+    if state.automation_creating and not _automation_creating_is_stale(state.to_delta()):
+        raise HTTPException(status_code=409, detail="Automation creation is already in progress")
+
+
+async def _clear_creation_started(artifact_id: str, claimed_at: str) -> None:
     try:
-        await ArtifactService.update_artifact_state(
+        await ArtifactService.update_artifact_state_if_matches(
             artifact_id,
             {
                 "automation_creating": False,
                 "automation_creating_at": None,
                 "automation_create_failed_at": datetime.now(timezone.utc).isoformat(),
             },
+            {
+                "automation_id": None,
+                "automation_creating": True,
+                "automation_creating_at": claimed_at,
+            },
         )
-    except (RuntimeError, OSError):
+    except Exception:  # noqa: BLE001 - cleanup-only path must not replace the original backend failure.
         logger.warning(
             f"Failed to clear automation creation state for artifact_id={artifact_id}",
             exc_info=True,
@@ -268,21 +309,11 @@ def _require_draft_agent_automation_artifact(artifact: ArtifactData, artifact_id
         )
 
 
-def _clean_state_id(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return value.strip()
-
-
 def _automation_state_from_artifact(artifact: ArtifactData, artifact_id: str) -> DraftAgentAutomationState:
     try:
         return DraftAgentAutomationState.from_artifact(artifact)
     except ValidationError:
         raise HTTPException(status_code=400, detail=f"Artifact {artifact_id} has invalid automation state") from None
-
-
-def _state_automation_id(state: dict[str, Any]) -> str | None:
-    return _clean_state_id(state.get("automation_id"))
 
 
 def _create_agent_automation_input(
@@ -297,7 +328,7 @@ def _create_agent_automation_input(
         "instructions": body.instructions,
         "schedule": body.schedule,
         "timezone": body.timezone,
-        "runImmediately": bool(body.run_immediately),
+        "runImmediately": body.run_immediately,
     }
     optional_fields = {
         "selectedTools": body.selected_tools,
@@ -356,17 +387,29 @@ async def _delete_automation_via_syncly_api(journey_uuid: str) -> dict[str, Any]
     return automation if isinstance(automation, dict) else None
 
 
+def _automation_backend_payload(raw_payload: Any) -> AgentAutomationBackendPayload:
+    if not isinstance(raw_payload, dict):
+        raise InvalidBackendPayload("Automation backend response must be an object")
+    try:
+        return AgentAutomationBackendPayload.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise InvalidBackendPayload("Automation backend response is invalid") from exc
+
+
 def _automation_state_update(
-    automation: dict[str, Any],
+    automation: AgentAutomationBackendPayload,
     *,
     current_state: DraftAgentAutomationState | None = None,
 ) -> dict[str, Any]:
-    active = bool(automation.get("active"))
-    active_version = automation.get("activeVersion")
+    active = automation.active
+    journey_uuid = automation.journey_uuid
+    if active is None or journey_uuid is None:
+        raise InvalidBackendPayload("Successful automation backend response is missing state fields")
+    active_version = automation.active_version
     if active_version is None and current_state is not None:
         active_version = current_state.active_version
     return {
-        "automation_id": automation.get("journeyUuid"),
+        "automation_id": journey_uuid,
         "status": "active" if active else "paused",
         "automation_created": True,
         "automation_creating": False,
@@ -374,12 +417,50 @@ def _automation_state_update(
         "automation_create_failed_at": None,
         "deleted": False,
         "active": active,
-        "trigger_id": automation.get("triggerUuid"),
-        "next_run_at": automation.get("nextExecutionAt"),
-        "route": automation.get("route"),
-        "backend_status": automation.get("status"),
+        "trigger_id": automation.trigger_uuid,
+        "next_run_at": automation.next_execution_at,
+        "route": automation.route,
+        "backend_status": automation.backend_status,
         "active_version": active_version,
     }
+
+
+def _validate_toggle_backend_match(
+    *,
+    automation: AgentAutomationBackendPayload,
+    journey_uuid: str,
+    requested_active: bool,
+) -> None:
+    if automation.journey_uuid != journey_uuid:
+        raise InvalidBackendPayload("Backend returned a different automation id")
+    if automation.active is not requested_active:
+        raise InvalidBackendPayload("Backend returned a different active state")
+
+
+def _validate_delete_backend_match(
+    *,
+    automation: AgentAutomationBackendPayload,
+    journey_uuid: str,
+) -> None:
+    if automation.journey_uuid != journey_uuid:
+        raise InvalidBackendPayload("Backend returned a different automation id")
+
+
+def _automation_identity_expected_state(state: DraftAgentAutomationState, journey_uuid: str | None) -> dict[str, Any]:
+    expected: dict[str, Any] = {
+        "automation_id": journey_uuid,
+        "automation_creating": state.automation_creating,
+    }
+    if state.automation_creating:
+        expected["automation_creating_at"] = state.automation_creating_at
+    return expected
+
+
+def _automation_toggle_expected_state(state: DraftAgentAutomationState, journey_uuid: str) -> dict[str, Any]:
+    expected = _automation_identity_expected_state(state, journey_uuid)
+    expected["active"] = state.active
+    expected["active_version"] = state.active_version
+    return expected
 
 
 def _automation_response(
@@ -387,18 +468,19 @@ def _automation_response(
     success: bool,
     message: str | None = None,
     error: str | None = None,
-    automation: dict[str, Any] | None = None,
+    automation: AgentAutomationBackendPayload | None = None,
 ) -> AgentAutomationFromArtifactResponse:
-    auto = automation or {}
+    if automation is None:
+        return AgentAutomationFromArtifactResponse(success=success, message=message, error=error)
     return AgentAutomationFromArtifactResponse(
         success=success,
         message=message,
         error=error,
-        journey_uuid=str(auto.get("journeyUuid")) if auto.get("journeyUuid") else None,
-        trigger_uuid=str(auto.get("triggerUuid")) if auto.get("triggerUuid") else None,
-        active=bool(auto.get("active")) if auto.get("active") is not None else None,
-        next_run_at=str(auto.get("nextExecutionAt")) if auto.get("nextExecutionAt") is not None else None,
-        route=str(auto.get("route")) if auto.get("route") else None,
+        journey_uuid=automation.journey_uuid,
+        trigger_uuid=automation.trigger_uuid,
+        active=automation.active,
+        next_run_at=automation.next_execution_at,
+        route=automation.route,
     )
 
 
@@ -427,7 +509,6 @@ async def create_agent_automation(
     current_user: Auth0User,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact: RequireArtifact,
-    write_action_context: WriteActionContext,
 ) -> AgentAutomationFromArtifactResponse:
     """Create and activate an Agent Playbook from a draft_agent_automation artifact."""
     artifact = await require_artifact(artifact_id)
@@ -454,7 +535,7 @@ async def create_agent_automation(
             _require_draft_agent_automation_artifact(artifact, artifact_id)
 
             current_state = _automation_state_from_artifact(artifact, artifact_id)
-            if _clean_state_id(current_state.automation_id) is not None:
+            if current_state.automation_id is not None:
                 raise HTTPException(status_code=400, detail="Artifact already has an automation")
 
             if current_state.automation_creating and not _automation_creating_is_stale(current_state.to_delta()):
@@ -469,7 +550,7 @@ async def create_agent_automation(
                 )
 
             try:
-                await _mark_creation_started(artifact_id)
+                claimed_at = await _mark_creation_started(artifact_id)
             except AutomationCreationInProgressError:
                 return _automation_response(
                     success=False,
@@ -477,42 +558,54 @@ async def create_agent_automation(
                 )
             try:
                 await _set_request_tool_context(current_user=current_user, credentials=credentials)
-                automation = await _create_automation_via_syncly_api(
+                raw_automation = await _create_automation_via_syncly_api(
                     artifact=artifact,
                     body=body,
                 )
-                if not isinstance(automation, dict):
-                    await _clear_creation_started(artifact_id)
+                try:
+                    automation = _automation_backend_payload(raw_automation)
+                except InvalidBackendPayload:
+                    await _clear_creation_started(artifact_id, claimed_at)
                     return _automation_response(
                         success=False,
                         error="Automation creation failed: invalid backend response",
                     )
-                if automation.get("success") is False:
-                    await _clear_creation_started(artifact_id)
+                if not automation.success:
+                    await _clear_creation_started(artifact_id, claimed_at)
                     return _automation_response(
                         success=False,
-                        error=str(automation.get("error") or "Automation creation failed"),
-                        automation=automation,
+                        error=automation.error or "Automation creation failed",
+                    )
+                try:
+                    state_delta = _automation_state_update(automation)
+                except InvalidBackendPayload:
+                    await _clear_creation_started(artifact_id, claimed_at)
+                    return _automation_response(
+                        success=False,
+                        error="Automation creation failed: invalid backend response",
                     )
 
-                await _apply_state_delta(
+                await _apply_state_delta_if_matches(
                     artifact_id=artifact_id,
-                    delta=_automation_state_update(automation),
-                    write_action_context=write_action_context,
+                    delta=state_delta,
+                    expected_state={
+                        "automation_id": None,
+                        "automation_creating": True,
+                        "automation_creating_at": claimed_at,
+                    },
+                    conflict_detail="Automation creation was superseded by a newer request",
                 )
                 return _automation_response(
-                    success=bool(automation.get("success", True)),
-                    message=str(automation.get("message"))
-                    if automation.get("message") is not None
-                    else "Automation created successfully",
-                    error=str(automation.get("error")) if automation.get("error") is not None else None,
+                    success=True,
+                    message=automation.message or "Automation created successfully",
+                    error=automation.error,
                     automation=automation,
                 )
             except HTTPException:
-                await _clear_creation_started(artifact_id)
+                await _clear_creation_started(artifact_id, claimed_at)
                 raise
             except ToolError as exc:
-                await _clear_creation_started(artifact_id)
+                await _clear_creation_started(artifact_id, claimed_at)
                 return _backend_rejection_response(
                     action="creation",
                     artifact_id=artifact_id,
@@ -520,7 +613,7 @@ async def create_agent_automation(
                     exc=exc,
                 )
             except Exception:
-                await _clear_creation_started(artifact_id)
+                await _clear_creation_started(artifact_id, claimed_at)
                 logger.error(
                     f"Failed to create automation from artifact artifact_id={artifact_id} "
                     f"user_id={current_user.auth0_user_id}",
@@ -543,7 +636,6 @@ async def toggle_agent_automation(
     current_user: Auth0User,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact: RequireArtifact,
-    write_action_context: WriteActionContext,
 ) -> AgentAutomationFromArtifactResponse:
     """Toggle an Agent Playbook automation active state."""
     artifact = await require_artifact(artifact_id)
@@ -555,34 +647,60 @@ async def toggle_agent_automation(
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
     current_state = _automation_state_from_artifact(artifact, artifact_id)
-    journey_uuid = _clean_state_id(current_state.automation_id)
+    _reject_fresh_creation_claim(current_state)
+    journey_uuid = current_state.automation_id
     if journey_uuid is None:
         raise HTTPException(status_code=400, detail="Artifact does not have an automation to toggle")
 
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        automation = await _toggle_automation_via_syncly_api(journey_uuid=journey_uuid, active=body.active)
-        if not isinstance(automation, dict):
+        try:
+            automation = _automation_backend_payload(
+                await _toggle_automation_via_syncly_api(journey_uuid=journey_uuid, active=body.active)
+            )
+        except InvalidBackendPayload:
             return _automation_response(
                 success=False,
                 error="Automation toggle failed: invalid backend response",
             )
-        if automation.get("success") is False:
+        if not automation.success:
             return _automation_response(
                 success=False,
-                error=str(automation.get("error") or "Automation toggle failed"),
-                automation=automation,
+                error=automation.error or "Automation toggle failed",
             )
-        await _apply_state_delta(
+        try:
+            _validate_toggle_backend_match(
+                automation=automation,
+                journey_uuid=journey_uuid,
+                requested_active=body.active,
+            )
+            state_delta = _automation_state_update(automation, current_state=current_state)
+        except InvalidBackendPayload:
+            return _automation_response(
+                success=False,
+                error="Automation toggle failed: invalid backend response",
+            )
+        await _apply_state_delta_if_matches(
             artifact_id=artifact_id,
-            delta=_automation_state_update(automation, current_state=current_state),
-            write_action_context=write_action_context,
+            delta=state_delta,
+            expected_state=_automation_toggle_expected_state(current_state, journey_uuid),
+            conflict_detail="Automation changed while toggle was in progress",
+            system_events=(
+                backend_action_event(
+                    artifact=artifact,
+                    label=_AGENT_AUTOMATION_LABEL,
+                    action_name="resume" if body.active else "pause",
+                    summary={
+                        "automation_id": journey_uuid,
+                        "action": "resume" if body.active else "pause",
+                        "active": body.active,
+                    },
+                ),
+            ),
         )
         return _automation_response(
             success=True,
-            message=str(automation.get("message"))
-            if automation.get("message") is not None
-            else "Automation updated successfully",
+            message=automation.message or "Automation updated successfully",
             automation=automation,
         )
     except ToolError as exc:
@@ -600,7 +718,6 @@ async def delete_agent_automation(
     current_user: Auth0User,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact: RequireArtifact,
-    write_action_context: WriteActionContext,
 ) -> AgentAutomationFromArtifactResponse:
     """Archive an Agent Playbook automation from its review artifact."""
     artifact = await require_artifact(artifact_id)
@@ -611,40 +728,49 @@ async def delete_agent_automation(
     )
     _require_draft_agent_automation_artifact(artifact, artifact_id)
 
-    journey_uuid = _clean_state_id(_automation_state_from_artifact(artifact, artifact_id).automation_id)
+    current_state = _automation_state_from_artifact(artifact, artifact_id)
+    _reject_fresh_creation_claim(current_state)
+    journey_uuid = current_state.automation_id
     if journey_uuid is None:
-        await _apply_state_delta(
+        await _apply_state_delta_if_matches(
             artifact_id=artifact_id,
             delta=dict(_DELETE_STATE_DELTA),
-            write_action_context=write_action_context,
+            expected_state=_automation_identity_expected_state(current_state, None),
+            conflict_detail="Automation changed while delete was in progress",
         )
         return _automation_response(success=True, message="Automation already deleted")
 
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        automation = await _delete_automation_via_syncly_api(journey_uuid)
-        if not isinstance(automation, dict):
+        try:
+            automation = _automation_backend_payload(await _delete_automation_via_syncly_api(journey_uuid))
+        except InvalidBackendPayload:
             return _automation_response(
                 success=False,
                 error="Automation delete failed: invalid backend response",
             )
-        if automation.get("success") is False:
+        if not automation.success:
             return _automation_response(
                 success=False,
-                error=str(automation.get("error") or "Automation delete failed"),
-                automation=automation,
+                error=automation.error or "Automation delete failed",
+            )
+        try:
+            _validate_delete_backend_match(automation=automation, journey_uuid=journey_uuid)
+        except InvalidBackendPayload:
+            return _automation_response(
+                success=False,
+                error="Automation delete failed: invalid backend response",
             )
 
-        await _apply_state_delta(
+        await _apply_state_delta_if_matches(
             artifact_id=artifact_id,
             delta=dict(_DELETE_STATE_DELTA),
-            write_action_context=write_action_context,
+            expected_state=_automation_identity_expected_state(current_state, journey_uuid),
+            conflict_detail="Automation changed while delete was in progress",
         )
         return _automation_response(
             success=True,
-            message=str(automation.get("message"))
-            if automation.get("message") is not None
-            else "Automation deleted successfully",
+            message=automation.message or "Automation deleted successfully",
             automation=automation,
         )
     except ToolError as exc:

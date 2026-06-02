@@ -2,15 +2,13 @@
 
 The artifact middleware splices in ``file_id``/``name``/``size``/``content_type``
 when the agent passes a bare ``art_id`` reference. This frees the LLM from having
-to chain ``save_as_file`` → ``draft_email``: the middleware does it on its behalf
-and falls through gracefully when the artifact can't be resolved so the
-send-time path can surface a real error to the user.
+to chain ``save_as_file`` → ``draft_email``: the middleware does it on its behalf,
+and it fails loudly when a structured artifact reference cannot be resolved.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -71,27 +69,6 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
         "framework.streaming.artifact_middleware.search_attachment_files",
         _empty_search,
     )
-
-
-@pytest.fixture
-def capture_warnings():
-    """Capture EnhancedLogger warnings (propagation is disabled — see resolver tests)."""
-    records: list[logging.LogRecord] = []
-
-    class _ListHandler(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _ListHandler(level=logging.WARNING)
-    target = logging.getLogger("agent_framework")
-    prior_level = target.level
-    target.addHandler(handler)
-    target.setLevel(logging.WARNING)
-    try:
-        yield records
-    finally:
-        target.removeHandler(handler)
-        target.setLevel(prior_level)
 
 
 async def test_auto_materializes_bare_art_id_attachment(
@@ -184,17 +161,11 @@ async def test_auto_materialize_skips_when_file_id_already_present(
     assert att["art_id"] == "art_x"
 
 
-async def test_auto_materialize_falls_through_on_failure(
+async def test_auto_materialize_fails_on_materialization_failure(
     middleware: ArtifactMiddleware,
     _patch_search_attachments: None,
-    capture_warnings: list[logging.LogRecord],
 ) -> None:
-    """Materializer failure logs loudly and strips ``art_id``/``format``.
-
-    The send-time path surfaces the missing ``file_id`` to the user, but
-    ``art_id`` is internal-only debris — downstream send paths don't consume
-    it, so we never persist it onto the draft.
-    """
+    """Materializer failure aborts the draft artifact save instead of dropping the attachment."""
     artifact = _artifact(artifact_id="art_dead", artifact_type="magazine")
     boom = AsyncMock(side_effect=RuntimeError("S3 down"))
 
@@ -204,25 +175,19 @@ async def test_auto_materialize_falls_through_on_failure(
             "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
+        pytest.raises(RuntimeError, match="S3 down"),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
-            "draft_email", {"attachments": [{"art_id": "art_dead"}]}
+        await middleware._enrich_attachment_carrying_content(
+            "draft_email",
+            {"attachments": [{"art_id": "art_dead"}]},
         )
-
-    [att] = enriched["attachments"]
-    assert "file_id" not in att or att.get("file_id") is None
-    assert "art_id" not in att
-    assert "format" not in att
-    failure_events = [r for r in capture_warnings if getattr(r, "event", None) == "draft_email.auto_attach.failed"]
-    assert failure_events, "expected a draft_email.auto_attach.failed warning"
 
 
 async def test_auto_materialize_warns_when_format_unresolvable(
     middleware: ArtifactMiddleware,
     _patch_search_attachments: None,
-    capture_warnings: list[logging.LogRecord],
 ) -> None:
-    """Unknown artifact_type with no caller-supplied format → warn + strip art_id."""
+    """Unknown artifact_type with no caller-supplied format aborts artifact finalization."""
     artifact = _artifact(artifact_id="art_unknown", artifact_type="something_new")
     materialize_spy = AsyncMock(side_effect=AssertionError("must not materialize when format is unknown"))
 
@@ -232,17 +197,14 @@ async def test_auto_materialize_warns_when_format_unresolvable(
             "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
+        pytest.raises(ValueError, match="no resolvable format"),
     ):
-        enriched = await middleware._enrich_attachment_carrying_content(
-            "draft_email", {"attachments": [{"art_id": "art_unknown"}]}
+        await middleware._enrich_attachment_carrying_content(
+            "draft_email",
+            {"attachments": [{"art_id": "art_unknown"}]},
         )
 
-    [att] = enriched["attachments"]
-    assert att == {}
-    format_events = [
-        r for r in capture_warnings if getattr(r, "event", None) == "draft_email.auto_attach.format_unresolved"
-    ]
-    assert format_events, "expected a draft_email.auto_attach.format_unresolved warning"
+    materialize_spy.assert_not_awaited()
 
 
 async def test_auto_materialize_caches_artifact_lookup_across_drafts(

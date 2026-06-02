@@ -7,6 +7,7 @@ The middleware can later resolve a cache_id back to the items array
 for inline artifact expansion.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import os
 from typing import Any
@@ -40,6 +41,21 @@ _NOT_EXPIRED = sa.or_(
 )
 
 
+@dataclass(frozen=True)
+class CachedResultRef:
+    """Durable cache reference plus the metadata callers can safely show."""
+
+    cache_id: str
+    cached_at: datetime
+    expires_at: datetime | None
+
+    def as_summary_metadata(self) -> dict[str, str]:
+        metadata = {"cached_at": self.cached_at.astimezone(timezone.utc).isoformat()}
+        if self.expires_at is not None:
+            metadata["expires_at"] = self.expires_at.astimezone(timezone.utc).isoformat()
+        return metadata
+
+
 def _scoped_predicate(conversation_id: str, cache_id: str) -> sa.ColumnElement[bool] | None:
     """Build the tenant + conversation + freshness predicate for a read.
 
@@ -69,7 +85,7 @@ def _scoped_predicate(conversation_id: str, cache_id: str) -> sa.ColumnElement[b
 class ResultCache:
     """Tenant- and conversation-scoped cache for large tool results, in PostgreSQL."""
 
-    async def store(
+    async def store_ref(
         self,
         conversation_id: str,
         encoded_data: str,
@@ -77,8 +93,8 @@ class ResultCache:
         *,
         items_key: str | None = None,
         ttl_seconds: int,
-    ) -> str | None:
-        """Store an already-serialized result in Postgres, return cache_id (``cr_<uuid12>``).
+    ) -> CachedResultRef | None:
+        """Store an already-serialized result in Postgres, return cache ref metadata.
 
         ``encoded_data`` is the JSON the caller already produced and
         ``encoded_byte_length`` its UTF-8 size, so the payload is
@@ -106,7 +122,8 @@ class ResultCache:
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
         if encoded_byte_length > MAX_RESULT_CACHE_BYTES:
             raise ValueError(f"Cached tool result exceeds {MAX_RESULT_CACHE_BYTES} bytes")
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
+        cached_at = datetime.now(timezone.utc)
+        expires_at = cached_at + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -116,11 +133,31 @@ class ResultCache:
                     conversation_id=conversation_id,
                     data=sa.cast(sa.bindparam("data_json", encoded_data, type_=sa.Text()), JSONB),
                     items_key=items_key,
+                    created_at=cached_at,
                     expires_at=expires_at,
                 )
             )
             await session.commit()
-        return cache_id
+        return CachedResultRef(cache_id=cache_id, cached_at=cached_at, expires_at=expires_at)
+
+    async def store(
+        self,
+        conversation_id: str,
+        encoded_data: str,
+        encoded_byte_length: int,
+        *,
+        items_key: str | None = None,
+        ttl_seconds: int,
+    ) -> str | None:
+        """Store an already-serialized result in Postgres, return cache_id (``cr_<uuid12>``)."""
+        cache_ref = await self.store_ref(
+            conversation_id,
+            encoded_data,
+            encoded_byte_length,
+            items_key=items_key,
+            ttl_seconds=ttl_seconds,
+        )
+        return cache_ref.cache_id if cache_ref is not None else None
 
     async def get(self, conversation_id: str, cache_id: str) -> dict | None:
         """Retrieve full cached result dict. Returns None if expired or missing."""

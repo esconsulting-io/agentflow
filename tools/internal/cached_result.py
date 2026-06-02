@@ -8,6 +8,7 @@ artifact content store, and any other value is treated as a
 within the current conversation.
 """
 
+import re
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -19,6 +20,10 @@ from framework.tools.result_cache import get_result_cache
 
 MAX_CACHE_LOOKUP_ID_CHARS = 256
 CACHE_LOOKUP_ID_PATTERN = r"^\S+$"
+RESULT_CACHE_ID_PATTERN = r"^cr_[a-f0-9]{12}$"
+ARTIFACT_ID_PATTERN = r"^art_[A-Za-z0-9_-]{1,128}$"
+_RESULT_CACHE_ID_RE = re.compile(RESULT_CACHE_ID_PATTERN)
+_ARTIFACT_ID_RE = re.compile(ARTIFACT_ID_PATTERN)
 CacheLookupId = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
@@ -71,6 +76,11 @@ async def get_cached_result(
         )
 
     if cache_id.startswith("art_"):
+        if not _ARTIFACT_ID_RE.fullmatch(cache_id):
+            raise ToolError(
+                "cache_id with art_ prefix must match art_<1-128 URL-safe characters>.",
+                tool_name="get_cached_result",
+            )
         from framework.services.artifact_service import ArtifactService
 
         artifact = await ArtifactService.get_artifact(cache_id)
@@ -92,6 +102,11 @@ async def get_cached_result(
         return artifact.content
 
     if cache_id.startswith("cr_"):
+        if not _RESULT_CACHE_ID_RE.fullmatch(cache_id):
+            raise ToolError(
+                "cache_id with cr_ prefix must match cr_<12 lowercase hex characters>.",
+                tool_name="get_cached_result",
+            )
         cache = get_result_cache()
         data = await cache.get(conversation_id, cache_id)
         if data is None:

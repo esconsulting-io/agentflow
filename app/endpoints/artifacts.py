@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
@@ -32,7 +32,6 @@ from framework.artifacts.specs import (
     get_event_actions,
     get_event_schema,
 )
-from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -55,56 +54,6 @@ async def _require_artifact(artifact_id: str) -> ArtifactData:
     if artifact is None:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
     return artifact
-
-
-async def _write_action_context_if_transitioned(
-    artifact: ArtifactData,
-    old_state: dict[str, Any],
-    new_state: dict[str, Any],
-) -> None:
-    """Write system event parts for any artifact actions whose truthiness flipped.
-
-    Compares old_state vs new_state and writes on EITHER direction — falsy
-    to truthy (the user did X) and truthy to falsy (the user undid X). The
-    summary records the new value under ``value`` so the agent can tell
-    which transition it was. One slot per (artifact, action): repeated
-    flips overwrite, so the context always reflects the current state.
-
-    The artifact state itself is already persisted before this fires;
-    ``write_artifact_action_part`` swallows ``add_system_event_part``
-    failures internally with structured logging so a DB hiccup writing
-    the LLM-context event doesn't turn a successful action into a 500.
-    Programming errors (e.g. spec lookup / summarizer failure) still
-    propagate.
-    """
-    db = await get_database()
-    spec = await _lookup_artifact(db, artifact.artifact_type)
-    if not spec or not spec.actions:
-        return
-    summarizer = get_summarizer(spec.summarizer_name)
-    for action_name, timestamp_key in spec.actions.items():
-        new_value = new_state.get(action_name)
-        old_value = old_state.get(action_name)
-        if bool(new_value) == bool(old_value):
-            continue
-        content_dict = artifact.content if isinstance(artifact.content, dict) else {}
-        summary_dict = summarizer(content_dict)
-        timestamp = new_state.get(timestamp_key) if timestamp_key else None
-        if summary_dict and isinstance(summary_dict, dict):
-            summary_dict["action"] = action_name
-            summary_dict["value"] = bool(new_value)
-            if timestamp:
-                summary_dict["at"] = str(timestamp)
-        summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
-        await write_artifact_action_part(
-            conversation_id=artifact.conversation_id,
-            artifact_id=artifact.id,
-            artifact_type=artifact.artifact_type,
-            label=spec.label,
-            action_name=action_name,
-            timestamp=str(timestamp) if timestamp else None,
-            summary=summary,
-        )
 
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
@@ -158,7 +107,10 @@ class ArtifactStateUpdate(BaseModel):
 class ArtifactContentUpdate(BaseModel):
     """Request body for updating artifact content."""
 
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     content: dict[str, Any]
+    expected_version: StrictInt | None = None
 
 
 class ArtifactActionRequest(BaseModel):
@@ -513,7 +465,7 @@ async def update_artifact_state(
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
     try:
-        artifact, previous_state = await ArtifactService.update_artifact_state_for_user_with_previous(
+        artifact = await ArtifactService.update_artifact_state_for_user(
             artifact_id=artifact_id,
             state=body.state,
             user_id=current_user.auth0_user_id,
@@ -538,8 +490,6 @@ async def update_artifact_state(
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-    await _write_action_context_if_transitioned(artifact, previous_state, artifact.state)
-
     return _artifact_to_response(artifact)
 
 
@@ -560,10 +510,11 @@ async def record_artifact_action(
     a client-generated ``eventId`` so its system-event part is
     independently addressable and re-delivery is idempotent.
 
-    ``actionName`` must be declared in the artifact type's ``actions`` spec —
-    otherwise the agent prompt never taught the action and replay metadata
-    won't route it. ``summary`` is JSON-serialized into the
-    ``<artifact_action>`` body the agent sees on the next turn.
+    ``actionName`` must be declared as an event action for the artifact type —
+    otherwise the agent prompt never taught the event and replay metadata won't
+    route it. State actions belong in ``PATCH /state`` so the artifact state
+    and replay ledger update atomically. ``summary`` is JSON-serialized into
+    the ``<artifact_action>`` body the agent sees on the next turn.
     """
     artifact = await _require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
@@ -582,15 +533,14 @@ async def record_artifact_action(
             status_code=500,
             detail=f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
         )
-    declared_state = set((spec.actions or {}).keys())
     declared_events = get_event_actions(artifact.artifact_type)
-    if body.action_name not in (declared_state | declared_events):
-        declared = ", ".join(sorted(declared_state | declared_events)) or "(none)"
+    if body.action_name not in declared_events:
+        declared = ", ".join(sorted(declared_events)) or "(none)"
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Action '{body.action_name}' is not declared on artifact type "
-                f"'{artifact.artifact_type}'. Declared actions: {declared}"
+                f"Event action '{body.action_name}' is not declared on artifact type "
+                f"'{artifact.artifact_type}'. Declared event actions: {declared}"
             ),
         )
 
@@ -653,6 +603,7 @@ async def update_artifact_content(
             content=body.content,
             updated_by_part_id=current_user.auth0_user_id,
             user_id=current_user.auth0_user_id,
+            expected_version=body.expected_version,
         )
     except ArtifactContentPermissionError as exc:
         raise HTTPException(
@@ -670,23 +621,12 @@ async def update_artifact_content(
                 "errors": exc.errors,
             },
         ) from exc
+    except ValueError as exc:
+        if str(exc).startswith("Optimistic lock failed:"):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-
-    try:
-        from framework.artifacts.context_writer import write_artifact_context
-
-        content_dict = updated.content if isinstance(updated.content, dict) else {}
-        state_dict = updated.state if isinstance(updated.state, dict) else {}
-        await write_artifact_context(
-            conversation_id=updated.conversation_id,
-            artifact_id=artifact_id,
-            artifact_type=updated.artifact_type,
-            content=content_dict,
-            state=state_dict,
-        )
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Failed to write content-update context for {artifact_id}: {e}")
 
     return _artifact_to_response(updated)
 
@@ -918,18 +858,12 @@ async def create_task_from_artifact(
                     "task_uuid": created_task_uuid,
                     "creating": False,
                 }
-                created_state, previous_state = await ArtifactService.update_artifact_state_with_previous(
+                created_state = await ArtifactService.update_artifact_state_and_record_action_events(
                     artifact_id,
                     new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-
-                await _write_action_context_if_transitioned(
-                    created_state,
-                    previous_state,
-                    created_state.state,
-                )
 
                 return CreateTaskFromArtifactResponse(
                     success=True,
@@ -1134,18 +1068,12 @@ async def schedule_meeting_from_artifact(
                     "meeting_link": meeting_link,
                     "scheduling": False,
                 }
-                updated_artifact, previous_state = await ArtifactService.update_artifact_state_with_previous(
+                updated_artifact = await ArtifactService.update_artifact_state_and_record_action_events(
                     artifact_id,
                     scheduled_state,
                 )
                 if updated_artifact is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-
-                await _write_action_context_if_transitioned(
-                    updated_artifact,
-                    previous_state,
-                    updated_artifact.state,
-                )
 
                 return ScheduleMeetingFromArtifactResponse(
                     success=True,
