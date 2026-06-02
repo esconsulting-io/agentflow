@@ -321,13 +321,13 @@ async def _sync_tenant_tools(db: Any) -> int:
 
 
 async def _sync_prompt_defaults(db: Any) -> int:
-    """Seed code-defined default block lists into prompt_configs as tenant defaults.
+    """Seed code-defined default block lists into missing tenant prompt defaults.
 
-    For each system agent, upserts the tenant-default prompt_config row
-    (``user_id IS NULL``) with the current ``get_agent_blocks(agent_name)``
-    and configurable dynamic context defaults. Re-bootstrap propagates
-    code-side block changes; per-user overrides (``user_id`` non-null)
-    are untouched.
+    For each system agent, inserts the tenant-default prompt_config row
+    (``user_id IS NULL``) only when one does not already exist. Existing
+    tenant defaults are owned by tenant provisioning/admin flows and must not
+    be overwritten by AgentFlow bootstrap. Per-user overrides
+    (``user_id`` non-null) are untouched.
     """
     from framework.prompts.agent_blocks import get_agent_blocks
     from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
@@ -358,10 +358,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
                     "CAST(:static_block_ids AS jsonb), CAST(:dynamic_block_ids AS jsonb), "
                     "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
-                    "static_block_ids = EXCLUDED.static_block_ids, "
-                    "dynamic_block_ids = EXCLUDED.dynamic_block_ids, "
-                    "updated_at = CURRENT_TIMESTAMP"
+                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
                 ),
                 {
                     "agent_id": agent_id,

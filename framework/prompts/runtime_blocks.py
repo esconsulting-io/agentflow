@@ -138,13 +138,13 @@ def route_registered_prompt_blocks(
     return groups
 
 
-def get_default_dynamic_block_ids(
+def get_configurable_dynamic_block_ids(
     agent_name: str,
     *,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> list[str]:
-    """Return configurable dynamic block defaults for ``agent_name``."""
+    """Return every configurable dynamic block currently valid for ``agent_name``."""
     overrides = prompt_block_overrides or {}
     registrations = []
     for reg in registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True):
@@ -162,6 +162,20 @@ def get_default_dynamic_block_ids(
         )
     )
     return [reg.name for reg in registrations]
+
+
+def get_default_dynamic_block_ids(
+    agent_name: str,
+    *,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    registry: PromptBlockRegistry = prompt_block_registry,
+) -> list[str]:
+    """Return the default configurable dynamic block selection for ``agent_name``."""
+    return get_configurable_dynamic_block_ids(
+        agent_name,
+        prompt_block_overrides=prompt_block_overrides,
+        registry=registry,
+    )
 
 
 def configured_dynamic_block_names(
@@ -350,6 +364,7 @@ __all__ = [
     "compose_user_content_with_runtime_context",
     "configured_dynamic_block_names",
     "extract_runtime_user_context_blocks",
+    "get_configurable_dynamic_block_ids",
     "get_default_dynamic_block_ids",
     "prepend_to_user_content",
     "route_configured_registered_prompt_blocks",

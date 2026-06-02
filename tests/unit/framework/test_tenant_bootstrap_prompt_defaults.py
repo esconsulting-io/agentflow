@@ -309,10 +309,50 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
     assert fake_session.commit_count == 1
     assert len(fake_session.execute_calls) == 2
     assert fake_session.execute_calls[0]["params"] == {"names": ["MainAgent", "GhostAgent"]}
+    insert_sql = str(fake_session.execute_calls[1]["stmt"])
+    assert "DO NOTHING" in insert_sql
+    assert "DO UPDATE" not in insert_sql
     assert fake_session.execute_calls[1]["params"] == {
         "agent_id": "agent-main-1",
         "static_block_ids": '["mainagent-role", "shared-capabilities"]',
         "dynamic_block_ids": '["mainagent-catalog"]',
+    }
+
+
+@pytest.mark.asyncio
+async def test_sync_prompt_defaults_preserves_existing_tenant_defaults(monkeypatch):
+    class _ConfiguredAgent:
+        _agent_config = SimpleNamespace(name="MainAgent")
+
+    fake_session = _FakePromptSyncSession(
+        rows=[SimpleNamespace(name="MainAgent", id="agent-main-1")],
+        insert_rowcounts=[0],
+    )
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _ConfiguredAgent},
+    )
+    monkeypatch.setattr(
+        "framework.prompts.agent_blocks.get_agent_blocks",
+        lambda _agent_name: ["generic-role"],
+    )
+    monkeypatch.setattr(
+        "framework.prompts.runtime_blocks.get_default_dynamic_block_ids",
+        lambda _agent_name: ["generic-context"],
+    )
+
+    seeded = await _sync_prompt_defaults(fake_db)
+
+    assert seeded == 0
+    insert_sql = str(fake_session.execute_calls[1]["stmt"])
+    assert "DO NOTHING" in insert_sql
+    assert "DO UPDATE" not in insert_sql
+    assert fake_session.execute_calls[1]["params"] == {
+        "agent_id": "agent-main-1",
+        "static_block_ids": '["generic-role"]',
+        "dynamic_block_ids": '["generic-context"]',
     }
 
 

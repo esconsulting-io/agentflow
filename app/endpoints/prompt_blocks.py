@@ -33,6 +33,8 @@ router = APIRouter(tags=["prompt-blocks"])
 _PREVIEW_TIMEOUT_SEC = 8.0
 _NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl"})
 _ADMIN_DETAIL = "This endpoint requires a tenant admin principal."
+_ERROR_CODE_HEADER = "x-agentflow-error-code"
+_PROMPT_BLOCK_ALREADY_EXISTS_CODE = "prompt_block_already_exists"
 
 
 def _validate_agent_names(value: Any) -> list[str]:
@@ -187,6 +189,7 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
     merged = dict(registry_block)
     for key in (
         "description",
+        "type",
         "message",
         "mode",
         "scope",
@@ -198,6 +201,7 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
         "created_by",
         "created_at",
         "updated_at",
+        "body",
     ):
         if key in override:
             merged[key] = override[key]
@@ -210,6 +214,53 @@ def _validated_update_payload(request: PromptBlockUpdateRequest) -> dict[str, An
         if value is None and key not in _NULLABLE_UPDATE_FIELDS:
             raise HTTPException(status_code=400, detail=f"Prompt block field {key!r} cannot be null")
     return updates
+
+
+def _prompt_block_already_exists(name: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"Prompt block {name!r} already exists",
+        headers={_ERROR_CODE_HEADER: _PROMPT_BLOCK_ALREADY_EXISTS_CODE},
+    )
+
+
+def _create_static_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | None) -> dict[str, Any]:
+    if reg is None:
+        return {
+            "description": request.description,
+            "message": request.message or "system",
+            "block_type": request.type,
+            "mode": request.mode or "cached",
+            "scope": request.scope or "conversation",
+            "tags": request.tags,
+            "order": request.order,
+            "ttl": request.ttl,
+            "agents": request.agents,
+            "body": request.body,
+            "enabled": request.enabled,
+        }
+
+    provided = request.model_fields_set
+
+    def field_value(field_name: str, registry_value: Any) -> Any:
+        return getattr(request, field_name) if field_name in provided else registry_value
+
+    tags = field_value("tags", reg.tags)
+    agents = field_value("agents", reg.agents)
+
+    return {
+        "description": field_value("description", reg.description),
+        "message": field_value("message", reg.message or "system"),
+        "block_type": "static",
+        "mode": field_value("mode", reg.mode or "cached"),
+        "scope": field_value("scope", reg.scope or "conversation"),
+        "tags": list(tags),
+        "order": field_value("order", reg.order),
+        "ttl": field_value("ttl", reg.ttl),
+        "agents": list(agents),
+        "body": request.body,
+        "enabled": field_value("enabled", reg.enabled),
+    }
 
 
 def _all_registry_block_dicts() -> list[dict[str, Any]]:
@@ -268,31 +319,33 @@ async def create_prompt_block(
     request: PromptBlockCreateRequest,
     current_user: Auth0User = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
-    """Create a DB-backed static prompt block."""
-    if prompt_block_registry.get_block(request.name) is not None:
+    """Create a DB-backed static prompt block or tenant override for a code-managed static block."""
+    reg = prompt_block_registry.get_block(request.name)
+    if reg is not None and not (reg.block_type == "static" and request.type == "static"):
         raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} is code-managed")
     db = await get_database()
     existing = await db.get_prompt_block(request.name)
     if existing is not None:
-        raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} already exists")
+        raise _prompt_block_already_exists(request.name)
+    payload = _create_static_prompt_block_payload(request, reg)
     try:
         row = await db.create_prompt_block(
             name=request.name,
-            description=request.description,
-            message=request.message or "system",
-            block_type=request.type,
-            mode=request.mode or "cached",
-            scope=request.scope or "conversation",
-            tags=request.tags,
-            order=request.order,
-            ttl=request.ttl,
-            agents=request.agents,
-            body=request.body,
-            enabled=request.enabled,
+            description=payload["description"],
+            message=payload["message"],
+            block_type=payload["block_type"],
+            mode=payload["mode"],
+            scope=payload["scope"],
+            tags=payload["tags"],
+            order=payload["order"],
+            ttl=payload["ttl"],
+            agents=payload["agents"],
+            body=payload["body"],
+            enabled=payload["enabled"],
             created_by_user_id=current_user.auth0_user_id,
         )
     except IntegrityError as exc:
-        raise HTTPException(status_code=409, detail=f"Prompt block {request.name!r} already exists") from exc
+        raise _prompt_block_already_exists(request.name) from exc
     except SQLAlchemyError as exc:
         logger.error(f"Failed to create prompt block {request.name!r}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to create prompt block") from exc
@@ -309,7 +362,9 @@ async def get_prompt_block(
     db_row = await _db_prompt_block(block_name)
     registry_block = _registry_block_to_dict(block_name, include_body=True)
     if registry_block is not None:
-        override = prompt_block_data_to_dict(db_row, include_body=False) if db_row is not None else None
+        override = (
+            prompt_block_data_to_dict(db_row, include_body=db_row.type == "static") if db_row is not None else None
+        )
         return _merge_registry_block_override(registry_block, override)
     if db_row is not None:
         return prompt_block_data_to_dict(db_row, include_body=True)
@@ -322,20 +377,33 @@ async def update_prompt_block(
     request: PromptBlockUpdateRequest,
     current_user: Auth0User = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
-    """Update a DB-backed static block or code-managed dynamic metadata."""
+    """Update a DB-backed static block, static override, or code-managed dynamic metadata."""
     block_name = validate_prompt_block_name(name)
     updates = _validated_update_payload(request)
     reg = prompt_block_registry.get_block(block_name)
     if reg is not None:
-        if reg.block_type != "dynamic":
-            raise HTTPException(status_code=400, detail="Code-managed static prompt blocks cannot be edited here")
+        db = await get_database()
+        existing = await db.get_prompt_block(block_name)
+        if reg.block_type == "static":
+            if updates.get("type") not in (None, "static"):
+                raise HTTPException(status_code=400, detail="Code-managed static prompt block overrides must be static")
+            if existing is None:
+                raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+            if existing.type != "static":
+                raise HTTPException(status_code=400, detail="Static prompt block overrides must remain static")
+            row = await db.update_prompt_block(block_name, updates)
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+            registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
+            return _merge_registry_block_override(
+                registry_block,
+                prompt_block_data_to_dict(row, include_body=True),
+            )
         if "body" in updates:
             raise HTTPException(status_code=400, detail="Dynamic prompt blocks do not accept body through the API")
         if updates.get("type") not in (None, "dynamic"):
             raise HTTPException(status_code=400, detail="Code-managed dynamic prompt blocks must remain dynamic")
         metadata_updates = {key: value for key, value in updates.items() if key != "type"}
-        db = await get_database()
-        existing = await db.get_prompt_block(block_name)
         if not metadata_updates:
             registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
             override = prompt_block_data_to_dict(existing, include_body=False) if existing is not None else None
@@ -385,12 +453,12 @@ async def delete_prompt_block(
     name: str,
     _current_user: Auth0User = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
-    """Disable/delete a DB-backed static block or dynamic metadata override."""
+    """Delete a DB-backed static block or tenant override row."""
     block_name = validate_prompt_block_name(name)
     db = await get_database()
     reg = prompt_block_registry.get_block(block_name)
     db_row = await db.get_prompt_block(block_name)
-    if reg is not None and not (reg.block_type == "dynamic" and db_row is not None and db_row.type == "dynamic"):
+    if reg is not None and db_row is None:
         raise HTTPException(status_code=400, detail="Code-managed prompt blocks cannot be deleted through the API")
     deleted = await db.delete_prompt_block(block_name)
     if not deleted:

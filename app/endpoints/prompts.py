@@ -59,6 +59,7 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
+from framework.prompts.agent_blocks import filter_agent_static_block_ids, get_agent_blocks_with_overrides
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
     build_prompt_preview,
@@ -71,13 +72,15 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
-    dynamic_prompt_block_overrides,
     load_db_prompt_blocks,
+    registered_prompt_block_overrides,
+    runtime_db_prompt_blocks,
 )
 from framework.prompts.runtime_blocks import (
     add_registered_prompt_block_groups_to_request_context,
     add_system_blocks_to_request_context,
     add_user_blocks_to_request_context,
+    get_configurable_dynamic_block_ids,
     get_default_dynamic_block_ids,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
@@ -104,7 +107,7 @@ _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
 
 
 async def _load_prompt_block_overrides(agent_name: str) -> dict[str, dict[str, Any]]:
-    return dynamic_prompt_block_overrides(await load_db_prompt_blocks(agent_name, include_disabled=True))
+    return registered_prompt_block_overrides(await load_db_prompt_blocks(agent_name, include_disabled=True))
 
 
 def _get_default_prompt_config(
@@ -114,7 +117,11 @@ def _get_default_prompt_config(
 ) -> dict[str, list[str]]:
     """Get default static and dynamic block selections for an agent."""
     defaults_data = get_agent_defaults(agent_name)
-    static_block_ids = defaults_data.get("static_block_ids", [])
+    static_block_ids = (
+        get_agent_blocks_with_overrides(agent_name, prompt_block_overrides)
+        if prompt_block_overrides
+        else defaults_data.get("static_block_ids", [])
+    )
     if prompt_block_overrides:
         dynamic_block_ids = get_default_dynamic_block_ids(
             agent_name,
@@ -126,6 +133,23 @@ def _get_default_prompt_config(
         "static_block_ids": list(static_block_ids) if isinstance(static_block_ids, list) else [],
         "dynamic_block_ids": list(dynamic_block_ids) if isinstance(dynamic_block_ids, list) else [],
     }
+
+
+def _filter_configured_dynamic_block_ids(
+    agent_name: str,
+    dynamic_block_ids: list[str],
+    prompt_block_overrides: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Keep saved dynamic selections that are still in the configurable catalog."""
+    if not prompt_block_overrides:
+        return dynamic_block_ids
+    allowed_dynamic_block_ids = set(
+        get_configurable_dynamic_block_ids(
+            agent_name,
+            prompt_block_overrides=prompt_block_overrides,
+        )
+    )
+    return [block_id for block_id in dynamic_block_ids if block_id in allowed_dynamic_block_ids]
 
 
 def _get_default_config(agent_name: str) -> PromptConfigurationResponse:
@@ -191,10 +215,15 @@ async def _load_config(config_key: str, agent_name: str, current_user: Auth0User
             last_updated=None,
         )
 
+    prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
     return PromptConfigurationResponse(
         agent_name=agent_name,
-        static_block_ids=static_block_ids,
-        dynamic_block_ids=dynamic_block_ids,
+        static_block_ids=filter_agent_static_block_ids(agent_name, static_block_ids, prompt_block_overrides),
+        dynamic_block_ids=_filter_configured_dynamic_block_ids(
+            agent_name,
+            dynamic_block_ids,
+            prompt_block_overrides,
+        ),
         custom_instructions=saved.get("custom_instructions"),
         last_updated=saved.get("last_updated"),
     )
@@ -329,10 +358,12 @@ async def get_prompt_preview(
 ):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
+    prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
     return build_prompt_preview(
         agent_name=agent.name,
         static_block_ids=request.static_block_ids,
         custom_instructions=request.custom_instructions,
+        prompt_block_overrides=prompt_block_overrides,
     )
 
 
@@ -530,10 +561,10 @@ async def preview_system_prompt(
         )
         if request.memory_policy:
             request_context.set_memory_policy(request.memory_policy.model_dump())
-        prompt_block_overrides = dynamic_prompt_block_overrides(db_prompt_blocks)
+        prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
         if prompt_block_overrides:
             request_context.set_prompt_block_overrides(prompt_block_overrides)
-        prompt_block_payloads = list(db_prompt_blocks or [])
+        prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
         if request.prompt_blocks:
             prompt_block_payloads.extend(
                 await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
@@ -755,9 +786,11 @@ async def get_subagent_prompt_preview(
     """Generate prompt preview for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
+    prompt_block_overrides = await _load_prompt_block_overrides(sub_agent.name)
 
     return build_prompt_preview(
         agent_name=sub_agent.name,
         static_block_ids=request.static_block_ids,
         custom_instructions=request.custom_instructions,
+        prompt_block_overrides=prompt_block_overrides,
     )

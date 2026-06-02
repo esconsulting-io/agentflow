@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-DYNAMIC_METADATA_OVERRIDE_FIELDS = (
+PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
     "description",
     "message",
     "mode",

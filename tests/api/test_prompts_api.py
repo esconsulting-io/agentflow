@@ -51,6 +51,8 @@ class FakePromptBlock:
         generator_function: str | None = None,
     ):
         self.category = category
+        self.id = block_id
+        self.block_type = block_type
         self._data = {
             "id": block_id,
             "name": name,
@@ -254,8 +256,12 @@ def prompt_api_harness(monkeypatch):
     async def _get_prompt_config_service() -> InMemoryPromptConfigService:
         return prompt_config_service
 
-    def _list_prompt_blocks(agent_name: str, **_kwargs: Any) -> list[FakePromptBlock]:
-        return [
+    def _list_prompt_blocks(
+        agent_name: str,
+        *,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> list[FakePromptBlock]:
+        blocks = [
             FakePromptBlock(
                 "role",
                 f"{agent_name} Role",
@@ -282,6 +288,15 @@ def prompt_api_harness(monkeypatch):
                 generator_function="build_catalog_context_block",
             ),
             FakePromptBlock(
+                "optional_context",
+                f"{agent_name} Optional Context",
+                "context",
+                f"{agent_name} optional context",
+                "dynamic",
+                description="Optional context block",
+                generator_function="build_optional_context_block",
+            ),
+            FakePromptBlock(
                 CUSTOM_INSTRUCTIONS_BLOCK_ID,
                 "Custom Instructions",
                 "core",
@@ -290,6 +305,9 @@ def prompt_api_harness(monkeypatch):
                 description="Plain-language instructions added for this agent.",
             ),
         ]
+        if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:
+            blocks = [block for block in blocks if block.dict()["id"] != "role"]
+        return blocks
 
     def _get_agent_defaults(agent_name: str) -> dict[str, Any]:
         return {
@@ -298,6 +316,22 @@ def prompt_api_harness(monkeypatch):
             "dynamic_block_ids": ["catalog_context"],
             "available_agents": ["PromptAgent", "PromptSubAgent"],
         }
+
+    def _get_agent_blocks_with_overrides(
+        agent_name: str,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> list[str]:
+        static_block_ids = ["role", "communication", f"{agent_name}-custom"]
+        if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:
+            static_block_ids.remove("role")
+        return static_block_ids
+
+    def _get_configurable_dynamic_block_ids(
+        _agent_name: str,
+        *,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> list[str]:
+        return ["catalog_context", "optional_context"]
 
     def _validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]) -> dict[str, Any]:
         static_block_ids = list(blocks_config.get("static_block_ids", []))
@@ -319,7 +353,7 @@ def prompt_api_harness(monkeypatch):
         agent_name: str,
         static_block_ids: list[str],
         custom_instructions: str | None = None,
-        agent_instance: Any | None = None,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         blocks_used = list(static_block_ids)
         captures["preview_calls"].append(
@@ -327,7 +361,7 @@ def prompt_api_harness(monkeypatch):
                 "agent_name": agent_name,
                 "static_block_ids": list(static_block_ids),
                 "custom_instructions": custom_instructions,
-                "agent_instance": agent_instance,
+                "prompt_block_overrides": prompt_block_overrides or {},
             }
         )
         return {
@@ -533,6 +567,8 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
     monkeypatch.setattr(prompts_endpoints, "list_prompt_blocks", _list_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "get_agent_defaults", _get_agent_defaults)
+    monkeypatch.setattr(prompts_endpoints, "get_agent_blocks_with_overrides", _get_agent_blocks_with_overrides)
+    monkeypatch.setattr(prompts_endpoints, "get_configurable_dynamic_block_ids", _get_configurable_dynamic_block_ids)
     monkeypatch.setattr(prompts_endpoints, "validate_prompt_configuration", _validate_prompt_configuration)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_preview", _build_prompt_preview)
     monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
@@ -610,6 +646,7 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
         "role",
         "communication",
         "catalog_context",
+        "optional_context",
         CUSTOM_INSTRUCTIONS_BLOCK_ID,
     ]
     assert data["blocks"][0]["name"] == "PromptAgent Role"
@@ -679,6 +716,53 @@ async def test_agent_prompt_config_round_trip(prompt_api_harness):
     assert reset_config.status_code == 200
     assert reset_config.json()["static_block_ids"] == ["role", "communication", "PromptAgent-custom"]
     assert reset_config.json()["dynamic_block_ids"] == ["catalog_context"]
+
+
+async def test_agent_prompt_defaults_honor_disabled_static_override(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+    prompt_config_service = prompt_api_harness["prompt_config_service"]
+
+    async def _load_prompt_block_overrides(_agent_name: str) -> dict[str, dict[str, Any]]:
+        return {"role": {"type": "static", "enabled": False}}
+
+    monkeypatch.setattr(prompts_endpoints, "_load_prompt_block_overrides", _load_prompt_block_overrides)
+
+    blocks_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/blocks")
+    assert blocks_resp.status_code == 200
+    blocks_data = blocks_resp.json()
+    assert blocks_data["static_block_ids"] == ["communication", "PromptAgent-custom"]
+    assert [block["id"] for block in blocks_data["blocks"]] == [
+        "communication",
+        "catalog_context",
+        "optional_context",
+        CUSTOM_INSTRUCTIONS_BLOCK_ID,
+    ]
+
+    config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
+    assert config_resp.status_code == 200
+    assert config_resp.json()["static_block_ids"] == ["communication", "PromptAgent-custom"]
+
+    prompt_config_service._default_configs[agent_id] = {
+        "static_block_ids": ["role", "communication"],
+        "dynamic_block_ids": ["catalog_context"],
+        "custom_instructions": None,
+        "last_updated": "2026-04-10T12:00:00Z",
+    }
+
+    saved_config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
+    assert saved_config_resp.status_code == 200
+    assert saved_config_resp.json()["static_block_ids"] == ["communication"]
+
+    prompt_config_service._default_configs[agent_id] = {
+        "static_block_ids": ["communication"],
+        "dynamic_block_ids": ["optional_context"],
+        "custom_instructions": None,
+        "last_updated": "2026-04-10T12:00:00Z",
+    }
+
+    dynamic_config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
+    assert dynamic_config_resp.status_code == 200
+    assert dynamic_config_resp.json()["dynamic_block_ids"] == ["optional_context"]
 
 
 async def test_agent_prompt_config_rejects_malformed_block_ids(prompt_api_harness):
@@ -775,6 +859,26 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness):
     assert invalid_validate.json()["warnings"]
 
     # /analyze endpoint was removed — use /full-preview for token estimation
+
+
+async def test_agent_prompt_preview_receives_static_overrides(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+    captures = prompt_api_harness["captures"]
+    overrides = {"role": {"type": "static", "enabled": True, "content": "Tenant role."}}
+
+    async def _load_prompt_block_overrides(_agent_name: str) -> dict[str, dict[str, Any]]:
+        return overrides
+
+    monkeypatch.setattr(prompts_endpoints, "_load_prompt_block_overrides", _load_prompt_block_overrides)
+
+    preview_resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/preview",
+        json={"static_block_ids": ["role"], "dynamic_block_ids": []},
+    )
+
+    assert preview_resp.status_code == 200
+    assert captures["preview_calls"][-1]["prompt_block_overrides"] == overrides
 
 
 async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness):

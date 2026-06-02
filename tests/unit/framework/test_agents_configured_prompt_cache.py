@@ -50,13 +50,17 @@ class _StubBuilder:
         self.agent_name = agent_name
         self.enabled_blocks: list[str] | None = None
         self.custom_instructions: str | None = None
+        self.block_overrides: dict[str, str] = {}
         _StubBuilder.instances.append(self)
 
-    def set_enabled_blocks(self, blocks: list[str]) -> None:
+    def set_enabled_blocks(self, blocks: list[str], *, allow_missing_known_blocks: bool = False) -> None:
         self.enabled_blocks = list(blocks)
 
     def set_custom_instructions(self, text: str) -> None:
         self.custom_instructions = text
+
+    def set_block_contents(self, overrides: dict[str, str]) -> None:
+        self.block_overrides = dict(overrides)
 
     def build(self) -> SimpleNamespace:
         # Tag the rendered prompt with the call index so the test can tell
@@ -190,6 +194,90 @@ def test_custom_instructions_difference_creates_separate_cache_entry():
 
     assert len(host._configured_prompt_cache) == 2
     assert len(_StubBuilder.instances) == 2
+
+
+def test_static_content_override_is_part_of_cache_key():
+    host = _MixinHost()
+    cfg = _config(["role"])
+
+    first = host._build_configured_system_prompt(
+        cfg,
+        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role A"}},
+    )
+    second = host._build_configured_system_prompt(
+        cfg,
+        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role B"}},
+    )
+
+    assert first != second
+    assert len(_StubBuilder.instances) == 2
+    assert _StubBuilder.instances[0].block_overrides == {"role": "Tenant role A"}
+    assert _StubBuilder.instances[1].block_overrides == {"role": "Tenant role B"}
+    assert len(host._configured_prompt_cache) == 2
+
+
+def test_configured_system_prompt_filters_disabled_static_override():
+    host = _MixinHost(name="MainAgent")
+
+    rendered = host._build_configured_system_prompt(
+        _config(["soul", "role", "constitution"]),
+        prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
+    )
+
+    assert rendered is not None
+    assert len(_StubBuilder.instances) == 1
+    assert _StubBuilder.instances[0].enabled_blocks == ["soul", "constitution"]
+    assert _StubBuilder.instances[0].block_overrides == {}
+    assert _cache_key(["soul", "constitution"]) in host._configured_prompt_cache
+
+
+def test_default_system_prompt_uses_static_content_override():
+    host = _MixinHost()
+    captured: dict[str, Any] = {}
+
+    def _build_prompt(**kwargs: Any) -> SimpleNamespace:
+        captured.update(kwargs)
+        return SimpleNamespace(prompt=kwargs["block_overrides"]["role"]["content"])
+
+    with (
+        patch(
+            "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
+            lambda _agent_name, _overrides: ["soul", "role", "constitution"],
+        ),
+        patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
+    ):
+        rendered = host._build_default_system_prompt_with_overrides(
+            {"role": {"type": "static", "content": "Tenant role override."}}
+        )
+
+    assert rendered == "Tenant role override."
+    assert captured["agent_name"] == "TestAgent"
+    assert captured["blocks"] == ["soul", "role", "constitution"]
+    assert captured["block_overrides"] == {"role": {"content": "Tenant role override."}}
+
+
+def test_default_system_prompt_filters_disabled_static_override():
+    host = _MixinHost()
+    captured: dict[str, Any] = {}
+
+    def _build_prompt(**kwargs: Any) -> SimpleNamespace:
+        captured.update(kwargs)
+        return SimpleNamespace(prompt="default without disabled block")
+
+    with (
+        patch(
+            "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
+            lambda _agent_name, _overrides: ["soul", "constitution"],
+        ),
+        patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
+    ):
+        rendered = host._build_default_system_prompt_with_overrides(
+            {"role": {"type": "static", "enabled": False, "content": "Tenant role override."}}
+        )
+
+    assert rendered == "default without disabled block"
+    assert captured["blocks"] == ["soul", "constitution"]
+    assert captured["block_overrides"] == {}
 
 
 # ---------------------------------------------------------------------------

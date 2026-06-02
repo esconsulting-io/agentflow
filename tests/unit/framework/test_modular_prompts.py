@@ -5,6 +5,7 @@ Tests for the modular prompt system.
 import pytest
 
 from framework.prompts import build_prompt, get_agent_blocks
+from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration
 from framework.prompts.builder import (
     PromptBuilder,
@@ -161,6 +162,39 @@ class TestPromptValidation:
         assert result["valid"] is False
         assert result["errors"] == ["Unknown dynamic prompt blocks: ['available_skills']"]
 
+    def test_validate_uses_configurable_dynamic_catalog(self, monkeypatch):
+        from framework.prompts.builder import prompt_builder as prompt_builder_module
+
+        monkeypatch.setattr(
+            prompt_builder_module,
+            "get_configurable_dynamic_block_ids",
+            lambda *_args, **_kwargs: ["optional_context"],
+        )
+
+        result = validate_prompt_configuration(
+            "MainAgent",
+            {
+                "static_block_ids": [],
+                "dynamic_block_ids": ["optional_context"],
+            },
+        )
+
+        assert result["valid"] is True
+        assert result["errors"] == []
+
+    def test_validate_honors_static_metadata_overrides(self):
+        result = validate_prompt_configuration(
+            "MainAgent",
+            {
+                "static_block_ids": ["role", "communication"],
+                "dynamic_block_ids": [],
+                "prompt_block_overrides": {"role": {"type": "static", "enabled": False}},
+            },
+        )
+
+        assert result["valid"] is False
+        assert result["errors"] == ["Unknown static prompt blocks: ['role']"]
+
     def test_build_prompt_preview(self):
         """Preview returns expected structure."""
         preview = build_prompt_preview(
@@ -194,6 +228,43 @@ class TestPromptValidation:
         assert preview_a["preview"].index("<role>") < preview_a["preview"].index("<communication>")
         assert preview_a["preview"] == preview_b["preview"]
         assert preview_a["blocks_used"] == preview_b["blocks_used"]
+
+    def test_build_prompt_preview_honors_static_content_overrides(self):
+        preview = build_prompt_preview(
+            agent_name="MainAgent",
+            static_block_ids=["role"],
+            prompt_block_overrides={"role": {"type": "static", "enabled": True, "content": "Tenant role."}},
+        )
+
+        assert preview["blocks_used"] == ["role"]
+        assert "<role>\nTenant role.\n</role>" in preview["preview"]
+
+    def test_build_prompt_preview_ignores_non_targeted_static_content_override(self):
+        preview = build_prompt_preview(
+            agent_name="MainAgent",
+            static_block_ids=["role"],
+            prompt_block_overrides={
+                "role": {
+                    "type": "static",
+                    "agents": ["OtherAgent"],
+                    "enabled": True,
+                    "content": "Other agent role.",
+                }
+            },
+        )
+
+        assert preview["blocks_used"] == ["role"]
+        assert "Other agent role." not in preview["preview"]
+
+    def test_build_prompt_preview_omits_disabled_static_overrides(self):
+        preview = build_prompt_preview(
+            agent_name="MainAgent",
+            static_block_ids=["role"],
+            prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role."}},
+        )
+
+        assert preview["blocks_used"] == []
+        assert "Tenant role." not in preview["preview"]
 
     def test_get_block_details_returns_prompt_block_shape(self):
         details = get_block_details("role", "MainAgent")
@@ -271,6 +342,35 @@ class TestPromptValidation:
         assert blocks[0].agents == ["TestAgent"]
         assert blocks[0].order == 20
 
+    def test_agent_blocks_with_overrides_honors_static_targeting_and_order(self, monkeypatch):
+        from framework.prompts import agent_blocks as agent_blocks_module
+
+        regs = [
+            PromptBlockRegistration(
+                name="base_role",
+                content="role",
+                agents=["TestAgent"],
+                order=20,
+            ),
+            PromptBlockRegistration(
+                name="retargeted_role",
+                content="retargeted",
+                agents=["OtherAgent"],
+                order=40,
+            ),
+        ]
+        monkeypatch.setattr(agent_blocks_module.prompt_block_registry, "list", lambda *_args, **_kwargs: regs)
+
+        blocks = get_agent_blocks_with_overrides(
+            "TestAgent",
+            prompt_block_overrides={
+                "base_role": {"type": "static", "enabled": False},
+                "retargeted_role": {"type": "static", "agents": ["TestAgent"], "enabled": True, "order": 10},
+            },
+        )
+
+        assert blocks == ["retargeted_role"]
+
     def test_get_block_details_honors_dynamic_metadata_overrides(self, monkeypatch):
         from framework.prompts.builder import prompt_builder as prompt_builder_module
 
@@ -318,6 +418,45 @@ class TestPromptValidation:
             )
             is None
         )
+
+    def test_get_block_details_honors_static_content_override(self, monkeypatch):
+        from framework.prompts.builder import prompt_builder as prompt_builder_module
+
+        reg = PromptBlockRegistration(
+            name="role",
+            agents=["TestAgent"],
+            content="Code role.",
+            configurable=True,
+            order=20,
+            description="Original description",
+        )
+        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "list", lambda *_args, **_kwargs: [reg])
+        monkeypatch.setattr(
+            prompt_builder_module.prompt_block_registry,
+            "get_block",
+            lambda block_id: reg if block_id == "role" else None,
+        )
+
+        details = get_block_details(
+            "role",
+            "TestAgent",
+            prompt_block_overrides={
+                "role": {
+                    "agents": ["TestAgent"],
+                    "content": "Tenant role.",
+                    "description": "DB role",
+                    "enabled": True,
+                    "order": 10,
+                    "type": "static",
+                }
+            },
+        )
+
+        assert details is not None
+        assert details["body"] == "Tenant role."
+        assert details["content"] == "Tenant role."
+        assert details["description"] == "DB role"
+        assert details["order"] == 10
 
     def test_decorator_role_requires_role_block(self):
         from framework.decorators._prompt_assembly import build_system_prompt_from_decorator

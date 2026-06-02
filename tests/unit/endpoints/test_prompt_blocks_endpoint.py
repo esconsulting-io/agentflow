@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 import app.endpoints.prompt_blocks as prompt_blocks_endpoint
 from app.endpoints.prompt_blocks import (
@@ -22,7 +23,7 @@ from app.endpoints.prompt_blocks import (
     update_prompt_block,
 )
 from framework.database.base import PromptBlockData
-from framework.prompts.block_registry import prompt_block, prompt_block_registry
+from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
 
 pytestmark = pytest.mark.unit
 
@@ -31,6 +32,7 @@ class _FakePromptBlockDB:
     def __init__(self):
         self.rows: dict[str, PromptBlockData] = {}
         self.missing_agent_names: set[str] = set()
+        self.integrity_error_names: set[str] = set()
 
     async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
         rows = list(self.rows.values())
@@ -47,6 +49,8 @@ class _FakePromptBlockDB:
         return SimpleNamespace(id=f"agent-{name}", name=name)
 
     async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
+        if kwargs["name"] in self.integrity_error_names:
+            raise IntegrityError("INSERT INTO prompt_blocks", {}, Exception("duplicate prompt block"))
         row = _make_prompt_block(
             name=kwargs["name"],
             description=kwargs["description"],
@@ -184,6 +188,74 @@ async def test_create_static_prompt_block_uses_body(fake_db):
 
 
 @pytest.mark.asyncio
+async def test_create_static_prompt_block_duplicate_uses_stable_error_code(fake_db):
+    fake_db.rows["account_guidance"] = _make_prompt_block(name="account_guidance")
+
+    with pytest.raises(HTTPException) as exc:
+        await create_prompt_block(
+            PromptBlockCreateRequest(name="account_guidance", body="Replacement."),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Prompt block 'account_guidance' already exists"
+    assert exc.value.headers == {"x-agentflow-error-code": "prompt_block_already_exists"}
+
+
+@pytest.mark.asyncio
+async def test_create_static_prompt_block_integrity_error_uses_stable_error_code(fake_db):
+    fake_db.integrity_error_names.add("account_guidance")
+
+    with pytest.raises(HTTPException) as exc:
+        await create_prompt_block(
+            PromptBlockCreateRequest(name="account_guidance", body="Replacement."),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Prompt block 'account_guidance' already exists"
+    assert exc.value.headers == {"x-agentflow-error-code": "prompt_block_already_exists"}
+
+
+@pytest.mark.asyncio
+async def test_create_code_managed_static_prompt_block_creates_tenant_override(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    request = PromptBlockCreateRequest(
+        name="tenant_role",
+        description="Tenant role override.",
+        body="Tenant-specific role.",
+    )
+
+    result = await create_prompt_block(request, current_user=_user())
+
+    assert result["name"] == "tenant_role"
+    assert result["body"] == "Tenant-specific role."
+    assert fake_db.rows["tenant_role"].body == "Tenant-specific role."
+
+
+@pytest.mark.asyncio
+async def test_create_code_managed_static_prompt_block_defaults_to_registry_metadata(fake_db):
+    static_block(
+        "tenant_role",
+        "Code default role.",
+        agents=["MainAgent"],
+        description="Code role",
+        order=20,
+    )
+    request = PromptBlockCreateRequest(
+        name="tenant_role",
+        body="Tenant-specific role.",
+    )
+
+    result = await create_prompt_block(request, current_user=_user())
+
+    assert result["description"] == "Code role"
+    assert result["agents"] == ["MainAgent"]
+    assert result["order"] == 20
+    assert result["body"] == "Tenant-specific role."
+
+
+@pytest.mark.asyncio
 async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -279,6 +351,53 @@ async def test_get_static_db_prompt_block_includes_body(fake_db):
 
     assert result["name"] == "account_guidance"
     assert result["body"] == "Prioritize renewal risk."
+
+
+@pytest.mark.asyncio
+async def test_get_code_managed_static_prompt_block_uses_tenant_override_body(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Tenant-specific role.",
+    )
+
+    result = await get_prompt_block("tenant_role", _current_user=_user())
+
+    assert result["name"] == "tenant_role"
+    assert result["body"] == "Tenant-specific role."
+    assert result["description"] == ""
+
+
+@pytest.mark.asyncio
+async def test_update_code_managed_static_prompt_block_updates_tenant_override(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Initial tenant role.",
+    )
+
+    result = await update_prompt_block(
+        "tenant_role",
+        PromptBlockUpdateRequest(body="Updated tenant role."),
+        current_user=_user(),
+    )
+
+    assert result["body"] == "Updated tenant role."
+    assert fake_db.rows["tenant_role"].body == "Updated tenant role."
+
+
+@pytest.mark.asyncio
+async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Tenant-specific role.",
+    )
+
+    result = await delete_prompt_block("tenant_role", _current_user=_user())
+
+    assert result == {"deleted": True, "name": "tenant_role"}
+    assert "tenant_role" not in fake_db.rows
 
 
 @pytest.mark.asyncio

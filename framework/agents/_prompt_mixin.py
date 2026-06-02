@@ -20,8 +20,13 @@ from framework.personalization import (
     response_preference_lines,
 )
 from framework.prompts import PromptBuilder, build_prompt
+from framework.prompts.agent_blocks import (
+    filter_agent_static_block_ids,
+    get_agent_blocks_with_overrides,
+    get_agent_static_content_overrides,
+)
 from framework.prompts.configuration import static_block_ids_with_custom_instructions
-from framework.prompts.db_blocks import dynamic_prompt_block_overrides, load_db_prompt_blocks
+from framework.prompts.db_blocks import load_db_prompt_blocks, registered_prompt_block_overrides
 from framework.prompts.runtime_blocks import (
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_registered_prompt_block_groups_to_request_context,
@@ -34,6 +39,13 @@ from framework.utils.datetime_utils import format_datetime_block
 logger = get_logger()
 
 _SNAPSHOT_MISSING = object()
+
+
+def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
+    return any(
+        isinstance(override, dict) and override.get("type") == "static"
+        for override in (prompt_block_overrides or {}).values()
+    )
 
 
 class PromptMixin:
@@ -63,7 +75,12 @@ class PromptMixin:
 
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
 
-    def _build_configured_system_prompt(self, prompt_config: dict[str, Any]) -> str | None:
+    def _build_configured_system_prompt(
+        self,
+        prompt_config: dict[str, Any],
+        *,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
         static_block_ids = prompt_config.get("static_block_ids")
         if not isinstance(static_block_ids, list):
@@ -75,16 +92,18 @@ class PromptMixin:
         elif isinstance(self.config.custom_instructions, str):
             custom_instruction_text = self.config.custom_instructions
         static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instruction_text)
+        static_block_ids = filter_agent_static_block_ids(self.name, static_block_ids, prompt_block_overrides)
+        static_overrides = get_agent_static_content_overrides(self.name, prompt_block_overrides)
 
         # Cache only on fields that affect the static base prompt; dynamic
         # block selections are rendered separately per request.
-        cache_key = json.dumps(
-            {
-                "custom_instructions": custom_instruction_text,
-                "static_block_ids": static_block_ids,
-            },
-            sort_keys=True,
-        )
+        cache_key_payload: dict[str, Any] = {
+            "custom_instructions": custom_instruction_text,
+            "static_block_ids": static_block_ids,
+        }
+        if static_overrides:
+            cache_key_payload["static_content_overrides"] = static_overrides
+        cache_key = json.dumps(cache_key_payload, sort_keys=True)
         now = time.monotonic()
         cached = self._configured_prompt_cache.get(cache_key)
         if cached is not None:
@@ -98,7 +117,12 @@ class PromptMixin:
 
         try:
             builder = PromptBuilder(self.name)
-            builder.set_enabled_blocks(static_block_ids)
+            if prompt_block_overrides:
+                builder.set_enabled_blocks(static_block_ids, allow_missing_known_blocks=True)
+            else:
+                builder.set_enabled_blocks(static_block_ids)
+            if static_overrides:
+                builder.set_block_contents(static_overrides)
 
             if custom_instruction_text is not None:
                 builder.set_custom_instructions(custom_instruction_text)
@@ -110,6 +134,25 @@ class PromptMixin:
             return result.prompt
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
+            return None
+
+    def _build_default_system_prompt_with_overrides(
+        self,
+        prompt_block_overrides: dict[str, dict[str, Any]] | None,
+    ) -> str | None:
+        if not _has_static_prompt_block_overrides(prompt_block_overrides):
+            return None
+        static_overrides = get_agent_static_content_overrides(self.name, prompt_block_overrides)
+        try:
+            static_block_ids = get_agent_blocks_with_overrides(self.name, prompt_block_overrides)
+            return build_prompt(
+                blocks=static_block_ids,
+                agent_name=self.name,
+                custom_instructions=self.config.custom_instructions,
+                block_overrides={block_id: {"content": content} for block_id, content in static_overrides.items()},
+            ).prompt
+        except (ValueError, TypeError, RuntimeError) as e:
+            logger.warning(f"Failed to build default system prompt overrides for '{self.name}': {e}")
             return None
 
     def _build_system_messages(self, *, request_context: RuntimeContext | None) -> list[dict[str, Any]]:
@@ -125,14 +168,23 @@ class PromptMixin:
         Layer 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
-        configured_prompt = self._build_configured_system_prompt(prompt_config) if prompt_config else None
+        prompt_block_overrides = request_context.prompt_block_overrides if request_context is not None else None
+        configured_prompt = (
+            self._build_configured_system_prompt(
+                prompt_config,
+                prompt_block_overrides=prompt_block_overrides,
+            )
+            if prompt_config
+            else None
+        )
         system_prompt_override = request_context.system_prompt_override if request_context is not None else None
         if isinstance(system_prompt_override, str):
             base_prompt = system_prompt_override
         elif configured_prompt is not None:
             base_prompt = configured_prompt
         else:
-            base_prompt = self.system_prompt
+            default_prompt = self._build_default_system_prompt_with_overrides(prompt_block_overrides)
+            base_prompt = default_prompt if default_prompt is not None else self.system_prompt
 
         parts: list[str] = [base_prompt] if base_prompt.strip() else []
 
@@ -243,8 +295,9 @@ class PromptMixin:
                 if db_prompt_blocks:
                     agent_prompt_block_overrides = {
                         **prompt_block_overrides,
-                        **dynamic_prompt_block_overrides(db_prompt_blocks),
+                        **registered_prompt_block_overrides(db_prompt_blocks),
                     }
+                    ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
             session_block_names = configured_dynamic_block_names(
                 self.name,
                 prompt_config,

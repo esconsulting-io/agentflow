@@ -8,7 +8,13 @@ import pytest
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import PromptBlockData
 from framework.prompts import db_blocks
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_is_preloadable
+from framework.prompts.block_registry import (
+    PromptBlockRegistration,
+    PromptBlockRegistry,
+    prompt_block_is_preloadable,
+    prompt_block_registry,
+    static_block,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -81,6 +87,58 @@ def test_filter_db_prompt_blocks_for_agent_preserves_dynamic_overrides():
         rows[3],
     ]
     assert db_blocks.filter_db_prompt_blocks_for_agent(rows, "Agent") == [rows[2]]
+
+
+def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_block():
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        static_block("tenant_role", "Code default role.", agents=["Agent"])
+        static_block("disabled_role", "Code disabled role.", agents=["Agent"])
+        rows = [
+            {
+                "name": "tenant_role",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Tenant-specific role.",
+                "enabled": True,
+            },
+            {
+                "name": "extra_context",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Extra context.",
+                "enabled": True,
+            },
+            {
+                "name": "disabled_role",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Tenant disabled role.",
+                "enabled": False,
+            },
+        ]
+
+        assert db_blocks.registered_prompt_block_overrides(rows) == {
+            "tenant_role": {
+                "name": "tenant_role",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Tenant-specific role.",
+                "enabled": True,
+                "content": "Tenant-specific role.",
+            },
+            "disabled_role": {
+                "name": "disabled_role",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Tenant disabled role.",
+                "enabled": False,
+                "content": "Tenant disabled role.",
+            },
+        }
+        assert db_blocks.runtime_db_prompt_blocks(rows) == [rows[1]]
+    finally:
+        prompt_block_registry._blocks = snapshot
 
 
 @pytest.mark.asyncio

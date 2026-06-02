@@ -100,6 +100,49 @@ def dynamic_prompt_block_overrides(blocks: list[dict[str, Any]] | None) -> dict[
     }
 
 
+def registered_prompt_block_overrides(blocks: list[dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    """Return DB rows that override code-registered prompt blocks.
+
+    Dynamic rows override metadata for local builders. Static rows with the
+    same name as a code-registered static block override that block's body for
+    the current tenant instead of rendering as an extra runtime block.
+    """
+    overrides: dict[str, dict[str, Any]] = {}
+    for block in blocks or []:
+        if not isinstance(block, dict):
+            continue
+        name = block.get("name")
+        if not isinstance(name, str):
+            continue
+        reg = prompt_block_registry.get_block(name)
+        if reg is None:
+            continue
+        block_type = block.get("type")
+        if block_type == "dynamic" and reg.block_type == "dynamic":
+            overrides[name] = block
+            continue
+        body = block.get("body")
+        if block_type == "static" and reg.block_type == "static":
+            override = dict(block)
+            if isinstance(body, str):
+                override["content"] = body
+            overrides[name] = override
+    return overrides
+
+
+def runtime_db_prompt_blocks(blocks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Return DB prompt blocks that should render as runtime additions."""
+    runtime_blocks: list[dict[str, Any]] = []
+    for block in blocks or []:
+        if not isinstance(block, dict):
+            continue
+        name = block.get("name")
+        if isinstance(name, str) and prompt_block_registry.get_block(name) is not None:
+            continue
+        runtime_blocks.append(block)
+    return runtime_blocks
+
+
 async def build_registered_prompt_blocks(
     agent_name: str,
     *,
@@ -151,4 +194,6 @@ __all__ = [
     "filter_db_prompt_blocks_for_agent",
     "load_db_prompt_blocks",
     "prompt_block_data_to_dict",
+    "registered_prompt_block_overrides",
+    "runtime_db_prompt_blocks",
 ]

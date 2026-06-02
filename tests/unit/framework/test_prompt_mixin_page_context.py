@@ -19,6 +19,7 @@ The split routes ``page`` to the per-turn runtime context layer
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -419,6 +420,112 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
     assert prepared.user_prompt_reminder_blocks == [
         "<retargeted_context>\nchild context\n</retargeted_context>",
     ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides(monkeypatch):
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        static_block("child_role", "Code child role.", agents=["PromptAgent"])
+        load_db_prompt_blocks = AsyncMock(
+            return_value=[
+                {
+                    "name": "child_role",
+                    "type": "static",
+                    "enabled": True,
+                    "agents": ["PromptAgent"],
+                    "body": "Tenant child role.",
+                }
+            ]
+        )
+        monkeypatch.setattr(
+            "framework.agents._prompt_mixin.load_db_prompt_blocks",
+            load_db_prompt_blocks,
+        )
+
+        host = _MixinHost()
+        host.role = ExecutionType.SUB_AGENT
+        host.config = SimpleNamespace(
+            custom_instructions=None,
+            max_turns=None,
+            model_fields_set=set(),
+            style=None,
+            system_prompt=None,
+            verbosity=None,
+            voice=None,
+        )
+        prepared = await host._prepare_request_context(
+            RuntimeContext(),
+            ExecutionContext(call_id="call-1"),
+        )
+        messages = host._build_system_messages(request_context=prepared)
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    load_db_prompt_blocks.assert_awaited_once_with(
+        "PromptAgent",
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    assert prepared.prompt_block_overrides["child_role"]["content"] == "Tenant child role."
+    assert "Tenant child role." in messages[0]["content"]
+    assert "Code child role." not in messages[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_override(monkeypatch):
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        static_block("child_role", "Code child role.", agents=["PromptAgent"])
+        load_db_prompt_blocks = AsyncMock(
+            return_value=[
+                {
+                    "name": "child_role",
+                    "type": "static",
+                    "enabled": False,
+                    "agents": ["PromptAgent"],
+                    "body": "Tenant child role.",
+                }
+            ]
+        )
+        monkeypatch.setattr(
+            "framework.agents._prompt_mixin.load_db_prompt_blocks",
+            load_db_prompt_blocks,
+        )
+
+        host = _MixinHost()
+        host.role = ExecutionType.SUB_AGENT
+        host.config = SimpleNamespace(
+            custom_instructions=None,
+            max_turns=None,
+            model_fields_set=set(),
+            style=None,
+            system_prompt=None,
+            verbosity=None,
+            voice=None,
+        )
+        prepared = await host._prepare_request_context(
+            RuntimeContext(),
+            ExecutionContext(call_id="call-1"),
+        )
+        messages = host._build_system_messages(request_context=prepared)
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    load_db_prompt_blocks.assert_awaited_once_with(
+        "PromptAgent",
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    assert prepared.prompt_block_overrides["child_role"]["enabled"] is False
+    assert "Tenant child role." not in messages[0]["content"]
+    assert "Code child role." not in messages[0]["content"]
 
 
 # ---------------------------------------------------------------------------

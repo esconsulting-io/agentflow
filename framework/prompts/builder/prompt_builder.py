@@ -20,7 +20,12 @@ import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.agent_blocks import get_agent_blocks, list_agents
+from framework.prompts.agent_blocks import (
+    filter_agent_static_block_ids,
+    get_agent_blocks,
+    get_agent_static_content_overrides,
+    list_agents,
+)
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import (
@@ -29,13 +34,13 @@ from framework.prompts.configuration import (
     static_block_ids_with_custom_instructions,
 )
 from framework.prompts.metadata_overrides import (
-    DYNAMIC_METADATA_OVERRIDE_FIELDS,
+    PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS,
     effective_prompt_block_override,
     prompt_block_enabled,
     prompt_block_targets_agent,
 )
 from framework.prompts.models import PromptBlock, PromptResult
-from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
+from framework.prompts.runtime_blocks import get_configurable_dynamic_block_ids, get_default_dynamic_block_ids
 
 logger = get_logger()
 
@@ -127,13 +132,16 @@ def _custom_instructions_prompt_block() -> PromptBlock:
     )
 
 
-def _apply_dynamic_metadata_override(
+def _apply_prompt_block_override(
     block: PromptBlock,
     override: Mapping[str, Any] | None,
 ) -> PromptBlock:
-    if block.block_type != "dynamic" or not isinstance(override, Mapping):
+    if not isinstance(override, Mapping):
         return block
-    updates = {field: override[field] for field in DYNAMIC_METADATA_OVERRIDE_FIELDS if field in override}
+    updates = {field: override[field] for field in PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS if field in override}
+    if block.block_type == "static" and isinstance(override.get("content"), str):
+        updates["content"] = override["content"]
+        updates["body"] = override["content"]
     return block.model_copy(update=updates) if updates else block
 
 
@@ -160,7 +168,7 @@ def list_available_blocks(
             or not prompt_block_targets_agent(reg, agent_name, override)
         ):
             continue
-        blocks.append(_apply_dynamic_metadata_override(_reg_to_prompt_block(reg), override))
+        blocks.append(_apply_prompt_block_override(_reg_to_prompt_block(reg), override))
     blocks.append(_custom_instructions_prompt_block())
     return sorted(blocks, key=_prompt_block_sort_key)
 
@@ -193,10 +201,18 @@ def build_prompt_preview(
     agent_name: str,
     static_block_ids: list[str],
     custom_instructions: str | None = None,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a prompt preview for the frontend."""
     builder = PromptBuilder(agent_name)
-    builder.set_enabled_blocks(static_block_ids_with_custom_instructions(static_block_ids, custom_instructions))
+    selected_static_block_ids = filter_agent_static_block_ids(
+        agent_name,
+        static_block_ids_with_custom_instructions(static_block_ids, custom_instructions),
+        prompt_block_overrides,
+    )
+    builder.set_enabled_blocks(selected_static_block_ids, allow_missing_known_blocks=bool(prompt_block_overrides))
+    if prompt_block_overrides:
+        builder.set_block_contents(get_agent_static_content_overrides(agent_name, prompt_block_overrides))
 
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
@@ -239,17 +255,21 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
 
     static_block_ids = normalize_prompt_block_ids(blocks_config.get("static_block_ids", []))
     dynamic_block_ids = normalize_prompt_block_ids(blocks_config.get("dynamic_block_ids", []))
+    prompt_block_overrides = blocks_config.get("prompt_block_overrides")
+    effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None
     allowed_static_block_ids = {
-        reg.name
-        for reg in prompt_block_registry.list(agent_name, block_type="static", renderable_only=True)
-        if reg.configurable
+        block.id
+        for block in list_available_blocks(
+            agent_name,
+            prompt_block_overrides=effective_prompt_block_overrides,
+        )
+        if block.block_type == "static"
     }
     allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
-    prompt_block_overrides = blocks_config.get("prompt_block_overrides")
     allowed_dynamic_block_ids = set(
-        get_default_dynamic_block_ids(
+        get_configurable_dynamic_block_ids(
             agent_name,
-            prompt_block_overrides=prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None,
+            prompt_block_overrides=effective_prompt_block_overrides,
         )
     )
 
@@ -292,8 +312,12 @@ def get_block_details(
 
     details = block_metadata.model_dump()
     reg = prompt_block_registry.get_block(block_id)
-    details["body"] = reg.body if reg and reg.body is not None else ""
-    details["content"] = prompt_block_registry.render_block_sync(block_id) or ""
+    if block_metadata.block_type == "static":
+        details["body"] = block_metadata.body
+        details["content"] = block_metadata.content
+    else:
+        details["body"] = reg.body if reg and reg.body is not None else ""
+        details["content"] = prompt_block_registry.render_block_sync(block_id) or ""
     details["is_dynamic"] = block_metadata.is_dynamic
     return details
 

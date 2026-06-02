@@ -120,9 +120,10 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
-    dynamic_prompt_block_overrides,
     filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
+    registered_prompt_block_overrides,
+    runtime_db_prompt_blocks,
 )
 from framework.prompts.runtime_blocks import (
     add_system_blocks_to_request_context,
@@ -1523,11 +1524,11 @@ async def _prepare_agent_chat_run(
     )
     if request.memory_policy:
         request_context.set_memory_policy(request.memory_policy.model_dump())
-    prompt_block_overrides = dynamic_prompt_block_overrides(all_db_prompt_blocks)
+    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
 
-    prompt_block_payloads = list(db_prompt_blocks or [])
+    prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
     if request.prompt_blocks:
         prompt_block_payloads.extend(
             await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
