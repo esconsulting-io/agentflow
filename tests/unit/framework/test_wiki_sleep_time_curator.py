@@ -55,10 +55,15 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
         patch("framework.wiki.sleep_time_curator.list_wiki_page_summaries", new=AsyncMock(return_value=[])),
         patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
         patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch(
+            "framework.services.conversation_service.ConversationService.add_system_event_part",
+            new=AsyncMock(),
+        ) as event_mock,
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
+            conversation_id="conv-1",
             user_id="u1",
             conversation_text="user: stable acme policy",
             outcome=outcomes.append,
@@ -70,6 +75,19 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
         "# Acme\n\nDecision: use the new onboarding policy.",
         expected_updated_at=None,
     )
+    event_mock.assert_awaited_once()
+    event_kwargs = event_mock.await_args.kwargs
+    assert event_kwargs["conversation_id"] == "conv-1"
+    assert event_kwargs["part_id"].startswith("wiki_update_")
+    assert event_kwargs["extra_metadata"] == {
+        "trigger_type": "wiki_update",
+        "trigger_display": "Created Wiki page projects/acme.md",
+        "show_in_timeline": True,
+        "wiki_path": "projects/acme.md",
+        "wiki_action": "create",
+    }
+    assert "<wiki_updated" in event_kwargs["content"]
+    assert 'path="projects/acme.md"' in event_kwargs["content"]
     assert outcomes == ["wiki_updated"]
 
 
@@ -99,10 +117,15 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
         ),
         patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
         patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch(
+            "framework.services.conversation_service.ConversationService.add_system_event_part",
+            new=AsyncMock(),
+        ),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
+            conversation_id="conv-1",
             user_id="u1",
             conversation_text="user: expand pilot",
             outcome=lambda *_a, **_k: None,
@@ -136,7 +159,12 @@ async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(mon
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
-        await run_sleep_time_wiki_curation(user_id="u1", conversation_text="user: maybe", outcome=outcomes.append)
+        await run_sleep_time_wiki_curation(
+            conversation_id="conv-1",
+            user_id="u1",
+            conversation_text="user: maybe",
+            outcome=outcomes.append,
+        )
 
     get_page_mock.assert_not_awaited()
     upsert_mock.assert_not_awaited()

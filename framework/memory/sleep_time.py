@@ -70,7 +70,10 @@ def _lru_touch(od: OrderedDict, key: str, value: Any) -> None:
 
 
 CREATION_DELAY_SECONDS = 30
-MIN_NEW_PARTS = 4
+# One completed user/assistant turn should be enough to review. The debounce,
+# supersession check, and last-substantive-count checkpoint still keep this
+# from firing repeatedly on the same transcript slice.
+MIN_NEW_PARTS = 2
 
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
@@ -406,6 +409,7 @@ def schedule_memory_creation(
             conversation_text = _format_parts(parts)
 
             if memory_suppressed:
+                await _set_last_creation_count(conversation_id, substantive_count)
                 _outcome("skipped_suppressed")
             elif agent_id:
                 await _create_with_agent_scope(
@@ -427,6 +431,7 @@ def schedule_memory_creation(
                 )
 
             await _run_wiki_curation(
+                conversation_id=conversation_id,
                 user_id=user_id,
                 conversation_text=conversation_text,
                 outcome=_outcome,
@@ -575,13 +580,19 @@ def _section_from_block(
 
 async def _run_wiki_curation(
     *,
+    conversation_id: str,
     user_id: str,
     conversation_text: str,
     outcome: Any,
 ) -> None:
     from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
-    await run_sleep_time_wiki_curation(user_id=user_id, conversation_text=conversation_text, outcome=outcome)
+    await run_sleep_time_wiki_curation(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        conversation_text=conversation_text,
+        outcome=outcome,
+    )
 
 
 async def _create_user_only(

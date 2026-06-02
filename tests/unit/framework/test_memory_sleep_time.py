@@ -255,8 +255,40 @@ async def test_schedule_invokes_wiki_curation_after_memory_review(monkeypatch):
         await captured[0]
 
     wiki_mock.assert_awaited_once()
+    assert wiki_mock.await_args.kwargs["conversation_id"] == "conv-wiki"
     assert wiki_mock.await_args.kwargs["user_id"] == "u1"
     assert "msg 0" in wiki_mock.await_args.kwargs["conversation_text"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_reviews_after_one_completed_turn(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    wiki_mock = AsyncMock()
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_mock)
+
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    async def _fake_get_block(user_id, block_type, *, scope="user", agent_id=None):  # noqa: ARG001
+        return _block("old core" if block_type == "core" else "- old archival")
+
+    llm_mock = AsyncMock(return_value=_llm_response({"unchanged": True, "core": "", "archival": ""}))
+
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.get_memory_block", new=_fake_get_block),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
+        schedule_memory_creation("conv-one-turn", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    llm_mock.assert_awaited_once()
+    wiki_mock.assert_awaited_once()
+    assert _last_creation_count["conv-one-turn"] == 2
 
 
 @pytest.mark.asyncio
@@ -277,6 +309,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
         await captured[0]
 
     wiki_mock.assert_awaited_once()
+    assert _last_creation_count["conv-suppressed-wiki"] == 6
     assert "conv-suppressed-wiki" not in _suppressed_conversations
 
 

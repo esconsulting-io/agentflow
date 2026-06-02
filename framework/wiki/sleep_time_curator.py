@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import hashlib
 import json
 import logging
 
@@ -10,6 +11,8 @@ from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
 from framework.llm.response_formats import strict_json_schema
+from framework.logging.enhanced_logger import get_logger
+from framework.prompts.system_context import system_event_block
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
     get_wiki_page,
@@ -17,6 +20,8 @@ from framework.wiki.wiki_service import (
     upsert_wiki_page,
     validate_wiki_page_path,
 )
+
+logger = get_logger()
 
 MAX_WIKI_CURATOR_PATHS = 40
 MAX_WIKI_CURATOR_PAGE_CHARS = 6000
@@ -123,8 +128,45 @@ async def _call_json_llm(prompt: str, schema: dict, *, max_tokens: int) -> dict 
     return payload if isinstance(payload, dict) else None
 
 
+def _wiki_update_part_id(conversation_id: str, path: str) -> str:
+    digest = hashlib.sha256(f"{conversation_id}:{path}".encode()).hexdigest()[:20]
+    return f"wiki_update_{digest}"
+
+
+async def _record_wiki_update_event(*, conversation_id: str, path: str, action: str) -> None:
+    """Best-effort timeline signal for automatic Wiki writes."""
+    from framework.services.conversation_service import ConversationService
+
+    display_action = "Created" if action == "create" else "Updated"
+    trigger_display = f"{display_action} Wiki page {path}"
+    try:
+        await ConversationService.add_system_event_part(
+            conversation_id=conversation_id,
+            content=system_event_block(
+                "wiki_updated",
+                trigger_display,
+                {"path": path, "action": action},
+            ),
+            part_id=_wiki_update_part_id(conversation_id, path),
+            extra_metadata={
+                "trigger_type": "wiki_update",
+                "trigger_display": trigger_display,
+                "show_in_timeline": True,
+                "wiki_path": path,
+                "wiki_action": action,
+            },
+        )
+    except (RuntimeError, ValueError, OSError) as e:
+        logger.warning(
+            f"Failed to record Wiki update event for {conversation_id}:{path}: {e}",
+            event="wiki_update_event_write_failed",
+            data={"conversation_id": conversation_id, "path": path, "action": action, "error": str(e)},
+        )
+
+
 async def run_sleep_time_wiki_curation(
     *,
+    conversation_id: str,
     user_id: str,
     conversation_text: str,
     outcome: Callable[..., None],
@@ -192,6 +234,7 @@ async def run_sleep_time_wiki_curation(
             content,
             expected_updated_at=current.updated_at if current else None,
         )
+        await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")
     except (ValueError, TypeError, RuntimeError, json.JSONDecodeError) as e:
         outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))
