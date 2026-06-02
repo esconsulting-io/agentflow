@@ -9,12 +9,12 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0079_retire_jedi_council_artifact"
-down_revision = "0078_backfill_invalid_gpt55_mini_models"
+down_revision = "0079_normalize_scheduled_task_artifact_state"
 branch_labels = None
 depends_on = None
 
 _OLD_TYPE = "jedi_council_debate"
-_NEW_TYPE = "model_council_debate"
+_NEW_TYPE = "model_council"
 _OLD_TOOL = "jedi_council"
 _NEW_TOOL = "model_council"
 

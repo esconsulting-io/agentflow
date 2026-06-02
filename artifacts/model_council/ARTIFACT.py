@@ -4,7 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    artifact_type="model_council_debate",
+    artifact_type="model_council",
     label="Model Council",
     icon="chats",
     default_status="Complete",

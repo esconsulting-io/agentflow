@@ -1,4 +1,4 @@
-"""Unit tests for the model_ballot tool."""
+"""Unit tests for the model_election tool."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from framework.services.artifact_service import ArtifactService
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-_CONV_ID = "conv_test_ballot"
-_MSG_ID = "msg_test_ballot"
-_CALL_ID = "call_test_ballot"
+_CONV_ID = "conv_test_election"
+_MSG_ID = "msg_test_election"
+_CALL_ID = "call_test_election"
 _TENANT = "tenant_test"
-_ART_ID = "art_ballot123"
+_ART_ID = "art_election123"
 
 _KWARGS: dict[str, Any] = {
     "conversation_id": _CONV_ID,
@@ -32,7 +32,7 @@ def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
     return ArtifactData(
         id=_ART_ID,
         conversation_id=_CONV_ID,
-        artifact_type="model_ballot",
+        artifact_type="model_election",
         content=content or {},
         state={"stream_status": "in_progress"},
     )
@@ -54,7 +54,7 @@ def _mock_llm_service(casting_payload: dict[str, Any], votes: list[Any]) -> Simp
         format_name = response_format.get("json_schema", {}).get("name")
         if format_name == "model_council_cast":
             return _json_response(casting_payload)
-        if format_name == "model_ballot_vote":
+        if format_name == "model_election_vote":
             if not remaining_votes:
                 raise AssertionError("unexpected extra vote request")
             return _json_response({"vote": remaining_votes.pop(0)})
@@ -64,11 +64,11 @@ def _mock_llm_service(casting_payload: dict[str, Any], votes: list[Any]) -> Simp
 
 
 async def _run_tool(**overrides) -> list[dict[str, Any]]:
-    from tools.internal.model_ballot import model_ballot
+    from tools.internal.model_election import model_election
 
     kwargs = {**_KWARGS, **overrides.pop("kwargs", {})}
     results = []
-    async for item in model_ballot(**overrides, **kwargs):
+    async for item in model_election(**overrides, **kwargs):
         if hasattr(item, "model_dump"):
             item = item.model_dump()
         results.append(item)
@@ -107,7 +107,7 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=created_artifact),
         patch(
-            "tools.internal.model_ballot.ServiceRegistry.get",
+            "tools.internal.model_election.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["Ship", "Ship"]),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
@@ -121,13 +121,13 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
             rounds=1,
         )
 
-    from tools.internal.model_ballot import model_ballot
+    from tools.internal.model_election import model_election
 
-    assert model_ballot.get().show_in_panel is True
+    assert model_election.get().show_in_panel is True
     final = results[-1]
-    assert final["type"] == "model_ballot_result"
-    assert final["artifact_type"] == "model_ballot"
-    assert final["answer"] == "Model Ballot result: Ship. Tally: Ship: 2, Wait: 0"
+    assert final["type"] == "model_election_result"
+    assert final["artifact_type"] == "model_election"
+    assert final["answer"] == "Model Election result: Ship. Tally: Ship: 2, Wait: 0"
     assert final["tally"] == {
         "total_ballots": 2,
         "cast_ballots": 2,
@@ -159,7 +159,7 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
 
 
 async def test_true_false_uses_canonical_options_without_options_arg():
-    from tools.internal.model_ballot import _require_options
+    from tools.internal.model_election import _require_options
 
     assert _require_options("true_false", None) == ["True", "False"]
     assert _require_options("single_choice", ["A", "B"]) == ["A", "B"]
@@ -192,7 +192,7 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "tools.internal.model_ballot.ServiceRegistry.get",
+            "tools.internal.model_election.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["Invalid option"] * 6),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
@@ -207,7 +207,7 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
         )
 
     final = results[-1]
-    assert final["type"] == "model_ballot_error"
+    assert final["type"] == "model_election_error"
     assert "no panelist cast a valid vote" in final["error"]
     error_delta = [result for result in results if result.get("type") == "artifact_result_delta"][-1]
     assert error_delta["state"]["stream_status"] == "error"
@@ -216,16 +216,16 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
 
 
 async def test_multi_choice_vote_validation_rejects_duplicate_option():
-    from tools.internal.model_ballot import _validate_vote_payload
+    from tools.internal.model_election import _validate_vote_payload
 
     with pytest.raises(ValueError, match="duplicate"):
         _validate_vote_payload({"vote": ["A", "A"]}, "multi_choice", ["A", "B"])
 
 
 async def test_tool_schema_describes_ballot_controls():
-    from tools.internal.model_ballot import model_ballot
+    from tools.internal.model_election import model_election
 
-    schema = model_ballot.get().args_schema.model_json_schema()
+    schema = model_election.get().args_schema.model_json_schema()
     properties = schema["properties"]
     assert properties["ballot_type"]["description"].startswith("Answer contract")
     assert "required" in properties["options"]["description"].lower()

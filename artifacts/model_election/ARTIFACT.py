@@ -4,17 +4,17 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    artifact_type="model_ballot",
-    label="Model Ballot",
+    artifact_type="model_election",
+    label="Model Election",
     icon="check_circle",
     default_status="Complete",
     in_progress_status="Voting",
     auto_open="on_output",
     supports_streaming=False,
-    description="A deliberated multi-LLM vote with final tally from the Model Ballot tool.",
+    description="A deliberated multi-LLM vote with final tally from the Model Election tool.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    # Tool-driven artifact. Content is written by the model_ballot tool as it
+    # Tool-driven artifact. Content is written by the model_election tool as it
     # casts the panel, streams deliberation turns, collects votes, and tallies.
     raw_question = content.get("question")
     question = raw_question.strip() if isinstance(raw_question, str) and raw_question.strip() else None
@@ -30,7 +30,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     subtitle = f"Winner: {winner_text}" if winner_text else (f"Phase: {phase}" if phase else None)
 
     return {
-        "title": question or "Model ballot",
+        "title": question or "Model Election",
         "subtitle": subtitle,
         "question": question,
         "ballot_type": ballot_type if isinstance(ballot_type, str) else None,

@@ -3,7 +3,7 @@ Model Council — a bounded multi-LLM debate tool.
 
 Convenes N council members (each a fresh ``ModelCouncilAgent`` sub-agent instance with its
 own persona + model) to deliberate on a user question, then synthesizes their
-transcript into a single well-reasoned answer. Produces a ``model_council_debate``
+transcript into a single well-reasoned answer. Produces a ``model_council``
 artifact that streams into the right-side canvas panel.
 
 Shape of a single invocation:
@@ -85,7 +85,7 @@ from tools.internal._model_panel_artifacts import (
 
 logger = get_logger()
 
-_ARTIFACT_TYPE = "model_council_debate"
+_ARTIFACT_TYPE = "model_council"
 
 # Bounds — protect against runaway LLM costs from over-eager parameters.
 _COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX = 2, 5
@@ -315,7 +315,7 @@ async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id
         content,
         message_id,
         event_prefix="model_council",
-        artifact_label="model_council_debate",
+        artifact_label="model_council",
     )
 
 
@@ -325,7 +325,7 @@ async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: 
         content,
         message_id,
         event_prefix="model_council",
-        artifact_label="model_council_debate",
+        artifact_label="model_council",
     )
 
 

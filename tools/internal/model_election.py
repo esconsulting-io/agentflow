@@ -1,4 +1,4 @@
-"""Model Ballot — a bounded multi-LLM deliberation and vote tool."""
+"""Model Election — a bounded multi-LLM deliberation and vote tool."""
 
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.tools.progress import ArtifactProgress
-from tools.internal._model_ballot_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_council_personas import CAST_ASSEMBLED_TEMPLATE, DELIBERATION_STYLES
+from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
     mark_model_panel_complete,
     mark_model_panel_state,
@@ -39,9 +39,9 @@ from tools.internal.model_council import (
     _run_visible_member_turn,
 )
 
-_ARTIFACT_TYPE = "model_ballot"
-_TOOL_NAME = "model_ballot"
-_EVENT_PREFIX = "model_ballot"
+_ARTIFACT_TYPE = "model_election"
+_TOOL_NAME = "model_election"
+_EVENT_PREFIX = "model_election"
 
 _COUNCIL_SIZE_MIN, _COUNCIL_SIZE_MAX = 2, 5
 _ROUNDS_MIN, _ROUNDS_MAX = 1, 4
@@ -190,11 +190,11 @@ def _require_options(ballot_type: str, options: tuple[str, ...] | list[str] | No
     return clean
 
 
-def _model_ballot_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
+def _model_election_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
     return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, **extra)
 
 
-def _model_ballot_result_delta(
+def _model_election_result_delta(
     artifact_id: str,
     content: dict[str, Any],
     *,
@@ -436,16 +436,16 @@ def _format_answer(tally: dict[str, Any]) -> str:
     option_counts = tally.get("options") or []
     counts_text = ", ".join(f"{item['option']}: {item['votes']}" for item in option_counts if isinstance(item, dict))
     if not winners:
-        return f"Model Ballot result: no valid votes were cast. Tally: {counts_text}"
+        return f"Model Election result: no valid votes were cast. Tally: {counts_text}"
     if len(winners) == 1:
-        return f"Model Ballot result: {winners[0]}. Tally: {counts_text}"
-    return f"Model Ballot result: tie between {', '.join(winners)}. Tally: {counts_text}"
+        return f"Model Election result: {winners[0]}. Tally: {counts_text}"
+    return f"Model Election result: tie between {', '.join(winners)}. Tally: {counts_text}"
 
 
 @tool(
     agent=["MainAgent"],
     name=_TOOL_NAME,
-    label="Run a Model Ballot",
+    label="Run a Model Election",
     description=(
         "Convene a panel of diverse LLMs, each cast as a historical philosopher, mathematician, scientist, or "
         "polymath persona, to deliberate on a bounded ballot question and then cast explicit votes. Use for "
@@ -458,7 +458,7 @@ def _format_answer(tally: dict[str, Any]) -> str:
     show_in_panel=True,
     timeout=900,
 )
-async def model_ballot(
+async def model_election(
     question: str,
     ballot_type: BallotKind = "single_choice",
     options: BallotOptions = None,
@@ -470,7 +470,7 @@ async def model_ballot(
     **kwargs: Any,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
-    Convene a Model Ballot: deliberate, vote, tally.
+    Convene a Model Election: deliberate, vote, tally.
 
     Args:
         question: The ballot question. Phrase it as the panel should consider it.
@@ -511,7 +511,7 @@ async def model_ballot(
     cancellation_token = kwargs.get("cancellation_token")
 
     if not conversation_id or not message_id:
-        raise ValueError("model_ballot requires conversation_id and message_id to persist the artifact")
+        raise ValueError("model_election requires conversation_id and message_id to persist the artifact")
 
     llm_service = ServiceRegistry.get("llm_service")
     discussion_question = render_ballot_question(question, ballot_type, options_list)
@@ -545,14 +545,14 @@ async def model_ballot(
     }
 
     try:
-        yield _model_ballot_result_delta(
+        yield _model_election_result_delta(
             artifact_id,
             content,
             artifact=artifact,
             state={"stream_status": "in_progress"},
             conversation_id=conversation_id,
         )
-        yield _model_ballot_progress(artifact_id, "casting", status_label=content["status_label"])
+        yield _model_election_progress(artifact_id, "casting", status_label=content["status_label"])
 
         cast = await _cast_council(
             llm_service,
@@ -570,14 +570,14 @@ async def model_ballot(
         content["phase"] = "cast_assembled"
         content["status_label"] = CAST_ASSEMBLED_TEMPLATE.format(names=", ".join(member["name"] for member in cast))
         artifact = await _update_artifact(artifact_id, content, message_id)
-        yield _model_ballot_result_delta(
+        yield _model_election_result_delta(
             artifact_id,
             content,
             artifact=artifact,
             state={"stream_status": "in_progress"},
             conversation_id=conversation_id,
         )
-        yield _model_ballot_progress(
+        yield _model_election_progress(
             artifact_id,
             "cast_assembled",
             cast=[member["name"] for member in cast],
@@ -590,14 +590,14 @@ async def model_ballot(
                 content["phase"] = f"round_{r}"
                 content["status_label"] = _round_status(r, rounds)
                 artifact = await _update_artifact(artifact_id, content, message_id)
-                yield _model_ballot_result_delta(
+                yield _model_election_result_delta(
                     artifact_id,
                     content,
                     artifact=artifact,
                     state={"stream_status": "executing"},
                     conversation_id=conversation_id,
                 )
-                yield _model_ballot_progress(
+                yield _model_election_progress(
                     artifact_id,
                     f"round_{r}_start",
                     round=r,
@@ -624,8 +624,8 @@ async def model_ballot(
                         parent_call_id=parent_call_id,
                         cancellation_token=cancellation_token,
                         update_artifact_fn=_update_artifact,
-                        result_delta_fn=_model_ballot_result_delta,
-                        progress_fn=_model_ballot_progress,
+                        result_delta_fn=_model_election_result_delta,
+                        progress_fn=_model_election_progress,
                     ):
                         yield update
         else:
@@ -650,14 +650,14 @@ async def model_ballot(
                 content["phase"] = f"directed_turn_{turn_number}"
                 content["status_label"] = _round_status(round_num, directed_rounds)
                 artifact = await _update_artifact(artifact_id, content, message_id)
-                yield _model_ballot_result_delta(
+                yield _model_election_result_delta(
                     artifact_id,
                     content,
                     artifact=artifact,
                     state={"stream_status": "executing"},
                     conversation_id=conversation_id,
                 )
-                yield _model_ballot_progress(
+                yield _model_election_progress(
                     artifact_id,
                     f"directed_turn_{turn_number}_start",
                     round=round_num,
@@ -683,22 +683,22 @@ async def model_ballot(
                     parent_call_id=parent_call_id,
                     cancellation_token=cancellation_token,
                     update_artifact_fn=_update_artifact,
-                    result_delta_fn=_model_ballot_result_delta,
-                    progress_fn=_model_ballot_progress,
+                    result_delta_fn=_model_election_result_delta,
+                    progress_fn=_model_election_progress,
                 ):
                     yield update
 
         content["phase"] = "voting"
         content["status_label"] = BALLOT_VOTING_STATUS
         artifact = await _update_artifact(artifact_id, content, message_id)
-        yield _model_ballot_result_delta(
+        yield _model_election_result_delta(
             artifact_id,
             content,
             artifact=artifact,
             state={"stream_status": "executing"},
             conversation_id=conversation_id,
         )
-        yield _model_ballot_progress(
+        yield _model_election_progress(
             artifact_id,
             "voting",
             completed_turns=_completed_turn_count(content["turns"]),
@@ -722,14 +722,14 @@ async def model_ballot(
             content["votes"] = votes
             content["tally"] = _tally_votes(options_list, votes)
             artifact = await _update_artifact(artifact_id, content, message_id)
-            yield _model_ballot_result_delta(
+            yield _model_election_result_delta(
                 artifact_id,
                 content,
                 artifact=artifact,
                 state={"stream_status": "executing"},
                 conversation_id=conversation_id,
             )
-            yield _model_ballot_progress(
+            yield _model_election_progress(
                 artifact_id,
                 "vote_cast",
                 speaker=member["name"],
@@ -743,7 +743,7 @@ async def model_ballot(
             content["votes"] = votes
             content["tally"] = tally
             raise ToolError(
-                "Model Ballot voting failed: no panelist cast a valid vote.",
+                "Model Election voting failed: no panelist cast a valid vote.",
                 tool_name=_TOOL_NAME,
                 error_type="VOTING_EXHAUSTED",
             )
@@ -754,14 +754,14 @@ async def model_ballot(
         content["tally"] = tally
         content["answer"] = answer
         artifact = await _mark_complete(artifact_id, content, message_id)
-        yield _model_ballot_result_delta(
+        yield _model_election_result_delta(
             artifact_id,
             content,
             artifact=artifact,
             state={"stream_status": "complete"},
             conversation_id=conversation_id,
         )
-        yield _model_ballot_progress(
+        yield _model_election_progress(
             artifact_id,
             "complete",
             votes_cast=tally["cast_ballots"],
@@ -775,7 +775,7 @@ async def model_ballot(
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
         safe_error = redact_text(str(e))
         artifact = await _mark_error(artifact_id, message_id, safe_error, content)
-        yield _model_ballot_result_delta(
+        yield _model_election_result_delta(
             artifact_id,
             content,
             artifact=artifact,
@@ -784,16 +784,16 @@ async def model_ballot(
             error=safe_error,
         )
         yield {
-            "type": "model_ballot_error",
+            "type": "model_election_error",
             "artifact_id": artifact_id,
             "artifact_type": _ARTIFACT_TYPE,
             "error": safe_error,
-            "answer": f"The Model Ballot could not complete. Partial deliberation is available. Error: {safe_error}",
+            "answer": f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}",
         }
         return
 
     yield {
-        "type": "model_ballot_result",
+        "type": "model_election_result",
         "artifact_id": artifact_id,
         "artifact_type": _ARTIFACT_TYPE,
         "answer": answer,

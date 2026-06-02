@@ -39,7 +39,7 @@ def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
     return ArtifactData(
         id=_ART_ID,
         conversation_id=_CONV_ID,
-        artifact_type="model_council_debate",
+        artifact_type="model_council",
         content=content or {},
         state={"stream_status": "in_progress"},
     )
@@ -148,7 +148,7 @@ async def test_happy_path_council_size_2_rounds_1():
     # ``artifact_type`` must round-trip on the final result so ToolDisplay can
     # resolve the re-open chip on a fresh page load (when the artifact store
     # hasn't been populated by a live fetch yet).
-    assert final["artifact_type"] == "model_council_debate"
+    assert final["artifact_type"] == "model_council"
     assert final["answer"].strip() == "The Council recommends X."
     assert final["cast"] == ["Socrates", "Hypatia"]
     assert final["judgment_type"] == ["consolidated_recommendation"]
@@ -342,7 +342,7 @@ async def test_result_delta_fallback_preserves_conversation_id(monkeypatch):
     assert payload == {
         "type": "artifact_result_delta",
         "artifact_id": "art_without_helper_payload",
-        "artifact_type": "model_council_debate",
+        "artifact_type": "model_council",
         "conversation_id": _CONV_ID,
         "content": {"phase": "casting"},
         "state": {"stream_status": "in_progress"},

@@ -33,8 +33,8 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "records_table": {"object_type": "accounts", "records": []},
     "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
     "python_execution_result": {"status": "success", "stdout": "hello\n", "code_executed": "print('hello')"},
-    "model_council_debate": {"question": "Should we?", "cast": [], "turns": []},
-    "model_ballot": {
+    "model_council": {"question": "Should we?", "cast": [], "turns": []},
+    "model_election": {
         "question": "Which path should win?",
         "ballot_type": "single_choice",
         "options": ["Ship", "Wait"],

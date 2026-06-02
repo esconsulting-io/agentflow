@@ -32,8 +32,8 @@ _summarize_magazine = get_summarizer("magazine")
 _summarize_html_canvas = get_summarizer("html_canvas")
 _summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
 _summarize_podcast_episode = get_summarizer("podcast_episode")
-_summarize_model_council_debate = get_summarizer("model_council_debate")
-_summarize_model_ballot = get_summarizer("model_ballot")
+_summarize_model_council = get_summarizer("model_council")
+_summarize_model_election = get_summarizer("model_election")
 
 
 def test_inline_artifacts_do_not_auto_open_sidebar():
@@ -48,15 +48,15 @@ def test_inline_artifacts_do_not_auto_open_sidebar():
 
 
 def test_model_council_is_tool_driven_not_xml_streamed():
-    default = get_artifact_default("model_council_debate")
+    default = get_artifact_default("model_council")
 
     assert default is not None
     assert default.supports_streaming is False
     assert default.auto_open == "on_output"
 
 
-def test_model_ballot_is_tool_driven_not_xml_streamed():
-    default = get_artifact_default("model_ballot")
+def test_model_election_is_tool_driven_not_xml_streamed():
+    default = get_artifact_default("model_election")
 
     assert default is not None
     assert default.supports_streaming is False
@@ -64,7 +64,7 @@ def test_model_ballot_is_tool_driven_not_xml_streamed():
 
 
 def test_model_council_summary_reports_real_round_count_only():
-    preview = _summarize_model_council_debate(
+    preview = _summarize_model_council(
         {
             "question": "Should we migrate?",
             "rounds": 4,
@@ -85,12 +85,12 @@ def test_model_council_summary_reports_real_round_count_only():
     assert preview["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
     assert preview["council_names"] == ["Hypatia"]
 
-    malformed_preview = _summarize_model_council_debate({"question": "Should we migrate?", "rounds": True})
+    malformed_preview = _summarize_model_council({"question": "Should we migrate?", "rounds": True})
     assert malformed_preview["rounds"] is None
 
 
-def test_model_ballot_summary_reports_tally_and_votes():
-    preview = _summarize_model_ballot(
+def test_model_election_summary_reports_tally_and_votes():
+    preview = _summarize_model_election(
         {
             "question": "Which path wins?",
             "ballot_type": "single_choice",

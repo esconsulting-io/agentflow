@@ -757,7 +757,7 @@ class TestLLMFacingResult:
     the raw dict still flows into ``output_data`` for DB/event paths."""
 
     def test_strips_artifact_fields_for_listed_tools(self):
-        raw = {"artifact_id": "art_abc", "artifact_type": "model_council_debate", "answer": "ok", "rounds_run": 2}
+        raw = {"artifact_id": "art_abc", "artifact_type": "model_council", "answer": "ok", "rounds_run": 2}
         trimmed = _llm_facing_result(raw, "model_council")
         assert trimmed == {"answer": "ok", "rounds_run": 2}
         # Input dict must NOT be mutated — DB/event paths still need the full fields.

@@ -1,4 +1,4 @@
-"""Prompt builders for the Model Ballot tool."""
+"""Prompt builders for the Model Election tool."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def build_vote_prompt(
         f"YOU ARE {member['name']}.\n"
         f"YOUR ASSIGNED PERSONALITY / POV: {member['pov']}\n"
         f"YOUR DELIBERATION STYLE: {member['deliberation_style']}.\n\n"
-        "You have finished deliberating with the Model Ballot panel. Cast your final vote now.\n\n"
+        "You have finished deliberating with the Model Election panel. Cast your final vote now.\n\n"
         f"{render_ballot_question(question, ballot_type, options)}\n\n"
         "PANEL MEMBERS:\n"
         f"{_render_cast_list(cast)}\n\n"
@@ -66,7 +66,7 @@ def build_vote_response_format(ballot_type: str, options: list[str]) -> dict[str
         vote_schema = {"type": "string", "enum": options}
 
     return strict_json_schema(
-        "model_ballot_vote",
+        "model_election_vote",
         properties={"vote": vote_schema},
         required=["vote"],
     )
