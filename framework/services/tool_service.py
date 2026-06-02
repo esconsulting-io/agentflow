@@ -5,10 +5,11 @@ Tool service for managing persistent user-created tools.
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
-from typing import Any
+from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -148,6 +149,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "show_in_timeline": config.get("show_in_timeline", True),
         "show_in_panel": config.get("show_in_panel", False),
         "secure_execution": config.get("secure_execution", True),
+        "sandbox_mode": config.get("sandbox_mode", "auto"),
         "evictable": config.get("evictable", False),
         "auth": config.get("auth"),
         "supports_async": config.get("supports_async", False),
@@ -165,6 +167,8 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     tool._id = tool_data.id
     tool.version = int((tool_data.metadata or {}).get("version") or 1)
     tool.updated_at = tool_data.updated_at
+    tool.persistent_metadata = dict(tool_data.metadata or {})
+    tool.persistent_tool_type = tool_data.tool_type
     return tool
 
 
@@ -185,6 +189,7 @@ def _validate_tool_runtime_contract(
         args_schema=configuration.get("args_schema"),
         param_descriptions=configuration.get("param_descriptions"),
         secure_execution=configuration.get("secure_execution", True),
+        sandbox_mode=configuration.get("sandbox_mode", "auto"),
         execution_timeout=10.0 if execution_timeout is None else execution_timeout,
         auth=configuration.get("auth"),
         supports_async=configuration.get("supports_async", False),
@@ -215,15 +220,19 @@ class ToolService:
         args_schema: dict[str, Any] | None = None,
         param_descriptions: dict[str, str] | None = None,
         secure_execution: bool = True,
+        sandbox_mode: str = "auto",
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
         credentials: dict[str, Any] | None = None,
+        credential_requirements: list[str] | None = None,
         client_dependencies: list[str] | None = None,
         require_approval: bool = False,
         evictable: bool = False,
         auth: str | None = None,
         supports_async: bool = False,
         tool_type: str = "custom",
+        metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> ToolData:
         """Create a new user tool."""
         tool_auth = validate_tool_execution_policy(
@@ -247,9 +256,11 @@ class ToolService:
             "args_schema": args_schema,
             "param_descriptions": param_descriptions,
             "secure_execution": secure_execution,
+            "sandbox_mode": sandbox_mode,
             "execution_timeout": execution_timeout,
             "llm_usage": llm_usage,
             "credentials": _encrypt_tool_credentials(credentials),
+            "credential_requirements": credential_requirements or [],
             "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
             "evictable": evictable,
@@ -264,8 +275,15 @@ class ToolService:
             configuration=configuration,
         )
 
-        # Create tool data (agent_id stored in metadata for reference, junction table handles assignment)
-        await get_database()
+        metadata_payload = {
+            "ui_created": True,
+            "created_via": "api",
+            "created_for_agent": agent_id,
+            "version": 1,
+        }
+        metadata_payload.update(metadata or {})
+        metadata_payload["version"] = int(metadata_payload.get("version") or 1)
+
         tool_id = str(uuid.uuid4())
         now = utc_now_naive()
         tool_data = ToolData(
@@ -280,22 +298,33 @@ class ToolService:
             created_at=now,
             updated_at=now,
             is_active=True,
-            metadata={"ui_created": True, "created_via": "api", "created_for_agent": agent_id, "version": 1},
+            metadata=metadata_payload,
         )
 
         # Save to database
-        await ToolService._save_tool(tool_data)
+        await ToolService._save_tool(tool_data, session=session)
 
         logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}")
         return tool_data
 
     @staticmethod
-    async def _save_tool(tool: ToolData) -> bool:
+    async def _save_tool(tool: ToolData, *, session: AsyncSession | None = None) -> bool:
         """Insert a tool row. Agent assignments live in ``agent_tools``."""
+        if session is not None:
+            await ToolService._insert_tool_row(session, tool)
+            return True
+
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
-                sa.text("""
+        async with db.async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            await ToolService._insert_tool_row(db_session, tool)
+            await db_session.commit()
+        return True
+
+    @staticmethod
+    async def _insert_tool_row(session: AsyncSession, tool: ToolData) -> None:
+        await session.execute(
+            sa.text("""
                 INSERT INTO tools (
                     id, created_by_user_id, name, description,
                     function_code, configuration, is_system_tool, tool_type,
@@ -308,42 +337,83 @@ class ToolService:
                     :is_active, CAST(:metadata AS jsonb)
                 )
             """),
-                {
-                    "tool_id": tool.id,
-                    "created_by_user_id": tool.created_by_user_id,
-                    "name": tool.name,
-                    "description": tool.description,
-                    "function_code": tool.function_code,
-                    "configuration": json.dumps(tool.configuration),
-                    "is_system_tool": tool.is_system_tool,
-                    "tool_type": tool.tool_type,
-                    "created_at": tool.created_at,
-                    "updated_at": tool.updated_at,
-                    "is_active": tool.is_active,
-                    "metadata": json.dumps(tool.metadata),
-                },
-            )
-            await session.commit()
-        return True
+            {
+                "tool_id": tool.id,
+                "created_by_user_id": tool.created_by_user_id,
+                "name": tool.name,
+                "description": tool.description,
+                "function_code": tool.function_code,
+                "configuration": json.dumps(tool.configuration),
+                "is_system_tool": tool.is_system_tool,
+                "tool_type": tool.tool_type,
+                "created_at": tool.created_at,
+                "updated_at": tool.updated_at,
+                "is_active": tool.is_active,
+                "metadata": json.dumps(tool.metadata),
+            },
+        )
 
     @staticmethod
-    async def get_tool(tool_id: str) -> ToolData | None:
+    async def get_tool(tool_id: str, *, session: AsyncSession | None = None) -> ToolData | None:
         """Get a tool by ID."""
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(sa.text("SELECT * FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
-            row = result.fetchone()
-            return ToolService._row_to_tool_data(row) if row else None
+        if session is not None:
+            return await ToolService._get_tool_in_session(session, tool_id)
+
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await ToolService._get_tool_in_session(cast(AsyncSession, raw_session), tool_id)
 
     @staticmethod
-    async def get_tool_by_name(name: str) -> ToolData | None:
+    async def _get_tool_in_session(session: AsyncSession, tool_id: str) -> ToolData | None:
+        result = await session.execute(sa.text("SELECT * FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
+        row = result.fetchone()
+        return ToolService._row_to_tool_data(row) if row else None
+
+    @staticmethod
+    async def get_tool_by_name(name: str, *, session: AsyncSession | None = None) -> ToolData | None:
         """Get an active tool by name."""
+        if session is not None:
+            return await ToolService._get_tool_by_name_in_session(session, name)
+
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await ToolService._get_tool_by_name_in_session(cast(AsyncSession, raw_session), name)
+
+    @staticmethod
+    async def _get_tool_by_name_in_session(session: AsyncSession, name: str) -> ToolData | None:
+        result = await session.execute(
+            sa.text("SELECT * FROM tools WHERE name = :name AND is_active = true"),
+            {"name": name},
+        )
+        row = result.fetchone()
+        return ToolService._row_to_tool_data(row) if row else None
+
+    @staticmethod
+    async def get_tools_by_ids_or_names(tool_ids: set[str], names: set[str]) -> list[ToolData]:
+        """Get active tools matching any of the supplied ids or names."""
+        ids = {tool_id for tool_id in tool_ids if tool_id}
+        tool_names = {name for name in names if name}
+        if not ids and not tool_names:
+            return []
+
+        where_parts = ["is_active = true"]
+        params: dict[str, Any] = {}
+        bindparams: list[Any] = []
+        if ids:
+            where_parts.append("id IN :tool_ids")
+            params["tool_ids"] = sorted(ids)
+            bindparams.append(sa.bindparam("tool_ids", expanding=True))
+        if tool_names:
+            where_parts.append("name IN :tool_names")
+            params["tool_names"] = sorted(tool_names)
+            bindparams.append(sa.bindparam("tool_names", expanding=True))
+
+        match_clause = " OR ".join(where_parts[1:])
+        stmt = sa.text(f"SELECT * FROM tools WHERE {where_parts[0]} AND ({match_clause})")
+        if bindparams:
+            stmt = stmt.bindparams(*bindparams)
+
         async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
-                sa.text("SELECT * FROM tools WHERE name = :name AND is_active = true"),
-                {"name": name},
-            )
-            row = result.fetchone()
-            return ToolService._row_to_tool_data(row) if row else None
+            result = await session.execute(stmt, params)
+            return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
     async def list_tools(
@@ -385,9 +455,10 @@ class ToolService:
         configuration_patch: dict[str, Any] | None = None,
         metadata_patch: dict[str, Any] | None = None,
         expected_version: int | None = None,
+        session: AsyncSession | None = None,
     ) -> ToolData | None:
         """Update whitelisted user-tool fields and increment metadata version."""
-        tool = await ToolService.get_tool(tool_id)
+        tool = await ToolService.get_tool(tool_id, session=session)
         if not tool:
             return None
         if tool.is_system_tool:
@@ -456,15 +527,27 @@ class ToolService:
             where_parts.append("COALESCE((extra_metadata->>'version')::int, 1) = :expected_version")
             params["expected_version"] = expected_version
 
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        async def execute_update(write_session: AsyncSession) -> None:
+            result = await write_session.execute(
                 sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),
                 params,
             )
-            if expected_version is not None and result.rowcount == 0:
-                await session.rollback()
+            if expected_version is not None and getattr(result, "rowcount", None) == 0:
                 raise RuntimeError(f"Tool version conflict: expected {expected_version}, lost concurrent update")
-            await session.commit()
+
+        if session is not None:
+            await execute_update(session)
+            logger.info(f"Updated tool '{tool.name}'")
+            return await ToolService.get_tool(tool_id, session=session)
+
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            try:
+                await execute_update(db_session)
+            except RuntimeError:
+                await db_session.rollback()
+                raise
+            await db_session.commit()
         logger.info(f"Updated tool '{tool.name}'")
         return await ToolService.get_tool(tool_id)
 

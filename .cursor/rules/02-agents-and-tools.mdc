@@ -355,7 +355,7 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
 require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
 
-**Customer extension**: set `ADDITIONAL_CONTENT_PATHS` (comma-separated filesystem paths). Each base dir may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). Framework defaults load first; customer entries whose names collide with framework entries are skipped with a WARN log (first-wins). Rename to keep both versions.
+**External content**: set `AGENTFLOW_BASE_CONTENT_PATHS` for installation base content and `AGENTFLOW_EXTENSION_CONTENT_PATHS` for additive extension content (both comma-separated filesystem paths). Each content root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates), base content loads before framework built-ins and can replace generic defaults by using the same names. Extension content loads last; entries whose names collide with base/framework content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 

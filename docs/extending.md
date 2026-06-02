@@ -148,6 +148,75 @@ async def enrich_account(account_id: str) -> dict:
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
 
+## Customer-owned toolkits
+
+Customers do not write into this repo. A tenant admin imports a toolkit manifest
+through the API; AgentFlow validates the manifest, archives the exact manifest
+to that tenant's S3 bucket under `toolkits/`, and creates tenant-local DB-backed
+tools with `is_system_tool=false` and `tool_type="customer_toolkit"`.
+
+```json
+{
+  "toolkit_id": "acme_tools",
+  "name": "Acme Tools",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "customer_echo",
+      "description": "Echo a value.",
+      "function_code": "def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+      "args_schema": {
+        "type": "object",
+        "properties": {
+          "value": {"type": "string"}
+        },
+        "required": ["value"]
+      }
+    }
+  ]
+}
+```
+
+Flow:
+
+1. `POST /api/v1/toolkits/validate` with `{ "manifest": ... }` to check the contract.
+2. `POST /api/v1/toolkits/import` with `{ "manifest": ..., "target_agent_ids": ["MainAgent"] }`.
+3. `GET /api/v1/toolkits` to list imported customer toolkits.
+
+If a tool needs secrets, declare `credential_requirements` on the tool and send
+the matching values in `credentials_by_tool` on import. Credentials are stored
+with the DB tool configuration and are never written into the archived S3
+manifest. Customer toolkit tools always run through secure execution with the
+WASM sandbox selected; imports fail closed if the runtime contract cannot be
+prepared.
+
+The manifest contract is intentionally narrow: one top-level function per tool is
+allowed, parameters must be keyword-callable and explicit, no decorators are
+allowed, and the JSON schema properties must match the public function
+parameters. Boolean fields must be JSON booleans, not strings; repeated `tags`,
+`credential_requirements`, or `required` entries are rejected. Safe imports are
+limited to `json`, `math`, `statistics`, and `datetime`; filesystem, network,
+subprocess, and dynamic code execution APIs are rejected before import.
+
+Operational checks:
+
+- Production should leave `CUSTOMER_TOOLKITS_ENABLED` enabled and set
+  `CUSTOMER_TOOLKITS_REQUIRE_WASM=true` or `ENVIRONMENT=production`; either
+  makes startup/readiness fail closed when the WASM sandbox is unavailable.
+- Do not set `AGENTFLOW_DISABLE_WASM=true` in production. RestrictedPython
+  fallback is intentionally disabled outside development/test unless explicitly
+  overridden.
+- Validate the release image, not only a developer shell:
+
+```bash
+uv run python scripts/check_wasm_sandbox.py
+```
+
+Every tenant-owned sandboxed tool execution emits redacted telemetry with the
+tenant, tool name, toolkit id/version, sandbox mode, success/failure, duration,
+timeout, and failure class. Inputs, results, and credential values are not
+logged.
+
 ## Adding a code-managed KB template
 
 Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed, demo KB, or customer onboarding recipe:
@@ -200,13 +269,14 @@ my_app/content/
     my_system.py
 ```
 
-Set the env var:
+Set the env vars:
 
 ```bash
-export ADDITIONAL_CONTENT_PATHS=/abs/path/to/my_app/content
+export AGENTFLOW_BASE_CONTENT_PATHS=/abs/path/to/defaults/content
+export AGENTFLOW_EXTENSION_CONTENT_PATHS=/abs/path/to/extensions/content
 ```
 
-(Comma-separated for multiple roots.) Framework content loads first, customer content layers on top. Duplicate names produce a WARN log and the customer entry is skipped for named content — prompts, artifacts, skills, and KB templates are all first-wins. Entity resolver modules are imported for `@entity_resolver(...)` side effects from either `entity_resolvers/` or `context/resolvers/`.
+(Both are comma-separated for multiple roots.) Base content loads before AgentFlow's generic built-ins for named content, so it can replace prompts, artifacts, skills, and KB templates by using the same folder name. Extension content loads after the effective base and can add content; duplicate extension names produce a WARN log and the extension entry is skipped. Entity resolver modules are imported for `@entity_resolver(...)` side effects from either `entity_resolvers/` or `context/resolvers/`; duplicate resolver systems remain invalid.
 
 ---
 
@@ -232,4 +302,4 @@ Startup emits a one-line summary log:
 [startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6. Validation: OK.
 ```
 
-Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid `ADDITIONAL_CONTENT_PATHS` entries and empty customer content roots are reported through the same startup validation summary; strict discovery mode turns these warnings into startup failures.
+Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid `AGENTFLOW_EXTENSION_CONTENT_PATHS` entries and empty extension content roots are reported through the same startup validation summary; strict discovery mode turns these warnings into startup failures. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.

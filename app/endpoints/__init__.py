@@ -35,6 +35,7 @@ from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
+from app.endpoints.toolkits import router as toolkits_router
 from app.endpoints.usage import router as usage_router
 from app.endpoints.vapi_webhook import router as vapi_webhook_router
 from app.endpoints.wiki import router as wiki_router
@@ -79,5 +80,6 @@ __all__ = [
     "document_viewer_router",
     "brand_profile_router",
     "tenant_settings_router",
+    "toolkits_router",
     "wiki_router",
 ]

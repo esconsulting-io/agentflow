@@ -70,7 +70,8 @@ def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
 async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     saved_tools: list[ToolData] = []
 
-    async def _save_tool(tool: ToolData) -> bool:
+    async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
+        assert session is None
         saved_tools.append(tool)
         return True
 

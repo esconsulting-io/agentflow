@@ -100,8 +100,8 @@ check `context.cancellation_token`.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**
   (folder-per-item). See §7 and `docs/extending.md`.
 - `config/` — `config/settings.py` centralises env reads; exports
-  `settings`, `MAIN_AGENT_NAME`, retrieval defaults, the
-  `ADDITIONAL_CONTENT_PATHS` list, Auth0 claim keys.
+  `settings`, `MAIN_AGENT_NAME`, retrieval defaults, content-pack path
+  lists, Auth0 claim keys.
 - `migrations/` — Alembic, baseline at `0001_baseline_schema.py`.
 
 See `.cursor/rules/00-project-overview.mdc` for the full directory map.
@@ -158,17 +158,18 @@ on-demand at first use.
 System prompts are composed from named **blocks**, discovered at
 import time and registered into a single
 `framework.prompts.block_registry.prompt_block_registry`. Blocks come
-from three sources, all auto-discovered:
+from layered sources, all auto-discovered:
 
 - **Static markdown blocks.** `prompts/<name>/PROMPT.md` with YAML
-  frontmatter (agents, category, order). Framework-provided blocks
-  live in the top-level `prompts/` tree.
+  frontmatter (agents, category, order). Base content packs can provide
+  blocks before framework-provided generic blocks in the top-level
+  `prompts/` tree.
 - **Dynamic blocks.** `prompts/<name>/PROMPT.py` exporting an async
   function decorated with `@prompt_block(name, agent=...)` (defined
   in `framework/prompts/block_registry.py`). Rendered per request
   with access to tenant context, personalization, and allowlists.
-- **Customer blocks.** Same folder shape under any path listed in
-  `ADDITIONAL_CONTENT_PATHS` (see §7).
+- **Extension blocks.** Same folder shape under any path listed in
+  `AGENTFLOW_EXTENSION_CONTENT_PATHS` (see §7).
 
 `framework/prompts/builder/prompt_builder.PromptBuilder` assembles
 the prompt:
@@ -280,15 +281,18 @@ top-level directory, evaluated at import time during Phase 1 startup
 (`framework/bootstrap/startup.py`). No manual registration.
 
 - **Content primitives.** `prompts/`, `artifacts/`, `skills/`, and
-  `knowledge_bases/` are folder-per-item; customer entity resolvers are
-  Python modules under `entity_resolvers/` or `context/resolvers/`. New entries are discovered automatically. Framework
-  blocks live in the repo root; customer blocks live under any path
-  in the `ADDITIONAL_CONTENT_PATHS` env var (comma-separated). Each
-  customer base may contain `prompts/`, `artifacts/`, `skills/`, and
+  `knowledge_bases/` are folder-per-item; external entity resolvers are
+  Python modules under `entity_resolvers/` or `context/resolvers/`. New
+  entries are discovered automatically. Base content roots live under
+  `AGENTFLOW_BASE_CONTENT_PATHS` and load before framework built-ins for named
+  content, so they can replace generic prompt, artifact, skill, and KB-template
+  defaults by name. Extension roots live under `AGENTFLOW_EXTENSION_CONTENT_PATHS`
+  and load after the effective base; name collisions are skipped with a WARN log.
+  Each content root may contain `prompts/`, `artifacts/`, `skills/`, and
   `knowledge_bases/` plus either `entity_resolvers/` or `context/resolvers/`
-  subdirectories — resolution helpers are in
-  `framework/content_paths.py`. Framework-first collision rule:
-  name collisions are skipped with a WARN log.
+  subdirectories. Entity resolvers are imported for decorator side effects and
+  duplicate resolver systems remain invalid. Resolution helpers are in
+  `framework/content_paths.py`.
 - **Agents.** New class under `agents/` decorated with `@agent(...)`
   or `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered in
   `agents/__init__.py` via `AgentFactory.register_implementation`.

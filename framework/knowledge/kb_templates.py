@@ -1,7 +1,7 @@
 """Filesystem-authored knowledge-base templates.
 
 Tenant-created KBs remain DB/API owned. These templates are for code-managed
-defaults, demo seeds, and repeatable customer packs. A template may also be a
+defaults, demo seeds, and repeatable content packs. A template may also be a
 pure recipe with dynamic bindings such as ``tenant.website_url``; those are
 listed for tooling/UI but are not auto-synced until concrete tenant source
 values are provided.
@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 from framework.content_layout import normalize_agents
-from framework.content_paths import customer_knowledge_base_roots
+from framework.content_paths import base_knowledge_base_roots, extension_knowledge_base_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -126,25 +126,55 @@ def scan_kb_template_root(root: Path, *, strict: bool = True) -> list[KnowledgeB
 
 
 def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
-    """Return framework templates plus customer content-pack templates.
+    """Return base, framework, and extension content-pack templates.
 
-    Framework templates load first. Customer templates with the same folder key
-    are skipped with a warning, matching the first-wins discovery semantics
+    Base templates load before framework templates, so an installation can
+    replace generic framework templates. Extension templates load last and are
+    skipped on name collisions, matching the first-wins discovery semantics
     used by prompts, skills, and artifacts.
     """
     by_key: dict[str, KnowledgeBaseTemplate] = {}
-    for template in scan_kb_template_root(default_kb_template_root(), strict=strict):
-        by_key[template.key] = template
+    base_keys: set[str] = set()
+    framework_keys: set[str] = set()
 
-    framework_keys = set(by_key)
-    for root in customer_knowledge_base_roots():
+    for root in base_knowledge_base_roots():
         for template in scan_kb_template_root(root, strict=strict):
             if template.key in by_key:
-                source = "framework KB template" if template.key in framework_keys else "earlier customer KB template"
                 logger.warning(
-                    f"Customer KB template {template.key!r} at {root} shadows a {source}; "
-                    "keeping the earlier version. Rename the customer template to include it.",
-                    data={"name": template.key, "customer_root": str(root)},
+                    f"Base KB template {template.key!r} at {root} shadows an earlier base template; "
+                    "keeping the earlier version. Rename the template to include both.",
+                    data={"name": template.key, "root": str(root), "layer": "base", "shadowed": "base"},
+                )
+                continue
+            by_key[template.key] = template
+            base_keys.add(template.key)
+
+    for template in scan_kb_template_root(default_kb_template_root(), strict=strict):
+        if template.key in by_key:
+            logger.warning(
+                f"Framework KB template {template.key!r} is replaced by base content; keeping the base version.",
+                data={"name": template.key, "layer": "framework", "shadowed": "base"},
+            )
+            continue
+        by_key[template.key] = template
+        framework_keys.add(template.key)
+
+    for root in extension_knowledge_base_roots():
+        for template in scan_kb_template_root(root, strict=strict):
+            if template.key in by_key:
+                if template.key in base_keys:
+                    source = "base KB template"
+                    shadowed = "base"
+                elif template.key in framework_keys:
+                    source = "framework KB template"
+                    shadowed = "framework"
+                else:
+                    source = "earlier extension KB template"
+                    shadowed = "extension"
+                logger.warning(
+                    f"Extension KB template {template.key!r} at {root} shadows a {source}; "
+                    "keeping the earlier version. Rename the extension template to include it.",
+                    data={"name": template.key, "root": str(root), "layer": "extension", "shadowed": shadowed},
                 )
                 continue
             by_key[template.key] = template

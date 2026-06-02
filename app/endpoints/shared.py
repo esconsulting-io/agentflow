@@ -508,6 +508,11 @@ class ToolInfo(BaseModel):
     supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)
     has_credentials: bool = False
+    is_system_tool: bool = False
+    origin: Literal["system", "custom", "customer_toolkit"] = "system"
+    persistent_tool_type: str | None = None
+    toolkit_id: str | None = None
+    toolkit_version: str | None = None
     agent_id: str | None = None
     agent_name: str | None = None
     revision: int = 1

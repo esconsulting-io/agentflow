@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI):
     from framework.tools.tool_pool import init_tool_pools
 
     init_tool_pools()
+    _check_customer_toolkit_sandbox(app)
 
     # Initialize with new database-driven architecture
     from framework.bootstrap.startup import get_application
@@ -195,6 +196,38 @@ async def lifespan(app: FastAPI):
             )
 
         logger.info("Application shutdown cleanup complete.")
+
+
+def _check_customer_toolkit_sandbox(app: FastAPI) -> None:
+    """Run the customer-toolkit sandbox probe once during startup."""
+    from framework.tools.secure_executor import (
+        customer_toolkits_enabled,
+        customer_toolkits_require_wasm,
+        probe_wasm_sandbox,
+    )
+
+    if not customer_toolkits_enabled():
+        app.state.customer_toolkit_sandbox = {"ready": False, "mode": "wasm", "disabled": True}
+        logger.info("Customer toolkit sandbox probe skipped: customer toolkits disabled")
+        return
+
+    probe = probe_wasm_sandbox()
+    app.state.customer_toolkit_sandbox = probe.to_dict()
+    if probe.ready:
+        logger.info(
+            "Customer toolkit WASM sandbox probe succeeded",
+            event="customer_toolkit.sandbox.ready",
+            data=probe.to_dict(),
+        )
+        return
+
+    logger.warning(
+        "Customer toolkit WASM sandbox probe failed",
+        event="customer_toolkit.sandbox.unavailable",
+        data=probe.to_dict(),
+    )
+    if customer_toolkits_require_wasm():
+        raise RuntimeError(f"Customer toolkit WASM sandbox unavailable: {probe.error or 'unknown error'}")
 
 
 async def _cleanup_knowledge_bases():

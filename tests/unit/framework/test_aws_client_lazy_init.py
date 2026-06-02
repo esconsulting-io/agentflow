@@ -54,6 +54,13 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
     assert created_clients == []
 
 
+def test_s3_service_rejects_bucket_unsafe_tenant_name():
+    from framework.services import s3_service as module
+
+    with pytest.raises(ValueError, match="cannot be used in tenant-scoped S3 bucket names"):
+        module.S3Service("tenant_with_underscore")
+
+
 def test_s3_service_creates_client_on_first_use(monkeypatch):
     from framework.services import s3_service as module
 

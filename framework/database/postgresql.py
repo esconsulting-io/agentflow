@@ -3437,18 +3437,28 @@ class PostgreSQLDatabase(DatabaseInterface):
                     text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
                     {"lock_key": f"tool:{tool_name}"},
                 )
-                # Serialize config to JSON string for asyncpg
-                config_json = json.dumps(config or {})
+                # Insert empty config for new links, but preserve existing per-agent overrides
+                # when callers are only re-asserting that a tool should be assigned.
+                config_json = json.dumps(config if config is not None else {})
+                preserve_existing_config = config is None
                 await session.execute(
                     text("""
                         INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
                         VALUES (:agent_id, :tool_name, CAST(:config AS jsonb), true)
                         ON CONFLICT (agent_id, tool_name) DO UPDATE SET
-                            config = COALESCE(CAST(:config AS jsonb), agent_tools.config),
+                            config = CASE
+                                WHEN :preserve_existing_config THEN agent_tools.config
+                                ELSE CAST(:config AS jsonb)
+                            END,
                             is_active = true,
                             updated_at = CURRENT_TIMESTAMP
                     """),
-                    {"agent_id": agent_id, "tool_name": tool_name, "config": config_json},
+                    {
+                        "agent_id": agent_id,
+                        "tool_name": tool_name,
+                        "config": config_json,
+                        "preserve_existing_config": preserve_existing_config,
+                    },
                 )
                 await session.commit()
                 logger.debug(f"Assigned tool '{tool_name}' to agent {agent_id}")

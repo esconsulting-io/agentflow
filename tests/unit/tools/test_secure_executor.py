@@ -78,6 +78,75 @@ def test_auto_executor_refuses_unset_environment_restricted_fallback_when_wasm_u
         SecureExecutor(mode="auto")
 
 
+def test_customer_toolkits_require_wasm_defaults_to_production_only(monkeypatch):
+    monkeypatch.delenv("CUSTOMER_TOOLKITS_ENABLED", raising=False)
+    monkeypatch.delenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", raising=False)
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert secure_executor_module.customer_toolkits_require_wasm() is True
+
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    assert secure_executor_module.customer_toolkits_require_wasm() is False
+
+
+def test_customer_toolkits_require_wasm_respects_explicit_disable(monkeypatch):
+    monkeypatch.setenv("CUSTOMER_TOOLKITS_ENABLED", "false")
+    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "true")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+
+    assert secure_executor_module.customer_toolkits_require_wasm() is False
+
+
+def test_probe_wasm_sandbox_success(monkeypatch):
+    class FakeWasmResult:
+        text = '{"value": 2}'
+
+    class FakeWasmExecutor:
+        def exec(self, _code):
+            return FakeWasmResult()
+
+    monkeypatch.setattr(secure_executor_module, "WasmExecutor", FakeWasmExecutor)
+
+    result = secure_executor_module.probe_wasm_sandbox()
+
+    assert result.ready is True
+    assert result.mode == "wasm"
+    assert result.to_dict()["ready"] is True
+
+
+def test_probe_wasm_sandbox_returns_not_ready_on_runtime_error(monkeypatch):
+    class FailingWasmExecutor:
+        def exec(self, _code):
+            raise RuntimeError("wasm unavailable")
+
+    monkeypatch.setattr(secure_executor_module, "WasmExecutor", FailingWasmExecutor)
+
+    result = secure_executor_module.probe_wasm_sandbox()
+
+    assert result.ready is False
+    assert result.mode == "wasm"
+    assert "wasm unavailable" in (result.error or "")
+
+
+def test_wasm_mode_refuses_disable_wasm_even_when_restricted_fallback_allowed(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_DISABLE_WASM", "true")
+    monkeypatch.setenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", "true")
+
+    with pytest.raises(RuntimeError, match="AGENTFLOW_DISABLE_WASM"):
+        SecureExecutor(mode="wasm")
+
+
+def test_probe_wasm_sandbox_refuses_restricted_fallback(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_DISABLE_WASM", "true")
+    monkeypatch.setenv("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK", "true")
+
+    result = secure_executor_module.probe_wasm_sandbox()
+
+    assert result.ready is False
+    assert result.mode == "wasm"
+    assert "AGENTFLOW_DISABLE_WASM" in (result.error or "")
+
+
 def test_restricted_executor_blocks_inspect_frame_escape():
     executor = SecureExecutor(mode="restricted")
     result = executor.execute_securely(
@@ -206,7 +275,7 @@ def test_restricted_executor_emits_result_json_once_in_output():
     assert result.output.count('{"value": 7}') == 1
 
 
-def test_wasm_executor_preserves_result_text(monkeypatch):
+def test_wasm_executor_parses_final_result_line(monkeypatch):
     class FakeWasmResult:
         text = 'analysis log\n{"value": 7}'
 
@@ -226,7 +295,7 @@ def test_wasm_executor_preserves_result_text(monkeypatch):
 
     assert result.success is True
     assert result.output == 'analysis log\n{"value": 7}'
-    assert result.result == 'analysis log\n{"value": 7}'
+    assert result.result == {"value": 7}
 
 
 def test_prepare_execution_code_omits_result_print_when_not_requested():

@@ -1,11 +1,12 @@
 """
-Framework-shipped artifact defaults — read at bootstrap time and upserted
-into each tenant's ``artifacts`` table.
+Code-shipped artifact defaults — read at bootstrap time and upserted into each
+tenant's ``artifacts`` table.
 
-``_DEFAULTS`` is populated from ``artifacts/<type>/ARTIFACT.py`` files at
-the repo root, discovered by ``load_artifact_defaults()``. The ``@artifact``
-decorator in ``framework.artifacts.specs`` populates ``_DEFAULTS`` (via
-``register_default``) and ``_SUMMARIZERS`` atomically for each file.
+``_DEFAULTS`` is populated from base content roots, ``artifacts/<type>/ARTIFACT.py``
+files at the repo root, and extension content roots, discovered by
+``load_artifact_defaults()``. The ``@artifact`` decorator in
+``framework.artifacts.specs`` populates ``_DEFAULTS`` (via ``register_default``)
+and ``_SUMMARIZERS`` atomically for each file.
 
 Tool-result-backed artifacts additionally invoke ``register_cached_tool``
 from the same ``ARTIFACT.py`` — see ``framework.tools.result_summarizers``.
@@ -28,7 +29,7 @@ import sys
 from typing import Any, Literal
 import uuid
 
-from framework.content_paths import customer_artifact_roots
+from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -179,24 +180,24 @@ def load_artifact_defaults(
     callers who want a deterministic single-root walk.
 
     When ``root`` is ``None`` (the common path, e.g. tenant bootstrap), scan
-    the framework root *and* every directory returned by
-    ``customer_artifact_roots()``. ``register_default`` uses setdefault, so
-    a customer artifact whose name matches a framework artifact is silently
-    ignored — the framework version wins. (Same semantics as
-    ``load_skill_defaults`` but enforced via the ``_DEFAULTS`` dict rather
-    than a seen-set.)
+    base content roots, then the framework root, then extension content roots.
+    ``register_default`` uses setdefault, so the first artifact registered for
+    a name wins: base content can replace a framework generic artifact, while
+    extensions can only add new artifacts.
 
     ``strict=True`` raises on invalid entries (for non-prod startup); the
     default logs and skips so a single broken file can't take down the
     tenant bootstrap.
     """
     if root is not None:
-        _scan_artifact_root(root, strict=strict, is_customer_root=False)
+        _scan_artifact_root(root, strict=strict)
         return list(_DEFAULTS.values())
 
-    _scan_artifact_root(_default_artifacts_root(), strict=strict, is_customer_root=False)
-    for customer_root in customer_artifact_roots():
-        _scan_artifact_root(customer_root, strict=strict, is_customer_root=True)
+    for base_root in base_artifact_roots():
+        _scan_artifact_root(base_root, strict=strict, layer="base")
+    _scan_artifact_root(_default_artifacts_root(), strict=strict, layer="framework")
+    for extension_root in extension_artifact_roots():
+        _scan_artifact_root(extension_root, strict=strict, layer="extension")
     return list(_DEFAULTS.values())
 
 
@@ -217,21 +218,18 @@ def get_artifact_runtime_config(name: str, *, supports_streaming: bool = True) -
     }
 
 
-def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = False) -> None:
+def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
     Underscore-prefixed folders are treated as templates and skipped. This
     only mutates ``_DEFAULTS`` + ``_SUMMARIZERS`` via the imports' side
     effects — callers read ``_DEFAULTS`` afterwards to get the current set.
 
-    When ``is_customer_root=True``, emit a WARN for any folder whose name
-    already exists in ``_DEFAULTS`` before attempting the import. Without
-    this, a customer artifact that collides with a framework one is
-    silently dropped twice over: ``sys.modules`` short-circuits
-    ``_import_artifact_module`` (same canonical module name), and
-    ``register_default`` uses setdefault if the import ever did run. The
-    documented behaviour in AGENTS.md / ``docs/extending.md`` promises a
-    WARN on collision; this path makes reality match.
+    Emit a WARN for any folder whose name already exists in ``_DEFAULTS``
+    before attempting the import. Without this, a later artifact that collides
+    with an earlier one is silently dropped twice over: ``sys.modules``
+    short-circuits ``_import_artifact_module`` (same canonical module name),
+    and ``register_default`` uses setdefault if the import ever did run.
     """
     if not base.is_dir():
         return
@@ -244,16 +242,15 @@ def _scan_artifact_root(base: Path, *, strict: bool, is_customer_root: bool = Fa
             if strict:
                 raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
             continue
-        if is_customer_root and type_dir.name in _DEFAULTS:
-            # Collision with an earlier-scanned entry (framework or a
-            # prior customer root). ``register_default`` would setdefault
-            # away the new registration anyway; log loudly so the customer
-            # can rename rather than silently dropping their work.
+        if type_dir.name in _DEFAULTS:
+            # Collision with an earlier-scanned entry. ``register_default``
+            # would setdefault away the new registration anyway; log loudly so
+            # the content author can rename rather than silently dropping it.
             logger.warning(
-                f"Customer artifact {type_dir.name!r} at {type_dir} shadows an existing "
-                f"registration; keeping the earlier one. Rename to include the customer version.",
+                f"{layer.title()} artifact {type_dir.name!r} at {type_dir} shadows an existing "
+                "registration; keeping the earlier one. Rename to include both versions.",
                 event="artifact.discovery.shadowed",
-                data={"name": type_dir.name, "customer_root": str(base)},
+                data={"name": type_dir.name, "root": str(base), "layer": layer},
             )
             continue
         try:

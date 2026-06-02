@@ -1,11 +1,10 @@
-"""Tests for skill default discovery, including customer content roots.
+"""Tests for skill default discovery, including external content roots.
 
 Covers:
 - ``load_skill_defaults(root=tmp_path)`` walks a single explicit root.
-- ``load_skill_defaults()`` (no args) unions framework + customer roots.
-- Name collision between framework and customer keeps the framework version
-  and logs a WARN — first-wins semantics matching ``register_default`` for
-  artifacts.
+- ``load_skill_defaults()`` (no args) layers base + framework + extension roots.
+- Name collision between framework and extension keeps the framework version;
+  name collision between base and framework keeps the base version.
 - Folder name (not frontmatter) is the canonical skill identifier.
 - Numeric ``N-`` prefixes on folder names are stripped.
 """
@@ -104,21 +103,21 @@ class TestExplicitRoot:
             load_skill_defaults(root=tmp_path, strict=True)
 
 
-class TestCustomerRoots:
-    def test_default_call_unions_framework_and_customer(self, monkeypatch, tmp_path: Path):
-        customer_root = tmp_path / "customer" / "skills"
-        _write_skill(customer_root, "customer-unique-skill", "A skill the customer shipped.")
+class TestContentRoots:
+    def test_default_call_unions_framework_and_extension(self, monkeypatch, tmp_path: Path):
+        extension_root = tmp_path / "extension" / "skills"
+        _write_skill(extension_root, "extension-unique-skill", "A skill the extension shipped.")
 
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        monkeypatch.setattr(skill_defaults_module, "customer_skill_roots", lambda: [customer_root])
+        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", lambda: [extension_root])
 
         skills = load_skill_defaults()
         names = {s.name for s in skills}
-        assert "customer-unique-skill" in names, "Customer skill should appear in the default (no-arg) load"
+        assert "extension-unique-skill" in names, "Extension skill should appear in the default (no-arg) load"
 
-    def test_framework_wins_on_name_collision(self, monkeypatch, tmp_path: Path):
+    def test_framework_wins_on_extension_name_collision(self, monkeypatch, tmp_path: Path):
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 
@@ -131,8 +130,8 @@ class TestCustomerRoots:
             files={},
         )
 
-        customer_root = tmp_path / "customer" / "skills"
-        _write_skill(customer_root, "shared-name", "Customer attempt to shadow.", body="Customer body.")
+        extension_root = tmp_path / "extension" / "skills"
+        _write_skill(extension_root, "shared-name", "Extension attempt to shadow.", body="Extension body.")
 
         monkeypatch.setattr(
             skill_defaults_module,
@@ -144,17 +143,17 @@ class TestCustomerRoots:
                     SkillDefault(
                         id=skill_id_for("shared-name"),
                         name="shared-name",
-                        description="Customer attempt to shadow.",
-                        body="Customer body.",
+                        description="Extension attempt to shadow.",
+                        body="Extension body.",
                         default_agents=[],
                         files={},
                     )
                 ]
-                if base == customer_root
+                if base == extension_root
                 else []
             ),
         )
-        monkeypatch.setattr(skill_defaults_module, "customer_skill_roots", lambda: [customer_root])
+        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", lambda: [extension_root])
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         skills = load_skill_defaults()
@@ -164,18 +163,64 @@ class TestCustomerRoots:
         assert shared[0].body == "Framework body.", "Framework version must win"
         assert any("shadows a framework skill" in m for m in warnings), f"Expected shadow WARN, got: {warnings}"
 
-    def test_multiple_customer_roots_are_unioned(self, monkeypatch, tmp_path: Path):
+    def test_base_wins_on_framework_name_collision(self, monkeypatch, tmp_path: Path):
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
+
+        base_root = tmp_path / "base" / "skills"
+        _write_skill(base_root, "shared-name", "Base replacement.", body="Base body.")
+
+        framework_skill = SkillDefault(
+            id=skill_id_for("shared-name"),
+            name="shared-name",
+            description="Framework version.",
+            body="Framework body.",
+            default_agents=[],
+            files={},
+        )
+
+        monkeypatch.setattr(
+            skill_defaults_module,
+            "_scan_skill_root",
+            lambda base, *, strict=False: (  # noqa: ARG005 - mirrors loader signature under test
+                [
+                    SkillDefault(
+                        id=skill_id_for("shared-name"),
+                        name="shared-name",
+                        description="Base replacement.",
+                        body="Base body.",
+                        default_agents=[],
+                        files={},
+                    )
+                ]
+                if base == base_root
+                else [framework_skill]
+                if base == skill_defaults_module._default_skills_root()
+                else []
+            ),
+        )
+        monkeypatch.setattr(skill_defaults_module, "base_skill_roots", lambda: [base_root])
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        skills = load_skill_defaults()
+
+        shared = [s for s in skills if s.name == "shared-name"]
+        assert len(shared) == 1
+        assert shared[0].body == "Base body."
+        assert any("replaced by base content" in m for m in warnings), f"Expected shadow WARN, got: {warnings}"
+
+    def test_multiple_extension_roots_are_unioned(self, monkeypatch, tmp_path: Path):
         root_a = tmp_path / "a" / "skills"
         root_b = tmp_path / "b" / "skills"
-        _write_skill(root_a, "skill-from-a", "First customer root.")
-        _write_skill(root_b, "skill-from-b", "Second customer root.")
+        _write_skill(root_a, "skill-from-a", "First extension root.")
+        _write_skill(root_b, "skill-from-b", "Second extension root.")
 
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
         monkeypatch.setattr(
             skill_defaults_module,
-            "customer_skill_roots",
+            "extension_skill_roots",
             lambda: [root_a, root_b],
         )
 
@@ -183,11 +228,12 @@ class TestCustomerRoots:
         names = {s.name for s in skills}
         assert {"skill-from-a", "skill-from-b"} <= names
 
-    def test_no_customer_roots_matches_framework_only(self, monkeypatch):
+    def test_no_external_roots_matches_framework_only(self, monkeypatch):
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        monkeypatch.setattr(skill_defaults_module, "customer_skill_roots", list)
+        monkeypatch.setattr(skill_defaults_module, "base_skill_roots", list)
+        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", list)
 
         framework_only = load_skill_defaults(root=skill_defaults_module._default_skills_root())
         default_call = load_skill_defaults()

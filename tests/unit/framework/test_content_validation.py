@@ -12,7 +12,7 @@ def _empty_defaults(*, strict: bool = False) -> list[object]:
 
 def test_validate_and_summarize_includes_content_path_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_validation, "_count_prompt_blocks", lambda: (0, 0))
-    monkeypatch.setattr(content_validation, "validate_customer_content_paths", lambda: ["missing customer root"])
+    monkeypatch.setattr(content_validation, "validate_content_paths", lambda: ["missing extension root"])
     monkeypatch.setattr(content_validation, "load_artifact_defaults", _empty_defaults)
     monkeypatch.setattr(content_validation, "load_skill_defaults", _empty_defaults)
     monkeypatch.setattr(content_validation, "load_kb_templates", _empty_defaults)
@@ -21,17 +21,17 @@ def test_validate_and_summarize_includes_content_path_warnings(monkeypatch: pyte
 
     counts = content_validation.validate_and_summarize()
 
-    assert counts.validation_warnings == ["missing customer root"]
+    assert counts.validation_warnings == ["missing extension root"]
 
 
 def test_validate_and_summarize_strict_raises_on_content_path_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_validation, "_count_prompt_blocks", lambda: (0, 0))
-    monkeypatch.setattr(content_validation, "validate_customer_content_paths", lambda: ["missing customer root"])
+    monkeypatch.setattr(content_validation, "validate_content_paths", lambda: ["missing extension root"])
     monkeypatch.setattr(content_validation, "load_artifact_defaults", _empty_defaults)
     monkeypatch.setattr(content_validation, "load_skill_defaults", _empty_defaults)
     monkeypatch.setattr(content_validation, "load_kb_templates", _empty_defaults)
     monkeypatch.setattr(content_validation.prompt_block_registry, "get_all_blocks", lambda: [])
     monkeypatch.setattr(content_validation, "_known_agent_names", lambda: {"MainAgent"})
 
-    with pytest.raises(ValueError, match="missing customer root"):
+    with pytest.raises(ValueError, match="missing extension root"):
         content_validation.validate_and_summarize(strict=True)

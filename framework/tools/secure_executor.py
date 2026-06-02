@@ -102,6 +102,77 @@ class SecureExecutionResult:
     execution_time: float = 0.0
 
 
+@dataclass(frozen=True)
+class SandboxProbeResult:
+    """Result of checking the customer-toolkit sandbox runtime."""
+
+    ready: bool
+    mode: str
+    execution_time: float = 0.0
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, bool | float | str]:
+        payload: dict[str, bool | float | str] = {
+            "ready": self.ready,
+            "mode": self.mode,
+            "execution_time": self.execution_time,
+        }
+        if self.error:
+            payload["error"] = self.error
+        return payload
+
+
+def customer_toolkits_enabled() -> bool:
+    """Return whether tenant-imported customer toolkits should be available."""
+    raw = os.getenv("CUSTOMER_TOOLKITS_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def customer_toolkits_require_wasm() -> bool:
+    """Return whether startup/readiness must fail when the WASM sandbox is unavailable."""
+    if not customer_toolkits_enabled():
+        return False
+    raw = os.getenv("CUSTOMER_TOOLKITS_REQUIRE_WASM")
+    if raw is not None:
+        return raw.strip().lower() in _TRUTHY_ENV_VALUES
+    environment = os.getenv("ENVIRONMENT", "").strip().lower()
+    return bool(environment and environment not in _RESTRICTED_PYTHON_DEV_ENVIRONMENTS)
+
+
+def probe_wasm_sandbox() -> SandboxProbeResult:
+    """Instantiate and execute a tiny WASM sandbox program."""
+    try:
+        executor = SecureExecutor(mode="wasm")
+        if not executor._use_wasm:
+            return SandboxProbeResult(ready=False, mode="wasm", error="WASM sandbox probe did not use WASM")
+        result = executor.execute_securely(
+            "def __agentflow_wasm_probe(value: int) -> dict:\n    return {'value': value + 1}\n",
+            "__agentflow_wasm_probe",
+            (),
+            {"value": 1},
+        )
+    except Exception as exc:  # noqa: BLE001 - probe returns a readiness payload instead of raising
+        return SandboxProbeResult(ready=False, mode="wasm", error=str(exc))
+
+    if not result.success:
+        return SandboxProbeResult(
+            ready=False,
+            mode="wasm",
+            execution_time=result.execution_time,
+            error=result.error or "WASM sandbox probe failed",
+        )
+    if result.result != {"value": 2}:
+        return SandboxProbeResult(
+            ready=False,
+            mode="wasm",
+            execution_time=result.execution_time,
+            error=f"WASM sandbox probe returned unexpected result: {result.result!r}",
+        )
+    return SandboxProbeResult(ready=True, mode="wasm", execution_time=result.execution_time)
+
+
 class SecureExecutor:
     """Lightweight secure executor using WASM or RestrictedPython."""
 
@@ -127,6 +198,8 @@ class SecureExecutor:
 
         # Respect environment flag to disable WASM
         if _env_truthy("AGENTFLOW_DISABLE_WASM"):
+            if self.mode == "wasm":
+                raise RuntimeError("WASM execution mode requested but AGENTFLOW_DISABLE_WASM is set")
             if not _restricted_python_fallback_allowed():
                 raise RuntimeError(
                     "AGENTFLOW_DISABLE_WASM would require RestrictedPython fallback, which is disabled outside "
@@ -307,12 +380,17 @@ class SecureExecutor:
 
     def _parse_result_text(self, result_str: str) -> Any:
         """Parse execution result text."""
-        try:
-            if result_str.strip():
-                return json.loads(result_str.strip())
+        text = result_str.strip()
+        if not text:
             return None
+        try:
+            return json.loads(text)
         except json.JSONDecodeError:
-            return result_str.strip() if result_str else None
+            last_line = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+            if last_line and last_line != text:
+                with contextlib.suppress(json.JSONDecodeError):
+                    return json.loads(last_line)
+            return text
 
     def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
         """Execute code using RestrictedPython."""

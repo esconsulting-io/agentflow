@@ -28,6 +28,11 @@ from framework.models.agent_models import AgentConfig
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def disable_customer_toolkit_wasm_gate_by_default(monkeypatch):
+    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "false")
+
+
 class _FakeDB:
     """Minimal DB stand-in for the registry's read path."""
 
@@ -355,6 +360,32 @@ class TestReadinessGatedOnAppInit:
         resp = await readiness_check()
         assert resp.status_code == 503
         assert json.loads(resp.body) == {"ready": False, "reason": "database unavailable"}
+
+    @pytest.mark.asyncio
+    async def test_initialized_but_required_customer_toolkit_sandbox_down_is_not_ready(self, monkeypatch):
+        from app.asgi import app, readiness_check
+
+        async def db_ok():
+            return True
+
+        monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "true")
+        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+        monkeypatch.setattr(
+            app.state,
+            "customer_toolkit_sandbox",
+            {"ready": False, "mode": "wasm", "error": "wasm unavailable"},
+            raising=False,
+        )
+
+        resp = await readiness_check()
+
+        assert resp.status_code == 503
+        assert json.loads(resp.body) == {
+            "ready": False,
+            "reason": "customer toolkit sandbox unavailable",
+            "sandbox": {"ready": False, "mode": "wasm", "error": "wasm unavailable"},
+        }
 
     @pytest.mark.asyncio
     async def test_initialized_but_db_health_raises_sqlalchemy_error_is_not_ready(self, monkeypatch):

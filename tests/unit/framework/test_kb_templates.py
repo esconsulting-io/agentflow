@@ -222,7 +222,7 @@ source:
         warnings.append(str(message))
 
     monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: default_root)
-    monkeypatch.setattr(kb_templates, "customer_knowledge_base_roots", lambda: [customer_root])
+    monkeypatch.setattr(kb_templates, "extension_knowledge_base_roots", lambda: [customer_root])
     monkeypatch.setattr(kb_templates.logger, "warning", spy)
 
     assert kb_templates.load_kb_templates() == []

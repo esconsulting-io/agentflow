@@ -51,7 +51,7 @@ def artifact_manifest(type_name: str) -> dict[str, Any] | None:
 
 
 def artifact_manifests() -> list[dict[str, Any]]:
-    """Return manifests for every discovered framework/customer artifact."""
+    """Return manifests for every discovered base/framework/extension artifact."""
     load_artifact_defaults()
     return [manifest for type_name in sorted(_DEFAULTS) if (manifest := artifact_manifest(type_name)) is not None]
 

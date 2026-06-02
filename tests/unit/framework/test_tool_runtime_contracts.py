@@ -1,5 +1,6 @@
 import pytest
 
+from framework.exceptions import ToolValidationError
 from framework.models.executable import EventType
 from framework.services.tool_service import (
     ToolData,
@@ -84,6 +85,58 @@ def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(mon
         assert "credentials" not in tool.to_dict()
     finally:
         get_encryption_service.cache_clear()
+
+
+def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class FakeSecureExecutor:
+        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:
+            captured["timeout"] = timeout
+            captured["mode"] = mode
+
+    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+
+    data = ToolData(
+        id="tool-runtime-sandbox",
+        name="persisted_sandbox_tool",
+        description="Persisted sandbox mode probe",
+        function_code="def persisted_sandbox_tool() -> dict:\n    return {'ok': True}\n",
+        configuration={"secure_execution": True, "sandbox_mode": "wasm", "execution_timeout": 7.0},
+        tool_type="customer_toolkit",
+        metadata={"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 3},
+    )
+
+    tool = tool_runtime_from_data(data)
+
+    assert tool.sandbox_mode == "wasm"
+    assert tool.persistent_tool_type == "customer_toolkit"
+    assert tool.persistent_metadata == {"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 3}
+    assert captured == {"timeout": 7.0, "mode": "wasm"}
+
+
+def test_persisted_function_code_tool_validates_provided_args_schema():
+    tool = tool_runtime_from_data(
+        ToolData(
+            id="tool-runtime-schema",
+            name="customer_echo",
+            description="Customer echo probe",
+            function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+            configuration={
+                "secure_execution": False,
+                "args_schema": {
+                    "type": "object",
+                    "properties": {"value": {"type": "string"}},
+                    "required": ["value"],
+                },
+            },
+        )
+    )
+
+    assert tool._parse_and_validate_input({"value": "hello"}) == {"value": "hello"}
+
+    with pytest.raises(ToolValidationError, match="Missing required parameter 'value'"):
+        tool._parse_and_validate_input({})
 
 
 def test_framework_agents_public_import_exports_subagent():

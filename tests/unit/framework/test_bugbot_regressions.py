@@ -289,9 +289,13 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     class _FakeRegistry:
         def __init__(self, agents: dict[str, _FakeAgent]):
             self.agents = agents
+            self.invalidations: list[str | None] = []
 
         async def get_agent_by_id(self, agent_id: str):
             return self.agents.get(agent_id)
+
+        async def invalidate_cache(self, agent_id: str | None = None) -> None:
+            self.invalidations.append(agent_id)
 
     primary_agent = _FakeAgent("primary")
     target_first = _FakeAgent("target-first")
@@ -368,6 +372,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert target_bad.registered_tools == []
     assert target_last.registered_tools == ["hello_tool"]
     assert invalidations == [True]
+    assert registry.invalidations == [None]
     assert create_tool_mock.await_args.kwargs["source_type"] == "phone_call"
     assert create_tool_mock.await_args.kwargs["show_in_timeline"] is False
     assert create_tool_mock.await_args.kwargs["show_in_panel"] is True
@@ -441,8 +446,18 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     db = _FakeDB()
     invalidations: list[bool] = []
 
+    class _FakeRegistry:
+        def __init__(self) -> None:
+            self.invalidations: list[str | None] = []
+
+        async def invalidate_cache(self, agent_id: str | None = None) -> None:
+            self.invalidations.append(agent_id)
+
+    registry = _FakeRegistry()
+
     monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
+    monkeypatch.setattr(management_endpoints, "get_agent_registry", lambda: registry)
     create_tool_mock = AsyncMock(
         return_value=ToolData(
             id="tool_evictable",
@@ -482,6 +497,7 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     assert create_tool_mock.await_args.kwargs["evictable"] is True
     assert created_tool_kwargs[0]["evictable"] is True
     assert primary_agent.registered_tools[0].evictable is True
+    assert registry.invalidations == [None]
 
 
 def test_stringify_user_input_for_capabilities_extracts_text_parts():

@@ -576,23 +576,23 @@ def summarize(content):
 
 
 # ---------------------------------------------------------------------------
-# Customer content roots: the default (no-root) call unions framework +
-# any directories returned by ``customer_artifact_roots()``.
+# External content roots: the default (no-root) call loads base roots,
+# framework roots, and extension roots in first-wins order.
 # ---------------------------------------------------------------------------
 
 
-class TestCustomerRootsUnion:
-    def test_default_call_imports_customer_roots(self, isolated_registries, monkeypatch, tmp_path: Path):
-        customer_root = tmp_path / "customer" / "artifacts"
+class TestExternalRootsUnion:
+    def test_default_call_imports_extension_roots(self, isolated_registries, monkeypatch, tmp_path: Path):
+        extension_root = tmp_path / "extension" / "artifacts"
         _write_artifact_py(
-            customer_root / "customer_only_type",
+            extension_root / "extension_only_type",
             '''
 from framework.artifacts import artifact
 
 
-@artifact(type="customer_only_type", label="Customer")
+@artifact(type="extension_only_type", label="Extension")
 def summarize(content):
-    """Customer-shipped artifact."""
+    """Extension-shipped artifact."""
     return {}
 ''',
         )
@@ -600,28 +600,28 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
 
         names = {d.name for d in load_artifact_defaults()}
-        assert "customer_only_type" in names, (
-            "Customer artifact should appear when load_artifact_defaults() is called without root"
+        assert "extension_only_type" in names, (
+            "Extension artifact should appear when load_artifact_defaults() is called without root"
         )
 
-    def test_framework_wins_on_name_collision(self, isolated_registries, monkeypatch, tmp_path: Path):
+    def test_framework_wins_on_extension_name_collision(self, isolated_registries, monkeypatch, tmp_path: Path):
         # ``register_default`` uses setdefault, so whichever ARTIFACT.py registers
-        # first keeps the slot. Framework scans before customer in the default
-        # path, so a customer artifact with a colliding name is silently dropped.
-        customer_root = tmp_path / "customer" / "artifacts"
+        # first keeps the slot. Framework scans before extensions in the default
+        # path, so an extension artifact with a colliding name is dropped.
+        extension_root = tmp_path / "extension" / "artifacts"
         _write_artifact_py(
-            customer_root / "shadowed_type",
+            extension_root / "shadowed_type",
             '''
 from framework.artifacts import artifact
 
 
-@artifact(type="shadowed_type", label="Customer Version")
+@artifact(type="shadowed_type", label="Extension Version")
 def summarize(content):
-    """Customer attempt to shadow a framework artifact."""
-    return {"customer": True}
+    """Extension attempt to shadow a framework artifact."""
+    return {"extension": True}
 ''',
         )
 
@@ -636,38 +636,37 @@ def summarize(content):
             label="Framework",
             icon="",
         )
-        # The customer-shadow branch now logs a WARN before short-circuiting;
+        # The extension-shadow branch logs a WARN before short-circuiting;
         # we don't assert on log output here (covered by a dedicated test
-        # below) — just make sure the customer scan is treated as such so
+        # below) — just make sure the extension scan is treated as such so
         # the shadow path fires.
-        # Block the real framework scan so only the customer root runs during
+        # Block the real framework scan so only the extension root runs during
         # this test — otherwise the real framework directory pollutes _DEFAULTS.
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
-            lambda base, *, strict, is_customer_root=False: (
+            lambda base, *, strict, layer="framework": (
                 None
                 if base == artifact_defaults_module._default_artifacts_root()
-                else _real_scan(base, strict=strict, is_customer_root=is_customer_root)
+                else _real_scan(base, strict=strict, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
 
         load_artifact_defaults()
 
         assert _DEFAULTS["shadowed_type"].label == "Framework", (
-            "Framework default must win over customer @artifact for the same type"
+            "Framework default must win over extension @artifact for the same type"
         )
 
-    def test_customer_shadow_emits_warn(self, isolated_registries, monkeypatch, tmp_path: Path):
-        """Bugbot regression: artifacts must log a WARN on customer-root collisions.
+    def test_extension_shadow_emits_warn(self, isolated_registries, monkeypatch, tmp_path: Path):
+        """Artifacts must log a WARN on extension-root collisions.
 
         Before this fix the shadow was silent — ``_import_artifact_module``
         short-circuited on ``sys.modules`` cache and ``register_default``
-        short-circuited on ``setdefault``, so customers whose artifact names
+        short-circuited on ``setdefault``, so content packs whose artifact names
         happened to collide with a framework entry had their code dropped
-        with zero log trail. AGENTS.md / ``docs/extending.md`` promised a
-        WARN; this test locks in that promise.
+        with zero log trail.
         """
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
@@ -681,38 +680,85 @@ def summarize(content):
             icon="",
         )
 
-        # Customer root declares the same type name. Its ARTIFACT.py body
+        # Extension root declares the same type name. Its ARTIFACT.py body
         # doesn't matter — we never import it on the shadow path.
-        customer_root = tmp_path / "customer" / "artifacts"
+        extension_root = tmp_path / "extension" / "artifacts"
         _write_artifact_py(
-            customer_root / "shadowed_type",
+            extension_root / "shadowed_type",
             '"""placeholder; shadow branch should short-circuit before import."""',
         )
 
-        # Block the real framework scan so we only exercise the customer branch.
+        # Block the real framework scan so we only exercise the extension branch.
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
-            lambda base, *, strict, is_customer_root=False: (
+            lambda base, *, strict, layer="framework": (
                 None
                 if base == artifact_defaults_module._default_artifacts_root()
-                else _real_scan(base, strict=strict, is_customer_root=is_customer_root)
+                else _real_scan(base, strict=strict, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", lambda: [customer_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
 
         assert any("shadowed_type" in m and "shadows" in m for m in warnings), (
-            f"Expected a shadow WARN for the customer artifact; got: {warnings}"
+            f"Expected a shadow WARN for the extension artifact; got: {warnings}"
         )
 
-    def test_no_customer_roots_yields_framework_only(self, isolated_registries, monkeypatch):
+    def test_base_wins_on_framework_name_collision(self, isolated_registries, monkeypatch, tmp_path: Path):
+        base_root = tmp_path / "base" / "artifacts"
+        _write_artifact_py(
+            base_root / "shadowed_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="shadowed_type", label="Base Version")
+def summarize(content):
+    """Base replacement for a framework artifact."""
+    return {"base": True}
+''',
+        )
+
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+
+        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", lambda: [base_root])
+        monkeypatch.setattr(
+            artifact_defaults_module,
+            "_scan_artifact_root",
+            lambda base, *, strict, layer="framework": (
+                _real_scan(base, strict=strict, layer=layer)
+                if base == base_root
+                else (
+                    _DEFAULTS.setdefault(
+                        "shadowed_type",
+                        artifact_defaults_module.ArtifactDefault(
+                            name="shadowed_type",
+                            description="Framework version.",
+                            body="Framework body.",
+                            label="Framework",
+                            icon="",
+                        ),
+                    )
+                    if base == artifact_defaults_module._default_artifacts_root()
+                    else None
+                )
+            ),
+        )
+
+        load_artifact_defaults()
+
+        assert _DEFAULTS["shadowed_type"].label == "Base Version"
+
+    def test_no_external_roots_yields_framework_only(self, isolated_registries, monkeypatch):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "customer_artifact_roots", list)
+        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", list)
+        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", list)
 
         framework_only = {
             d.name for d in load_artifact_defaults(root=artifact_defaults_module._default_artifacts_root())

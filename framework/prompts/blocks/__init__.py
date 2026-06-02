@@ -4,14 +4,14 @@ Prompt block package.
 Static block content lives in ``prompts/static/<name>/PROMPT.md`` at the
 repo root; dynamic ``@prompt_block`` async functions live in
 ``prompts/dynamic/<name>/PROMPT.py``. ``framework.prompts.discovery.discover_prompts``
-walks both subtrees at startup. Customer extension paths (configured via
-``ADDITIONAL_CONTENT_PATHS``) follow the same ``static/`` + ``dynamic/`` layout.
+walks both subtrees at startup. Base and extension content paths follow the
+same ``static/`` + ``dynamic/`` layout.
 
 This module triggers filesystem discovery and eagerly imports the artifacts
 package so their registration side-effects run before any prompt renders.
 """
 
-from framework.content_paths import customer_prompt_roots
+from framework.content_paths import base_prompt_roots, extension_prompt_roots
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.discovery import default_prompt_root, discover_prompts
@@ -25,8 +25,8 @@ def get_block_category(block_id: str) -> str:
 
 
 _default_prompt_root = default_prompt_root()
-for _root in [_default_prompt_root, *customer_prompt_roots()]:
-    _discovery = discover_prompts(_root, skip_existing=_root != _default_prompt_root)
+for _root in [*base_prompt_roots(), _default_prompt_root, *extension_prompt_roots()]:
+    _discovery = discover_prompts(_root, skip_existing=True)
     if _discovery.errors:
         for _path, _err in _discovery.errors.items():
             logger.warning(f"Prompt discovery error at {_path}: {_err}")

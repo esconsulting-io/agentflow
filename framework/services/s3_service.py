@@ -16,10 +16,12 @@ from typing import Any, Literal, overload
 import boto3
 from botocore.exceptions import ClientError, NoCredentialsError
 
+from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
+_S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
 class S3Service:
@@ -34,6 +36,11 @@ class S3Service:
         Note: Bucket validation is deferred to first operation (lazy validation).
         This prevents startup failures when buckets don't exist yet.
         """
+        tenant = validate_tenant_name(tenant)
+        if any(char not in _S3_BUCKET_SAFE_TENANT_CHARS for char in tenant):
+            raise ValueError(
+                "Tenant name is valid for database routing but cannot be used in tenant-scoped S3 bucket names"
+            )
         self.tenant = tenant
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
@@ -99,9 +106,52 @@ class S3Service:
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
-        if file_type not in ["attachments", "knowledge_bases", "query_results", "temp"]:
+        if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
             raise ValueError(f"Invalid file_type '{file_type}'")
         return "/".join(str(part).strip("/") for part in [file_type] + list(path_parts) if part)
+
+    async def upload_bytes(
+        self,
+        content: bytes,
+        file_type: str,
+        *path_parts: str,
+        metadata: dict[str, str] | None = None,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Upload bytes to S3. Returns S3 key."""
+        self._ensure_bucket_validated()
+        s3_key = self._get_s3_key(file_type, *path_parts)
+
+        upload_metadata = {
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "file_type": file_type,
+            **(metadata or {}),
+        }
+
+        def _to_ascii(value: str) -> str:
+            try:
+                value.encode("ascii")
+                return value
+            except UnicodeEncodeError:
+                import unicodedata
+
+                return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+
+        sanitized_metadata = {_to_ascii(str(k)): _to_ascii(str(v)) for k, v in upload_metadata.items()}
+
+        def upload_sync():
+            import io
+
+            self._get_s3_client().upload_fileobj(
+                io.BytesIO(content),
+                self.bucket_name,
+                s3_key,
+                ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
+            )
+
+        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        logger.info(f"Uploaded bytes to S3: {s3_key} ({len(content):,} bytes)")
+        return s3_key
 
     async def upload_file(
         self,

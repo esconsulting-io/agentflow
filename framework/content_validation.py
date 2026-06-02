@@ -3,7 +3,7 @@ Startup validation for registered content.
 
 Walks every prompt block, skill, artifact, and KB-template ``agents=`` list
 and verifies each name matches a registered agent implementation. Unknown
-names produce WARN logs with a suggestion when a close match exists. Customer
+names produce WARN logs with a suggestion when a close match exists. Extension
 content root resolution warnings are reported through the same summary.
 
 Also emits the single startup summary log line::
@@ -20,7 +20,7 @@ import difflib
 
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.defaults import ArtifactDefault, load_artifact_defaults
-from framework.content_paths import validate_customer_content_paths
+from framework.content_paths import validate_content_paths
 from framework.knowledge.kb_templates import KnowledgeBaseTemplate, load_kb_templates
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
@@ -109,7 +109,7 @@ def _validate_targeting(
 def validate_and_summarize(*, strict: bool = False) -> ContentCounts:
     counts = ContentCounts()
     counts.prompt_blocks_static, counts.prompt_blocks_dynamic = _count_prompt_blocks()
-    for warning in validate_customer_content_paths():
+    for warning in validate_content_paths():
         _add_warning(counts, warning)
 
     artifact_defaults = load_artifact_defaults(strict=strict)

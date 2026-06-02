@@ -8,7 +8,11 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
+from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools import tool as tool_module
 from framework.tools.tool import Tool
+
+pytestmark = pytest.mark.unit
 
 
 class FactoryGateAgent(Agent):
@@ -153,6 +157,91 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
         assert agent.tool_manager.get_tool("planning") is None
+    finally:
+        AgentFactory.clear_registrations()
+        for name, impl in original_implementations.items():
+            AgentFactory.register_implementation(name, impl)
+
+
+@pytest.mark.asyncio
+async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(monkeypatch: pytest.MonkeyPatch):
+    """A freshly rebuilt chat agent must expose newly persisted tenant tools."""
+
+    class FakeSecureExecutor:
+        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
+            pass
+
+    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+
+    customer_tool = tool_runtime_from_data(
+        ToolData(
+            id="tool-new-customer",
+            name="customer_lookup",
+            description="Look up a customer value.",
+            function_code="def customer_lookup(value: str) -> dict:\n    return {'value': value}\n",
+            configuration={
+                "secure_execution": True,
+                "sandbox_mode": "wasm",
+                "args_schema": {
+                    "type": "object",
+                    "properties": {"value": {"type": "string"}},
+                    "required": ["value"],
+                },
+            },
+            tool_type="customer_toolkit",
+            metadata={"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 1},
+        )
+    )
+    agent_data = AgentConfig(
+        id="agent_123",
+        name="FactoryGateAgent",
+        implementation_type="system",
+        enable_planning=False,
+        enable_reflection=False,
+    )
+    mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
+    scoped_lookup = AsyncMock(return_value=[customer_tool])
+    original_implementations = AgentFactory.list_implementations()
+
+    try:
+        AgentFactory.clear_registrations()
+        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
+
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.get_database",
+            AsyncMock(return_value=mock_db),
+        )
+        monkeypatch.setattr("framework.agents.agent.tool_registry.get_capability_tools", lambda: {})
+        monkeypatch.setattr("framework.agents.agent.tool_registry.get_tools_for_agent", lambda _agent_name: [])
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.tool_registry.get_tools_for_agent_scoped",
+            scoped_lookup,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
+            lambda: None,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_approval_overrides",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_agent_knowledge_bases",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_sub_agents",
+            AsyncMock(return_value=None),
+        )
+
+        agent = await AgentFactory.create_from_db("agent_123")
+
+        scoped_lookup.assert_awaited_once_with("FactoryGateAgent")
+        assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
+        assert customer_tool.secure_execution is True
+        assert customer_tool.sandbox_mode == "wasm"
+        assert "customer_lookup" in agent.resolve_selected_tool_names(None)
+        assert agent.resolve_selected_tool_names(["tool-new-customer"]) == {"customer_lookup"}
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():

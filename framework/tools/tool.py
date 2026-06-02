@@ -30,6 +30,7 @@ from framework.context.tool_context import (
     bind_tool_approval_policies_from_request_context,
     get_user_id,
 )
+from framework.database.connection import get_current_tenant
 from framework.exceptions import (
     ToolError,
     ToolExecutionError,
@@ -306,6 +307,7 @@ class Tool(Executable):
         param_descriptions: dict[str, str] | None = None,
         # Security options
         secure_execution: bool = True,
+        sandbox_mode: str = "auto",
         execution_timeout: float = 10.0,
         # Retry configuration
         retry_strategy: RetryStrategy = RetryStrategy.NONE,
@@ -359,6 +361,7 @@ class Tool(Executable):
             animation_type: Optional animation type for the icon
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
+            sandbox_mode: Secure executor mode ("auto", "wasm", or "restricted")
             execution_timeout: Timeout for secure execution
             retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
             max_retries: Maximum number of retry attempts
@@ -389,6 +392,8 @@ class Tool(Executable):
         self.func = func
         self.function_code = function_code
         self.label = label
+        self.persistent_metadata: dict[str, Any] = {}
+        self.persistent_tool_type: str | None = None
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
@@ -397,7 +402,10 @@ class Tool(Executable):
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
+        if sandbox_mode not in {"auto", "wasm", "restricted"}:
+            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto', 'wasm', or 'restricted'")
         self.secure_execution = secure_execution
+        self.sandbox_mode = sandbox_mode
         self.execution_timeout = execution_timeout
         self._secure_executor = None
 
@@ -446,7 +454,7 @@ class Tool(Executable):
 
         # Initialize secure executor if needed
         if self.secure_execution and self.function_code:
-            self._secure_executor = SecureExecutor(timeout=self.execution_timeout)
+            self._secure_executor = SecureExecutor(timeout=self.execution_timeout, mode=self.sandbox_mode)
 
         # Analyze function if provided
         if self.func:
@@ -942,6 +950,8 @@ class Tool(Executable):
         if accepts_credentials or (self.credentials is not None and accepts_var_kwargs):
             kwargs["credentials"] = self._credentials_for_injection()
 
+        outer_start = time.monotonic()
+
         def execute_sync():
             # Type assertion - we've already checked these are not None above
             assert self._secure_executor is not None
@@ -959,6 +969,12 @@ class Tool(Executable):
             )
 
             if not result.success:
+                self._observe_custom_secure_tool_execution(
+                    success=False,
+                    duration_seconds=result.execution_time or (time.monotonic() - outer_start),
+                    error_type="SECURE_EXECUTION_ERROR",
+                    error_message=result.error,
+                )
                 raise ToolExecutionError(
                     message=f"Secure execution failed: {redact_text(str(result.error))}",
                     tool_name=self.name,
@@ -969,9 +985,19 @@ class Tool(Executable):
                 )
 
             logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
+            self._observe_custom_secure_tool_execution(
+                success=True,
+                duration_seconds=result.execution_time or (time.monotonic() - outer_start),
+            )
             return result.result
 
         except asyncio.TimeoutError as e:
+            self._observe_custom_secure_tool_execution(
+                success=False,
+                duration_seconds=time.monotonic() - outer_start,
+                error_type="TIMEOUT",
+                error_message=str(e),
+            )
             raise ToolExecutionError(
                 message=f"Tool execution timed out after {self.execution_timeout} seconds",
                 tool_name=self.name,
@@ -983,6 +1009,76 @@ class Tool(Executable):
             ) from e
         except asyncio.CancelledError:
             raise
+        except ToolExecutionError:
+            raise
+        except Exception as e:
+            self._observe_custom_secure_tool_execution(
+                success=False,
+                duration_seconds=time.monotonic() - outer_start,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
+            raise
+
+    def _is_custom_secure_tool(self) -> bool:
+        metadata = self.persistent_metadata or {}
+        return (
+            self.persistent_tool_type in {"custom", "customer_toolkit"}
+            or metadata.get("origin") in {"custom", "customer_toolkit"}
+            or metadata.get("created_via") == "api"
+        )
+
+    def _observe_custom_secure_tool_execution(
+        self,
+        *,
+        success: bool,
+        duration_seconds: float,
+        error_type: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Emit redacted telemetry for tenant-owned sandboxed tools."""
+        if not self._is_custom_secure_tool():
+            return
+
+        metadata = self.persistent_metadata or {}
+        origin = str(metadata.get("origin") or self.persistent_tool_type or "custom")
+        data = {
+            "tenant": get_current_tenant(),
+            "tool_name": self.name,
+            "tool_type": self.persistent_tool_type,
+            "origin": origin,
+            "toolkit_id": metadata.get("toolkit_id"),
+            "toolkit_version": metadata.get("toolkit_version"),
+            "sandbox_mode": self.sandbox_mode,
+            "success": success,
+            "duration_seconds": duration_seconds,
+            "timeout_seconds": self.execution_timeout,
+            "error_type": error_type,
+            "error_message": redact_text(error_message or "") if error_message else None,
+        }
+        logger.info(
+            "Custom secure tool execution completed" if success else "Custom secure tool execution failed",
+            event="custom_tool.execution",
+            data=data,
+        )
+
+        try:
+            from framework.observability.metrics import MetricsClient
+
+            tags = [
+                f"origin:{origin}",
+                f"tool_type:{self.persistent_tool_type or 'unknown'}",
+                f"sandbox_mode:{self.sandbox_mode}",
+                f"success:{str(success).lower()}",
+                f"error_type:{error_type or 'none'}",
+            ]
+            metrics = MetricsClient.get()
+            metrics.histogram("custom_tool.execution.duration_seconds", duration_seconds, tags=tags)
+            metrics.increment("custom_tool.execution.count", tags=tags)
+            if not success:
+                metrics.increment("custom_tool.execution.errors", tags=tags)
+        except Exception:  # noqa: BLE001 - telemetry must never break tool execution
+            pass
 
     async def _execute_function_directly(
         self,
@@ -1109,10 +1205,13 @@ class Tool(Executable):
         for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
             args.pop(param_name, None)
 
-        if self._has_public_params:
+        if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
             logger.debug(f"Tool '{self.name}' parameters validated successfully")
             return validated_args
+
+        if self._has_public_params:
+            return self.validate_parameters(args)
 
         if self.func and self._has_params:
             return {}
@@ -1782,6 +1881,7 @@ class Tool(Executable):
             "group": self.group,
             "tags": self.tags,
             "secure_execution": self.secure_execution,
+            "sandbox_mode": self.sandbox_mode,
             "execution_timeout": self.execution_timeout,
             "retry_strategy": self.retry_strategy,
             "max_retries": self.max_retries,

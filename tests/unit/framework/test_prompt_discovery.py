@@ -155,6 +155,29 @@ def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
     assert prompt_block_registry.render_block_sync("collision") == "<collision>\nFramework body.\n</collision>"
 
 
+def test_skip_existing_only_skips_blocks_registered_before_this_root(tmp_path: Path):
+    from framework.prompts.discovery import discover_prompts
+
+    _write_static_prompt_md(
+        tmp_path,
+        "10-collision",
+        "agents: [MainAgent]\ndescription: first\ncategory: core",
+        "First body.",
+    )
+    _write_static_prompt_md(
+        tmp_path,
+        "20-collision",
+        "agents: [MainAgent]\ndescription: second\ncategory: core",
+        "Second body.",
+    )
+
+    result = discover_prompts(tmp_path, skip_existing=True)
+
+    assert result.static == ["collision"]
+    assert len(result.errors) == 1
+    assert any("Duplicate prompt block registration" in msg for msg in result.errors.values())
+
+
 def test_dynamic_prompt_must_register_folder_canonical_name(tmp_path: Path):
     from framework.prompts.discovery import discover_prompts
 

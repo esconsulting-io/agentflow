@@ -59,7 +59,7 @@ def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
     for path in sorted(root.glob("*.py"), key=lambda p: p.name):
         if path.name.startswith("_"):
             continue
-        module_name = _customer_resolver_module_name(path)
+        module_name = _external_resolver_module_name(path)
         if module_name in sys.modules:
             result.loaded_modules.append(str(path))
             continue
@@ -76,17 +76,17 @@ def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
             result.failed_modules[str(path)] = _error_message(exc)
 
 
-def _customer_resolver_module_name(path: Path) -> str:
+def _external_resolver_module_name(path: Path) -> str:
     digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
-    return f"_customer_entity_resolvers.{digest}_{path.stem}"
+    return f"_external_entity_resolvers.{digest}_{path.stem}"
 
 
 def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
     _scan_package("framework.context.resolvers", result)
-    from framework.content_paths import customer_entity_resolver_roots
+    from framework.content_paths import base_entity_resolver_roots, extension_entity_resolver_roots
 
-    for root in customer_entity_resolver_roots():
+    for root in [*base_entity_resolver_roots(), *extension_entity_resolver_roots()]:
         _scan_path(root, result)
     return result

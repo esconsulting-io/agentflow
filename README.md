@@ -124,10 +124,12 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 | Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` (YAML frontmatter + playbook) |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |
 
-Customer-specific content lives under any path in `ADDITIONAL_CONTENT_PATHS`
-(comma-separated). Each content root may provide `prompts/`, `skills/`,
-`artifacts/`, and `knowledge_bases/` subdirectories. Framework-first collision
-rule applies; name collisions are skipped with a WARN log.
+Installation base content lives under any path in `AGENTFLOW_BASE_CONTENT_PATHS`
+(comma-separated). Base content loads before AgentFlow's generic built-ins, so
+it can replace prompt, skill, artifact, and KB-template defaults by using the
+same folder names. Additive extension content lives under
+`AGENTFLOW_EXTENSION_CONTENT_PATHS`; it loads last, and name collisions are
+skipped with a WARN log.
 
 Inspect what a given agent has registered:
 

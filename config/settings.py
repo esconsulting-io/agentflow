@@ -273,15 +273,17 @@ if not AUTH0_CLAIM_NAMESPACE.strip():
 if not AUTH0_CLAIM_KEY.strip():
     raise RuntimeError("AUTH0_CLAIM_KEY must be a non-empty claim key.")
 
-# ============ CUSTOMER CONTENT EXTENSION ============
-# Additional directories to scan for prompts/<name>/, artifacts/<type>/, and
-# skills/<name>/. Each entry is a filesystem path; its ``prompts/``,
-# ``artifacts/``, and ``skills/`` subdirectories (any that exist) are scanned
-# with the same conventions used for framework-shipped content. Set via the
-# ``ADDITIONAL_CONTENT_PATHS`` env var as a comma-separated list.
-ADDITIONAL_CONTENT_PATHS: list[str] = [
-    p.strip() for p in os.getenv("ADDITIONAL_CONTENT_PATHS", "").split(",") if p.strip()
-]
+
+# ============ CONTENT PACKS ============
+# Base content defines this installation's default agent behavior and loads
+# before framework-shipped generic content. Extension content loads after the
+# effective base and can add content without replacing existing names.
+def _env_path_list(name: str) -> list[str]:
+    return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
+
+
+AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
+AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
 AGENTFLOW_STRICT_DISCOVERY = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "").lower() in {
     "1",
     "true",
@@ -565,6 +567,10 @@ __all__ = [
     "DEFAULT_RESEARCH_PLANNING_LLM_CONFIG",
     "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
+    # Content packs
+    "AGENTFLOW_BASE_CONTENT_PATHS",
+    "AGENTFLOW_EXTENSION_CONTENT_PATHS",
+    "AGENTFLOW_STRICT_DISCOVERY",
     # Main agent name
     "MAIN_AGENT_NAME",
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",

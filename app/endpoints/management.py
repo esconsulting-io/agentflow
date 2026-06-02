@@ -17,6 +17,7 @@ import copy
 from datetime import datetime
 from pathlib import Path as FilesystemPath
 import re
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -218,7 +219,12 @@ async def _build_agent_info(
     )
 
 
-async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
+async def _build_tool_info(
+    tool,
+    agent,
+    agent_id: str,
+    persisted_lookup: dict[str, dict[str, Any]] | None = None,
+) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides."""
     approval_getter = getattr(agent.tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
@@ -239,6 +245,21 @@ async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         name=tool.name,
         decorator_label=getattr(tool, "label", None),
     )
+    persisted = _persisted_tool_from_lookup(tool, persisted_lookup)
+    metadata = dict(getattr(tool, "persistent_metadata", None) or {})
+    persistent_tool_type = getattr(tool, "persistent_tool_type", None)
+    if persisted is not None:
+        metadata = dict(persisted.metadata or {})
+        is_system_tool = bool(persisted.is_system_tool)
+        persistent_tool_type = persisted.tool_type
+    else:
+        is_system_tool = not bool(getattr(tool, "function_code", None))
+    if metadata.get("origin") == "customer_toolkit" or persistent_tool_type == "customer_toolkit":
+        origin = "customer_toolkit"
+    elif is_system_tool:
+        origin = "system"
+    else:
+        origin = "custom"
     return ToolInfo(
         id=tool.id,
         name=tool.name,
@@ -264,6 +285,11 @@ async def _build_tool_info(tool, agent, agent_id: str) -> ToolInfo:
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
         has_credentials=getattr(tool, "credentials", None) is not None,
+        is_system_tool=is_system_tool,
+        origin=origin,
+        persistent_tool_type=persistent_tool_type,
+        toolkit_id=metadata.get("toolkit_id"),
+        toolkit_version=metadata.get("toolkit_version"),
         agent_id=agent_id,
         agent_name=agent.name,
         revision=version,
@@ -288,10 +314,40 @@ async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
 
 
 async def _get_persisted_tool_for_runtime_tool(runtime_tool):
-    """Resolve the persisted tools row for a runtime tool by ID."""
+    """Resolve the persisted tools row for a runtime tool."""
     from framework.services.tool_service import ToolService
 
-    return await ToolService.get_tool(runtime_tool.id)
+    persisted = await ToolService.get_tool(runtime_tool.id)
+    if persisted is not None:
+        return persisted
+    return await ToolService.get_tool_by_name(runtime_tool.name)
+
+
+def _persisted_tool_from_lookup(runtime_tool, persisted_lookup: dict[str, dict[str, Any]] | None):
+    if persisted_lookup is None:
+        return None
+    tool_id = getattr(runtime_tool, "id", None)
+    if isinstance(tool_id, str) and tool_id:
+        persisted = persisted_lookup["by_id"].get(tool_id)
+        if persisted is not None:
+            return persisted
+    name = getattr(runtime_tool, "name", None)
+    if isinstance(name, str) and name:
+        return persisted_lookup["by_name"].get(name)
+    return None
+
+
+async def _get_persisted_tool_lookup(runtime_tools) -> dict[str, dict[str, Any]]:
+    """Batch-load persisted tool rows for list serialization."""
+    from framework.services.tool_service import ToolService
+
+    tool_ids = {tool_id for tool in runtime_tools if isinstance((tool_id := getattr(tool, "id", None)), str)}
+    names = {name for tool in runtime_tools if isinstance((name := getattr(tool, "name", None)), str)}
+    persisted_tools = await ToolService.get_tools_by_ids_or_names(tool_ids=tool_ids, names=names)
+    return {
+        "by_id": {tool.id: tool for tool in persisted_tools},
+        "by_name": {tool.name: tool for tool in persisted_tools},
+    }
 
 
 async def _apply_agent_config_updates(
@@ -433,7 +489,9 @@ async def list_tools(
     For other agents: Returns tools specifically registered to that agent.
     """
     agent = await get_agent_by_id(id)
-    return [await _build_tool_info(tool, agent, id) for tool in agent.tool_manager.list_tools(format="objects")]
+    runtime_tools = list(agent.tool_manager.list_tools(format="objects"))
+    persisted_lookup = await _get_persisted_tool_lookup(runtime_tools)
+    return [await _build_tool_info(tool, agent, id, persisted_lookup=persisted_lookup) for tool in runtime_tools]
 
 
 @router.get("/{id}/tools/{tool_identifier}", response_model=ToolInfo)
@@ -448,7 +506,8 @@ async def get_tool_info(
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
-    return await _build_tool_info(tool, agent, id)
+    persisted_lookup = await _get_persisted_tool_lookup([tool])
+    return await _build_tool_info(tool, agent, id, persisted_lookup=persisted_lookup)
 
 
 class ToolApprovalUpdate(BaseModel):
@@ -604,8 +663,8 @@ async def register_tool(
     agent.register_tool(tool)
 
     # Optionally register with additional targets
+    registry = get_agent_registry()
     if request.target_agent_ids:
-        registry = get_agent_registry()
         # Load all target agents concurrently
         agent_results = await asyncio.gather(
             *(registry.get_agent_by_id(tid) for tid in request.target_agent_ids),
@@ -638,6 +697,7 @@ async def register_tool(
 
     # Invalidate tenant tool state so next agent creation picks up new assignments
     tool_registry.invalidate_tenant_state()
+    await registry.invalidate_cache()
 
     logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
     return {
@@ -865,13 +925,9 @@ async def dry_run_tool(
         args_schema=request.args_schema if request.args_schema else None,
     )
 
-    # Validate and execute via the secure path
-    # We call the internal secure execution directly using the Tool's API
-    # Prepare a minimal execution context through the public run interface
-    # However, for dry-run we avoid streaming and call the secure executor path
-    validated_args = request.arguments or {}
-    # Execute securely
+    # Validate and execute via the same secure path used by persisted tools.
     try:
+        validated_args = tool._parse_and_validate_input(request.arguments or {})
         result = await tool._execute_securely(validated_args, context=None)  # type: ignore
     except ToolValidationError as e:
         raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e

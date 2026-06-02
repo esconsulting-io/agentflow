@@ -93,7 +93,7 @@ Structured inputs are exact contracts, not repair suggestions.
 - Never commit credentials or API keys
 - `config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
-- `ADDITIONAL_CONTENT_PATHS` extends prompt/skill/artifact/KB/entity-resolver discovery; set `AGENTFLOW_STRICT_DISCOVERY=true` to
+- `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; `AGENTFLOW_EXTENSION_CONTENT_PATHS` adds content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
   fail startup on discovery errors instead of logging and continuing.
 
 ## Security Notes

@@ -36,7 +36,7 @@ def test_duplicate_entity_resolver_fails_loudly():
             return refs
 
 
-def test_customer_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch):
+def test_extension_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch):
     content_root = tmp_path / "content"
     resolver_root = content_root / "entity_resolvers"
     resolver_root.mkdir(parents=True)
@@ -51,7 +51,7 @@ def test_customer_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch)
     from framework import content_paths
     from framework.context.discovery import import_context_modules
 
-    monkeypatch.setattr(content_paths, "ADDITIONAL_CONTENT_PATHS", [str(content_root)])
+    monkeypatch.setattr(content_paths, "AGENTFLOW_EXTENSION_CONTENT_PATHS", [str(content_root)])
 
     first = import_context_modules()
     second = import_context_modules()
@@ -61,13 +61,13 @@ def test_customer_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch)
     assert "custom" in entity_resolvers._resolvers
 
 
-def test_customer_entity_resolver_module_name_is_stable(tmp_path):
-    from framework.context.discovery import _customer_resolver_module_name
+def test_external_entity_resolver_module_name_is_stable(tmp_path):
+    from framework.context.discovery import _external_resolver_module_name
 
     resolver_path = tmp_path / "custom.py"
     resolver_path.write_text("", encoding="utf-8")
 
-    assert _customer_resolver_module_name(resolver_path) == _customer_resolver_module_name(resolver_path)
+    assert _external_resolver_module_name(resolver_path) == _external_resolver_module_name(resolver_path)
 
 
 @pytest.mark.asyncio

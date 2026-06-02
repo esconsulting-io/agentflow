@@ -1,12 +1,13 @@
 """
-Framework-shipped skill defaults — read at bootstrap time and upserted into
-each tenant's ``skills`` + ``skill_files`` tables.
+Code-shipped skill defaults — read at bootstrap time and upserted into each
+tenant's ``skills`` + ``skill_files`` tables.
 
-Authoring lives in ``skills/<name>/SKILL.md`` (frontmatter + body) at the repo
-root, with optional support files alongside. The folder name is the canonical
-skill identifier — frontmatter carries description and optional agent
-targeting only. Numeric prefixes (``10-foo``) are stripped from the name the
-same way prompts handle ordering.
+Authoring lives in ``skills/<name>/SKILL.md`` (frontmatter + body) under base
+content roots, the repo root, or extension content roots, with optional support
+files alongside. The folder name is the canonical skill identifier —
+frontmatter carries description and optional agent targeting only. Numeric
+prefixes (``10-foo``) are stripped from the name the same way prompts handle
+ordering.
 
 A skill folder may instead use ``SKILL.md.j2`` (and ``.md.j2`` support files)
 to declare a Jinja-templated skill whose body is rendered per-tenant at
@@ -29,7 +30,7 @@ import uuid
 
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import normalize_agents, split_order_prefix
-from framework.content_paths import customer_skill_roots
+from framework.content_paths import base_skill_roots, extension_skill_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -81,30 +82,70 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
     callers who want a deterministic single-root walk.
 
     When ``root`` is ``None`` (the common path, e.g. tenant bootstrap), scan
-    the framework root *and* every directory returned by
-    ``customer_skill_roots()``. Framework defaults load first; a customer
-    skill whose name matches a framework skill is logged and skipped —
-    the framework version wins. This mirrors ``register_default``'s
-    setdefault-based first-wins semantics for artifacts.
+    base content roots, then the framework root, then extension content roots.
+    The first skill registered for a name wins: base content can replace a
+    framework generic skill, while extensions can only add new skills.
     """
     if root is not None:
         return _scan_skill_root(root, strict=strict)
 
-    out = _scan_skill_root(_default_skills_root(), strict=strict)
-    framework_names = {s.name for s in out}
-    seen = set(framework_names)
-    for customer_root in customer_skill_roots():
-        for skill in _scan_skill_root(customer_root, strict=strict):
+    out: list[SkillDefault] = []
+    seen: set[str] = set()
+    base_names: set[str] = set()
+    framework_names: set[str] = set()
+
+    for base_root in base_skill_roots():
+        for skill in _scan_skill_root(base_root, strict=strict):
             if skill.name in seen:
-                source = "framework skill" if skill.name in framework_names else "earlier customer skill"
                 logger.warning(
-                    f"Customer skill {skill.name!r} at {customer_root} shadows a {source}; "
-                    "keeping the earlier version. Rename the customer skill to include it.",
+                    f"Base skill {skill.name!r} at {base_root} shadows an earlier base skill; "
+                    "keeping the earlier version. Rename the skill to include both.",
                     event="skill.discovery.shadowed",
                     data={
                         "name": skill.name,
-                        "customer_root": str(customer_root),
-                        "shadowed": "framework" if skill.name in framework_names else "customer",
+                        "root": str(base_root),
+                        "layer": "base",
+                        "shadowed": "base",
+                    },
+                )
+                continue
+            out.append(skill)
+            seen.add(skill.name)
+            base_names.add(skill.name)
+
+    for skill in _scan_skill_root(_default_skills_root(), strict=strict):
+        if skill.name in seen:
+            logger.warning(
+                f"Framework skill {skill.name!r} is replaced by base content; keeping the base version.",
+                event="skill.discovery.shadowed",
+                data={"name": skill.name, "layer": "framework", "shadowed": "base"},
+            )
+            continue
+        out.append(skill)
+        seen.add(skill.name)
+        framework_names.add(skill.name)
+
+    for extension_root in extension_skill_roots():
+        for skill in _scan_skill_root(extension_root, strict=strict):
+            if skill.name in seen:
+                if skill.name in base_names:
+                    source = "base skill"
+                    shadowed = "base"
+                elif skill.name in framework_names:
+                    source = "framework skill"
+                    shadowed = "framework"
+                else:
+                    source = "earlier extension skill"
+                    shadowed = "extension"
+                logger.warning(
+                    f"Extension skill {skill.name!r} at {extension_root} shadows a {source}; "
+                    "keeping the earlier version. Rename the extension skill to include it.",
+                    event="skill.discovery.shadowed",
+                    data={
+                        "name": skill.name,
+                        "root": str(extension_root),
+                        "layer": "extension",
+                        "shadowed": shadowed,
                     },
                 )
                 continue

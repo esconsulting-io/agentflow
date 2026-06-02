@@ -68,6 +68,10 @@ def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscov
         logger.warning(f"Prompt path is not a directory: {root}")
         return result
 
+    existing_names: frozenset[str] = frozenset()
+    if skip_existing:
+        existing_names = frozenset(prompt_block_registry._blocks)
+
     for subdir, expected_file in ((_STATIC_SUBDIR, _PROMPT_MD), (_DYNAMIC_SUBDIR, _PROMPT_PY)):
         subtree = root / subdir
         if not subtree.is_dir():
@@ -76,7 +80,7 @@ def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscov
             if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
                 continue
             try:
-                kind, name = _register_folder(folder, expected_file=expected_file, skip_existing=skip_existing)
+                kind, name = _register_folder(folder, expected_file=expected_file, existing_names=existing_names)
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
                 logger.warning(f"Failed to load prompt at {folder}: {exc}")
@@ -90,16 +94,18 @@ def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscov
     return result
 
 
-def _register_folder(folder: Path, *, expected_file: str, skip_existing: bool = False) -> tuple[str, str]:
+def _register_folder(
+    folder: Path,
+    *,
+    expected_file: str,
+    existing_names: frozenset[str],
+) -> tuple[str, str]:
     md = folder / _PROMPT_MD
     py = folder / _PROMPT_PY
     name, order = split_order_prefix(folder.name)
-    if skip_existing:
-        from framework.prompts.block_registry import prompt_block_registry
-
-        if prompt_block_registry.get_block(name) is not None:
-            logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
-            return "skipped", name
+    if name in existing_names:
+        logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
+        return "skipped", name
 
     if expected_file == _PROMPT_MD:
         if py.exists():

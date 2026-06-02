@@ -47,6 +47,7 @@ from app.endpoints import (
     tasks_router,
     tenant_provisioning_router,
     tenant_settings_router,
+    toolkits_router,
     universal_attachments_router,
     usage_router,
     vapi_webhook_router,
@@ -524,6 +525,7 @@ _V1_ROUTERS = (
     tasks_router,
     tenant_provisioning_router,
     tenant_settings_router,
+    toolkits_router,
     universal_attachments_router,
     usage_router,
     wiki_router,
@@ -600,6 +602,21 @@ async def readiness_check():
 
     if not db_ok:
         return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+
+    from framework.tools.secure_executor import customer_toolkits_require_wasm
+
+    sandbox_readiness = getattr(app.state, "customer_toolkit_sandbox", None)
+    if customer_toolkits_require_wasm() and (
+        not isinstance(sandbox_readiness, dict) or sandbox_readiness.get("ready") is not True
+    ):
+        return JSONResponse(
+            content={
+                "ready": False,
+                "reason": "customer toolkit sandbox unavailable",
+                "sandbox": sandbox_readiness or {"ready": False, "mode": "wasm", "error": "sandbox probe not run"},
+            },
+            status_code=503,
+        )
 
     tenant_readiness = application.startup_tenant_readiness()
     unready_tenants = {tenant: state for tenant, state in tenant_readiness.items() if state["ready"] is not True}
