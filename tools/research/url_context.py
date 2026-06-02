@@ -191,7 +191,7 @@ async def fetch_url_text(
 
 
 @tool(
-    agent=["MainAgent", "ResearchAgent", "JediAgent"],
+    agent=["MainAgent", "ResearchAgent", "ModelCouncilAgent"],
     label="Get URL Context",
     tags=["web", "search", "url"],
     group="Web & Search",

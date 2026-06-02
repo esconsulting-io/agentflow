@@ -999,7 +999,7 @@ class Tool(Executable):
 
         # Framework-injected context for tools that opt into hidden kwargs.
         # cancellation_token is included so tools that dispatch their
-        # own sub-agents (e.g. jedi_council → JediAgent via execute_as_tool)
+        # own sub-agents (e.g. model_council → ModelCouncilAgent via execute_as_tool)
         # can thread the parent's cancel signal into the child — otherwise
         # a root cancel never reaches the nested sub-agent because
         # execute_as_tool registers a fresh token under the child's call_id.

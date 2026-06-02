@@ -757,8 +757,8 @@ class TestLLMFacingResult:
     the raw dict still flows into ``output_data`` for DB/event paths."""
 
     def test_strips_artifact_fields_for_listed_tools(self):
-        raw = {"artifact_id": "art_abc", "artifact_type": "jedi_council_debate", "answer": "ok", "rounds_run": 2}
-        trimmed = _llm_facing_result(raw, "jedi_council")
+        raw = {"artifact_id": "art_abc", "artifact_type": "model_council_debate", "answer": "ok", "rounds_run": 2}
+        trimmed = _llm_facing_result(raw, "model_council")
         assert trimmed == {"answer": "ok", "rounds_run": 2}
         # Input dict must NOT be mutated — DB/event paths still need the full fields.
         assert "artifact_id" in raw
@@ -778,9 +778,9 @@ class TestLLMFacingResult:
 
     def test_passes_through_non_dict_results(self):
         # Strings, lists, None — nothing to strip.
-        assert _llm_facing_result("raw string", "jedi_council") == "raw string"
-        assert _llm_facing_result([1, 2, 3], "jedi_council") == [1, 2, 3]
-        assert _llm_facing_result(None, "jedi_council") is None
+        assert _llm_facing_result("raw string", "model_council") == "raw string"
+        assert _llm_facing_result([1, 2, 3], "model_council") == [1, 2, 3]
+        assert _llm_facing_result(None, "model_council") is None
 
     def test_handles_missing_tool_name(self):
         raw = {"artifact_id": "art_abc", "answer": "ok"}

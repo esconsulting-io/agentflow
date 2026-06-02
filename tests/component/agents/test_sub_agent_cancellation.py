@@ -7,7 +7,7 @@ Before the fix, the sub-agent kept running, burning tenant budget and emitting
 tool calls the client would never see.
 
 ``execute_as_tool`` is the path used by tools that dispatch a ``SubAgent``
-directly (e.g. ``jedi_council`` → ``JediAgent``). The bug: the wrapper never
+directly (e.g. ``model_council`` → ``ModelCouncilAgent``). The bug: the wrapper never
 forwarded ``cancellation_token`` into ``self.run()``, so ``Executable.run``
 would register a fresh token under the sub-agent's own ``call_id`` and the
 parent's cancel signal never reached it.

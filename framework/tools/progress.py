@@ -184,7 +184,7 @@ class DeclarativeProgressEmitter:
 
     Randomized mode (``randomize=True``): picks ``random.choice`` each tick,
     avoiding immediate repeats when more than one phrase exists. Tools like
-    ``jedi_council`` use this for flavor variety across a single phase.
+    ``model_council`` use this for flavor variety across a single phase.
     """
 
     def __init__(

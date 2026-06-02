@@ -121,7 +121,7 @@ MAX_CONCURRENT_TOOLS = _read_max_concurrent_tools_from_env()
 # UI-only fields the frontend needs for inline cards + sidebar re-open but
 # the LLM doesn't. Stripped at the LLM-history boundary only — the event
 # stream and DB output_data keep the full dict (timeline rehydration).
-_UI_ONLY_ARTIFACT_TOOLS: frozenset[str] = frozenset({"planning", "update_plan", "jedi_council"})
+_UI_ONLY_ARTIFACT_TOOLS: frozenset[str] = frozenset({"planning", "update_plan", "model_council"})
 _UI_ONLY_RESULT_FIELDS: frozenset[str] = frozenset({"artifact_id", "artifact_type"})
 
 

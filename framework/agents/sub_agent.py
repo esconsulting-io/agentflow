@@ -340,7 +340,7 @@ class SubAgent(Agent):
                 ``cancel_call`` on the root propagates into this sub-agent's
                 ``_do`` loop (between turns, LLM chunks, tool dispatches).
                 Required when a sub-agent is invoked from inside a tool
-                (e.g. the ``jedi_council`` tool dispatching ``JediAgent``):
+                (e.g. the ``model_council`` tool dispatching ``ModelCouncilAgent``):
                 a fresh token registered under the sub-agent's own
                 ``call_id`` would never receive the parent's cancel signal.
         """

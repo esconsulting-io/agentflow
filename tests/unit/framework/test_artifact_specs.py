@@ -32,6 +32,8 @@ _summarize_magazine = get_summarizer("magazine")
 _summarize_html_canvas = get_summarizer("html_canvas")
 _summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
 _summarize_podcast_episode = get_summarizer("podcast_episode")
+_summarize_model_council_debate = get_summarizer("model_council_debate")
+_summarize_model_ballot = get_summarizer("model_ballot")
 
 
 def test_inline_artifacts_do_not_auto_open_sidebar():
@@ -45,12 +47,76 @@ def test_inline_artifacts_do_not_auto_open_sidebar():
     assert _DEFAULTS["podcast_episode"].auto_open == "never"
 
 
-def test_jedi_council_is_tool_driven_not_xml_streamed():
-    default = get_artifact_default("jedi_council_debate")
+def test_model_council_is_tool_driven_not_xml_streamed():
+    default = get_artifact_default("model_council_debate")
 
     assert default is not None
     assert default.supports_streaming is False
     assert default.auto_open == "on_output"
+
+
+def test_model_ballot_is_tool_driven_not_xml_streamed():
+    default = get_artifact_default("model_ballot")
+
+    assert default is not None
+    assert default.supports_streaming is False
+    assert default.auto_open == "on_output"
+
+
+def test_model_council_summary_reports_real_round_count_only():
+    preview = _summarize_model_council_debate(
+        {
+            "question": "Should we migrate?",
+            "rounds": 4,
+            "max_turns": 9,
+            "orchestration_mode": "directed",
+            "deliberation_style": "skeptical",
+            "judgment_type": ["majority_opinion", "dissenting_opinion"],
+            "phase": "round_3",
+            "cast": [{"name": "Hypatia"}],
+            "turns": [{"round": 1}],
+        }
+    )
+
+    assert preview["rounds"] == 4
+    assert preview["max_turns"] == 9
+    assert preview["orchestration_mode"] == "directed"
+    assert preview["deliberation_style"] == "skeptical"
+    assert preview["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
+    assert preview["council_names"] == ["Hypatia"]
+
+    malformed_preview = _summarize_model_council_debate({"question": "Should we migrate?", "rounds": True})
+    assert malformed_preview["rounds"] is None
+
+
+def test_model_ballot_summary_reports_tally_and_votes():
+    preview = _summarize_model_ballot(
+        {
+            "question": "Which path wins?",
+            "ballot_type": "single_choice",
+            "options": ["Ship", "Wait"],
+            "phase": "complete",
+            "cast": [{"name": "Socrates"}],
+            "turns": [{"round": 1}],
+            "votes": [{"speaker": "Socrates", "vote": "Ship", "status": "cast"}],
+            "tally": {
+                "total_ballots": 1,
+                "cast_ballots": 1,
+                "abstentions": 0,
+                "options": [{"option": "Ship", "votes": 1}, {"option": "Wait", "votes": 0}],
+                "winners": ["Ship"],
+                "tie": False,
+            },
+        }
+    )
+
+    assert preview["title"] == "Which path wins?"
+    assert preview["subtitle"] == "Winner: Ship"
+    assert preview["ballot_type"] == "single_choice"
+    assert preview["options"] == ["Ship", "Wait"]
+    assert preview["council_names"] == ["Socrates"]
+    assert preview["turn_count"] == 1
+    assert preview["vote_count"] == 1
 
 
 def test_artifact_result_delta_payload_omits_empty_optional_fields():

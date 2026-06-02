@@ -5,7 +5,7 @@ agents:
 - RecordsAgent
 - TasksAgent
 - ResearchAgent
-- JediAgent
+- ModelCouncilAgent
 - SnowflakeAgent
 category: capabilities
 description: Delegation semantics and output syntax for sub-agents

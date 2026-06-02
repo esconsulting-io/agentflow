@@ -93,7 +93,7 @@ check `context.cancellation_token`.
   exception that imports concrete `agents/` and extension modules at startup.
 - `agents/` — concrete classes (`MainAgent`, `EmailsAgent`,
   `MeetingsAgent`, `TasksAgent`, `RecordsAgent`, `ResearchAgent`,
-  `JediAgent`). `agents/__init__.py` registers them with
+  `ModelCouncilAgent`). `agents/__init__.py` registers them with
   `AgentFactory.register_implementation(...)`.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `framework.tools.discovery` at Phase 1 startup.

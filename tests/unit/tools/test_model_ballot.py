@@ -1,0 +1,232 @@
+"""Unit tests for the model_ballot tool."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.database.base import ArtifactData
+from framework.services.artifact_service import ArtifactService
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_CONV_ID = "conv_test_ballot"
+_MSG_ID = "msg_test_ballot"
+_CALL_ID = "call_test_ballot"
+_TENANT = "tenant_test"
+_ART_ID = "art_ballot123"
+
+_KWARGS: dict[str, Any] = {
+    "conversation_id": _CONV_ID,
+    "message_id": _MSG_ID,
+    "call_id": _CALL_ID,
+    "tenant_id": _TENANT,
+}
+
+
+def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
+    return ArtifactData(
+        id=_ART_ID,
+        conversation_id=_CONV_ID,
+        artifact_type="model_ballot",
+        content=content or {},
+        state={"stream_status": "in_progress"},
+    )
+
+
+def _cast_member(name: str, pov: str, model: str, style: str) -> dict[str, Any]:
+    return {"name": name, "pov": pov, "deliberation_style": style, "model": model}
+
+
+def _json_response(payload: dict[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
+
+
+def _mock_llm_service(casting_payload: dict[str, Any], votes: list[Any]) -> SimpleNamespace:
+    remaining_votes = list(votes)
+
+    async def create_chat_completion(**kwargs):
+        response_format = kwargs.get("response_format") or {}
+        format_name = response_format.get("json_schema", {}).get("name")
+        if format_name == "model_council_cast":
+            return _json_response(casting_payload)
+        if format_name == "model_ballot_vote":
+            if not remaining_votes:
+                raise AssertionError("unexpected extra vote request")
+            return _json_response({"vote": remaining_votes.pop(0)})
+        raise AssertionError(f"unexpected response format: {format_name}")
+
+    return SimpleNamespace(create_chat_completion=create_chat_completion)
+
+
+async def _run_tool(**overrides) -> list[dict[str, Any]]:
+    from tools.internal.model_ballot import model_ballot
+
+    kwargs = {**_KWARGS, **overrides.pop("kwargs", {})}
+    results = []
+    async for item in model_ballot(**overrides, **kwargs):
+        if hasattr(item, "model_dump"):
+            item = item.model_dump()
+        results.append(item)
+    return results
+
+
+async def test_happy_path_single_choice_ballot_tallies_votes():
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "interrogate assumptions", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "systems pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    created_artifact = _make_artifact()
+    update_calls: list[dict[str, Any]] = []
+    member_messages: list[str] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):
+        update_calls.append({"artifact_id": artifact_id, "content": dict(content)})
+        return _make_artifact(content=dict(content))
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_messages.append(kwargs["message"])
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"Argument from {kwargs['model']}."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=created_artifact),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=created_artifact),
+        patch(
+            "tools.internal.model_ballot.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["Ship", "Ship"]),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Which launch path should we choose?",
+            ballot_type="single_choice",
+            options=("Ship", "Wait"),
+            council_size=2,
+            rounds=1,
+        )
+
+    from tools.internal.model_ballot import model_ballot
+
+    assert model_ballot.get().show_in_panel is True
+    final = results[-1]
+    assert final["type"] == "model_ballot_result"
+    assert final["artifact_type"] == "model_ballot"
+    assert final["answer"] == "Model Ballot result: Ship. Tally: Ship: 2, Wait: 0"
+    assert final["tally"] == {
+        "total_ballots": 2,
+        "cast_ballots": 2,
+        "abstentions": 0,
+        "options": [{"option": "Ship", "votes": 2}, {"option": "Wait", "votes": 0}],
+        "winners": ["Ship"],
+        "tie": False,
+    }
+    assert [vote["vote"] for vote in final["votes"]] == ["Ship", "Ship"]
+    assert final["turns_run"] == 2
+
+    result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert result_deltas[-1]["state"]["stream_status"] == "complete"
+    assert result_deltas[-1]["content"]["tally"]["winners"] == ["Ship"]
+    phases_seen = [r.get("phase") for r in results if "phase" in r]
+    assert "casting" in phases_seen
+    assert "round_1_turn" in phases_seen
+    assert "voting" in phases_seen
+    assert "vote_cast" in phases_seen
+    assert "complete" in phases_seen
+
+    final_content = update_calls[-1]["content"]
+    assert final_content["phase"] == "complete"
+    assert final_content["ballot_type"] == "single_choice"
+    assert final_content["options"] == ["Ship", "Wait"]
+    assert len(final_content["votes"]) == 2
+    assert any("BALLOT QUESTION:" in message for message in member_messages)
+    assert any("VALID BALLOT OPTIONS:" in message for message in member_messages)
+
+
+async def test_true_false_uses_canonical_options_without_options_arg():
+    from tools.internal.model_ballot import _require_options
+
+    assert _require_options("true_false", None) == ["True", "False"]
+    assert _require_options("single_choice", ["A", "B"]) == ["A", "B"]
+
+
+async def test_ballot_errors_when_no_panelist_casts_valid_vote():
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "interrogate assumptions", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "systems pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "Deliberation happened."},
+            metadata=EventMetadata(),
+        )
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):
+        return _make_artifact(dict(content))
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_ballot.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["Invalid option"] * 6),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Which launch path should we choose?",
+            ballot_type="single_choice",
+            options=("Ship", "Wait"),
+            council_size=2,
+            rounds=1,
+        )
+
+    final = results[-1]
+    assert final["type"] == "model_ballot_error"
+    assert "no panelist cast a valid vote" in final["error"]
+    error_delta = [result for result in results if result.get("type") == "artifact_result_delta"][-1]
+    assert error_delta["state"]["stream_status"] == "error"
+    assert error_delta["content"]["tally"]["cast_ballots"] == 0
+    assert [vote["status"] for vote in error_delta["content"]["votes"]] == ["abstained", "abstained"]
+
+
+async def test_multi_choice_vote_validation_rejects_duplicate_option():
+    from tools.internal.model_ballot import _validate_vote_payload
+
+    with pytest.raises(ValueError, match="duplicate"):
+        _validate_vote_payload({"vote": ["A", "A"]}, "multi_choice", ["A", "B"])
+
+
+async def test_tool_schema_describes_ballot_controls():
+    from tools.internal.model_ballot import model_ballot
+
+    schema = model_ballot.get().args_schema.model_json_schema()
+    properties = schema["properties"]
+    assert properties["ballot_type"]["description"].startswith("Answer contract")
+    assert "required" in properties["options"]["description"].lower()
+    assert properties["orchestration_mode"]["description"].startswith("Speaker scheduling mode")
