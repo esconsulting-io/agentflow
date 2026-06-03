@@ -231,6 +231,9 @@ _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
 _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
 REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
+REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
+REQUEST_CONTEXT_SKILLS_KEY = "skills"
+REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 
@@ -356,6 +359,42 @@ def bind_tool_approval_policies_from_request_context(request_context: Any) -> No
     if REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY not in request_context:
         return
     set_tool_approval_policies(request_context.get(REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
+
+
+def _request_context_value(request_context: Any, key: str) -> Any:
+    if hasattr(request_context, key):
+        return getattr(request_context, key)
+    if isinstance(request_context, dict):
+        return request_context.get(key)
+    return None
+
+
+def _clear_request_cache_value(key: str) -> None:
+    cache = current_request_cache.get()
+    if cache is not None:
+        cache.pop(key, None)
+
+
+def bind_resource_scopes_from_request_context(request_context: Any) -> None:
+    """Restore serialized resource allowlists carried by background jobs."""
+    if request_context is None:
+        return
+
+    knowledge_bases = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY)
+    if knowledge_bases is not None:
+        set_knowledge_bases(knowledge_bases)
+    else:
+        _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
+    skills = _request_context_value(request_context, REQUEST_CONTEXT_SKILLS_KEY)
+    if skills is not None:
+        set_skills(skills)
+    else:
+        _clear_request_cache_value(_REQUEST_CACHE_SKILLS_KEY)
+    artifacts = _request_context_value(request_context, REQUEST_CONTEXT_ARTIFACTS_KEY)
+    if artifacts is not None:
+        set_artifacts(artifacts)
+    else:
+        _clear_request_cache_value(_REQUEST_CACHE_ARTIFACTS_KEY)
 
 
 def get_tool_approval_policy(tool_name: str) -> str | None:

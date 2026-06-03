@@ -41,7 +41,13 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
 )
 from framework.cancellation import OperationCancelled, deregister_call, register_call
-from framework.context.tool_context import build_internal_proxy_principal, clear_context, get_user_id, set_full_context
+from framework.context.tool_context import (
+    build_internal_proxy_principal,
+    clear_context,
+    get_user_id,
+    set_agent_name,
+    set_full_context,
+)
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
@@ -705,6 +711,7 @@ async def process_async_job(
         from framework.agents.agent_factory import AgentFactory
 
         parent_agent = await AgentFactory.create_from_db(resolved_agent_id)
+        set_agent_name(parent_agent.name)
         tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
         tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
         raw_args = _normalize_async_job_raw_args(request_payload.get("raw_args"), operation=operation)

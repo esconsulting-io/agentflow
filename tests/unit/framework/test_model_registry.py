@@ -114,6 +114,11 @@ def test_text_verbosity_maps_only_for_supported_models() -> None:
         map_text_verbosity_for_model("max", "openai/gpt-5.4-mini")
 
 
+def test_unknown_reasoning_effort_is_not_mapped_for_supported_models() -> None:
+    with pytest.raises(ValueError, match="reasoning_effort='turbo' is not supported"):
+        map_reasoning_effort_for_model("turbo", "openai/gpt-5.4-mini")
+
+
 def test_gpt_54_keeps_current_long_context_pricing() -> None:
     spec = get_model_spec("openai/gpt-5.4")
 

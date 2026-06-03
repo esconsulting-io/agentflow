@@ -6,6 +6,7 @@ import pytest
 
 from framework.context.tool_context import (
     AuthPrincipal,
+    bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     build_internal_proxy_principal,
     clear_context,
@@ -286,6 +287,54 @@ def test_tool_approval_policies_bind_from_runtime_context():
     bind_tool_approval_policies_from_request_context(request_context)
 
     assert get_tool_approval_policy("approval_calc") == "never"
+
+
+def test_resource_scopes_bind_from_runtime_context_preserves_empty_allowlists():
+    request_context = RuntimeContext(knowledge_bases=[], skills=["skill_a"], artifacts=[])
+
+    bind_resource_scopes_from_request_context(request_context)
+
+    assert get_knowledge_bases() == []
+    assert get_skills() == ["skill_a"]
+    assert get_artifacts() == []
+
+
+def test_resource_scopes_bind_ignores_missing_request_context():
+    bind_resource_scopes_from_request_context(
+        RuntimeContext(knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
+    )
+
+    bind_resource_scopes_from_request_context(None)
+
+    assert get_knowledge_bases() == ["kb_a"]
+    assert get_skills() == ["skill_a"]
+    assert get_artifacts() == ["artifact_a"]
+
+
+def test_resource_scopes_bind_from_runtime_context_clears_missing_scopes():
+    bind_resource_scopes_from_request_context(
+        RuntimeContext(knowledge_bases=["kb_a"], skills=["skill_a"], artifacts=["artifact_a"])
+    )
+
+    bind_resource_scopes_from_request_context(RuntimeContext())
+
+    assert get_knowledge_bases() is None
+    assert get_skills() is None
+    assert get_artifacts() is None
+
+
+def test_runtime_context_payload_preserves_resource_scopes():
+    request_context = RuntimeContext(knowledge_bases=["kb_a"], skills=[], artifacts=["artifact_a"])
+
+    payload = request_context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["knowledge_bases"] == ["kb_a"]
+    assert payload["skills"] == []
+    assert payload["artifacts"] == ["artifact_a"]
+    assert restored.knowledge_bases == ["kb_a"]
+    assert restored.skills == []
+    assert restored.artifacts == ["artifact_a"]
 
 
 def test_run_scoped_catalog_allowlists_require_exact_strings():

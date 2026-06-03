@@ -10,6 +10,7 @@ from framework.batch.processor import (
     _consume_background_runner_events,
     process_async_job,
 )
+from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
@@ -61,6 +62,13 @@ def _background_internal_auth(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
 
 
+@pytest.fixture(autouse=True)
+def _clear_runtime_context():
+    clear_tool_context()
+    yield
+    clear_tool_context()
+
+
 async def _event_stream(*events: Event):
     for event in events:
         yield event
@@ -85,7 +93,12 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "tool_supports_async": True,
         "model": "openai/gpt-5.4",
         "temperature": 0.2,
-        "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
+        "request_context": RuntimeContext(
+            user_timezone="UTC",
+            knowledge_bases=[],
+            skills=["skill_a"],
+            artifacts=[],
+        ).to_payload(),
     }
 
     with (
@@ -120,6 +133,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     assert auth_principal.subject == "agentflow-background-worker"
     assert auth_principal.user_id == "auth0|user_123"
     assert auth_principal.tenant_id == "tenant_a"
+    assert get_agent_name() == "MainAgent"
     process_tool_job_mock.assert_awaited_once_with(
         job_id="job_tool_1",
         tool_obj=tool_obj,
@@ -137,7 +151,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         frequency_penalty=None,
         presence_penalty=None,
         reasoning_effort=None,
-        request_context=RuntimeContext(user_timezone="UTC"),
+        request_context=RuntimeContext(user_timezone="UTC", knowledge_bases=[], skills=["skill_a"], artifacts=[]),
         approval_config_override=None,
         has_approval_config_override=False,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,

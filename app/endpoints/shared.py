@@ -73,6 +73,8 @@ TOOL_TEXT_MAX_CHARS = 4_000
 JSON_MAX_DEPTH = 6
 JSON_MAX_ITEMS = 200
 JSON_MAX_STRING_CHARS = 8_000
+REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh"})
+REASONING_SUMMARY_VALUES = frozenset({"auto", "concise", "detailed"})
 
 
 # Reusable Pydantic field type: required string that auto-strips whitespace and
@@ -373,12 +375,43 @@ class ToolApprovalPolicies(BaseModel):
 ToolApprovalPoliciesRequest = Literal["always", "never"] | ToolApprovalPolicies
 
 
+def _tool_approval_policy_names(policy: ToolApprovalPoliciesRequest | None) -> set[str]:
+    if policy is None or isinstance(policy, str):
+        return set()
+    names: set[str] = set()
+    if policy.always is not None:
+        names.update(policy.always.tool_names)
+    if policy.never is not None:
+        names.update(policy.never.tool_names)
+    return names
+
+
+def _validate_tool_approval_policy_selection(
+    *,
+    selected_tools: list[str] | None,
+    tool_approval_policies: ToolApprovalPoliciesRequest | None,
+) -> None:
+    if selected_tools is None:
+        return
+    # selected_tools may contain tool IDs or runtime tool names. Catalog-aware
+    # resolution happens later in the execution endpoint; the request model can
+    # only prove the empty-list case.
+    if selected_tools:
+        return
+    policy_names = _tool_approval_policy_names(tool_approval_policies)
+    disabled_names = sorted(policy_names)
+    if disabled_names:
+        raise ValueError(
+            f"'tool_approval_policies' names tools that are not enabled by 'selected_tools': {disabled_names}"
+        )
+
+
 def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
     if v is None:
         return None
     _validate_session_context_value(v)
     try:
-        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError("'session_context' must be JSON-serializable") from exc
     if len(encoded.encode("utf-8")) > SESSION_CONTEXT_MAX_BYTES:
@@ -431,7 +464,15 @@ def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
         return None
     if len(v) > PROMPT_BLOCK_MAX_ITEMS:
         raise ValueError(f"'prompt_blocks' cannot contain more than {PROMPT_BLOCK_MAX_ITEMS} entries")
-    encoded = json.dumps([block.model_dump() for block in v], ensure_ascii=False, separators=(",", ":"))
+    try:
+        encoded = json.dumps(
+            [block.model_dump() for block in v],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'prompt_blocks' must be JSON-serializable") from exc
     if len(encoded.encode("utf-8")) > PROMPT_BLOCK_TOTAL_MAX_BYTES:
         raise ValueError(f"'prompt_blocks' cannot exceed {PROMPT_BLOCK_TOTAL_MAX_BYTES} bytes")
     return v
@@ -441,7 +482,10 @@ def _validate_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
     if v is None:
         return None
     _validate_json_payload_value(v, path=field_name)
-    encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    try:
+        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"'{field_name}' must be JSON-serializable") from exc
     if len(encoded.encode("utf-8")) > max_bytes:
         raise ValueError(f"'{field_name}' cannot exceed {max_bytes} bytes")
     return v
@@ -898,6 +942,8 @@ class BaseAgentRequest(BaseModel):
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
     max_turns: int | None = None
+    voice: str | None = None
+    style: str | None = None
     verbosity: str | None = None
 
     # Vision options
@@ -1035,6 +1081,43 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_verbosity_override(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_override(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_override(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort_override(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"'reasoning_effort' must be one of: {supported}")
+        return value
+
+    @field_validator("reasoning_summary")
+    @classmethod
+    def validate_reasoning_summary_override(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in REASONING_SUMMARY_VALUES:
+            raise ValueError(f"'reasoning_summary' must be one of: {', '.join(sorted(REASONING_SUMMARY_VALUES))}")
+        return value
+
+    @model_validator(mode="after")
+    def validate_tool_approval_policies_match_selected_tools(self) -> "BaseAgentRequest":
+        _validate_tool_approval_policy_selection(
+            selected_tools=self.selected_tools,
+            tool_approval_policies=self.tool_approval_policies,
+        )
+        return self
 
 
 class ToolCallRequest(BaseModel):

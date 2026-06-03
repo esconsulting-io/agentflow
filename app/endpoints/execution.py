@@ -365,13 +365,21 @@ def _apply_main_agent_personalization(
     personalization_data: dict[str, str] | None,
 ) -> dict[str, str] | None:
     """Keep prompt personalization and provider-native text verbosity aligned."""
-    if personalization_data is None:
+    request_voice = getattr(request, "voice", None)
+    request_style = getattr(request, "style", None)
+    request_verbosity = getattr(request, "verbosity", None)
+    if personalization_data is None and request_voice is None and request_style is None and request_verbosity is None:
         return None
 
-    aligned = dict(personalization_data)
-    request_verbosity = getattr(request, "verbosity", None)
+    aligned = dict(personalization_data or {})
+    if request_voice is not None:
+        aligned["voice"] = request_voice
+    if request_style is not None:
+        aligned["style"] = request_style
     if request_verbosity is None:
-        request.verbosity = aligned["verbosity"]
+        stored_verbosity = aligned.get("verbosity")
+        if stored_verbosity is not None:
+            request.verbosity = stored_verbosity
     else:
         aligned["verbosity"] = request_verbosity
     return aligned
@@ -1078,6 +1086,7 @@ async def _chat_response_payload(
     root_call_id: str | None,
 ) -> dict[str, Any]:
     return {
+        "success": True,
         "events": events,
         "conversation_id": conversation_id,
         "message_id": message_id,
@@ -1095,6 +1104,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
     run_status = run.status if run else "running"
     root_call_id = run.root_call_id if run else None
     return {
+        "success": True,
         "events": [],
         "conversation_id": conversation_id,
         "message_id": message_id,
@@ -1522,6 +1532,16 @@ async def _prepare_agent_chat_run(
         prompt_configs=prompt_configs,
         session_context=request.session_context,
     )
+    request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    request_context.skills = list(request.skills) if request.skills is not None else None
+    request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
+    response_preference_overrides = {
+        field: value
+        for field in ("voice", "style", "verbosity")
+        if (value := getattr(request, field, None)) is not None
+    }
+    if response_preference_overrides:
+        request_context.set_agent_response_preferences(response_preference_overrides)
     if request.memory_policy:
         request_context.set_memory_policy(request.memory_policy.model_dump())
     prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)

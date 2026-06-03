@@ -105,7 +105,7 @@ class ConversationTitleService:
                 stream=False,
                 tools=None,
                 tool_choice="auto",
-                # Pin minimal reasoning explicitly: titles should
+                # Pin low reasoning explicitly: titles should
                 # always use the cheapest/fastest reasoning path, and
                 # pinning here protects against future global-default
                 # changes bleeding into the title latency budget.

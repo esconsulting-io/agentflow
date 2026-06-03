@@ -90,7 +90,7 @@ class AgentConfig(BaseAgentInfo):
     verbosity: str = DEFAULT_PERSONALIZATION["verbosity"]
 
     # LLM generation parameters (agent-specific defaults)
-    reasoning_effort: str | None = None  # Default reasoning effort for this agent (minimal, low, medium, high)
+    reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh)
     max_tokens: int | None = None  # Maximum output tokens for this agent
     top_p: float | None = None  # Nucleus sampling parameter (0.0 to 1.0)
     frequency_penalty: float | None = None  # Repetition penalty (-2.0 to 2.0)

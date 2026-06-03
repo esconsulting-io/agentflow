@@ -25,6 +25,9 @@ class RuntimeContext:
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
     browser_location: dict[str, Any] | None = None
+    knowledge_bases: list[str] | None = None
+    skills: list[str] | None = None
+    artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
     sub_agent_model: str | None = None
     sub_agent_reasoning_effort: str | None = None
@@ -50,6 +53,9 @@ class RuntimeContext:
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
+        self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
+        self.skills = _optional_exact_string_list(self.skills, "skills")
+        self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
         self.sub_agent_reasoning_effort = _optional_string(
@@ -110,7 +116,6 @@ class RuntimeContext:
             "prompt_configs",
             "memory_policy",
             "browser_location",
-            "tool_approval_policies",
             "sub_agent_model",
             "sub_agent_reasoning_effort",
             "prompt_block_overrides",
@@ -121,6 +126,10 @@ class RuntimeContext:
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))
+        for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
+            value = getattr(context, key)
+            if value is not None:
+                payload[key] = value
         return payload
 
     def _validated(self) -> RuntimeContext:
@@ -330,6 +339,23 @@ def _exact_string_list(values: Any, field_name: str) -> list[str]:
         names.append(value)
     if not names:
         raise ValueError(f"Runtime context field '{field_name}' cannot be empty")
+    return names
+
+
+def _optional_exact_string_list(values: Any, field_name: str) -> list[str] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise ValueError(f"Runtime context field '{field_name}' must be a list")
+    names: list[str] = []
+    for index, value in enumerate(values):
+        if not isinstance(value, str):
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' must be a string")
+        if not value:
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot be empty")
+        if value != value.strip():
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot include surrounding whitespace")
+        names.append(value)
     return names
 
 

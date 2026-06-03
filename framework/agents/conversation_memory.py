@@ -1225,7 +1225,7 @@ Condensed summary:"""
                 temperature=0.0,
                 stream=False,
                 max_tokens=min(self.config.summary_max_tokens, 2_000),
-                # See _build_summary: pin minimal reasoning for the
+                # See _build_summary: pin low reasoning for the
                 # background compaction path for the same reason.
                 reasoning_effort="low",
                 model_use_case="conversation_summary",

@@ -138,7 +138,7 @@ Per-agent LLM parameters set via decorator kwargs:
 |-----------|-------------|-------|
 | `llm_config` | `{"model": "...", "temperature": 0.7}` | `@agent()` / `@sub_agent()` |
 | `max_tokens` | Maximum output tokens | Decorator kwarg |
-| `reasoning_effort` | `minimal`, `low`, `medium`, `high` | `@sub_agent()` only |
+| `reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh` | `@sub_agent()` only |
 | `top_p` | Nucleus sampling (0.0-1.0) | Decorator kwarg |
 | `frequency_penalty` | Repetition penalty (-2.0 to 2.0) | Decorator kwarg |
 | `presence_penalty` | Topic diversity (-2.0 to 2.0) | Decorator kwarg |

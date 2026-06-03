@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,6 +21,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from pydantic.alias_generators import to_camel
 
@@ -30,7 +32,16 @@ from app.endpoints._artifact_action_helpers import (
     backend_action_event,
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.endpoints.shared import get_artifact_lock, release_artifact_lock
+from app.endpoints.shared import (
+    CONTEXT_REF_FIELD_MAX_CHARS,
+    REASONING_EFFORT_VALUES,
+    REQUEST_ID_LIST_MAX_ITEMS,
+    ToolApprovalPolicies,
+    ToolApprovalPoliciesRequest,
+    _validate_tool_approval_policy_selection,
+    get_artifact_lock,
+    release_artifact_lock,
+)
 from app.middleware.auth0_middleware import Auth0User
 from framework.artifacts.state_models import DraftAgentAutomationState
 from framework.database.base import ArtifactData
@@ -39,6 +50,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.utils.graphql_helper import execute_graphql
+from framework.utils.tool_selection import SELECTED_TOOLS_MAX_ITEMS
 
 logger = get_logger()
 
@@ -116,6 +128,7 @@ class CreateAgentAutomationFromArtifactRequest(BaseModel):
     timezone: StrictStr
     run_immediately: StrictBool = False
     selected_tools: list[StrictStr] | None = None
+    tool_approval_policies: ToolApprovalPoliciesRequest | None = None
     knowledge_bases: list[StrictStr] | None = None
     skills: list[StrictStr] | None = None
     artifacts: list[StrictStr] | None = None
@@ -137,25 +150,72 @@ class CreateAgentAutomationFromArtifactRequest(BaseModel):
         "reasoning_effort",
     )
     @classmethod
-    def _reject_blank_or_padded_text(cls, value: str | None, info: ValidationInfo) -> str | None:
+    def _reject_blank_padded_or_unsupported_text(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
             return value
         if not value:
             raise ValueError(f"'{info.field_name}' cannot be blank")
         if value != value.strip():
             raise ValueError(f"'{info.field_name}' cannot include leading or trailing whitespace")
+        if info.field_name == "reasoning_effort" and value not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"'reasoning_effort' must be one of: {supported}")
+        return value
+
+    @field_validator("temperature", mode="before")
+    @classmethod
+    def _validate_temperature(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("'temperature' must be a number")
+        numeric = float(value)
+        if not isfinite(numeric) or numeric < 0 or numeric > 2:
+            raise ValueError("'temperature' must be between 0 and 2")
+        return numeric
+
+    @field_validator("max_tokens", "max_turns", mode="before")
+    @classmethod
+    def _validate_positive_integer_limits(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"'{info.field_name}' must be an integer")
+        max_value = 25 if info.field_name == "max_turns" else None
+        if value < 1:
+            raise ValueError(f"'{info.field_name}' must be greater than or equal to 1")
+        if max_value is not None and value > max_value:
+            raise ValueError(f"'{info.field_name}' must be less than or equal to {max_value}")
         return value
 
     @field_validator("selected_tools", "knowledge_bases", "skills", "artifacts", mode="before")
     @classmethod
-    def _validate_optional_list(cls, value: Any, info: ValidationInfo) -> Any:
+    def _strip_optional_list(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
         if not isinstance(value, list):
             return value
-        if any(not isinstance(item, str) for item in value):
-            raise ValueError(f"'{info.field_name}' entries must be strings")
-        if any(item != item.strip() or not item for item in value):
-            raise ValueError(f"'{info.field_name}' entries must be non-empty strings without surrounding whitespace")
-        return value
+        max_items = SELECTED_TOOLS_MAX_ITEMS if info.field_name == "selected_tools" else REQUEST_ID_LIST_MAX_ITEMS
+        if len(value) > max_items:
+            raise ValueError(f"'{info.field_name}' cannot contain more than {max_items} entries")
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError(f"'{info.field_name}' entries must be strings")
+            if not item:
+                raise ValueError(f"'{info.field_name}' entries cannot be empty")
+            if item != item.strip():
+                raise ValueError(f"'{info.field_name}' entries cannot include leading or trailing whitespace")
+            if len(item) > CONTEXT_REF_FIELD_MAX_CHARS:
+                raise ValueError(f"'{info.field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
+        return list(value)
+
+    @model_validator(mode="after")
+    def _validate_tool_policies_reference_enabled_tools(self) -> CreateAgentAutomationFromArtifactRequest:
+        _validate_tool_approval_policy_selection(
+            selected_tools=self.selected_tools,
+            tool_approval_policies=self.tool_approval_policies,
+        )
+        return self
 
     @field_validator("timezone")
     @classmethod
@@ -316,6 +376,12 @@ def _automation_state_from_artifact(artifact: ArtifactData, artifact_id: str) ->
         raise HTTPException(status_code=400, detail=f"Artifact {artifact_id} has invalid automation state") from None
 
 
+def _serialize_tool_approval_policies(value: ToolApprovalPoliciesRequest | None) -> Any:
+    if isinstance(value, ToolApprovalPolicies):
+        return value.model_dump(mode="json", exclude_none=True)
+    return value
+
+
 def _create_agent_automation_input(
     *,
     artifact: ArtifactData,
@@ -332,6 +398,7 @@ def _create_agent_automation_input(
     }
     optional_fields = {
         "selectedTools": body.selected_tools,
+        "toolApprovalPolicies": _serialize_tool_approval_policies(body.tool_approval_policies),
         "knowledgeBases": body.knowledge_bases,
         "skills": body.skills,
         "artifacts": body.artifacts,

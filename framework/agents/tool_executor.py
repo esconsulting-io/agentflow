@@ -19,6 +19,7 @@ from framework.batch.job_store import JobMetadata, create_job, get_status, publi
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
+    bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     ensure_request_cache,
     get_tenant_id,
@@ -428,6 +429,7 @@ class ToolExecutor:
         self._presence_penalty_override = presence_penalty
         self._reasoning_effort = reasoning_effort
         self._request_context = request_context
+        bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
         if isinstance(context.conversation_history_seq_map, list) and len(context.conversation_history_seq_map) != len(

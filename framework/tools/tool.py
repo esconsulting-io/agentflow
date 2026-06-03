@@ -27,7 +27,9 @@ from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
+    bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
+    get_agent_name,
     get_user_id,
 )
 from framework.database.connection import get_current_tenant
@@ -766,7 +768,9 @@ class Tool(Executable):
         Overrides the base Executable.run() method to provide enhanced metadata
         that includes inferred content_type and explicit icon_color.
         """
-        bind_tool_approval_policies_from_request_context(kwargs.get("request_context"))
+        request_context = kwargs.get("request_context")
+        bind_resource_scopes_from_request_context(request_context)
+        bind_tool_approval_policies_from_request_context(request_context)
 
         # Create enhanced metadata if not provided
         if metadata is None:
@@ -1287,7 +1291,7 @@ class Tool(Executable):
             description=self.description,
             conversation_id=context.conversation_id,
             user_id=getattr(context, "user_id", None),
-            agent_name=getattr(context, "agent_name", None),
+            agent_name=getattr(context, "agent_name", None) or get_agent_name(),
             call_id=context.call_id,
             session_id=getattr(context, "session_id", None),
             timeout_seconds=timeout,

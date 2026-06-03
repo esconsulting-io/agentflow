@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import pytest
+
+from framework.agents._prompt_mixin import PromptMixin
+from framework.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import ExecutionType
+from framework.models.executable import ExecutionContext
+from framework.prompts.block_registry import prompt_block_registry
+
+pytestmark = pytest.mark.unit
+
+
+class _PromptHost(PromptMixin):
+    def __init__(self) -> None:
+        self.name = "MainAgent"
+        self.role = ExecutionType.AGENT
+        self._db_agent_id = "MainAgent"
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_binds_resource_scopes_before_dynamic_blocks(monkeypatch):
+    seen: dict[str, list[str] | None] = {}
+
+    async def _build_blocks(*_args, **_kwargs):
+        seen["knowledge_bases"] = get_knowledge_bases()
+        seen["skills"] = get_skills()
+        seen["artifacts"] = get_artifacts()
+        return {}
+
+    clear_context()
+    monkeypatch.setattr(prompt_block_registry, "build_blocks", _build_blocks)
+
+    try:
+        await _PromptHost()._prepare_request_context(
+            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[]),
+            ExecutionContext(call_id="call_1"),
+        )
+    finally:
+        clear_context()
+
+    assert seen == {
+        "knowledge_bases": [],
+        "skills": ["brand"],
+        "artifacts": [],
+    }

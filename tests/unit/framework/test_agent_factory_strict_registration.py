@@ -19,6 +19,18 @@ class FactoryGateAgent(Agent):
     """Minimal implementation used to exercise DB-backed factory loading."""
 
 
+class _ApprovalToolManager:
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+        self.overrides: dict[str, object] = {}
+
+    def set_approval_override(self, tool_name: str, config: object | None) -> None:
+        self.overrides[tool_name] = config
+
+    def remove_tool(self, tool_name: str) -> None:
+        self.removed.append(tool_name)
+
+
 @pytest.mark.asyncio
 async def test_create_from_db_raises_on_missing_system_agent_implementation():
     original_implementations = AgentFactory.list_implementations()
@@ -161,6 +173,41 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
+
+
+@pytest.mark.asyncio
+async def test_load_approval_overrides_disables_tools_with_malformed_policy():
+    tool_manager = _ApprovalToolManager()
+    agent = SimpleNamespace(tool_manager=tool_manager)
+    mock_db = SimpleNamespace(
+        get_agent_tool_configs=AsyncMock(
+            return_value={
+                "send_email": {"require_approval": True, "approval_timeout": 120},
+                "approval_calc": {"require_approval": False},
+                "unsafe_tool": {"require_approval": "maybe"},
+                "bad_shape": ["require_approval", True],
+            }
+        )
+    )
+
+    await AgentFactory._load_approval_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+
+    assert tool_manager.overrides["send_email"].enabled is True
+    assert tool_manager.overrides["send_email"].timeout_seconds == 120
+    assert tool_manager.overrides["approval_calc"] is None
+    assert set(tool_manager.removed) == {"unsafe_tool", "bad_shape"}
+
+
+@pytest.mark.asyncio
+async def test_load_approval_overrides_does_not_block_agent_creation_on_db_failure():
+    tool_manager = _ApprovalToolManager()
+    agent = SimpleNamespace(tool_manager=tool_manager)
+    mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))
+
+    await AgentFactory._load_approval_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+
+    assert tool_manager.overrides == {}
+    assert tool_manager.removed == []
 
 
 @pytest.mark.asyncio

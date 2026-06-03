@@ -287,17 +287,31 @@ class AgentFactory:
 
         try:
             tool_configs = await db.get_agent_tool_configs(agent_id)
-            for tool_name, cfg in tool_configs.items():
-                if "require_approval" in cfg:
-                    if cfg["require_approval"]:
-                        timeout = cfg.get("approval_timeout", 300)
-                        agent.tool_manager.set_approval_override(
-                            tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                        )
-                    else:
-                        agent.tool_manager.set_approval_override(tool_name, None)
-        except Exception as e:  # noqa: BLE001 — non-critical enrichment; don't block agent creation
+        except Exception as e:  # noqa: BLE001 — non-critical DB enrichment; don't block agent creation
             logger.warning(f"Failed to load tool configs for agent {agent_id}: {e}")
+            return
+
+        for tool_name, cfg in tool_configs.items():
+            try:
+                if not isinstance(cfg, dict):
+                    raise ValueError("tool config must be an object")
+                if "require_approval" not in cfg:
+                    continue
+                require_approval = cfg["require_approval"]
+                if not isinstance(require_approval, bool):
+                    raise ValueError("require_approval must be a boolean")
+                if require_approval:
+                    timeout = cfg.get("approval_timeout", 300)
+                    agent.tool_manager.set_approval_override(
+                        tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
+                    )
+                else:
+                    agent.tool_manager.set_approval_override(tool_name, None)
+            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
+                agent.tool_manager.remove_tool(tool_name)
+                logger.error(
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its approval config is invalid: {e}"
+                )
 
     @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:

@@ -10,6 +10,7 @@ Usage:
 
 from framework.context.tool_context import (
     apply_tool_approval_policy,
+    bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     clear_context,
     get_agent_id,
@@ -43,6 +44,7 @@ __all__ = [
     "get_is_tenant_admin",
     "set_is_tenant_admin",
     "set_tool_approval_policies",
+    "bind_resource_scopes_from_request_context",
     "bind_tool_approval_policies_from_request_context",
     "get_tool_approval_policy",
     "apply_tool_approval_policy",

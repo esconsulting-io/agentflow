@@ -112,6 +112,12 @@ def test_main_agent_personalization_aligns_provider_verbosity():
     assert request.verbosity == "low"
     assert aligned == {**personalization, "verbosity": "low"}
 
+    request = SimpleNamespace(voice="friendly", style="step-by-step", verbosity=None)
+    aligned = _apply_main_agent_personalization(request, None)
+
+    assert request.verbosity is None
+    assert aligned == {"voice": "friendly", "style": "step-by-step"}
+
 
 def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     sub_agent = SubAgent(

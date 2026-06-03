@@ -444,34 +444,17 @@ async def test_chat_rejects_unknown_selected_tools_before_agent_run(monkeypatch)
     assert fake_agent.run_kwargs == []
 
 
-@pytest.mark.asyncio
-async def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools(monkeypatch):
+def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools():
     from app.endpoints import execution as exec_mod
-    from framework.context.tool_context import clear_context
 
-    fake_agent = _FakeAgent()
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-
-    try:
-        with pytest.raises(HTTPException) as exc_info:
-            await exec_mod.chat_with_agent(
-                _build_request(
-                    exec_mod,
-                    selected_tools=["send_slack_dm"],
-                    tool_approval_policies={
-                        "always": {"tool_names": ["send_slack_message"]},
-                    },
-                ),
-                id="AnyAgent",
-                current_user=TEST_MACHINE,
-                credentials=None,
-            )
-    finally:
-        clear_context()
-
-    assert exc_info.value.status_code == 400
-    assert "enabled tools" in exc_info.value.detail
-    assert fake_agent.run_kwargs == []
+    with pytest.raises(ValidationError, match="not enabled by 'selected_tools'"):
+        _build_request(
+            exec_mod,
+            selected_tools=[],
+            tool_approval_policies={
+                "always": {"tool_names": ["send_slack_message"]},
+            },
+        )
 
 
 @pytest.mark.asyncio

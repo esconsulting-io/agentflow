@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from framework.agents._models import RuntimeContextInvariants
+from framework.context.tool_context import bind_resource_scopes_from_request_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole, normalize_role
@@ -270,6 +271,7 @@ class PromptMixin:
         """
         prepare_start = time.perf_counter()
         ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        bind_resource_scopes_from_request_context(ctx)
         ctx.replace_runtime_prompt_blocks(ctx.runtime_prompt_blocks)
         blocks = dict(ctx.runtime_prompt_blocks)
 

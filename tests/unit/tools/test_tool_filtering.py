@@ -357,6 +357,83 @@ class TestBaseAgentRequestModel:
         assert isinstance(request.selected_tools, list)
         assert all(isinstance(tool, str) for tool in request.selected_tools)
 
+    def test_base_agent_request_rejects_policy_for_disabled_selected_tool(self):
+        with pytest.raises(ValidationError, match="not enabled by 'selected_tools'"):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                selected_tools=[],
+                tool_approval_policies={"never": {"tool_names": ["tool_2"]}},
+            )
+
+    def test_base_agent_request_allows_policy_names_when_selected_tools_may_be_ids(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-123",
+            selected_tools=["tool-id-1"],
+            tool_approval_policies={"never": {"tool_names": ["tool_2"]}},
+        )
+
+        assert request.tool_approval_policies is not None
+
+    def test_base_agent_request_rejects_unknown_reasoning_overrides(self):
+        with pytest.raises(ValidationError, match="reasoning_effort"):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                reasoning_effort="turbo",
+            )
+
+        with pytest.raises(ValidationError, match="reasoning_summary"):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                reasoning_summary="verbose",
+            )
+
+    def test_base_agent_request_accepts_response_preference_overrides(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-123",
+            voice="friendly",
+            style="step-by-step",
+            reasoning_effort="low",
+            verbosity="low",
+        )
+
+        assert request.voice == "friendly"
+        assert request.style == "step-by-step"
+        assert request.reasoning_effort == "low"
+        assert request.verbosity == "low"
+
+    def test_base_agent_request_rejects_unknown_response_preference(self):
+        for overrides in (
+            {"voice": "pirate"},
+            {"style": "flowery"},
+            {"reasoning_effort": "turbo"},
+        ):
+            with pytest.raises(ValidationError):
+                BaseAgentRequest(
+                    message="Test message",
+                    conversation_id="conv-123",
+                    message_id="msg-123",
+                    **overrides,
+                )
+
+    def test_base_agent_request_rejects_non_finite_session_context(self):
+        with pytest.raises(ValidationError, match="session_context"):
+            BaseAgentRequest(
+                message="Test message",
+                conversation_id="conv-123",
+                message_id="msg-123",
+                session_context={"score": float("nan")},
+            )
+
 
 @pytest.mark.unit
 @pytest.mark.core
