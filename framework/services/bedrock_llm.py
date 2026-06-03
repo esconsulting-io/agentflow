@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
 import json
 import time
@@ -12,7 +12,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 import httpx
 
-from framework.llm.model_registry import sort_model_ids_for_display
+from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
@@ -24,7 +24,6 @@ BEDROCK_AUTH_MODES = frozenset({BEDROCK_AUTH_MODE_API_KEY, BEDROCK_AUTH_MODE_AWS
 BEDROCK_AUTH_MODE_KEY = "bedrock_auth_mode"
 BEDROCK_REGION_KEY = "bedrock_region"
 BEDROCK_DISCOVERED_MODEL_IDS_KEY = "bedrock_discovered_model_ids"
-BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY = "bedrock_discovered_vision_model_ids"
 
 
 @dataclass(frozen=True)
@@ -40,11 +39,6 @@ class BedrockCredentialPayload:
 @dataclass(frozen=True)
 class BedrockDiscoveredModel:
     id: str
-    name: str | None = None
-    provider_name: str | None = None
-    input_modalities: frozenset[str] = field(default_factory=frozenset)
-    output_modalities: frozenset[str] = field(default_factory=frozenset)
-    supports_vision: bool = False
 
 
 def validate_bedrock_auth_mode(
@@ -147,14 +141,6 @@ def bedrock_discovered_model_ids_from_preferences(model_preferences: Any) -> fro
     )
 
 
-def bedrock_discovered_vision_model_ids_from_preferences(model_preferences: Any) -> frozenset[str]:
-    return bedrock_model_id_set_from_preferences(
-        model_preferences,
-        BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY,
-        "discovered vision model ids",
-    )
-
-
 def bedrock_model_preferences(
     model_preferences: dict | None,
     *,
@@ -165,13 +151,11 @@ def bedrock_model_preferences(
     if model_preferences is not None and not isinstance(model_preferences, dict):
         raise ValueError("Bedrock model_preferences must be an object.")
     preferences = dict(model_preferences) if model_preferences is not None else {}
+    preferences.pop("bedrock_discovered_vision_model_ids", None)
     preferences[BEDROCK_AUTH_MODE_KEY] = auth_mode
     preferences[BEDROCK_REGION_KEY] = aws_region
     if discovered_models is not None:
         preferences[BEDROCK_DISCOVERED_MODEL_IDS_KEY] = sorted(model.id for model in discovered_models)
-        preferences[BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY] = sorted(
-            model.id for model in discovered_models if model.supports_vision
-        )
     return preferences
 
 
@@ -259,6 +243,15 @@ def sort_bedrock_discovered_models(models: list[BedrockDiscoveredModel]) -> list
     return [by_id[model_id] for model_id in sort_model_ids_for_display(by_id)]
 
 
+def _is_supported_bedrock_model(model_id: str) -> bool:
+    spec = get_model_spec(model_id)
+    return (
+        spec is not None
+        and spec.cost_per_1k_tokens is not None
+        and get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    )
+
+
 class BedrockModelDiscovery:
     def __init__(self) -> None:
         self._cache: OrderedDict[str, tuple[list[BedrockDiscoveredModel], float]] = OrderedDict()
@@ -295,7 +288,7 @@ class BedrockModelDiscovery:
         credentials: BedrockCredentialPayload,
     ) -> list[BedrockDiscoveredModel]:
         if credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
-            return await self._discover_bedrock_mantle_models(credentials)
+            return await self._discover_bedrock_api_key_models(credentials)
         return await asyncio.to_thread(self._discover_bedrock_foundation_models_sync, credentials)
 
     @staticmethod
@@ -303,16 +296,6 @@ class BedrockModelDiscovery:
         secret_marker = credentials.api_key or credentials.aws_access_key_id or ""
         fingerprint = hashlib.sha256(secret_marker.encode()).hexdigest() if secret_marker else "platform"
         return f"{tenant_id}:{credentials.auth_mode}:{credentials.aws_region}:{fingerprint}"
-
-    @staticmethod
-    def _bedrock_model_name(raw_model_id: str, model_name: Any, provider_name: Any) -> str:
-        if isinstance(model_name, str) and model_name.strip():
-            if isinstance(provider_name, str) and provider_name.strip():
-                provider = provider_name.strip()
-                name = model_name.strip()
-                return name if name.lower().startswith(provider.lower()) else f"{provider} {name}"
-            return model_name.strip()
-        return raw_model_id
 
     @staticmethod
     def _bedrock_string_set(value: Any, field_name: str, model_id: str) -> frozenset[str]:
@@ -333,12 +316,14 @@ class BedrockModelDiscovery:
             values.add(raw_value)
         return frozenset(values)
 
-    async def _discover_bedrock_mantle_models(
+    async def _discover_bedrock_api_key_models(
         self,
         credentials: BedrockCredentialPayload,
     ) -> list[BedrockDiscoveredModel]:
         if not credentials.api_key:
             raise ValueError("Bedrock API key auth requires api_key for model discovery.")
+        # Bedrock API keys use AWS's OpenAI-compatible endpoint for model listing.
+        # The response is only an availability signal; model metadata stays in our registry.
         url = f"https://bedrock-mantle.{credentials.aws_region}.api.aws/v1/models"
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -365,13 +350,9 @@ class BedrockModelDiscovery:
             if not isinstance(raw_model_id, str) or not raw_model_id:
                 continue
             model_id = bedrock_model_id_from_provider_id(raw_model_id)
-            discovered.append(
-                BedrockDiscoveredModel(
-                    id=model_id,
-                    name=entry.get("name") if isinstance(entry.get("name"), str) else raw_model_id,
-                    output_modalities=frozenset({"TEXT"}),
-                )
-            )
+            if not _is_supported_bedrock_model(model_id):
+                continue
+            discovered.append(BedrockDiscoveredModel(id=model_id))
         return sort_bedrock_discovered_models(discovered)
 
     def _discover_bedrock_foundation_models_sync(
@@ -422,26 +403,10 @@ class BedrockModelDiscovery:
                 continue
             if not self._bedrock_foundation_model_is_available(client, raw_model_id):
                 continue
-            input_modalities = self._bedrock_string_set(
-                summary.get("inputModalities"),
-                "inputModalities",
-                raw_model_id,
-            )
             model_id = bedrock_model_id_from_provider_id(raw_model_id)
-            discovered.append(
-                BedrockDiscoveredModel(
-                    id=model_id,
-                    name=self._bedrock_model_name(
-                        raw_model_id,
-                        summary.get("modelName"),
-                        summary.get("providerName"),
-                    ),
-                    provider_name=summary.get("providerName") if isinstance(summary.get("providerName"), str) else None,
-                    input_modalities=input_modalities,
-                    output_modalities=output_modalities,
-                    supports_vision="IMAGE" in input_modalities,
-                )
-            )
+            if not _is_supported_bedrock_model(model_id):
+                continue
+            discovered.append(BedrockDiscoveredModel(id=model_id))
         return sort_bedrock_discovered_models(discovered)
 
     @staticmethod

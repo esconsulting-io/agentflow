@@ -213,9 +213,9 @@ class TestResolveLiteLLMCredentials:
                 return {
                     "modelSummaries": [
                         {
-                            "modelId": "amazon.nova-pro-v1:0",
-                            "modelName": "Nova Pro",
-                            "providerName": "Amazon",
+                            "modelId": "anthropic.claude-3-5-haiku-20241022-v1:0",
+                            "modelName": "Claude 3.5 Haiku",
+                            "providerName": "Anthropic",
                             "inputModalities": ["TEXT", "IMAGE"],
                             "outputModalities": ["TEXT"],
                             "inferenceTypesSupported": ["ON_DEMAND"],
@@ -298,9 +298,7 @@ class TestResolveLiteLLMCredentials:
             "aws_secret_access_key": "secret-test",
             "aws_session_token": "session-test",
         }
-        assert [model.id for model in models] == ["bedrock/amazon.nova-pro-v1:0"]
-        assert models[0].name == "Amazon Nova Pro"
-        assert models[0].supports_vision is True
+        assert [model.id for model in models] == ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"]
 
     def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, service, monkeypatch):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
@@ -310,9 +308,9 @@ class TestResolveLiteLLMCredentials:
                 return {
                     "modelSummaries": [
                         {
-                            "modelId": "amazon.nova-pro-v1:0",
-                            "modelName": "Nova Pro",
-                            "providerName": "Amazon",
+                            "modelId": "anthropic.claude-3-5-haiku-20241022-v1:0",
+                            "modelName": "Claude 3.5 Haiku",
+                            "providerName": "Anthropic",
                             "inputModalities": ["TEXT"],
                             "outputModalities": "TEXT",
                             "inferenceTypesSupported": ["ON_DEMAND"],

@@ -24,7 +24,6 @@ from framework.llm.model_registry import (
     supports_vision,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -112,40 +111,36 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
     for model_str in sort_model_ids_for_display(model_ids):
         spec = get_model_spec(model_str)
         provider = get_model_provider(model_str, default="unknown")
-        is_dynamic_bedrock_model = provider == BEDROCK_PROVIDER_ID and spec is None
-        if (not spec and not is_dynamic_bedrock_model) or "/" not in model_str:
+        if not spec or "/" not in model_str:
             continue
         is_allowed = not policy.uses_byo or model_str in policy.allowed_models
         if policy.uses_byo and not is_allowed:
             continue
 
-        model_name = spec.name if spec else model_str.split("/", 1)[1]
+        model_name = spec.name
         model_info: dict = {
             "id": model_str,
             "name": model_name,
             "provider": provider,
-            "description": (spec.description or f"{model_name} model") if spec else f"{model_name} Bedrock model",
+            "description": spec.description or f"{model_name} model",
             "capabilities": {
-                "contextWindow": spec.context_window if spec else None,
-                "supportsVision": supports_vision(model_str) if spec else model_str in policy.vision_models,
+                "contextWindow": spec.context_window,
+                "supportsVision": supports_vision(model_str),
                 "supportsStreaming": True,
                 "supportsTools": True,
-                "supportsReasoning": bool(spec and spec.supported_reasoning_efforts is not None),
-                "supportsTextVerbosity": bool(spec and spec.supported_text_verbosity is not None),
+                "supportsReasoning": spec.supported_reasoning_efforts is not None,
+                "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             },
-            "supportedReasoningEfforts": spec.supported_reasoning_efforts if spec else None,
-            "supportedTextVerbosity": list(spec.supported_text_verbosity)
-            if spec and spec.supported_text_verbosity
-            else None,
+            "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+            "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
             "available": is_allowed,
             "byoAllowed": is_allowed,
         }
-        if spec and spec.cost_per_1k_tokens is not None:
+        if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
-        if spec and spec.max_tokens is not None:
+        if spec.max_tokens is not None:
             model_info["maxTokens"] = spec.max_tokens
-        if spec:
-            model_info["releasedAt"] = spec.released_at
+        model_info["releasedAt"] = spec.released_at
 
         available_models.append(model_info)
 

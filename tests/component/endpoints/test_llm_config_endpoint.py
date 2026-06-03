@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.endpoints import llm
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import Auth0User
+from framework.services.bedrock_llm import BedrockDiscoveredModel
 
 
 def _build_test_app() -> FastAPI:
@@ -646,7 +647,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
-    tenant_service.get_tenant_bedrock_discovered_model_sets = AsyncMock(return_value=(frozenset(), frozenset()))
+    tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.discover_tenant_bedrock_models = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -660,7 +661,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert not any(model["provider"] == "bedrock" for model in body["models"])
     assert "use_cases" not in body
     assert "use_case_options" not in body
-    tenant_service.get_tenant_bedrock_discovered_model_sets.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -670,15 +671,12 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
-    tenant_service.get_tenant_bedrock_discovered_model_sets = AsyncMock(
-        return_value=(
-            frozenset(
-                {
-                    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                    "bedrock/amazon.nova-pro-v1:0",
-                }
-            ),
-            frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0", "bedrock/amazon.nova-pro-v1:0"}),
+    tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(
+        return_value=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/amazon.nova-pro-v1:0",
+            }
         )
     )
     tenant_service.discover_tenant_bedrock_models = AsyncMock()
@@ -695,7 +693,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
     assert bedrock_model["supports_vision"] is True
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
-    tenant_service.get_tenant_bedrock_discovered_model_sets.assert_awaited_once_with("tenant-a")
+    tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
@@ -707,18 +705,8 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     tenant_service = MagicMock()
     tenant_service.discover_tenant_bedrock_models = AsyncMock(
         return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                name="Anthropic Claude 3.5 Haiku",
-                provider_name="Anthropic",
-                output_modalities=frozenset({"TEXT"}),
-            ),
-            llm.BedrockDiscoveredModel(
-                id="bedrock/amazon.nova-pro-v1:0",
-                name="Amazon Nova Pro",
-                provider_name="Amazon",
-                output_modalities=frozenset({"TEXT"}),
-            ),
+            BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+            BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0"),
         ]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -762,18 +750,8 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     tenant_service = MagicMock()
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
         return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                name="Anthropic Claude 3.5 Haiku",
-                provider_name="Anthropic",
-                output_modalities=frozenset({"TEXT"}),
-            ),
-            llm.BedrockDiscoveredModel(
-                id="bedrock/amazon.nova-pro-v1:0",
-                name="Amazon Nova Pro",
-                provider_name="Amazon",
-                output_modalities=frozenset({"TEXT"}),
-            ),
+            BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+            BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0"),
         ]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -859,14 +837,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
 
     tenant_service = MagicMock()
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
-        return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                name="Anthropic Claude 3.5 Haiku",
-                provider_name="Anthropic",
-                output_modalities=frozenset({"TEXT"}),
-            )
-        ]
+        return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm.litellm, "acompletion", fake_completion)
@@ -914,14 +885,7 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
 
     tenant_service = MagicMock()
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
-        return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/amazon.nova-pro-v1:0",
-                name="Amazon Nova Pro",
-                provider_name="Amazon",
-                output_modalities=frozenset({"TEXT"}),
-            )
-        ]
+        return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -944,7 +908,7 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
     }
 
 
-def test_test_api_key_rejects_unpriced_bedrock_model_returned_by_discovery(monkeypatch):
+def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
@@ -952,14 +916,7 @@ def test_test_api_key_rejects_unpriced_bedrock_model_returned_by_discovery(monke
 
     tenant_service = MagicMock()
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
-        return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/amazon.nova-pro-v1:0",
-                name="Amazon Nova Pro",
-                provider_name="Amazon",
-                output_modalities=frozenset({"TEXT"}),
-            )
-        ]
+        return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -978,7 +935,7 @@ def test_test_api_key_rejects_unpriced_bedrock_model_returned_by_discovery(monke
     assert response.status_code == 200
     assert response.json() == {
         "valid": False,
-        "error": "Model 'bedrock/amazon.nova-pro-v1:0' does not have configured pricing.",
+        "error": "Model 'bedrock/amazon.nova-pro-v1:0' is not supported for provider 'bedrock'.",
     }
 
 
@@ -990,14 +947,7 @@ def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch
 
     tenant_service = MagicMock()
     tenant_service.discover_bedrock_models_from_payload = AsyncMock(
-        return_value=[
-            llm.BedrockDiscoveredModel(
-                id="bedrock/amazon.nova-pro-v1:0",
-                name="Amazon Nova Pro",
-                provider_name="Amazon",
-                output_modalities=frozenset({"TEXT"}),
-            )
-        ]
+        return_value=[BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0")]
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 

@@ -30,7 +30,6 @@ from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
-    BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY,
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
@@ -39,7 +38,6 @@ from framework.services.bedrock_llm import (
     bedrock_auth_mode_from_preferences,
     bedrock_discovered_model_id_set,
     bedrock_discovered_model_ids_from_preferences,
-    bedrock_discovered_vision_model_ids_from_preferences,
     bedrock_litellm_params,
     bedrock_model_preferences,
     bedrock_region_from_preferences,
@@ -83,7 +81,6 @@ __all__ = [
     "BEDROCK_AUTH_MODE_AWS_CREDENTIALS",
     "BEDROCK_AUTH_MODE_KEY",
     "BEDROCK_DISCOVERED_MODEL_IDS_KEY",
-    "BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY",
     "BEDROCK_PROVIDER_ID",
     "BEDROCK_REGION_KEY",
     "BedrockCredentialPayload",
@@ -127,7 +124,6 @@ class TenantModelPolicy:
     mode: Literal["platform", "byo"]
     configured_providers: frozenset[str]
     allowed_models: frozenset[str]
-    vision_models: frozenset[str] = frozenset()
 
     @property
     def uses_byo(self) -> bool:
@@ -157,8 +153,6 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         model_ids.update(extra_models)
     if provider:
         normalized = provider.strip().lower()
-        if normalized == BEDROCK_PROVIDER_ID:
-            return []
         model_ids = {model for model in model_ids if TenantLLMService._model_matches_provider(model, normalized)}
     else:
         model_ids = {model for model in model_ids if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID}
@@ -236,11 +230,9 @@ class TenantLLMService:
     ) -> list[str]:
         if models is None:
             return []
-        supported = (
-            set(additional_supported_model_ids or ())
-            if provider == BEDROCK_PROVIDER_ID
-            else set(get_supported_byo_model_ids(provider))
-        )
+        supported = set(get_supported_byo_model_ids(provider))
+        if provider == BEDROCK_PROVIDER_ID:
+            supported &= set(additional_supported_model_ids or ())
         validated: list[str] = []
         for raw_model in models:
             if not isinstance(raw_model, str):
@@ -285,7 +277,6 @@ class TenantLLMService:
     ) -> TenantModelPolicy:
         configured_providers: set[str] = set()
         allowed_models: set[str] = set()
-        vision_models: set[str] = set()
         for config in configs:
             if str(getattr(config, "key_source", "")) != "tenant":
                 continue
@@ -314,20 +305,11 @@ class TenantLLMService:
                 else None,
             )
             allowed_models.update(provider_allowed)
-            if provider == BEDROCK_PROVIDER_ID:
-                vision_models.update(
-                    model
-                    for model in bedrock_discovered_vision_model_ids_from_preferences(
-                        getattr(config, "model_preferences", None)
-                    )
-                    if model in provider_allowed
-                )
 
         return TenantModelPolicy(
             mode=mode,
             configured_providers=frozenset(configured_providers),
             allowed_models=frozenset(allowed_models),
-            vision_models=frozenset(vision_models),
         )
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
@@ -350,8 +332,8 @@ class TenantLLMService:
                 )
 
     @staticmethod
-    def _model_supports_policy_vision(policy: TenantModelPolicy, model: str) -> bool:
-        return supports_vision(model) or model in policy.vision_models
+    def _model_supports_policy_vision(model: str) -> bool:
+        return supports_vision(model)
 
     async def _validate_byo_policy_ready_for_tenant(self, tenant_id: str) -> None:
         configs = await self.get_tenant_configurations(tenant_id)
@@ -613,9 +595,7 @@ class TenantLLMService:
             return ResolvedTenantModel(model=requested, policy=policy)
 
         requested_category = byo_model_category(requested)
-        if requested in policy.allowed_models and (
-            not require_vision or self._model_supports_policy_vision(policy, requested)
-        ):
+        if requested in policy.allowed_models and (not require_vision or self._model_supports_policy_vision(requested)):
             return ResolvedTenantModel(model=requested, policy=policy)
 
         if not allow_fallback:
@@ -632,7 +612,7 @@ class TenantLLMService:
 
         for candidate in candidates:
             if candidate in policy.allowed_models and (
-                not require_vision or self._model_supports_policy_vision(policy, candidate)
+                not require_vision or self._model_supports_policy_vision(candidate)
             ):
                 logger.info(
                     f"Remapped BYO tenant model for tenant={tenant_id} category={requested_category} "
@@ -754,18 +734,15 @@ class TenantLLMService:
             logger.error(f"Failed to decrypt Bedrock credentials for {tenant_id}: {e}")
             return None
 
-    async def get_tenant_bedrock_discovered_model_sets(
+    async def get_tenant_bedrock_discovered_model_ids(
         self,
         tenant_id: str,
-    ) -> tuple[frozenset[str], frozenset[str]]:
+    ) -> frozenset[str]:
         config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
         if not config:
-            return frozenset(), frozenset()
+            return frozenset()
         preferences = getattr(config, "model_preferences", None)
-        return (
-            bedrock_discovered_model_ids_from_preferences(preferences),
-            bedrock_discovered_vision_model_ids_from_preferences(preferences),
-        )
+        return bedrock_discovered_model_ids_from_preferences(preferences)
 
     async def discover_tenant_bedrock_models(
         self,

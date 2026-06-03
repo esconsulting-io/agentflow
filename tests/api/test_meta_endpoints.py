@@ -111,14 +111,13 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
-async def test_models_includes_tenant_allowed_dynamic_bedrock_models(client_with_stub_registry, monkeypatch):
+async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
         TenantModelPolicy(
             "byo",
             frozenset({"bedrock"}),
-            frozenset({"bedrock/amazon.nova-pro-v1:0"}),
             frozenset({"bedrock/amazon.nova-pro-v1:0"}),
         ),
     )
@@ -127,12 +126,7 @@ async def test_models_includes_tenant_allowed_dynamic_bedrock_models(client_with
         response = await client.get("/api/v1/models")
 
     assert response.status_code == 200
-    model = next(item for item in response.json() if item["id"] == "bedrock/amazon.nova-pro-v1:0")
-    assert model["provider"] == "bedrock"
-    assert model["name"] == "amazon.nova-pro-v1:0"
-    assert model["capabilities"]["supportsVision"] is True
-    assert model["available"] is True
-    assert model["byoAllowed"] is True
+    assert not any(item["id"] == "bedrock/amazon.nova-pro-v1:0" for item in response.json())
 
 
 @pytest.mark.asyncio

@@ -46,7 +46,6 @@ from framework.services.bedrock_llm import (
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
-    BedrockDiscoveredModel,
     bedrock_litellm_params,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
@@ -771,32 +770,16 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
     )
 
 
-def _model_option_from_id(
-    model_id: str,
-    *,
-    discovered_bedrock_model: BedrockDiscoveredModel | None = None,
-    saved_bedrock_supports_vision: bool = False,
-) -> BYOModelOption:
+def _model_option_from_id(model_id: str) -> BYOModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
-    if spec:
-        name = spec.name
-    elif discovered_bedrock_model and discovered_bedrock_model.name:
-        name = discovered_bedrock_model.name
-    else:
-        name = model_id.split("/", 1)[-1]
+    name = spec.name if spec else model_id.split("/", 1)[-1]
     return BYOModelOption(
         id=model_id,
         provider=provider,
         name=name,
         category=byo_model_category(model_id),
-        supports_vision=(
-            supports_vision(model_id)
-            if spec
-            else bool(
-                saved_bedrock_supports_vision or (discovered_bedrock_model and discovered_bedrock_model.supports_vision)
-            )
-        ),
+        supports_vision=supports_vision(model_id),
         cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
         long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
@@ -817,23 +800,16 @@ async def _byo_model_options_for_tenant(
 ) -> list[BYOModelOption]:
     service = get_tenant_llm_service()
     model_ids = set(get_supported_byo_model_ids())
-    discovered_by_id: dict[str, BedrockDiscoveredModel] = {}
-    saved_bedrock_vision_ids: frozenset[str] = frozenset()
     if refresh_bedrock:
-        for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True):
-            if _is_priced_chat_model(model.id):
-                model_ids.add(model.id)
-                discovered_by_id[model.id] = model
+        discovered_model_ids = {
+            model.id for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True)
+        }
     else:
-        saved_bedrock_ids, saved_bedrock_vision_ids = await service.get_tenant_bedrock_discovered_model_sets(tenant_id)
-        model_ids.update(model_id for model_id in saved_bedrock_ids if _is_priced_chat_model(model_id))
+        discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
+    model_ids.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
     static_order = {model_id: index for index, model_id in enumerate(get_supported_byo_model_ids())}
     return [
-        _model_option_from_id(
-            model_id,
-            discovered_bedrock_model=discovered_by_id.get(model_id),
-            saved_bedrock_supports_vision=model_id in saved_bedrock_vision_ids,
-        )
+        _model_option_from_id(model_id)
         for model_id in sorted(model_ids, key=lambda value: (static_order.get(value, len(static_order)), value))
     ]
 
@@ -841,11 +817,8 @@ async def _byo_model_options_for_tenant(
 async def _byo_model_options_for_bedrock_payload(payload: BedrockCredentialPayload) -> list[BYOModelOption]:
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
-    discovered_by_id = {model.id: model for model in discovered if _is_priced_chat_model(model.id)}
-    return [
-        _model_option_from_id(model_id, discovered_bedrock_model=discovered_by_id.get(model_id))
-        for model_id in sorted(discovered_by_id)
-    ]
+    discovered_model_ids = {model.id for model in discovered if _is_priced_chat_model(model.id)}
+    return [_model_option_from_id(model_id) for model_id in sorted(discovered_model_ids)]
 
 
 def _sanitize_provider_error(error: Exception) -> str:
@@ -887,11 +860,9 @@ def _models_to_test(
             raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
         candidates = models
 
-    supported = (
-        set(additional_supported_model_ids or ())
-        if provider == BEDROCK_PROVIDER_ID
-        else set(get_supported_byo_model_ids(provider))
-    )
+    supported = set(get_supported_byo_model_ids(provider))
+    if provider == BEDROCK_PROVIDER_ID:
+        supported &= set(additional_supported_model_ids or ())
     validated: list[str] = []
     for raw_model in candidates:
         model = raw_model
