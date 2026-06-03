@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 import hashlib
 import os
@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.billing.pricing import has_model_pricing
 from framework.database._sqlstate import PG_UNDEFINED_COLUMN, PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
@@ -24,6 +25,31 @@ from framework.llm.model_registry import (
     supports_vision,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.bedrock_llm import (
+    BEDROCK_AUTH_MODE_API_KEY,
+    BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+    BEDROCK_AUTH_MODE_KEY,
+    BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY,
+    BEDROCK_PROVIDER_ID,
+    BEDROCK_REGION_KEY,
+    BedrockCredentialPayload,
+    BedrockDiscoveredModel,
+    BedrockModelDiscovery,
+    bedrock_auth_mode_from_preferences,
+    bedrock_discovered_model_id_set,
+    bedrock_discovered_model_ids_from_preferences,
+    bedrock_discovered_vision_model_ids_from_preferences,
+    bedrock_litellm_params,
+    bedrock_model_preferences,
+    bedrock_region_from_preferences,
+    bedrock_secret_metadata,
+    decode_bedrock_payload,
+    encode_bedrock_payload,
+    validate_bedrock_auth_mode,
+    validate_bedrock_region,
+    validate_bedrock_secret_value,
+)
 from framework.services.secrets_manager import SecretsManagerService
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
@@ -38,7 +64,7 @@ _POLICY_CACHE_TTL = 30
 _POLICY_CACHE_MAX = 500
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 LLM_KEY_MODES = {"platform", "byo"}
-SUPPORTED_PROVIDER_IDS = frozenset({"openai", "anthropic", "google", "xai"})
+SUPPORTED_PROVIDER_IDS = frozenset({"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID})
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "openai": frozenset(
         model
@@ -51,6 +77,32 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     ),
 }
 BYOModelCategory = Literal["chat", "embedding", "rerank"]
+
+__all__ = [
+    "BEDROCK_AUTH_MODE_API_KEY",
+    "BEDROCK_AUTH_MODE_AWS_CREDENTIALS",
+    "BEDROCK_AUTH_MODE_KEY",
+    "BEDROCK_DISCOVERED_MODEL_IDS_KEY",
+    "BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY",
+    "BEDROCK_PROVIDER_ID",
+    "BEDROCK_REGION_KEY",
+    "BedrockCredentialPayload",
+    "BedrockDiscoveredModel",
+    "ResolvedLiteLLMCredentials",
+    "ResolvedTenantModel",
+    "TenantLLMService",
+    "TenantModelPolicy",
+    "TenantModelPolicyError",
+    "bedrock_litellm_params",
+    "byo_model_category",
+    "get_supported_byo_model_ids",
+    "get_tenant_llm_service",
+    "is_byo_chat_model",
+    "is_byo_embedding_model",
+    "resolve_tenant_api_key",
+    "resolve_tenant_litellm_credentials",
+    "resolve_tenant_model",
+]
 
 
 def byo_model_category(model_id: str) -> BYOModelCategory:
@@ -75,6 +127,7 @@ class TenantModelPolicy:
     mode: Literal["platform", "byo"]
     configured_providers: frozenset[str]
     allowed_models: frozenset[str]
+    vision_models: frozenset[str] = frozenset()
 
     @property
     def uses_byo(self) -> bool:
@@ -88,6 +141,11 @@ class ResolvedTenantModel:
     was_remapped: bool = False
 
 
+@dataclass(frozen=True)
+class ResolvedLiteLLMCredentials:
+    params: dict[str, str] = field(default_factory=dict)
+
+
 class TenantModelPolicyError(RuntimeError):
     """Raised when a tenant BYO model policy blocks an LLM call."""
 
@@ -99,7 +157,11 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         model_ids.update(extra_models)
     if provider:
         normalized = provider.strip().lower()
+        if normalized == BEDROCK_PROVIDER_ID:
+            return []
         model_ids = {model for model in model_ids if TenantLLMService._model_matches_provider(model, normalized)}
+    else:
+        model_ids = {model for model in model_ids if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID}
     return sort_model_ids_for_display(model_ids)
 
 
@@ -133,6 +195,7 @@ class TenantLLMService:
         self._custom_keys_cache: OrderedDict[str, tuple[bool, float]] = OrderedDict()
         self._key_cache: OrderedDict[tuple[str, str], tuple[str | None, float]] = OrderedDict()
         self._policy_cache: OrderedDict[str, tuple[TenantModelPolicy, float]] = OrderedDict()
+        self._bedrock_discovery = BedrockModelDiscovery()
 
     def _get_encryption(self):
         """Lazy-load encryption service only when needed (for tenant keys)"""
@@ -165,10 +228,19 @@ class TenantLLMService:
         return "/" in model and get_model_provider(model, default="") == provider
 
     @staticmethod
-    def _validate_model_list(models: list[str] | None, provider: str) -> list[str]:
+    def _validate_model_list(
+        models: list[str] | None,
+        provider: str,
+        *,
+        additional_supported_model_ids: set[str] | frozenset[str] | None = None,
+    ) -> list[str]:
         if models is None:
             return []
-        supported = set(get_supported_byo_model_ids(provider))
+        supported = (
+            set(additional_supported_model_ids or ())
+            if provider == BEDROCK_PROVIDER_ID
+            else set(get_supported_byo_model_ids(provider))
+        )
         validated: list[str] = []
         for raw_model in models:
             if not isinstance(raw_model, str):
@@ -182,6 +254,8 @@ class TenantLLMService:
                 raise ValueError(f"Unsupported model for BYO policy: {model!r}")
             if not TenantLLMService._model_matches_provider(model, provider):
                 raise ValueError(f"Model {model!r} does not belong to provider {provider!r}")
+            if is_byo_chat_model(model) and not has_model_pricing(model):
+                raise ValueError(f"Model {model!r} does not have configured pricing.")
             if model in validated:
                 raise ValueError(f"Duplicate BYO model id: {model!r}")
             validated.append(model)
@@ -198,6 +272,7 @@ class TenantLLMService:
         stale_keys = [cache_key for cache_key in self._key_cache if cache_key[0] == tenant_id]
         for cache_key in stale_keys:
             del self._key_cache[cache_key]
+        self._bedrock_discovery.invalidate_tenant(tenant_id)
 
     def _cache_custom_keys_result(self, tenant_id: str, uses_custom_keys: bool) -> bool:
         if len(self._custom_keys_cache) >= _CUSTOM_KEYS_CACHE_MAX:
@@ -210,6 +285,7 @@ class TenantLLMService:
     ) -> TenantModelPolicy:
         configured_providers: set[str] = set()
         allowed_models: set[str] = set()
+        vision_models: set[str] = set()
         for config in configs:
             if str(getattr(config, "key_source", "")) != "tenant":
                 continue
@@ -231,13 +307,27 @@ class TenantLLMService:
             provider_allowed = self._validate_model_list(
                 explicit_allowed,
                 provider,
+                additional_supported_model_ids=bedrock_discovered_model_ids_from_preferences(
+                    getattr(config, "model_preferences", None)
+                )
+                if provider == BEDROCK_PROVIDER_ID
+                else None,
             )
             allowed_models.update(provider_allowed)
+            if provider == BEDROCK_PROVIDER_ID:
+                vision_models.update(
+                    model
+                    for model in bedrock_discovered_vision_model_ids_from_preferences(
+                        getattr(config, "model_preferences", None)
+                    )
+                    if model in provider_allowed
+                )
 
         return TenantModelPolicy(
             mode=mode,
             configured_providers=frozenset(configured_providers),
             allowed_models=frozenset(allowed_models),
+            vision_models=frozenset(vision_models),
         )
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
@@ -258,6 +348,10 @@ class TenantLLMService:
                     "BYO mode requires at least one OpenAI embedding model so knowledge base ingestion and search "
                     "continue to work."
                 )
+
+    @staticmethod
+    def _model_supports_policy_vision(policy: TenantModelPolicy, model: str) -> bool:
+        return supports_vision(model) or model in policy.vision_models
 
     async def _validate_byo_policy_ready_for_tenant(self, tenant_id: str) -> None:
         configs = await self.get_tenant_configurations(tenant_id)
@@ -361,6 +455,20 @@ class TenantLLMService:
                 )
             return None
 
+        if uses_custom_keys and provider == BEDROCK_PROVIDER_ID:
+            credentials = await self._get_tenant_bedrock_credentials(tenant_id)
+            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+                logger.debug(f"Using tenant custom Bedrock API key for {tenant_id}")
+                return credentials.api_key
+            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_AWS_CREDENTIALS:
+                logger.debug(f"Tenant {tenant_id} uses Bedrock AWS credentials; no API key to return")
+                return None
+            logger.error(
+                f"Tenant {tenant_id} opted in to use custom keys but no Bedrock credentials were found. "
+                "Tenant must provide Bedrock credentials before calling this provider."
+            )
+            return None
+
         if uses_custom_keys:
             # Tenant opted in: ONLY use their custom key, never fallback
             tenant_key = await self._get_tenant_key(tenant_id, provider)
@@ -402,6 +510,18 @@ class TenantLLMService:
         if not tenant_id:
             return None
         provider = get_model_provider(model)
+        if provider is None:
+            return None
+        if provider == BEDROCK_PROVIDER_ID and await self._tenant_uses_custom_keys(tenant_id):
+            credentials = await self._get_tenant_bedrock_credentials(tenant_id)
+            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+                return credentials.api_key
+            if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_AWS_CREDENTIALS:
+                return None
+            raise RuntimeError(
+                f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
+                "Please configure Bedrock credentials in Settings → LLM Configuration."
+            )
         api_key = await self.get_api_key(tenant_id, provider)
         if api_key:
             return api_key
@@ -493,7 +613,9 @@ class TenantLLMService:
             return ResolvedTenantModel(model=requested, policy=policy)
 
         requested_category = byo_model_category(requested)
-        if requested in policy.allowed_models and (not require_vision or supports_vision(requested)):
+        if requested in policy.allowed_models and (
+            not require_vision or self._model_supports_policy_vision(policy, requested)
+        ):
             return ResolvedTenantModel(model=requested, policy=policy)
 
         if not allow_fallback:
@@ -509,7 +631,9 @@ class TenantLLMService:
         ]
 
         for candidate in candidates:
-            if candidate in policy.allowed_models and (not require_vision or supports_vision(candidate)):
+            if candidate in policy.allowed_models and (
+                not require_vision or self._model_supports_policy_vision(policy, candidate)
+            ):
                 logger.info(
                     f"Remapped BYO tenant model for tenant={tenant_id} category={requested_category} "
                     f"requested={requested} effective={candidate}"
@@ -572,6 +696,24 @@ class TenantLLMService:
 
     async def _fetch_and_decrypt_tenant_key(self, tenant_id: str, provider: str) -> str | None:
         """Fetch and decrypt tenant API key from database (uncached)."""
+        config = await self._fetch_active_provider_config(tenant_id, provider)
+        if config is None or config.encrypted_api_key is None:
+            return None
+        encrypted_api_key = cast(str, config.encrypted_api_key)
+
+        try:
+            return self._get_encryption().decrypt(encrypted_api_key)
+        except ValueError as e:
+            logger.warning(
+                f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. Tenant BYO key cannot be used."
+            )
+            return None
+        except (TypeError, RuntimeError) as e:
+            logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
+            return None
+
+    async def _fetch_active_provider_config(self, tenant_id: str, provider: str) -> LLMConfigurationModel | None:
+        """Fetch an active tenant LLM provider configuration."""
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
@@ -587,24 +729,7 @@ class TenantLLMService:
                         )
                     )
                     config = result.scalar_one_or_none()
-
-                    if not config or not config.encrypted_api_key:
-                        return None
-
-                    # Decrypt the API key. BYO tenants fail closed in resolve_api_key
-                    # when this returns None.
-                    try:
-                        return self._get_encryption().decrypt(config.encrypted_api_key)
-                    except ValueError as e:
-                        logger.warning(
-                            f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. "
-                            "Tenant BYO key cannot be used."
-                        )
-                        return None
-                    except (TypeError, RuntimeError) as e:
-                        # Other decryption errors - log and fall back
-                        logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
-                        return None
+                    return config
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(
@@ -613,6 +738,87 @@ class TenantLLMService:
                     )
                     return None
                 raise
+
+    async def _get_tenant_bedrock_credentials(self, tenant_id: str) -> BedrockCredentialPayload | None:
+        config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
+        if config is None or config.encrypted_api_key is None:
+            return None
+        encrypted_api_key = cast(str, config.encrypted_api_key)
+        try:
+            decrypted = self._get_encryption().decrypt(encrypted_api_key)
+            return decode_bedrock_payload(decrypted)
+        except ValueError as e:
+            logger.warning(f"Cannot decrypt tenant Bedrock credentials for {tenant_id}: {e}.")
+            return None
+        except (TypeError, RuntimeError) as e:
+            logger.error(f"Failed to decrypt Bedrock credentials for {tenant_id}: {e}")
+            return None
+
+    async def get_tenant_bedrock_discovered_model_sets(
+        self,
+        tenant_id: str,
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
+        if not config:
+            return frozenset(), frozenset()
+        preferences = getattr(config, "model_preferences", None)
+        return (
+            bedrock_discovered_model_ids_from_preferences(preferences),
+            bedrock_discovered_vision_model_ids_from_preferences(preferences),
+        )
+
+    async def discover_tenant_bedrock_models(
+        self,
+        tenant_id: str,
+        *,
+        refresh: bool = False,
+    ) -> list[BedrockDiscoveredModel]:
+        credentials = await self._get_tenant_bedrock_credentials(tenant_id)
+        if not credentials:
+            raise ValueError("Stored Bedrock credentials are required for model discovery.")
+        return await self._bedrock_discovery.discover_cached(tenant_id, credentials, refresh=refresh)
+
+    async def discover_bedrock_models_from_payload(
+        self,
+        credentials: BedrockCredentialPayload,
+    ) -> list[BedrockDiscoveredModel]:
+        return await self._bedrock_discovery.discover_from_payload(credentials)
+
+    async def resolve_litellm_credentials(self, tenant_id: str | None, model: str) -> ResolvedLiteLLMCredentials:
+        """Resolve provider credentials as LiteLLM request parameters."""
+        if not tenant_id:
+            return ResolvedLiteLLMCredentials()
+
+        provider = get_model_provider(model)
+        if provider != BEDROCK_PROVIDER_ID:
+            api_key = await self.resolve_api_key(tenant_id, model)
+            return ResolvedLiteLLMCredentials({"api_key": api_key} if api_key else {})
+
+        uses_custom_keys = await self._tenant_uses_custom_keys(tenant_id)
+        if uses_custom_keys:
+            credentials = await self._get_tenant_bedrock_credentials(tenant_id)
+            if not credentials:
+                raise RuntimeError(
+                    f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
+                    "Please configure Bedrock credentials in Settings → LLM Configuration."
+                )
+            return ResolvedLiteLLMCredentials(bedrock_litellm_params(credentials))
+
+        params: dict[str, str] = {}
+        try:
+            default_key = await self.secrets_manager.get_api_key(BEDROCK_PROVIDER_ID)
+        except ValueError:
+            default_key = None
+        if default_key:
+            params["api_key"] = default_key
+        region = (
+            os.getenv("AWS_REGION_NAME", "").strip()
+            or os.getenv("AWS_REGION", "").strip()
+            or os.getenv("AWS_DEFAULT_REGION", "").strip()
+        )
+        if region:
+            params["aws_region_name"] = region
+        return ResolvedLiteLLMCredentials(params)
 
     async def save_tenant_key(
         self,
@@ -721,6 +927,112 @@ class TenantLLMService:
             self._invalidate_tenant_policy_cache(tenant_id)
             return existing
 
+    async def save_bedrock_credentials(
+        self,
+        tenant_id: str,
+        *,
+        auth_mode: str | None,
+        aws_region: str | None,
+        user_id: str,
+        api_key: str | None = None,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
+        model_preferences: dict | None = None,
+        allowed_models: list[str] | None = None,
+    ) -> LLMConfigurationModel:
+        validated_auth_mode = validate_bedrock_auth_mode(auth_mode, default_api_key=True)
+        validated_region = validate_bedrock_region(aws_region)
+
+        if validated_auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+            validated_api_key = validate_bedrock_secret_value(api_key, "api_key")
+            payload = BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+                aws_region=validated_region,
+                api_key=validated_api_key,
+            )
+        else:
+            validated_access_key_id = validate_bedrock_secret_value(aws_access_key_id, "aws_access_key_id")
+            validated_secret_access_key = validate_bedrock_secret_value(
+                aws_secret_access_key,
+                "aws_secret_access_key",
+            )
+            validated_session_token = None
+            if aws_session_token is not None:
+                validated_session_token = validate_bedrock_secret_value(
+                    aws_session_token,
+                    "aws_session_token",
+                )
+            payload = BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region=validated_region,
+                aws_access_key_id=validated_access_key_id,
+                aws_secret_access_key=validated_secret_access_key,
+                aws_session_token=validated_session_token,
+            )
+
+        discovered_models = await self.discover_bedrock_models_from_payload(payload)
+        discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
+        normalized_allowed = self._validate_model_list(
+            allowed_models,
+            BEDROCK_PROVIDER_ID,
+            additional_supported_model_ids=discovered_model_ids,
+        )
+        encrypted_key = self._get_encryption().encrypt(encode_bedrock_payload(payload))
+        key_last_four, key_fingerprint = bedrock_secret_metadata(payload)
+        stored_preferences = bedrock_model_preferences(
+            model_preferences,
+            auth_mode=validated_auth_mode,
+            aws_region=validated_region,
+            discovered_models=discovered_models,
+        )
+        current_mode = await self.get_llm_key_mode(tenant_id)
+
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(LLMConfigurationModel).where(
+                    sa.and_(
+                        sa.func.lower(LLMConfigurationModel.provider) == BEDROCK_PROVIDER_ID,
+                        LLMConfigurationModel.deleted_at.is_(None),
+                    )
+                )
+            )
+            existing = result.scalar_one_or_none()
+
+            if existing:
+                existing.encrypted_api_key = encrypted_key
+                existing.key_source = "tenant"
+                existing.model_preferences = stored_preferences
+                existing.allowed_models = normalized_allowed
+                existing.key_last_four = key_last_four
+                existing.key_fingerprint = key_fingerprint
+                existing.updated_by_user_id = user_id
+                existing.is_active = True
+                existing.provider = BEDROCK_PROVIDER_ID
+                logger.info(f"Updated Bedrock LLM config for {tenant_id}")
+            else:
+                existing = LLMConfigurationModel(
+                    uuid=str(uuid.uuid4()),
+                    provider=BEDROCK_PROVIDER_ID,
+                    encrypted_api_key=encrypted_key,
+                    key_source="tenant",
+                    model_preferences=stored_preferences,
+                    allowed_models=normalized_allowed,
+                    key_last_four=key_last_four,
+                    key_fingerprint=key_fingerprint,
+                    is_active=True,
+                    created_by_user_id=user_id,
+                    updated_by_user_id=user_id,
+                )
+                session.add(existing)
+                logger.info(f"Created Bedrock LLM config for {tenant_id}")
+
+            await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+            await session.commit()
+            await session.refresh(existing)
+            self._invalidate_tenant_policy_cache(tenant_id)
+            return existing
+
     async def get_tenant_configurations(self, tenant_id: str) -> list[LLMConfigurationModel]:
         """
         Get all active LLM configurations for a tenant.
@@ -753,9 +1065,7 @@ class TenantLLMService:
         """Update model preferences for an existing tenant LLM configuration."""
         normalized_provider = self._normalize_provider(provider)
         current_mode = await self.get_llm_key_mode(tenant_id)
-        normalized_allowed = (
-            self._validate_model_list(allowed_models, normalized_provider) if allowed_models is not None else None
-        )
+        normalized_allowed: list[str] | None = None
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
@@ -769,6 +1079,41 @@ class TenantLLMService:
             config = result.scalar_one_or_none()
             if config is None:
                 raise ValueError(f"LLM configuration not found for provider {provider!r}")
+
+            if normalized_provider == BEDROCK_PROVIDER_ID:
+                discovered_models = await self.discover_tenant_bedrock_models(tenant_id, refresh=True)
+                discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
+                normalized_allowed = (
+                    self._validate_model_list(
+                        allowed_models,
+                        normalized_provider,
+                        additional_supported_model_ids=discovered_model_ids,
+                    )
+                    if allowed_models is not None
+                    else None
+                )
+                auth_mode = bedrock_auth_mode_from_preferences(getattr(config, "model_preferences", None))
+                aws_region = bedrock_region_from_preferences(getattr(config, "model_preferences", None))
+                raw_existing_preferences = getattr(config, "model_preferences", None)
+                if not isinstance(raw_existing_preferences, dict):
+                    raise ValueError("Stored Bedrock configuration is missing model_preferences.")
+                existing_preferences = dict(raw_existing_preferences)
+                if model_preferences is not None:
+                    if not isinstance(model_preferences, dict):
+                        raise ValueError("Bedrock model_preferences must be an object.")
+                    existing_preferences.update(model_preferences)
+                model_preferences = bedrock_model_preferences(
+                    existing_preferences,
+                    auth_mode=auth_mode,
+                    aws_region=aws_region,
+                    discovered_models=discovered_models,
+                )
+            else:
+                normalized_allowed = (
+                    self._validate_model_list(allowed_models, normalized_provider)
+                    if allowed_models is not None
+                    else None
+                )
 
             config.model_preferences = model_preferences
             if normalized_allowed is not None:
@@ -859,6 +1204,11 @@ async def resolve_tenant_api_key(tenant_id: str | None, model: str) -> str | Non
     if not tenant_id:
         return None
     return await get_tenant_llm_service().resolve_api_key(tenant_id, model)
+
+
+async def resolve_tenant_litellm_credentials(tenant_id: str | None, model: str) -> ResolvedLiteLLMCredentials:
+    """Resolve tenant/provider credentials as LiteLLM request kwargs."""
+    return await get_tenant_llm_service().resolve_litellm_credentials(tenant_id, model)
 
 
 async def resolve_tenant_model(

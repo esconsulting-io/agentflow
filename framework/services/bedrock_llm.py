@@ -1,0 +1,473 @@
+"""Amazon Bedrock credential validation and model discovery helpers."""
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import hashlib
+import json
+import time
+from typing import Any, Literal, cast
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+import httpx
+
+from framework.llm.model_registry import sort_model_ids_for_display
+
+_BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
+_BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
+
+BEDROCK_PROVIDER_ID = "bedrock"
+BEDROCK_AUTH_MODE_API_KEY = "api_key"
+BEDROCK_AUTH_MODE_AWS_CREDENTIALS = "aws_credentials"
+BEDROCK_AUTH_MODES = frozenset({BEDROCK_AUTH_MODE_API_KEY, BEDROCK_AUTH_MODE_AWS_CREDENTIALS})
+BEDROCK_AUTH_MODE_KEY = "bedrock_auth_mode"
+BEDROCK_REGION_KEY = "bedrock_region"
+BEDROCK_DISCOVERED_MODEL_IDS_KEY = "bedrock_discovered_model_ids"
+BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY = "bedrock_discovered_vision_model_ids"
+
+
+@dataclass(frozen=True)
+class BedrockCredentialPayload:
+    auth_mode: Literal["api_key", "aws_credentials"]
+    aws_region: str
+    api_key: str | None = None
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    aws_session_token: str | None = None
+
+
+@dataclass(frozen=True)
+class BedrockDiscoveredModel:
+    id: str
+    name: str | None = None
+    provider_name: str | None = None
+    input_modalities: frozenset[str] = field(default_factory=frozenset)
+    output_modalities: frozenset[str] = field(default_factory=frozenset)
+    supports_vision: bool = False
+
+
+def validate_bedrock_auth_mode(
+    auth_mode: str | None,
+    *,
+    default_api_key: bool = False,
+) -> Literal["api_key", "aws_credentials"]:
+    if auth_mode is None and default_api_key:
+        return BEDROCK_AUTH_MODE_API_KEY
+    if not isinstance(auth_mode, str) or not auth_mode:
+        raise ValueError("Bedrock auth_mode is required.")
+    if auth_mode != auth_mode.strip():
+        raise ValueError("Bedrock auth_mode cannot include leading or trailing whitespace.")
+    if auth_mode not in BEDROCK_AUTH_MODES:
+        raise ValueError(
+            f"Unsupported Bedrock auth_mode: {auth_mode!r}. Supported values: {sorted(BEDROCK_AUTH_MODES)}"
+        )
+    return cast(Literal["api_key", "aws_credentials"], auth_mode)
+
+
+def validate_bedrock_region(region: str | None) -> str:
+    if not isinstance(region, str) or not region:
+        raise ValueError("Bedrock configurations require aws_region.")
+    if region != region.strip():
+        raise ValueError("Bedrock aws_region cannot include leading or trailing whitespace.")
+    return region
+
+
+def validate_bedrock_secret_value(value: str | None, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Bedrock {field_name} is required.")
+    if value != value.strip():
+        raise ValueError(f"Bedrock {field_name} cannot include leading or trailing whitespace.")
+    return value
+
+
+def bedrock_litellm_params(payload: BedrockCredentialPayload) -> dict[str, str]:
+    if not payload.aws_region or payload.aws_region != payload.aws_region.strip():
+        raise ValueError("Bedrock aws_region is required and cannot include leading or trailing whitespace.")
+    params = {"aws_region_name": payload.aws_region}
+    if payload.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+        if not payload.api_key or payload.api_key != payload.api_key.strip():
+            raise ValueError("Bedrock API key auth requires api_key without leading or trailing whitespace.")
+        params["api_key"] = payload.api_key
+        return params
+    if payload.auth_mode != BEDROCK_AUTH_MODE_AWS_CREDENTIALS:
+        raise ValueError(f"Unsupported Bedrock auth_mode: {payload.auth_mode!r}.")
+    if not payload.aws_access_key_id or payload.aws_access_key_id != payload.aws_access_key_id.strip():
+        raise ValueError(
+            "Bedrock AWS credential auth requires aws_access_key_id without leading or trailing whitespace."
+        )
+    if not payload.aws_secret_access_key or payload.aws_secret_access_key != payload.aws_secret_access_key.strip():
+        raise ValueError(
+            "Bedrock AWS credential auth requires aws_secret_access_key without leading or trailing whitespace."
+        )
+    if payload.aws_session_token is not None and payload.aws_session_token != payload.aws_session_token.strip():
+        raise ValueError("Bedrock aws_session_token cannot include leading or trailing whitespace.")
+    params["aws_access_key_id"] = payload.aws_access_key_id
+    params["aws_secret_access_key"] = payload.aws_secret_access_key
+    if payload.aws_session_token:
+        params["aws_session_token"] = payload.aws_session_token
+    return params
+
+
+def bedrock_model_id_from_provider_id(model_id: str) -> str:
+    if not model_id:
+        raise ValueError("Bedrock model id cannot be empty.")
+    if model_id != model_id.strip():
+        raise ValueError("Bedrock model id cannot include leading or trailing whitespace.")
+    return model_id if model_id.startswith(f"{BEDROCK_PROVIDER_ID}/") else f"{BEDROCK_PROVIDER_ID}/{model_id}"
+
+
+def bedrock_model_id_set_from_preferences(model_preferences: Any, key: str, label: str) -> frozenset[str]:
+    if model_preferences is None:
+        return frozenset()
+    if not isinstance(model_preferences, dict):
+        raise ValueError("Bedrock model_preferences must be an object.")
+    if key not in model_preferences:
+        return frozenset()
+    raw_ids = model_preferences.get(key)
+    if not isinstance(raw_ids, list):
+        raise ValueError(f"Bedrock {label} must be a list.")
+    model_ids: set[str] = set()
+    for raw_model_id in raw_ids:
+        if not isinstance(raw_model_id, str):
+            raise ValueError(f"Bedrock {label} must be strings.")
+        if not raw_model_id:
+            raise ValueError(f"Bedrock {label[:-1]} cannot be empty.")
+        if raw_model_id != raw_model_id.strip():
+            raise ValueError(f"Bedrock {label[:-1]} cannot include leading or trailing whitespace.")
+        model_ids.add(raw_model_id)
+    return frozenset(model_ids)
+
+
+def bedrock_discovered_model_ids_from_preferences(model_preferences: Any) -> frozenset[str]:
+    return bedrock_model_id_set_from_preferences(
+        model_preferences,
+        BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+        "discovered model ids",
+    )
+
+
+def bedrock_discovered_vision_model_ids_from_preferences(model_preferences: Any) -> frozenset[str]:
+    return bedrock_model_id_set_from_preferences(
+        model_preferences,
+        BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY,
+        "discovered vision model ids",
+    )
+
+
+def bedrock_model_preferences(
+    model_preferences: dict | None,
+    *,
+    auth_mode: Literal["api_key", "aws_credentials"],
+    aws_region: str,
+    discovered_models: list[BedrockDiscoveredModel] | None = None,
+) -> dict:
+    if model_preferences is not None and not isinstance(model_preferences, dict):
+        raise ValueError("Bedrock model_preferences must be an object.")
+    preferences = dict(model_preferences) if model_preferences is not None else {}
+    preferences[BEDROCK_AUTH_MODE_KEY] = auth_mode
+    preferences[BEDROCK_REGION_KEY] = aws_region
+    if discovered_models is not None:
+        preferences[BEDROCK_DISCOVERED_MODEL_IDS_KEY] = sorted(model.id for model in discovered_models)
+        preferences[BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY] = sorted(
+            model.id for model in discovered_models if model.supports_vision
+        )
+    return preferences
+
+
+def bedrock_auth_mode_from_preferences(model_preferences: Any) -> Literal["api_key", "aws_credentials"]:
+    if not isinstance(model_preferences, dict):
+        raise ValueError("Stored Bedrock configuration is missing model_preferences.")
+    auth_mode = model_preferences.get(BEDROCK_AUTH_MODE_KEY)
+    if not isinstance(auth_mode, str) or not auth_mode:
+        raise ValueError("Stored Bedrock configuration is missing bedrock_auth_mode.")
+    return validate_bedrock_auth_mode(auth_mode)
+
+
+def bedrock_region_from_preferences(model_preferences: Any) -> str:
+    if not isinstance(model_preferences, dict):
+        raise ValueError("Stored Bedrock configuration is missing model_preferences.")
+    return validate_bedrock_region(cast(str | None, model_preferences.get(BEDROCK_REGION_KEY)))
+
+
+def encode_bedrock_payload(payload: BedrockCredentialPayload) -> str:
+    data: dict[str, str] = {
+        "auth_mode": payload.auth_mode,
+        "aws_region": payload.aws_region,
+    }
+    if payload.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+        if not payload.api_key:
+            raise ValueError("Bedrock API key auth requires api_key.")
+        data["api_key"] = payload.api_key
+    else:
+        if not payload.aws_access_key_id or not payload.aws_secret_access_key:
+            raise ValueError("Bedrock AWS credential auth requires aws_access_key_id and aws_secret_access_key.")
+        data["aws_access_key_id"] = payload.aws_access_key_id
+        data["aws_secret_access_key"] = payload.aws_secret_access_key
+        if payload.aws_session_token:
+            data["aws_session_token"] = payload.aws_session_token
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+
+def decode_bedrock_payload(value: str) -> BedrockCredentialPayload:
+    try:
+        raw = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Stored Bedrock credentials must be a JSON object.") from exc
+    if not isinstance(raw, dict):
+        raise ValueError("Stored Bedrock credentials must be an object.")
+
+    auth_mode = validate_bedrock_auth_mode(cast(str | None, raw.get("auth_mode")))
+    region = validate_bedrock_region(cast(str | None, raw.get("aws_region")))
+    if auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+        api_key = validate_bedrock_secret_value(cast(str | None, raw.get("api_key")), "api_key")
+        return BedrockCredentialPayload(auth_mode=auth_mode, aws_region=region, api_key=api_key)
+
+    access_key_id = validate_bedrock_secret_value(cast(str | None, raw.get("aws_access_key_id")), "aws_access_key_id")
+    secret_access_key = validate_bedrock_secret_value(
+        cast(str | None, raw.get("aws_secret_access_key")),
+        "aws_secret_access_key",
+    )
+    session_token = raw.get("aws_session_token")
+    if session_token is not None and not isinstance(session_token, str):
+        raise ValueError("Stored Bedrock AWS credential payload has invalid aws_session_token.")
+    if isinstance(session_token, str) and session_token != session_token.strip():
+        raise ValueError("Stored Bedrock AWS credential payload aws_session_token cannot include whitespace.")
+    return BedrockCredentialPayload(
+        auth_mode=auth_mode,
+        aws_region=region,
+        aws_access_key_id=access_key_id,
+        aws_secret_access_key=secret_access_key,
+        aws_session_token=session_token or None,
+    )
+
+
+def bedrock_secret_metadata(payload: BedrockCredentialPayload) -> tuple[str, str]:
+    if payload.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+        secret = validate_bedrock_secret_value(payload.api_key, "api_key")
+    else:
+        secret = validate_bedrock_secret_value(payload.aws_access_key_id, "aws_access_key_id")
+    return secret[-4:] if len(secret) >= 4 else secret, hashlib.sha256(secret.encode()).hexdigest()
+
+
+def bedrock_discovered_model_id_set(models: list[BedrockDiscoveredModel]) -> set[str]:
+    return {model.id for model in models}
+
+
+def sort_bedrock_discovered_models(models: list[BedrockDiscoveredModel]) -> list[BedrockDiscoveredModel]:
+    by_id = {model.id: model for model in models}
+    return [by_id[model_id] for model_id in sort_model_ids_for_display(by_id)]
+
+
+class BedrockModelDiscovery:
+    def __init__(self) -> None:
+        self._cache: OrderedDict[str, tuple[list[BedrockDiscoveredModel], float]] = OrderedDict()
+
+    def invalidate_tenant(self, tenant_id: str) -> None:
+        stale_keys = [cache_key for cache_key in self._cache if cache_key.startswith(f"{tenant_id}:")]
+        for cache_key in stale_keys:
+            del self._cache[cache_key]
+
+    async def discover_cached(
+        self,
+        tenant_id: str,
+        credentials: BedrockCredentialPayload,
+        *,
+        refresh: bool = False,
+    ) -> list[BedrockDiscoveredModel]:
+        cache_key = self._cache_key(tenant_id, credentials)
+        cached = self._cache.get(cache_key)
+        if cached is not None and not refresh:
+            value, expiry = cached
+            if time.monotonic() < expiry:
+                self._cache.move_to_end(cache_key)
+                return value
+            del self._cache[cache_key]
+
+        models = await self.discover_from_payload(credentials)
+        if len(self._cache) >= _BEDROCK_MODEL_DISCOVERY_CACHE_MAX:
+            self._cache.popitem(last=False)
+        self._cache[cache_key] = (models, time.monotonic() + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL)
+        return models
+
+    async def discover_from_payload(
+        self,
+        credentials: BedrockCredentialPayload,
+    ) -> list[BedrockDiscoveredModel]:
+        if credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+            return await self._discover_bedrock_mantle_models(credentials)
+        return await asyncio.to_thread(self._discover_bedrock_foundation_models_sync, credentials)
+
+    @staticmethod
+    def _cache_key(tenant_id: str, credentials: BedrockCredentialPayload) -> str:
+        secret_marker = credentials.api_key or credentials.aws_access_key_id or ""
+        fingerprint = hashlib.sha256(secret_marker.encode()).hexdigest() if secret_marker else "platform"
+        return f"{tenant_id}:{credentials.auth_mode}:{credentials.aws_region}:{fingerprint}"
+
+    @staticmethod
+    def _bedrock_model_name(raw_model_id: str, model_name: Any, provider_name: Any) -> str:
+        if isinstance(model_name, str) and model_name.strip():
+            if isinstance(provider_name, str) and provider_name.strip():
+                provider = provider_name.strip()
+                name = model_name.strip()
+                return name if name.lower().startswith(provider.lower()) else f"{provider} {name}"
+            return model_name.strip()
+        return raw_model_id
+
+    @staticmethod
+    def _bedrock_string_set(value: Any, field_name: str, model_id: str) -> frozenset[str]:
+        if value is None:
+            return frozenset()
+        if not isinstance(value, list):
+            raise ValueError(f"Bedrock model {model_id!r} {field_name} must be a list.")
+        values: set[str] = set()
+        for raw_value in value:
+            if not isinstance(raw_value, str):
+                raise ValueError(f"Bedrock model {model_id!r} {field_name} entries must be strings.")
+            if not raw_value:
+                raise ValueError(f"Bedrock model {model_id!r} {field_name} entries cannot be empty.")
+            if raw_value != raw_value.strip():
+                raise ValueError(
+                    f"Bedrock model {model_id!r} {field_name} entries cannot include leading or trailing whitespace."
+                )
+            values.add(raw_value)
+        return frozenset(values)
+
+    async def _discover_bedrock_mantle_models(
+        self,
+        credentials: BedrockCredentialPayload,
+    ) -> list[BedrockDiscoveredModel]:
+        if not credentials.api_key:
+            raise ValueError("Bedrock API key auth requires api_key for model discovery.")
+        url = f"https://bedrock-mantle.{credentials.aws_region}.api.aws/v1/models"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(
+                    url,
+                    headers={"Authorization": f"Bearer {credentials.api_key}"},
+                )
+                response.raise_for_status()
+                body = response.json()
+        except httpx.HTTPStatusError as exc:
+            raise ValueError(f"Bedrock model discovery failed with HTTP {exc.response.status_code}.") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ValueError("Bedrock model discovery failed for API key credentials.") from exc
+
+        raw_models = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(raw_models, list):
+            raise ValueError("Bedrock model discovery response did not include a model list.")
+
+        discovered: list[BedrockDiscoveredModel] = []
+        for entry in raw_models:
+            if not isinstance(entry, dict):
+                continue
+            raw_model_id = entry.get("id")
+            if not isinstance(raw_model_id, str) or not raw_model_id:
+                continue
+            model_id = bedrock_model_id_from_provider_id(raw_model_id)
+            discovered.append(
+                BedrockDiscoveredModel(
+                    id=model_id,
+                    name=entry.get("name") if isinstance(entry.get("name"), str) else raw_model_id,
+                    output_modalities=frozenset({"TEXT"}),
+                )
+            )
+        return sort_bedrock_discovered_models(discovered)
+
+    def _discover_bedrock_foundation_models_sync(
+        self,
+        credentials: BedrockCredentialPayload,
+    ) -> list[BedrockDiscoveredModel]:
+        client_kwargs: dict[str, str] = {"region_name": credentials.aws_region}
+        if credentials.aws_access_key_id:
+            client_kwargs["aws_access_key_id"] = credentials.aws_access_key_id
+        if credentials.aws_secret_access_key:
+            client_kwargs["aws_secret_access_key"] = credentials.aws_secret_access_key
+        if credentials.aws_session_token:
+            client_kwargs["aws_session_token"] = credentials.aws_session_token
+
+        try:
+            client = boto3.client("bedrock", **client_kwargs)
+            response = client.list_foundation_models()
+        except (BotoCoreError, ClientError) as exc:
+            raise ValueError("Bedrock model discovery failed for AWS credentials.") from exc
+
+        raw_models = response.get("modelSummaries")
+        if not isinstance(raw_models, list):
+            raise ValueError("Bedrock model discovery response did not include modelSummaries.")
+
+        discovered: list[BedrockDiscoveredModel] = []
+        for summary in raw_models:
+            if not isinstance(summary, dict):
+                continue
+            raw_model_id = summary.get("modelId")
+            if not isinstance(raw_model_id, str) or not raw_model_id:
+                continue
+            output_modalities = self._bedrock_string_set(
+                summary.get("outputModalities"),
+                "outputModalities",
+                raw_model_id,
+            )
+            if output_modalities and "TEXT" not in output_modalities:
+                continue
+            inference_types = self._bedrock_string_set(
+                summary.get("inferenceTypesSupported"),
+                "inferenceTypesSupported",
+                raw_model_id,
+            )
+            if inference_types and "ON_DEMAND" not in inference_types:
+                continue
+            lifecycle = summary.get("modelLifecycle")
+            if isinstance(lifecycle, dict) and lifecycle.get("status") == "LEGACY":
+                continue
+            if not self._bedrock_foundation_model_is_available(client, raw_model_id):
+                continue
+            input_modalities = self._bedrock_string_set(
+                summary.get("inputModalities"),
+                "inputModalities",
+                raw_model_id,
+            )
+            model_id = bedrock_model_id_from_provider_id(raw_model_id)
+            discovered.append(
+                BedrockDiscoveredModel(
+                    id=model_id,
+                    name=self._bedrock_model_name(
+                        raw_model_id,
+                        summary.get("modelName"),
+                        summary.get("providerName"),
+                    ),
+                    provider_name=summary.get("providerName") if isinstance(summary.get("providerName"), str) else None,
+                    input_modalities=input_modalities,
+                    output_modalities=output_modalities,
+                    supports_vision="IMAGE" in input_modalities,
+                )
+            )
+        return sort_bedrock_discovered_models(discovered)
+
+    @staticmethod
+    def _bedrock_foundation_model_is_available(client: Any, model_id: str) -> bool:
+        get_availability = getattr(client, "get_foundation_model_availability", None)
+        if not callable(get_availability):
+            raise ValueError("Bedrock model availability API is not available in the configured AWS SDK.")
+        try:
+            response = get_availability(modelId=model_id)
+        except (BotoCoreError, ClientError) as exc:
+            raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
+        if not isinstance(response, dict):
+            raise ValueError("Bedrock model availability response must be an object.")
+
+        authorization_status = response.get("authorizationStatus")
+        if isinstance(authorization_status, str) and authorization_status != "AUTHORIZED":
+            return False
+        entitlement_availability = response.get("entitlementAvailability")
+        if isinstance(entitlement_availability, str) and entitlement_availability != "AVAILABLE":
+            return False
+        region_availability = response.get("regionAvailability")
+        if isinstance(region_availability, str) and region_availability != "AVAILABLE":
+            return False
+        agreement_availability = response.get("agreementAvailability")
+        if isinstance(agreement_availability, dict):
+            agreement_status = agreement_availability.get("status")
+            if isinstance(agreement_status, str) and agreement_status != "AVAILABLE":
+                return False
+        return True

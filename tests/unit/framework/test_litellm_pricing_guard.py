@@ -92,7 +92,10 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
         ),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -154,6 +157,38 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-4o-mini",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+        )
+
+    acompletion.assert_not_awaited()
+
+
+async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_model():
+    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.services.tenant_llm_service import TenantModelPolicy
+
+    model = "bedrock/amazon.nova-pro-v1:0"
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = model
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = True
+
+    policy = TenantModelPolicy("byo", frozenset({"bedrock"}), frozenset({model}))
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=policy)),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock()) as acompletion,
+        pytest.raises(ModelPricingMissingError),
+    ):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model=model,
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",

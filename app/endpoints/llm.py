@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -30,6 +30,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
+from framework.billing.pricing import has_model_pricing
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.model_registry import get_model_provider, get_model_spec, supports_vision
 from framework.llm.response_formats import strict_json_schema
@@ -38,6 +39,19 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
+from framework.services.bedrock_llm import (
+    BEDROCK_AUTH_MODE_API_KEY,
+    BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+    BEDROCK_AUTH_MODE_KEY,
+    BEDROCK_PROVIDER_ID,
+    BEDROCK_REGION_KEY,
+    BedrockCredentialPayload,
+    BedrockDiscoveredModel,
+    bedrock_litellm_params,
+    validate_bedrock_auth_mode,
+    validate_bedrock_region,
+    validate_bedrock_secret_value,
+)
 from framework.services.tenant_external_api_key_service import (
     get_external_api_key_provider_options,
     get_tenant_external_api_key_service,
@@ -49,6 +63,7 @@ from framework.services.tenant_llm_service import (
     byo_model_category,
     get_supported_byo_model_ids,
     get_tenant_llm_service,
+    is_byo_chat_model,
     is_byo_embedding_model,
 )
 from framework.utils.kwargs_utils import build_call_id
@@ -591,6 +606,14 @@ class SaveLLMConfigRequest(BaseModel):
 
     provider: str = Field(..., description="LLM provider or external API key provider")
     api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
+    auth_mode: str | None = Field(None, description="Optional Bedrock auth mode: api_key or aws_credentials")
+    aws_region: str | None = Field(None, description="AWS region for Bedrock requests")
+    aws_access_key_id: str | None = Field(None, description="AWS access key ID for Bedrock aws_credentials mode")
+    aws_secret_access_key: str | None = Field(
+        None,
+        description="AWS secret access key for Bedrock aws_credentials mode",
+    )
+    aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
     model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
 
@@ -605,7 +628,18 @@ class LLMConfigResponse(BaseModel):
     model_preferences: dict | None
     allowed_models: list[str]
     key_last_four: str | None = None
+    auth_mode: str | None = None
+    aws_region: str | None = None
     is_active: bool
+
+    @model_serializer(mode="wrap")
+    def _serialize_config_response(self, handler: Callable[["LLMConfigResponse"], dict[str, Any]]) -> dict[str, Any]:
+        data = handler(self)
+        if self.auth_mode is None:
+            data.pop("auth_mode", None)
+        if self.aws_region is None:
+            data.pop("aws_region", None)
+        return data
 
 
 class APIKeyProviderOption(BaseModel):
@@ -657,7 +691,15 @@ class TestAPIKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: str = Field(..., description="LLM provider")
-    api_key: str = Field(..., description="API key to test")
+    api_key: str | None = Field(None, description="API key to test")
+    auth_mode: str | None = Field(None, description="Optional Bedrock auth mode: api_key or aws_credentials")
+    aws_region: str | None = Field(None, description="AWS region for Bedrock requests")
+    aws_access_key_id: str | None = Field(None, description="AWS access key ID for Bedrock aws_credentials mode")
+    aws_secret_access_key: str | None = Field(
+        None,
+        description="AWS secret access key for Bedrock aws_credentials mode",
+    )
+    aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
     models: list[str] | None = Field(None, description="Optional provider model ids to test")
 
 
@@ -673,6 +715,7 @@ def _provider_type(provider: str) -> str:
 def _api_key_provider_options() -> list[APIKeyProviderOption]:
     llm_provider_names = {
         "anthropic": "Anthropic",
+        "bedrock": "Amazon Bedrock",
         "google": "Google Gemini",
         "openai": "OpenAI",
         "xai": "xAI",
@@ -706,16 +749,103 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
 
 def _configuration_response(config: Any) -> LLMConfigResponse:
     provider = str(config.provider).strip().lower()
+    model_preferences = getattr(config, "model_preferences", None)
+    auth_mode: str | None = None
+    aws_region: str | None = None
+    if provider == BEDROCK_PROVIDER_ID and isinstance(model_preferences, dict):
+        auth_value = model_preferences.get(BEDROCK_AUTH_MODE_KEY)
+        region_value = model_preferences.get(BEDROCK_REGION_KEY)
+        auth_mode = auth_value if isinstance(auth_value, str) else None
+        aws_region = region_value if isinstance(region_value, str) else None
     return LLMConfigResponse(
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
-        model_preferences=config.model_preferences,
+        model_preferences=model_preferences,
         allowed_models=list(getattr(config, "allowed_models", None) or []),
         key_last_four=getattr(config, "key_last_four", None),
+        auth_mode=auth_mode,
+        aws_region=aws_region,
         is_active=config.is_active,
     )
+
+
+def _model_option_from_id(
+    model_id: str,
+    *,
+    discovered_bedrock_model: BedrockDiscoveredModel | None = None,
+    saved_bedrock_supports_vision: bool = False,
+) -> BYOModelOption:
+    provider = get_model_provider(model_id, default="unknown")
+    spec = get_model_spec(model_id)
+    if spec:
+        name = spec.name
+    elif discovered_bedrock_model and discovered_bedrock_model.name:
+        name = discovered_bedrock_model.name
+    else:
+        name = model_id.split("/", 1)[-1]
+    return BYOModelOption(
+        id=model_id,
+        provider=provider,
+        name=name,
+        category=byo_model_category(model_id),
+        supports_vision=(
+            supports_vision(model_id)
+            if spec
+            else bool(
+                saved_bedrock_supports_vision or (discovered_bedrock_model and discovered_bedrock_model.supports_vision)
+            )
+        ),
+        cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
+        long_context_token_threshold=spec.long_context_token_threshold if spec else None,
+        long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
+        context_window=spec.context_window if spec else None,
+        max_tokens=spec.max_tokens if spec else None,
+        supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,
+    )
+
+
+def _is_priced_chat_model(model_id: str) -> bool:
+    return is_byo_chat_model(model_id) and has_model_pricing(model_id)
+
+
+async def _byo_model_options_for_tenant(
+    tenant_id: str,
+    *,
+    refresh_bedrock: bool = False,
+) -> list[BYOModelOption]:
+    service = get_tenant_llm_service()
+    model_ids = set(get_supported_byo_model_ids())
+    discovered_by_id: dict[str, BedrockDiscoveredModel] = {}
+    saved_bedrock_vision_ids: frozenset[str] = frozenset()
+    if refresh_bedrock:
+        for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True):
+            if _is_priced_chat_model(model.id):
+                model_ids.add(model.id)
+                discovered_by_id[model.id] = model
+    else:
+        saved_bedrock_ids, saved_bedrock_vision_ids = await service.get_tenant_bedrock_discovered_model_sets(tenant_id)
+        model_ids.update(model_id for model_id in saved_bedrock_ids if _is_priced_chat_model(model_id))
+    static_order = {model_id: index for index, model_id in enumerate(get_supported_byo_model_ids())}
+    return [
+        _model_option_from_id(
+            model_id,
+            discovered_bedrock_model=discovered_by_id.get(model_id),
+            saved_bedrock_supports_vision=model_id in saved_bedrock_vision_ids,
+        )
+        for model_id in sorted(model_ids, key=lambda value: (static_order.get(value, len(static_order)), value))
+    ]
+
+
+async def _byo_model_options_for_bedrock_payload(payload: BedrockCredentialPayload) -> list[BYOModelOption]:
+    service = get_tenant_llm_service()
+    discovered = await service.discover_bedrock_models_from_payload(payload)
+    discovered_by_id = {model.id: model for model in discovered if _is_priced_chat_model(model.id)}
+    return [
+        _model_option_from_id(model_id, discovered_bedrock_model=discovered_by_id.get(model_id))
+        for model_id in sorted(discovered_by_id)
+    ]
 
 
 def _sanitize_provider_error(error: Exception) -> str:
@@ -730,7 +860,12 @@ def _sanitize_provider_error(error: Exception) -> str:
     return "API key validation failed."
 
 
-def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
+def _models_to_test(
+    models: list[str] | None,
+    provider: str,
+    *,
+    additional_supported_model_ids: set[str] | frozenset[str] | None = None,
+) -> list[str]:
     test_models = {
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
@@ -738,14 +873,25 @@ def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
         "xai": "xai/grok-4.3",
     }
     if models is None:
-        default_model = test_models.get(provider)
-        candidates = [default_model] if default_model else []
+        if provider == BEDROCK_PROVIDER_ID:
+            candidates = sorted(
+                model for model in additional_supported_model_ids or [] if _is_priced_chat_model(model)
+            )[:1]
+            if not candidates:
+                raise ValueError("No priced Bedrock chat models were returned by discovery.")
+        else:
+            default_model = test_models.get(provider)
+            candidates = [default_model] if default_model else []
     else:
         if not models:
             raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
         candidates = models
 
-    supported = set(get_supported_byo_model_ids(provider))
+    supported = (
+        set(additional_supported_model_ids or ())
+        if provider == BEDROCK_PROVIDER_ID
+        else set(get_supported_byo_model_ids(provider))
+    )
     validated: list[str] = []
     for raw_model in candidates:
         model = raw_model
@@ -755,6 +901,8 @@ def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
             raise ValueError("Model id cannot include leading or trailing whitespace.")
         if model not in supported or get_model_provider(model, default="") != provider:
             raise ValueError(f"Model {model!r} is not supported for provider {provider!r}.")
+        if is_byo_chat_model(model) and not has_model_pricing(model):
+            raise ValueError(f"Model {model!r} does not have configured pricing.")
         if model in validated:
             raise ValueError(f"Duplicate model id: {model!r}.")
         validated.append(model)
@@ -763,22 +911,66 @@ def _models_to_test(models: list[str] | None, provider: str) -> list[str]:
     return validated
 
 
-async def _test_litellm_api_key_model(*, model: str, api_key: str) -> None:
+def _bedrock_payload_from_request(request: SaveLLMConfigRequest | TestAPIKeyRequest) -> BedrockCredentialPayload:
+    auth_mode = validate_bedrock_auth_mode(request.auth_mode, default_api_key=True)
+    aws_region = validate_bedrock_region(request.aws_region)
+
+    if auth_mode == BEDROCK_AUTH_MODE_API_KEY:
+        api_key = validate_bedrock_secret_value(request.api_key, "api_key")
+        return BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+            aws_region=aws_region,
+            api_key=api_key,
+        )
+
+    access_key_id = validate_bedrock_secret_value(request.aws_access_key_id, "aws_access_key_id")
+    secret_access_key = validate_bedrock_secret_value(request.aws_secret_access_key, "aws_secret_access_key")
+    session_token = (
+        validate_bedrock_secret_value(request.aws_session_token, "aws_session_token")
+        if request.aws_session_token is not None
+        else None
+    )
+    return BedrockCredentialPayload(
+        auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+        aws_region=aws_region,
+        aws_access_key_id=access_key_id,
+        aws_secret_access_key=secret_access_key,
+        aws_session_token=session_token or None,
+    )
+
+
+def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestAPIKeyRequest, provider: str) -> None:
+    if provider == BEDROCK_PROVIDER_ID:
+        return
+    if any(
+        value is not None
+        for value in (
+            request.auth_mode,
+            request.aws_region,
+            request.aws_access_key_id,
+            request.aws_secret_access_key,
+            request.aws_session_token,
+        )
+    ):
+        raise ValueError("Bedrock auth fields are only valid for provider 'bedrock'.")
+
+
+async def _test_litellm_api_key_model(*, model: str, params: dict[str, str]) -> None:
     if is_byo_embedding_model(model):
         await litellm.aembedding(
             model=model,
             input=["test"],
-            api_key=api_key,
             timeout=10,
+            **params,
         )
         return
     await litellm.acompletion(
         model=model,
         messages=[{"role": "user", "content": "test"}],
         max_tokens=5,
-        api_key=api_key,
         timeout=10,
         drop_params=True,
+        **params,
     )
 
 
@@ -819,6 +1011,7 @@ async def save_llm_configuration(
     try:
         request_provider = request.provider.strip().lower()
         if is_external_api_key_provider(request_provider):
+            _reject_bedrock_fields_for_non_bedrock(request, request_provider)
             provider = normalize_external_api_key_provider(request_provider)
             if request.model_preferences or request.allowed_models:
                 raise HTTPException(
@@ -840,6 +1033,7 @@ async def save_llm_configuration(
             return _configuration_response(config)
 
         tenant_service = get_tenant_llm_service()
+        _reject_bedrock_fields_for_non_bedrock(request, request_provider)
         # Check if config already exists
         configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
         existing = None
@@ -849,7 +1043,35 @@ async def save_llm_configuration(
                 existing = config
                 break
 
-        if request.api_key:
+        if request_provider == BEDROCK_PROVIDER_ID and (
+            request.api_key
+            or request.auth_mode
+            or request.aws_region
+            or request.aws_access_key_id
+            or request.aws_secret_access_key
+            or request.aws_session_token
+        ):
+            config = await tenant_service.save_bedrock_credentials(
+                tenant_id=current_user.tenant_name,
+                auth_mode=request.auth_mode,
+                aws_region=request.aws_region,
+                api_key=request.api_key,
+                aws_access_key_id=request.aws_access_key_id,
+                aws_secret_access_key=request.aws_secret_access_key,
+                aws_session_token=request.aws_session_token,
+                user_id=current_user.auth0_user_id,
+                model_preferences=request.model_preferences,
+                allowed_models=request.allowed_models,
+            )
+        elif request_provider == BEDROCK_PROVIDER_ID and existing:
+            config = await tenant_service.update_model_preferences(
+                tenant_id=current_user.tenant_name,
+                provider=request.provider,
+                model_preferences=request.model_preferences,
+                user_id=current_user.auth0_user_id,
+                allowed_models=request.allowed_models,
+            )
+        elif request.api_key:
             # Save or update with tenant API key
             config = await tenant_service.save_tenant_key(
                 tenant_id=current_user.tenant_name,
@@ -917,29 +1139,36 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
 
 
 @router.get("/config/model-options", response_model=BYOModelOptionsResponse)
-async def get_llm_model_options(current_user: Auth0User = Depends(get_current_principal)):
+async def get_llm_model_options(
+    refresh: bool = False,
+    current_user: Auth0User = Depends(get_current_principal),
+):
     """Return model ids admins can include in the tenant BYO policy."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
-    options: list[BYOModelOption] = []
-    for model_id in get_supported_byo_model_ids():
-        provider = get_model_provider(model_id, default="unknown")
-        spec = get_model_spec(model_id)
-        options.append(
-            BYOModelOption(
-                id=model_id,
-                provider=provider,
-                name=spec.name if spec else model_id.split("/", 1)[-1],
-                category=byo_model_category(model_id),
-                supports_vision=supports_vision(model_id),
-                cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
-                long_context_token_threshold=spec.long_context_token_threshold if spec else None,
-                long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
-                context_window=spec.context_window if spec else None,
-                max_tokens=spec.max_tokens if spec else None,
-                supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,
-            )
-        )
+    try:
+        options = await _byo_model_options_for_tenant(current_user.tenant_name, refresh_bedrock=refresh)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return BYOModelOptionsResponse(models=options)
+
+
+@router.post("/config/model-options/discover", response_model=BYOModelOptionsResponse)
+async def discover_llm_model_options(
+    request: TestAPIKeyRequest,
+    current_user: Auth0User = Depends(get_current_principal),
+):
+    """Discover provider model ids from unsaved credentials."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+
+    provider = request.provider.strip().lower()
+    if provider != BEDROCK_PROVIDER_ID:
+        raise HTTPException(status_code=400, detail="Model discovery is only supported for provider 'bedrock'.")
+    try:
+        payload = _bedrock_payload_from_request(request)
+        options = await _byo_model_options_for_bedrock_payload(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return BYOModelOptionsResponse(models=options)
 
 
@@ -960,11 +1189,27 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
-    api_key = request.api_key.strip()
-    if not api_key:
-        return {"valid": False, "error": "API key cannot be empty."}
+    additional_supported_model_ids: set[str] | None = None
     try:
-        test_models = _models_to_test(request.models, provider)
+        _reject_bedrock_fields_for_non_bedrock(request, provider)
+        if provider == BEDROCK_PROVIDER_ID:
+            payload = _bedrock_payload_from_request(request)
+            credential_params = bedrock_litellm_params(payload)
+            discovered_models = await get_tenant_llm_service().discover_bedrock_models_from_payload(payload)
+            additional_supported_model_ids = {model.id for model in discovered_models}
+        else:
+            api_key = (request.api_key or "").strip()
+            if not api_key:
+                return {"valid": False, "error": "API key cannot be empty."}
+            credential_params = {"api_key": api_key}
+    except ValueError as e:
+        return {"valid": False, "error": str(e)}
+    try:
+        test_models = _models_to_test(
+            request.models,
+            provider,
+            additional_supported_model_ids=additional_supported_model_ids,
+        )
     except ValueError as e:
         return {"valid": False, "error": str(e)}
     if not test_models:
@@ -978,7 +1223,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         install_shared_http_client(litellm)
         tested_models: list[str] = []
         for test_model in test_models:
-            await _test_litellm_api_key_model(model=test_model, api_key=api_key)
+            await _test_litellm_api_key_model(model=test_model, params=credential_params)
             tested_models.append(test_model)
         return {"valid": True, "error": None, "tested_models": tested_models}
     except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:

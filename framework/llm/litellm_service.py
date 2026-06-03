@@ -108,9 +108,14 @@ from framework.observability.llmobs import (
 from framework.observability.tracing import start_span
 from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text
+from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
-from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+from framework.services.tenant_llm_service import (
+    resolve_tenant_api_key as resolve_tenant_api_key,  # noqa: F401 - compatibility patch target for existing tests
+    resolve_tenant_litellm_credentials,
+    resolve_tenant_model,
+)
 from framework.utils.async_tasks import fire_and_forget
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
@@ -2879,12 +2884,11 @@ class LiteLLMService:
 
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
         try:
-            api_key = await resolve_tenant_api_key(tenant_id, target_model)
+            credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
         except Exception:
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
-        if api_key:
-            litellm_params["api_key"] = api_key
+        litellm_params.update(credential_params.params)
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -3964,12 +3968,11 @@ class LiteLLMService:
 
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
         try:
-            api_key = await resolve_tenant_api_key(tenant_id, target_model)
+            credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
         except Exception:
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
-        if api_key:
-            params["api_key"] = api_key
+        params.update(credential_params.params)
 
         params["drop_params"] = True
 
@@ -4513,11 +4516,12 @@ class LiteLLMService:
                                         cache_write_tokens=cache_creation,
                                     )["total_cost_usd"]
                                 except KeyError:
-                                    logger.warning(
-                                        "Batch completion priced provider response under "
-                                        f"unrecognized model name {used_model!r} (requested {model!r}); "
-                                        "returning result with cost=None"
-                                    )
+                                    if get_model_provider(used_model, default="") != BEDROCK_PROVIDER_ID:
+                                        logger.warning(
+                                            "Batch completion priced provider response under "
+                                            f"unrecognized model name {used_model!r} (requested {model!r}); "
+                                            "returning result with cost=None"
+                                        )
                                     cost = None
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")

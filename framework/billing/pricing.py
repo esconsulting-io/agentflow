@@ -27,6 +27,11 @@ from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 PRICING_VERSION = "2026-05-28"
 
 
+def has_model_pricing(model_name: str) -> bool:
+    spec = get_model_spec(model_name)
+    return spec is not None and spec.cost_per_1k_tokens is not None
+
+
 def _canonical_model_id(model_name: str) -> str:
     """Return the provider-qualified registry id for bare aliases."""
     if "/" in model_name:

@@ -147,6 +147,253 @@ class TestResolveApiKey:
         service._get_tenant_key.assert_awaited_with("t1", "openai")
 
 
+class TestResolveLiteLLMCredentials:
+    """Test provider-specific LiteLLM credential parameters."""
+
+    @pytest.fixture
+    def service(self):
+        from framework.services.tenant_llm_service import TenantLLMService
+
+        svc = TenantLLMService()
+        svc.secrets_manager = MagicMock()
+        return svc
+
+    async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
+
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_bedrock_credentials = AsyncMock(
+            return_value=BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+                aws_region="us-east-1",
+                api_key="bedrock-api-key",
+            )
+        )
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        )
+
+        assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
+
+    async def test_bedrock_byo_aws_credentials_return_aws_fields(self, service):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        service._get_tenant_bedrock_credentials = AsyncMock(
+            return_value=BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+                aws_session_token="session-test",
+            )
+        )
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        )
+
+        assert resolved.params == {
+            "aws_region_name": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "aws_session_token": "session-test",
+        }
+
+    def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, service, monkeypatch):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        captured_client_kwargs = {}
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                return {
+                    "modelSummaries": [
+                        {
+                            "modelId": "amazon.nova-pro-v1:0",
+                            "modelName": "Nova Pro",
+                            "providerName": "Amazon",
+                            "inputModalities": ["TEXT", "IMAGE"],
+                            "outputModalities": ["TEXT"],
+                            "inferenceTypesSupported": ["ON_DEMAND"],
+                            "modelLifecycle": {"status": "ACTIVE"},
+                        },
+                        {
+                            "modelId": "stability.sd3-large-v1:0",
+                            "modelName": "Stable Diffusion 3 Large",
+                            "providerName": "Stability AI",
+                            "inputModalities": ["TEXT"],
+                            "outputModalities": ["IMAGE"],
+                            "inferenceTypesSupported": ["ON_DEMAND"],
+                            "modelLifecycle": {"status": "ACTIVE"},
+                        },
+                        {
+                            "modelId": "amazon.nova-provisioned-v1:0",
+                            "modelName": "Provisioned Only",
+                            "providerName": "Amazon",
+                            "inputModalities": ["TEXT"],
+                            "outputModalities": ["TEXT"],
+                            "inferenceTypesSupported": ["PROVISIONED"],
+                            "modelLifecycle": {"status": "ACTIVE"},
+                        },
+                        {
+                            "modelId": "anthropic.claude-legacy-v1:0",
+                            "modelName": "Claude Legacy",
+                            "providerName": "Anthropic",
+                            "inputModalities": ["TEXT"],
+                            "outputModalities": ["TEXT"],
+                            "inferenceTypesSupported": ["ON_DEMAND"],
+                            "modelLifecycle": {"status": "LEGACY"},
+                        },
+                        {
+                            "modelId": "meta.llama4-text-v1:0",
+                            "modelName": "Llama 4 Text",
+                            "providerName": "Meta",
+                            "inputModalities": ["TEXT"],
+                            "outputModalities": ["TEXT"],
+                            "inferenceTypesSupported": ["ON_DEMAND"],
+                            "modelLifecycle": {"status": "ACTIVE"},
+                        },
+                    ]
+                }
+
+            def get_foundation_model_availability(self, modelId):
+                if modelId == "meta.llama4-text-v1:0":
+                    return {
+                        "authorizationStatus": "NOT_AUTHORIZED",
+                        "entitlementAvailability": "AVAILABLE",
+                        "regionAvailability": "AVAILABLE",
+                        "agreementAvailability": {"status": "AVAILABLE"},
+                    }
+                return {
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                    "agreementAvailability": {"status": "AVAILABLE"},
+                }
+
+        def fake_boto3_client(service_name, **kwargs):
+            captured_client_kwargs.update({"service_name": service_name, **kwargs})
+            return FakeBedrockClient()
+
+        monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", fake_boto3_client)
+
+        models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+                aws_session_token="session-test",
+            )
+        )
+
+        assert captured_client_kwargs == {
+            "service_name": "bedrock",
+            "region_name": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "aws_session_token": "session-test",
+        }
+        assert [model.id for model in models] == ["bedrock/amazon.nova-pro-v1:0"]
+        assert models[0].name == "Amazon Nova Pro"
+        assert models[0].supports_vision is True
+
+    def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, service, monkeypatch):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                return {
+                    "modelSummaries": [
+                        {
+                            "modelId": "amazon.nova-pro-v1:0",
+                            "modelName": "Nova Pro",
+                            "providerName": "Amazon",
+                            "inputModalities": ["TEXT"],
+                            "outputModalities": "TEXT",
+                            "inferenceTypesSupported": ["ON_DEMAND"],
+                            "modelLifecycle": {"status": "ACTIVE"},
+                        }
+                    ]
+                }
+
+            def get_foundation_model_availability(self, modelId):
+                return {
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                    "agreementAvailability": {"status": "AVAILABLE"},
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+
+        with pytest.raises(ValueError, match="outputModalities must be a list"):
+            service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+                BedrockCredentialPayload(
+                    auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                    aws_region="us-west-2",
+                    aws_access_key_id="AKIATEST",
+                    aws_secret_access_key="secret-test",
+                )
+            )
+
+    async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
+        service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
+
+        with pytest.raises(ValueError, match="Stored Bedrock credentials are required"):
+            await service.discover_tenant_bedrock_models("tenant-a", refresh=True)
+
+    async def test_save_bedrock_credentials_requires_successful_model_discovery(self, service):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+
+        service.discover_bedrock_models_from_payload = AsyncMock(
+            side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
+        )
+
+        with pytest.raises(ValueError, match="Bedrock model discovery failed"):
+            await service.save_bedrock_credentials(
+                "tenant-a",
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+                user_id="auth0|user",
+                allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+            )
+
+    async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, service):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY
+
+        service.discover_bedrock_models_from_payload = AsyncMock(return_value=[])
+
+        with pytest.raises(ValueError, match="auth_mode cannot include"):
+            await service.save_bedrock_credentials(
+                "tenant-a",
+                auth_mode=f" {BEDROCK_AUTH_MODE_API_KEY}",
+                aws_region="us-east-1",
+                api_key="bedrock-api-key",
+                user_id="auth0|user",
+            )
+
+        with pytest.raises(ValueError, match="api_key cannot include"):
+            await service.save_bedrock_credentials(
+                "tenant-a",
+                auth_mode=BEDROCK_AUTH_MODE_API_KEY,
+                aws_region="us-east-1",
+                api_key=" bedrock-api-key",
+                user_id="auth0|user",
+            )
+
+        service.discover_bedrock_models_from_payload.assert_not_awaited()
+
+
 # ============================================================================
 # C. resolve_tenant_api_key() module-level helper
 # ============================================================================

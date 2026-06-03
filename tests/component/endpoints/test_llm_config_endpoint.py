@@ -313,6 +313,114 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
     )
 
 
+def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
+    created_config = SimpleNamespace(
+        uuid="cfg-bedrock",
+        provider="bedrock",
+        key_source="tenant",
+        encrypted_api_key="encrypted-bedrock",
+        model_preferences={
+            llm.BEDROCK_AUTH_MODE_KEY: "api_key",
+            llm.BEDROCK_REGION_KEY: "us-east-1",
+        },
+        allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        key_last_four="test",
+        is_active=True,
+    )
+    tenant_service.save_bedrock_credentials = AsyncMock(return_value=created_config)
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "api_key",
+            "aws_region": "us-east-1",
+            "api_key": "bedrock-test",
+            "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "uuid": "cfg-bedrock",
+        "provider": "bedrock",
+        "provider_type": "llm",
+        "has_custom_key": True,
+        "model_preferences": {
+            llm.BEDROCK_AUTH_MODE_KEY: "api_key",
+            llm.BEDROCK_REGION_KEY: "us-east-1",
+        },
+        "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        "key_last_four": "test",
+        "auth_mode": "api_key",
+        "aws_region": "us-east-1",
+        "is_active": True,
+    }
+    tenant_service.save_bedrock_credentials.assert_awaited_once_with(
+        tenant_id="tenant-a",
+        auth_mode="api_key",
+        aws_region="us-east-1",
+        api_key="bedrock-test",
+        aws_access_key_id=None,
+        aws_secret_access_key=None,
+        aws_session_token=None,
+        user_id="auth0|user_123",
+        model_preferences=None,
+        allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+    )
+
+
+def test_save_llm_configuration_rejects_bedrock_region_update_without_credentials(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.get_tenant_configurations = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                uuid="cfg-bedrock",
+                provider="bedrock",
+                key_source="tenant",
+                encrypted_api_key="encrypted-bedrock",
+                allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+                model_preferences={
+                    llm.BEDROCK_AUTH_MODE_KEY: "api_key",
+                    llm.BEDROCK_REGION_KEY: "us-east-1",
+                },
+                key_last_four="test",
+                is_active=True,
+            )
+        ]
+    )
+    tenant_service.save_bedrock_credentials = AsyncMock(side_effect=ValueError("Bedrock api_key is required."))
+    tenant_service.update_model_preferences = AsyncMock()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config",
+        json={
+            "provider": "bedrock",
+            "aws_region": "us-west-2",
+            "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Bedrock api_key is required."}
+    tenant_service.save_bedrock_credentials.assert_awaited_once()
+    tenant_service.update_model_preferences.assert_not_awaited()
+
+
 def test_save_llm_configuration_updates_existing_config_case_insensitive_provider(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
@@ -537,6 +645,10 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
+    tenant_service = MagicMock()
+    tenant_service.get_tenant_bedrock_discovered_model_sets = AsyncMock(return_value=(frozenset(), frozenset()))
+    tenant_service.discover_tenant_bedrock_models = AsyncMock()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
     response = client.get("/llm/config/model-options")
 
@@ -545,8 +657,150 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     gpt_model = next(model for model in body["models"] if model["id"] == "openai/gpt-5.4")
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
+    assert not any(model["provider"] == "bedrock" for model in body["models"])
     assert "use_cases" not in body
     assert "use_case_options" not in body
+    tenant_service.get_tenant_bedrock_discovered_model_sets.assert_awaited_once_with("tenant-a")
+    tenant_service.discover_tenant_bedrock_models.assert_not_called()
+
+
+def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+    tenant_service = MagicMock()
+    tenant_service.get_tenant_bedrock_discovered_model_sets = AsyncMock(
+        return_value=(
+            frozenset(
+                {
+                    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                    "bedrock/amazon.nova-pro-v1:0",
+                }
+            ),
+            frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0", "bedrock/amazon.nova-pro-v1:0"}),
+        )
+    )
+    tenant_service.discover_tenant_bedrock_models = AsyncMock()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.get("/llm/config/model-options")
+
+    assert response.status_code == 200
+    body = response.json()
+    bedrock_model = next(
+        model for model in body["models"] if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    )
+    assert bedrock_model["provider"] == "bedrock"
+    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert bedrock_model["supports_vision"] is True
+    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
+    tenant_service.get_tenant_bedrock_discovered_model_sets.assert_awaited_once_with("tenant-a")
+    tenant_service.discover_tenant_bedrock_models.assert_not_called()
+
+
+def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+    tenant_service = MagicMock()
+    tenant_service.discover_tenant_bedrock_models = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                name="Anthropic Claude 3.5 Haiku",
+                provider_name="Anthropic",
+                output_modalities=frozenset({"TEXT"}),
+            ),
+            llm.BedrockDiscoveredModel(
+                id="bedrock/amazon.nova-pro-v1:0",
+                name="Amazon Nova Pro",
+                provider_name="Amazon",
+                output_modalities=frozenset({"TEXT"}),
+            ),
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.get("/llm/config/model-options?refresh=true")
+
+    assert response.status_code == 200
+    body = response.json()
+    bedrock_model = next(
+        model for model in body["models"] if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    )
+    assert bedrock_model["provider"] == "bedrock"
+    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+
+
+def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+    tenant_service = MagicMock()
+    tenant_service.discover_tenant_bedrock_models = AsyncMock(
+        side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.get("/llm/config/model-options?refresh=true")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Bedrock model discovery failed for AWS credentials."}
+    tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
+
+
+def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+    tenant_service = MagicMock()
+    tenant_service.discover_bedrock_models_from_payload = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                name="Anthropic Claude 3.5 Haiku",
+                provider_name="Anthropic",
+                output_modalities=frozenset({"TEXT"}),
+            ),
+            llm.BedrockDiscoveredModel(
+                id="bedrock/amazon.nova-pro-v1:0",
+                name="Amazon Nova Pro",
+                provider_name="Amazon",
+                output_modalities=frozenset({"TEXT"}),
+            ),
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config/model-options/discover",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "aws_credentials",
+            "aws_region": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    bedrock_model = next(
+        model for model in body["models"] if model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    )
+    assert bedrock_model["provider"] == "bedrock"
+    assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
+    payload = tenant_service.discover_bedrock_models_from_payload.await_args.args[0]
+    assert payload.auth_mode == "aws_credentials"
+    assert payload.aws_region == "us-west-2"
+    assert payload.aws_access_key_id == "AKIATEST"
 
 
 def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch):
@@ -589,6 +843,177 @@ def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch)
     assert [call["model"] for call in embeddings] == ["openai/text-embedding-3-small"]
     assert completions[0]["api_key"] == "sk-test"
     assert embeddings[0]["api_key"] == "sk-test"
+
+
+def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    completions = []
+
+    async def fake_completion(**kwargs):
+        completions.append(kwargs)
+        return SimpleNamespace()
+
+    tenant_service = MagicMock()
+    tenant_service.discover_bedrock_models_from_payload = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                name="Anthropic Claude 3.5 Haiku",
+                provider_name="Anthropic",
+                output_modalities=frozenset({"TEXT"}),
+            )
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm.litellm, "acompletion", fake_completion)
+    monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "aws_credentials",
+            "aws_region": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "aws_session_token": "session-test",
+            "models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": True,
+        "error": None,
+        "tested_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+    }
+    assert completions == [
+        {
+            "model": "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "messages": [{"role": "user", "content": "test"}],
+            "max_tokens": 5,
+            "timeout": 10,
+            "drop_params": True,
+            "aws_region_name": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "aws_session_token": "session-test",
+        }
+    ]
+
+
+def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = MagicMock()
+    tenant_service.discover_bedrock_models_from_payload = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/amazon.nova-pro-v1:0",
+                name="Amazon Nova Pro",
+                provider_name="Amazon",
+                output_modalities=frozenset({"TEXT"}),
+            )
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "aws_credentials",
+            "aws_region": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": False,
+        "error": "Model 'bedrock/anthropic.claude-3-5-haiku-20241022-v1:0' is not supported for provider 'bedrock'.",
+    }
+
+
+def test_test_api_key_rejects_unpriced_bedrock_model_returned_by_discovery(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = MagicMock()
+    tenant_service.discover_bedrock_models_from_payload = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/amazon.nova-pro-v1:0",
+                name="Amazon Nova Pro",
+                provider_name="Amazon",
+                output_modalities=frozenset({"TEXT"}),
+            )
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "aws_credentials",
+            "aws_region": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+            "models": ["bedrock/amazon.nova-pro-v1:0"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": False,
+        "error": "Model 'bedrock/amazon.nova-pro-v1:0' does not have configured pricing.",
+    }
+
+
+def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = MagicMock()
+    tenant_service.discover_bedrock_models_from_payload = AsyncMock(
+        return_value=[
+            llm.BedrockDiscoveredModel(
+                id="bedrock/amazon.nova-pro-v1:0",
+                name="Amazon Nova Pro",
+                provider_name="Amazon",
+                output_modalities=frozenset({"TEXT"}),
+            )
+        ]
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.post(
+        "/llm/config/test-key",
+        json={
+            "provider": "bedrock",
+            "auth_mode": "aws_credentials",
+            "aws_region": "us-west-2",
+            "aws_access_key_id": "AKIATEST",
+            "aws_secret_access_key": "secret-test",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": False, "error": "No priced Bedrock chat models were returned by discovery."}
 
 
 def test_test_api_key_limits_requested_model_count(monkeypatch):

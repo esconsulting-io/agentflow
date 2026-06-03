@@ -35,8 +35,10 @@ class _StubRegistry:
 
 
 class _StubTenantLLMService:
+    policy = TenantModelPolicy("platform", frozenset(), frozenset())
+
     async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
-        return TenantModelPolicy("platform", frozenset(), frozenset())
+        return self.policy
 
 
 @pytest.fixture
@@ -106,6 +108,31 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
         # Model registry is populated via settings; list shape is stable
         # even if the actual entries vary across environments.
         assert isinstance(r.json(), list)
+
+
+@pytest.mark.asyncio
+async def test_models_includes_tenant_allowed_dynamic_bedrock_models(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "byo",
+            frozenset({"bedrock"}),
+            frozenset({"bedrock/amazon.nova-pro-v1:0"}),
+            frozenset({"bedrock/amazon.nova-pro-v1:0"}),
+        ),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    model = next(item for item in response.json() if item["id"] == "bedrock/amazon.nova-pro-v1:0")
+    assert model["provider"] == "bedrock"
+    assert model["name"] == "amazon.nova-pro-v1:0"
+    assert model["capabilities"]["supportsVision"] is True
+    assert model["available"] is True
+    assert model["byoAllowed"] is True
 
 
 @pytest.mark.asyncio

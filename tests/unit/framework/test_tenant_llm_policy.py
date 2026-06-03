@@ -7,6 +7,8 @@ import pytest
 
 from framework.llm.model_registry import get_model_provider
 from framework.services.tenant_llm_service import (
+    BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
@@ -221,6 +223,128 @@ def test_xai_byo_model_options_include_current_grok_models() -> None:
     assert "xai/grok-4.20-0309-non-reasoning" in models
     assert "xai/grok-4.20-multi-agent" in models
     assert "xai/grok-4.20-multi-agent-0309" in models
+
+
+def test_bedrock_byo_model_options_require_discovery() -> None:
+    models = get_supported_byo_model_ids("bedrock")
+
+    assert models == []
+
+
+def test_validate_byo_policy_ready_accepts_bedrock_chat_with_openai_embedding() -> None:
+    service = TenantLLMService()
+
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset({"bedrock", "openai"}),
+        allowed_models=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "openai/text-embedding-3-small",
+            }
+        ),
+    )
+
+    service._validate_byo_policy_ready(policy)
+
+
+def test_validate_model_list_accepts_priced_discovered_bedrock_model_ids_only_for_bedrock() -> None:
+    service = TenantLLMService()
+    unpriced_discovered_model = "bedrock/amazon.nova-pro-v1:0"
+    static_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+
+    with pytest.raises(ValueError, match="does not have configured pricing"):
+        service._validate_model_list(
+            [unpriced_discovered_model],
+            "bedrock",
+            additional_supported_model_ids={unpriced_discovered_model},
+        )
+
+    with pytest.raises(ValueError, match="Unsupported model"):
+        service._validate_model_list([unpriced_discovered_model], "bedrock")
+
+    with pytest.raises(ValueError, match="Unsupported model"):
+        service._validate_model_list([static_model], "bedrock")
+
+    assert service._validate_model_list(
+        [static_model],
+        "bedrock",
+        additional_supported_model_ids={static_model},
+    ) == [static_model]
+
+    with pytest.raises(ValueError, match="Unsupported model"):
+        service._validate_model_list(
+            [unpriced_discovered_model],
+            "openai",
+            additional_supported_model_ids={unpriced_discovered_model},
+        )
+
+
+def test_build_model_policy_accepts_persisted_bedrock_discovered_model_ids() -> None:
+    service = TenantLLMService()
+    discovered_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+
+    policy = service._build_model_policy_from_configs(
+        "byo",
+        [
+            SimpleNamespace(
+                key_source="tenant",
+                encrypted_api_key="encrypted-bedrock",
+                provider="bedrock",
+                allowed_models=[discovered_model],
+                model_preferences={
+                    BEDROCK_DISCOVERED_MODEL_IDS_KEY: [discovered_model],
+                    BEDROCK_DISCOVERED_VISION_MODEL_IDS_KEY: [discovered_model],
+                },
+            )
+        ],
+    )
+
+    assert policy.configured_providers == frozenset({"bedrock"})
+    assert policy.allowed_models == frozenset({discovered_model})
+    assert policy.vision_models == frozenset({discovered_model})
+
+
+def test_build_model_policy_rejects_unpriced_bedrock_discovered_model_ids() -> None:
+    service = TenantLLMService()
+    discovered_model = "bedrock/amazon.nova-pro-v1:0"
+
+    with pytest.raises(ValueError, match="does not have configured pricing"):
+        service._build_model_policy_from_configs(
+            "byo",
+            [
+                SimpleNamespace(
+                    key_source="tenant",
+                    encrypted_api_key="encrypted-bedrock",
+                    provider="bedrock",
+                    allowed_models=[discovered_model],
+                    model_preferences={BEDROCK_DISCOVERED_MODEL_IDS_KEY: [discovered_model]},
+                )
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_accepts_persisted_bedrock_vision_model_for_vision_request() -> None:
+    service = TenantLLMService()
+    discovered_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="byo",
+            configured_providers=frozenset({"bedrock"}),
+            allowed_models=frozenset({discovered_model}),
+            vision_models=frozenset({discovered_model}),
+        )
+    )
+
+    resolved = await service.resolve_model(
+        "tenant-a",
+        discovered_model,
+        allow_fallback=False,
+        require_vision=True,
+    )
+
+    assert resolved.model == discovered_model
 
 
 @pytest.mark.asyncio

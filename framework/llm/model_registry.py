@@ -275,6 +275,55 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         released_at="2025-10-15",
     ),
+    # === Amazon Bedrock ===
+    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": ModelSpec(
+        "Bedrock Claude Sonnet 4",
+        200000,
+        "bedrock",
+        "Claude Sonnet 4 served through Amazon Bedrock",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2025-05-22",
+    ),
+    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
+        "Bedrock Claude 3.7 Sonnet",
+        200000,
+        "bedrock",
+        "Claude 3.7 Sonnet served through Amazon Bedrock",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2025-02-24",
+    ),
+    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(
+        "Bedrock Claude 3.5 Sonnet",
+        200000,
+        "bedrock",
+        "Claude 3.5 Sonnet v2 served through Amazon Bedrock",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2024-10-22",
+    ),
+    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": ModelSpec(
+        "Bedrock Claude 3.5 Haiku",
+        200000,
+        "bedrock",
+        "Claude 3.5 Haiku served through Amazon Bedrock",
+        cost_per_1k_tokens={"input": 0.0008, "output": 0.004, "cached": 0.00008, "cache_write": 0.001},
+        max_tokens=8192,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        released_at="2024-10-22",
+    ),
     # === XAI Grok 3+ ===
     "xai/grok-3": ModelSpec(
         "Grok 3",
@@ -510,7 +559,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
 }
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
-_PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "xai", "google")
+_PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google")
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
