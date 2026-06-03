@@ -145,6 +145,21 @@ def _default_artifacts_root() -> Path:
     return Path(__file__).resolve().parents[2] / "artifacts"
 
 
+def _artifact_module_name(type_name: str) -> str:
+    return f"framework.artifacts._discovered.{type_name}"
+
+
+def _artifact_module_loaded_from(type_name: str, path: Path) -> bool:
+    module = sys.modules.get(_artifact_module_name(type_name))
+    if module is None:
+        return False
+    spec = getattr(module, "__spec__", None)
+    origin = getattr(spec, "origin", None) or getattr(module, "__file__", None)
+    if origin is None:
+        return False
+    return Path(origin).resolve() == path.resolve()
+
+
 def _import_artifact_module(type_name: str, path: Path) -> None:
     """Import one ``ARTIFACT.py`` so its ``@artifact`` side-effect fires.
 
@@ -152,7 +167,7 @@ def _import_artifact_module(type_name: str, path: Path) -> None:
     sys.modules caches the import; subsequent scans short-circuit and do not
     re-fire the decorator.
     """
-    module_name = f"framework.artifacts._discovered.{type_name}"
+    module_name = _artifact_module_name(type_name)
     if module_name in sys.modules:
         return
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -243,6 +258,8 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
                 raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
             continue
         if type_dir.name in _DEFAULTS:
+            if _artifact_module_loaded_from(type_dir.name, artifact_py):
+                continue
             # Collision with an earlier-scanned entry. ``register_default``
             # would setdefault away the new registration anyway; log loudly so
             # the content author can rename rather than silently dropping it.

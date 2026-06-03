@@ -500,7 +500,7 @@ def summarize(content):
         with pytest.raises(RuntimeError, match="boom"):
             load_artifact_defaults(root=tmp_path, strict=True)
 
-    def test_rescan_is_idempotent(self, isolated_registries, tmp_path: Path):
+    def test_rescan_is_idempotent(self, isolated_registries, tmp_path: Path, monkeypatch):
         _write_artifact_py(
             tmp_path / "idempotent",
             '''
@@ -514,8 +514,10 @@ def summarize(content):
 ''',
         )
 
+        from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
+        warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         first = load_artifact_defaults(root=tmp_path)
         first_count = sum(1 for d in first if d.name == "idempotent")
         second = load_artifact_defaults(root=tmp_path)
@@ -524,6 +526,7 @@ def summarize(content):
         assert first_count == 1
         assert second_count == 1
         assert "idempotent" in _DEFAULTS
+        assert not any("idempotent" in message and "shadows" in message for message in warnings)
 
     def test_folder_name_must_match_type_kwarg(self, isolated_registries, tmp_path: Path, monkeypatch):
         # Common bug: dev copies _template/, renames the folder, forgets to
@@ -703,6 +706,51 @@ def summarize(content):
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
 
+        assert any("shadowed_type" in m and "shadows" in m for m in warnings), (
+            f"Expected a shadow WARN for the extension artifact; got: {warnings}"
+        )
+
+    def test_different_root_same_name_still_warns_after_import(self, isolated_registries, monkeypatch, tmp_path: Path):
+        base_root = tmp_path / "base" / "artifacts"
+        extension_root = tmp_path / "extension" / "artifacts"
+        framework_root = tmp_path / "framework" / "artifacts"
+        framework_root.mkdir(parents=True)
+        _write_artifact_py(
+            base_root / "shadowed_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="shadowed_type", label="Base Version")
+def summarize(content):
+    """Base artifact."""
+    return {"base": True}
+''',
+        )
+        _write_artifact_py(
+            extension_root / "shadowed_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(type="shadowed_type", label="Extension Version")
+def summarize(content):
+    """Extension artifact."""
+    return {"extension": True}
+''',
+        )
+
+        from framework.artifacts import defaults as artifact_defaults_module
+        from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+
+        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", lambda: [base_root])
+        monkeypatch.setattr(artifact_defaults_module, "_default_artifacts_root", lambda: framework_root)
+        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
+
+        warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
+        load_artifact_defaults()
+
+        assert _DEFAULTS["shadowed_type"].label == "Base Version"
         assert any("shadowed_type" in m and "shadows" in m for m in warnings), (
             f"Expected a shadow WARN for the extension artifact; got: {warnings}"
         )
