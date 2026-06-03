@@ -1,0 +1,48 @@
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+
+def _script_directory() -> ScriptDirectory:
+    return ScriptDirectory.from_config(Config("alembic.ini"))
+
+
+def _down_revisions(revision) -> tuple[str, ...]:
+    down_revision = revision.down_revision
+    if down_revision is None:
+        return ()
+    if isinstance(down_revision, tuple):
+        return down_revision
+    return (down_revision,)
+
+
+def _ancestors(script: ScriptDirectory, revision_id: str) -> set[str]:
+    pending = list(_down_revisions(script.get_revision(revision_id)))
+    ancestors: set[str] = set()
+    while pending:
+        parent_id = pending.pop()
+        if parent_id in ancestors:
+            continue
+        ancestors.add(parent_id)
+        pending.extend(_down_revisions(script.get_revision(parent_id)))
+    return ancestors
+
+
+def test_alembic_has_single_head() -> None:
+    assert len(_script_directory().get_heads()) == 1
+
+
+def test_merge_revisions_do_not_reference_ancestor_and_descendant() -> None:
+    script = _script_directory()
+
+    for revision in script.walk_revisions():
+        parents = _down_revisions(revision)
+        if len(parents) < 2:
+            continue
+
+        for parent in parents:
+            other_parent_ancestors = set().union(
+                *(_ancestors(script, other_parent) for other_parent in parents if other_parent != parent)
+            )
+            assert parent not in other_parent_ancestors, (
+                f"{revision.revision} lists {parent} as a merge parent, but it is an ancestor of another parent"
+            )

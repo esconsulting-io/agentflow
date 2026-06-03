@@ -17,17 +17,25 @@ branch_labels = None
 depends_on = None
 
 
+def _column_exists(table_name: str, column_name: str) -> bool:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    return any(column["name"] == column_name for column in inspector.get_columns(table_name))
+
+
 def upgrade() -> None:
-    op.add_column("llm_usage_events", sa.Column("usage_event_key", sa.Text(), nullable=True))
-    op.add_column(
-        "llm_usage_events",
-        sa.Column(
-            "pricing_basis",
-            postgresql.JSONB(astext_type=sa.Text()),
-            nullable=False,
-            server_default=sa.text("'{}'::jsonb"),
-        ),
-    )
+    if not _column_exists("llm_usage_events", "usage_event_key"):
+        op.add_column("llm_usage_events", sa.Column("usage_event_key", sa.Text(), nullable=True))
+    if not _column_exists("llm_usage_events", "pricing_basis"):
+        op.add_column(
+            "llm_usage_events",
+            sa.Column(
+                "pricing_basis",
+                postgresql.JSONB(astext_type=sa.Text()),
+                nullable=False,
+                server_default=sa.text("'{}'::jsonb"),
+            ),
+        )
 
     with op.get_context().autocommit_block():
         op.execute(
@@ -73,5 +81,7 @@ def downgrade() -> None:
         op.execute(sa.text("DROP INDEX CONCURRENTLY IF EXISTS llm_usage_events_tenant_user_created_idx;"))
         op.execute(sa.text("DROP INDEX CONCURRENTLY IF EXISTS llm_usage_events_tenant_model_created_idx;"))
         op.execute(sa.text("DROP INDEX CONCURRENTLY IF EXISTS llm_usage_events_tenant_event_key_idx;"))
-    op.drop_column("llm_usage_events", "pricing_basis")
-    op.drop_column("llm_usage_events", "usage_event_key")
+    if _column_exists("llm_usage_events", "pricing_basis"):
+        op.drop_column("llm_usage_events", "pricing_basis")
+    if _column_exists("llm_usage_events", "usage_event_key"):
+        op.drop_column("llm_usage_events", "usage_event_key")

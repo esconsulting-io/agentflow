@@ -3,8 +3,7 @@
 Revision ID: 0080_drop_byo_default_models
 Revises:
     0079_usage_cost_controls_hardening
-    0079_normalize_scheduled_task_artifact_state
-    0079_retire_jedi_council_artifact
+    0080_merge_artifact_0079_heads
 Create Date: 2026-06-01
 """
 
@@ -17,15 +16,14 @@ from sqlalchemy.dialects import postgresql
 revision = "0080_drop_byo_default_models"
 down_revision = (
     "0079_usage_cost_controls_hardening",
-    "0079_normalize_scheduled_task_artifact_state",
-    "0079_retire_jedi_council_artifact",
+    "0080_merge_artifact_0079_heads",
 )
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    op.drop_column("llm_configurations", "default_models")
+    op.execute(sa.text("ALTER TABLE llm_configurations DROP COLUMN IF EXISTS default_models"))
 
 
 def downgrade() -> None:
