@@ -919,7 +919,7 @@ class BaseAgentRequest(BaseModel):
     prompt_blocks: list[InlinePromptBlock] | None = None
 
     # Unified context references (CRM records, Slack channels/users, future sources)
-    # Example: [{"ref_system": "syncly", "ref_type": "account", "ref_id": "001xxx"},
+    # Example: [{"ref_system": "crm", "ref_type": "account", "ref_id": "001xxx"},
     #           {"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C0123..."}]
     context_refs: list[dict[str, Any]] | None = None
 

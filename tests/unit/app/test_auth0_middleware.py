@@ -921,7 +921,7 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
     assert seen == ["dev-tenant"]
 
 
-def test_parse_special_keys_extracts_syncly_claims():
+def test_parse_special_keys_extracts_agentflow_claims():
     payload = {
         "sub": "auth0|user-1",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
@@ -931,7 +931,7 @@ def test_parse_special_keys_extracts_syncly_claims():
     parsed = auth0_middleware.parse_special_keys(payload)
 
     assert parsed["sub"] == "auth0|user-1"
-    assert parsed["syncly"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
+    assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
     assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant" not in parsed
     assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id" not in parsed
 
@@ -948,9 +948,66 @@ def test_parse_special_keys_accepts_namespace_without_trailing_slash(monkeypatch
 
     parsed = auth0_middleware.parse_special_keys(payload)
 
-    assert parsed["syncly"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
+    assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
     assert "https://tenant.example.com/tenant" not in parsed
     assert "https://tenant.example.com/tenant_id" not in parsed
+
+
+def test_parse_special_keys_accepts_legacy_syncly_namespace_with_agentflow_defaults():
+    payload = {
+        "sub": "auth0|user-1",
+        "https://syncly.us/tenant": "tenant-good",
+        "https://syncly.us/tenant_id": "tenant-id-1",
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
+    assert "https://syncly.us/tenant" not in parsed
+    assert "https://syncly.us/tenant_id" not in parsed
+
+
+def test_parse_special_keys_accepts_legacy_syncly_claim_object_with_agentflow_defaults():
+    payload = {
+        "sub": "auth0|user-1",
+        "syncly": {"tenant": "tenant-good", "tenant_id": "tenant-id-1"},
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
+
+
+def test_parse_special_keys_preserves_primary_claim_object_precedence_over_legacy_syncly_claims():
+    payload = {
+        "sub": "auth0|user-1",
+        "agentflow": {"tenant": "tenant-primary", "tenant_id": "tenant-id-primary"},
+        "syncly": {"tenant": "tenant-legacy", "tenant_id": "tenant-id-legacy", "role": "admin"},
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["agentflow"] == {
+        "tenant": "tenant-primary",
+        "tenant_id": "tenant-id-primary",
+        "role": "admin",
+    }
+
+
+def test_parse_special_keys_preserves_primary_namespace_precedence_over_legacy_syncly_namespace():
+    payload = {
+        "sub": "auth0|user-1",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-primary",
+        "https://syncly.us/tenant": "tenant-legacy",
+        "https://syncly.us/tenant_id": "tenant-id-legacy",
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["agentflow"] == {"tenant": "tenant-primary", "tenant_id": "tenant-id-legacy"}
+    assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant" not in parsed
+    assert "https://syncly.us/tenant" not in parsed
+    assert "https://syncly.us/tenant_id" not in parsed
 
 
 def test_extract_machine_token_tenant_accepts_namespace_without_trailing_slash(monkeypatch):

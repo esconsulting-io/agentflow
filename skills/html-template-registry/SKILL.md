@@ -18,7 +18,7 @@ The registry is adapted from
 https://github.com/zarazhangrui/beautiful-html-templates. It includes template
 metadata plus the upstream `template.html` and small sibling source files as
 support-file references. Use those source files to learn the visual system;
-do not treat them as already-valid Syncly canvas HTML.
+do not treat them as already-valid AgentFlow canvas HTML.
 
 ## When To Use
 
@@ -65,7 +65,7 @@ The `style_hint` should include:
 - Remove or rewrite upstream `<deck-stage>`, navigation scripts, script tags,
   externally loaded CSS files, external images, iframes, forms, and unsupported HTML.
 - Google Fonts stylesheet links are allowed by the canvas validator; other remote assets are not.
-- If a template's upstream runtime is mentioned, ignore it and rely on the Syncly canvas runtime.
+- If a template's upstream runtime is mentioned, ignore it and rely on the AgentFlow canvas runtime.
 
 ## Practical Defaults
 

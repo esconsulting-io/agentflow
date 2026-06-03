@@ -49,7 +49,7 @@ _SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-]*:(?!\d+(?:$|[/?#]))")
 
 
 def normalize_user_url(value: str | None) -> str | None:
-    """Auto-prepend ``https://`` for schemeless input like ``syncly.us``.
+    """Auto-prepend ``https://`` for schemeless input like ``example.com``.
 
     Pydantic's ``HttpUrl`` and our ``parse_http_url`` reject schemeless
     strings with confusing errors; users routinely paste bare hostnames

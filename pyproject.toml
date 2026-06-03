@@ -9,7 +9,7 @@ description = "FastAPI backend for the AgentFlow runtime."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Proprietary"
-authors = [{ name = "Syncly", email = "engineering@useagentflow.co" }]
+authors = [{ name = "AgentFlow", email = "engineering@useagentflow.co" }]
 keywords = ["agentflow", "agents", "llm", "backend"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -84,7 +84,7 @@ dependencies = [
 
 [project.urls]
 Documentation = "https://docs.useagentflow.co"
-Source = "https://github.com/SynclyUS/agentflow"
+Source = "https://github.com/esconsulting-io/agentflow"
 
 [tool.uv]
 default-groups = ["server", "dev"]

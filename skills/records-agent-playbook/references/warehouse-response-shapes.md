@@ -14,7 +14,7 @@ Common shape:
   "id": "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5",
   "display_name": "Adams Group",
   "account_name": "Adams Group",
-  "website": "www.syncly.us",
+  "website": "www.adams.example.com",
   "external_ids": {
     "salesforce": "001O200000Q4yJOIAZ"
   },
@@ -159,12 +159,12 @@ Detail tools such as `get_record(object_type=..., record_id=...)` return:
     "object_type": "accounts",
     "id": "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5",
     "name": "Adams Group",
-    "domain": "www.syncly.us",
+    "domain": "www.adams.example.com",
     "owner_user_ids": ["google-oauth2|105167488969946505758"],
     "source_record": {
       "accountId": "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5",
       "accountName": "Adams Group",
-      "website": "www.syncly.us"
+      "website": "www.adams.example.com"
     },
     "custom_fields": {},
     "metrics": {},

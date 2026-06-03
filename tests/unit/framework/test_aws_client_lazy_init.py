@@ -3,6 +3,17 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+class _FakeSecretsClient:
+    def __init__(self) -> None:
+        self.secret_ids: list[str] = []
+
+    def get_secret_value(self, *, SecretId: str) -> dict[str, str]:
+        import json
+
+        self.secret_ids.append(SecretId)
+        return {"SecretString": json.dumps({"api_key": "sk-test"})}
+
+
 def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
     from framework.services import secrets_manager as module
 
@@ -36,6 +47,34 @@ def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
     assert service._get_client() is fake_client
     assert service._get_client() is fake_client
     assert created_clients == [("secretsmanager", {"region_name": service.region})]
+
+
+@pytest.mark.parametrize(
+    ("configured_prefix", "expected_secret_id"),
+    [
+        (None, "syncly/prod/llm/openai"),
+        ("agentflow", "agentflow/prod/llm/openai"),
+        ("agentflow/", "agentflow/prod/llm/openai"),
+        ("/agentflow/", "agentflow/prod/llm/openai"),
+        ("", "syncly/prod/llm/openai"),
+        ("/", "syncly/prod/llm/openai"),
+    ],
+)
+def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix, expected_secret_id):
+    from framework.services import secrets_manager as module
+
+    if configured_prefix is None:
+        monkeypatch.delenv("AGENTFLOW_SECRET_PREFIX", raising=False)
+    else:
+        monkeypatch.setenv("AGENTFLOW_SECRET_PREFIX", configured_prefix)
+
+    fake_client = _FakeSecretsClient()
+    service = module.SecretsManagerService()
+    service.environment = "prod"
+    service.client = fake_client
+
+    assert service._fetch_secret("openai") == "sk-test"
+    assert fake_client.secret_ids == [expected_secret_id]
 
 
 def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):

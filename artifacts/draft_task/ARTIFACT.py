@@ -8,7 +8,7 @@ from framework.artifacts import StateAction, artifact
 class DraftTaskAssignee(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    userId: str | None = Field(default=None, description="Syncly user id for the assignee.")
+    userId: str | None = Field(default=None, description="Application user id for the assignee.")
     firstName: str | None = None
     lastName: str | None = None
     email: str | None = None

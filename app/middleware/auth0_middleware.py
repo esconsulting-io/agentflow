@@ -107,12 +107,14 @@ def _normalize_claim_namespace(namespace: str) -> str:
 
 
 AUTH0_KEY_PREFIX = _normalize_claim_namespace(AUTH0_CLAIM_NAMESPACE)
+_LEGACY_AUTH0_CLAIM_KEY = "syncly"
+_LEGACY_AUTH0_CLAIM_NAMESPACES = ("https://syncly.us/",)
 
 
 def _claim_prefixes() -> tuple[str, ...]:
     """Return distinct claim namespace prefixes (longest-first)."""
     prefixes: list[str] = []
-    for prefix in (AUTH0_KEY_PREFIX, AUTH0_CLAIM_NAMESPACE.strip()):
+    for prefix in (AUTH0_KEY_PREFIX, AUTH0_CLAIM_NAMESPACE.strip(), *_LEGACY_AUTH0_CLAIM_NAMESPACES):
         if prefix and prefix not in prefixes:
             prefixes.append(prefix)
     return tuple(sorted(prefixes, key=len, reverse=True))
@@ -451,7 +453,10 @@ def _extract_machine_token_tenant(claims: dict) -> str | None:
 
 def _syncly_claims(claims: dict) -> dict:
     value = claims.get(AUTH0_CLAIM_KEY)
-    return value if isinstance(value, dict) else {}
+    if isinstance(value, dict):
+        return value
+    legacy_value = claims.get(_LEGACY_AUTH0_CLAIM_KEY)
+    return legacy_value if isinstance(legacy_value, dict) else {}
 
 
 def _extract_namespaced_claim(claims: dict, claim_name: str) -> str | None:
@@ -728,7 +733,12 @@ def parse_special_keys(payload: dict) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token: {AUTH0_CLAIM_KEY} claim is not an object.",
         )
-    payload[AUTH0_CLAIM_KEY] = dict(existing_claims)
+    parsed_claims = dict(existing_claims)
+    legacy_claims = payload.get(_LEGACY_AUTH0_CLAIM_KEY)
+    if AUTH0_CLAIM_KEY != _LEGACY_AUTH0_CLAIM_KEY and isinstance(legacy_claims, dict):
+        for key, value in legacy_claims.items():
+            parsed_claims.setdefault(key, value)
+    payload[AUTH0_CLAIM_KEY] = parsed_claims
 
     prefixes = _claim_prefixes()
     for key in list(payload.keys()):
@@ -736,7 +746,13 @@ def parse_special_keys(payload: dict) -> dict:
             if key.startswith(prefix):
                 parsed_key = key.removeprefix(prefix).lstrip("/")
                 if parsed_key:
-                    payload[AUTH0_CLAIM_KEY][parsed_key] = payload[key]
+                    if prefix in _LEGACY_AUTH0_CLAIM_NAMESPACES and prefix not in (
+                        AUTH0_KEY_PREFIX,
+                        AUTH0_CLAIM_NAMESPACE.strip(),
+                    ):
+                        payload[AUTH0_CLAIM_KEY].setdefault(parsed_key, payload[key])
+                    else:
+                        payload[AUTH0_CLAIM_KEY][parsed_key] = payload[key]
                     del payload[key]
                 break
 

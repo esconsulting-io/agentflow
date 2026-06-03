@@ -259,11 +259,10 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 # ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
 
-# Auth0 custom-claim namespace + key. Defaults match Syncly's Auth0 tenant,
-# which is the only deployment today. Override via env vars when AgentFlow
-# is white-labeled with a different Auth0 configuration.
-AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://syncly.us/")
-AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "syncly")
+# Auth0 custom-claim namespace + key. Override via env vars when AgentFlow
+# is deployed with a different Auth0 configuration.
+AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://useagentflow.co/")
+AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "agentflow")
 if not AUTH0_CLAIM_NAMESPACE.strip():
     raise RuntimeError(
         "AUTH0_CLAIM_NAMESPACE must be a non-empty URL-like prefix. "
@@ -330,8 +329,8 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "dev"
 
     # CORS — extra explicit origins (comma-separated). "*" permits all (dev only).
-    # Deployment domains (syncly.us, syncly-dev.net, etc.) are covered by
-    # pattern matching in app/asgi.py — this is only for additional overrides.
+    # Deployment domain patterns are configured in app/asgi.py; this is only for
+    # additional exact-origin overrides.
     CORS_ALLOWED_ORIGINS: str = ""
 
     # Logging

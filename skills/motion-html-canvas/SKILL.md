@@ -13,7 +13,7 @@ tags:
 
 Create a durable `motion_html_canvas` artifact when the user wants a timed visual sequence rather than a static artifact.
 
-Use `create_motion_html_canvas(...)`. The artifact is an HTML frame deck; the Syncly UI injects the playback runtime. Do not include your own script tags.
+Use `create_motion_html_canvas(...)`. The artifact is an HTML frame deck; the AgentFlow UI injects the playback runtime. Do not include your own script tags.
 
 ## When To Use
 

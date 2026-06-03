@@ -27,7 +27,7 @@ depends_on = None
 def upgrade() -> None:
     op.execute(sa.text("ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;"))
     # Backfill from existing vectors. ``vector_dims`` ships with pgvector
-    # 0.4.0+; Syncly environments run 0.5+ so this is safe. Rows with no
+    # 0.4.0+; supported environments run 0.5+ so this is safe. Rows with no
     # embedding stay NULL and are unaffected.
     op.execute(
         sa.text(

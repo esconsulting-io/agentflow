@@ -26,7 +26,7 @@ services:
       # Database connection. Use AGENTFLOW_ALLOW_NO_DATABASE=true only for health/docs-only bootstraps.
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
-      # Redis for LLM response caching (matches Syncly API REDIS_URL convention)
+      # Redis for LLM response caching.
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}

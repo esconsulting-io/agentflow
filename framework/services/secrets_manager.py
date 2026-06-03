@@ -51,7 +51,7 @@ class SecretsManagerService:
         """
         Get platform-default API key for provider from AWS Secrets Manager.
 
-        Secret format: syncly/{environment}/llm/{provider}
+        Secret format: {AGENTFLOW_SECRET_PREFIX}/{environment}/llm/{provider}
         Secret value: {"api_key": "sk-..."}
 
         Caches successful results for ``_POSITIVE_CACHE_TTL`` seconds (1 hour
@@ -88,7 +88,8 @@ class SecretsManagerService:
 
     def _fetch_secret(self, provider: str) -> str | None:
         """Synchronous boto3 fetch — always called via asyncio.to_thread."""
-        secret_name = f"syncly/{self.environment}/llm/{provider}"
+        secret_prefix = os.getenv("AGENTFLOW_SECRET_PREFIX", "syncly").strip("/") or "syncly"
+        secret_name = f"{secret_prefix}/{self.environment}/llm/{provider}"
 
         try:
             response = self._get_client().get_secret_value(SecretId=secret_name)
