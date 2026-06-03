@@ -25,6 +25,9 @@ logger = get_logger()
 # can't carry that distinction.
 _UNSET: Any = object()
 _ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
+TOOL_INACTIVE_REASON_KEY = "inactive_reason"
+TOOL_INACTIVE_REASON_GLOBAL_DISABLED = "global_disabled"
+TOOL_INACTIVE_REASON_DELETED = "deleted"
 
 
 class UnencryptedToolCredentialsError(ValueError):
@@ -369,56 +372,43 @@ class ToolService:
         return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
-    async def get_tool_by_name(name: str, *, session: AsyncSession | None = None) -> ToolData | None:
-        """Get an active tool by name."""
+    async def get_tool_by_name(
+        name: str,
+        *,
+        session: AsyncSession | None = None,
+        include_inactive: bool = False,
+    ) -> ToolData | None:
+        """Get a tool by name, active-only unless ``include_inactive`` is explicit."""
         if session is not None:
-            return await ToolService._get_tool_by_name_in_session(session, name)
+            return await ToolService._get_tool_by_name_in_session(session, name, include_inactive=include_inactive)
 
         async with (await get_database()).async_session_factory() as raw_session:
-            return await ToolService._get_tool_by_name_in_session(cast(AsyncSession, raw_session), name)
+            return await ToolService._get_tool_by_name_in_session(
+                cast(AsyncSession, raw_session),
+                name,
+                include_inactive=include_inactive,
+            )
 
     @staticmethod
-    async def _get_tool_by_name_in_session(session: AsyncSession, name: str) -> ToolData | None:
+    async def _get_tool_by_name_in_session(
+        session: AsyncSession,
+        name: str,
+        *,
+        include_inactive: bool = False,
+    ) -> ToolData | None:
+        active_clause = "" if include_inactive else " AND is_active = true"
         result = await session.execute(
-            sa.text("SELECT * FROM tools WHERE name = :name AND is_active = true"),
+            sa.text(f"SELECT * FROM tools WHERE name = :name{active_clause}"),
             {"name": name},
         )
         row = result.fetchone()
         return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
-    async def get_tools_by_ids_or_names(tool_ids: set[str], names: set[str]) -> list[ToolData]:
-        """Get active tools matching any of the supplied ids or names."""
-        ids = {tool_id for tool_id in tool_ids if tool_id}
-        tool_names = {name for name in names if name}
-        if not ids and not tool_names:
-            return []
-
-        where_parts = ["is_active = true"]
-        params: dict[str, Any] = {}
-        bindparams: list[Any] = []
-        if ids:
-            where_parts.append("id IN :tool_ids")
-            params["tool_ids"] = sorted(ids)
-            bindparams.append(sa.bindparam("tool_ids", expanding=True))
-        if tool_names:
-            where_parts.append("name IN :tool_names")
-            params["tool_names"] = sorted(tool_names)
-            bindparams.append(sa.bindparam("tool_names", expanding=True))
-
-        match_clause = " OR ".join(where_parts[1:])
-        stmt = sa.text(f"SELECT * FROM tools WHERE {where_parts[0]} AND ({match_clause})")
-        if bindparams:
-            stmt = stmt.bindparams(*bindparams)
-
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(stmt, params)
-            return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
-
-    @staticmethod
     async def list_tools(
         include_system: bool = True,
         *,
+        include_inactive: bool = False,
         limit: int = 1000,
         offset: int = 0,
     ) -> list[ToolData]:
@@ -434,9 +424,10 @@ class ToolService:
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if not include_system:
             conditions.append("is_system_tool = false")
-        conditions.append("is_active = true")
+        if not include_inactive:
+            conditions.append("is_active = true")
 
-        where_clause = " AND ".join(conditions)
+        where_clause = " AND ".join(conditions) or "TRUE"
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
                 sa.text(
@@ -445,6 +436,41 @@ class ToolService:
                 params,
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+    @staticmethod
+    async def set_tool_active(tool_id: str, enabled: bool) -> ToolData | None:
+        """Update the tenant-global enabled flag for a tool row."""
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(
+                sa.text("""
+                    UPDATE tools
+                    SET
+                        is_active = :enabled,
+                        updated_at = :updated_at,
+                        extra_metadata = CASE
+                            WHEN :enabled THEN COALESCE(extra_metadata, '{}'::jsonb) - 'inactive_reason'
+                            ELSE jsonb_set(
+                                COALESCE(extra_metadata, '{}'::jsonb),
+                                '{inactive_reason}',
+                                to_jsonb(CAST(:inactive_reason AS text)),
+                                true
+                            )
+                        END
+                    WHERE id = :tool_id
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    RETURNING *
+                """),
+                {
+                    "tool_id": tool_id,
+                    "enabled": enabled,
+                    "updated_at": utc_now_naive(),
+                    "inactive_reason": TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+            row = result.fetchone()
+            await session.commit()
+            return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
     async def update_tool(
@@ -587,10 +613,22 @@ class ToolService:
             await session.execute(
                 sa.text("""
                     UPDATE tools
-                    SET is_active = false, updated_at = :updated_at
+                    SET
+                        is_active = false,
+                        updated_at = :updated_at,
+                        extra_metadata = jsonb_set(
+                            COALESCE(extra_metadata, '{}'::jsonb),
+                            '{inactive_reason}',
+                            to_jsonb(CAST(:inactive_reason AS text)),
+                            true
+                        )
                     WHERE id = :tool_id AND is_system_tool = false
                 """),
-                {"tool_id": tool_id, "updated_at": utc_now_naive()},
+                {
+                    "tool_id": tool_id,
+                    "updated_at": utc_now_naive(),
+                    "inactive_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
             )
             await session.execute(
                 sa.text("""

@@ -289,17 +289,24 @@ class TestTenantToolState:
         assert tool_state._loaded is False
         assert len(tool_state._tool_target_agents) == 0
         assert len(tool_state._disabled_tool_target_agents) == 0
+        assert tool_state._active_system_tool_names is None
         assert len(tool_state._user_tools) == 0
 
     @pytest.mark.asyncio
     async def test_load_active_tool_assignments_replaces_stale_targets(self, tool_state):
         """Reloading assignments rebuilds the map instead of retaining pruned rows."""
 
-        class _Rows:
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
             def fetchall(self):
-                return [SimpleNamespace(tool_name="tool_x", agent_name="AgentB", is_active=True)]
+                return self._rows
 
         class _Session:
+            def __init__(self):
+                self.calls = 0
+
             async def __aenter__(self):
                 return self
 
@@ -307,7 +314,10 @@ class TestTenantToolState:
                 return False
 
             async def execute(self, *_args, **_kwargs):
-                return _Rows()
+                self.calls += 1
+                if self.calls == 1:
+                    return _Result([SimpleNamespace(name="tool_x")])
+                return _Result([SimpleNamespace(tool_name="tool_x", agent_name="AgentB", is_active=True)])
 
         class _Db:
             def async_session_factory(self):
@@ -319,6 +329,61 @@ class TestTenantToolState:
 
         assert count == 1
         assert tool_state._tool_target_agents == {"tool_x": {"AgentB"}}
+        assert tool_state._active_system_tool_names == {"tool_x"}
+
+    @pytest.mark.asyncio
+    async def test_ensure_loaded_uses_sync_populated_assignments(self, tool_state, monkeypatch):
+        """Decorator sync should converge and load assignments before runtime reads them."""
+        sync_calls = 0
+
+        class _Db:
+            async_session_factory = object()
+
+        async def fake_get_database():
+            return _Db()
+
+        async def fake_sync(_db, *, raise_on_error=True):
+            nonlocal sync_calls
+            assert raise_on_error is False
+            sync_calls += 1
+            tool_state._active_system_tool_names = {"synced_tool"}
+            tool_state._tool_target_agents["synced_tool"].add("MainAgent")
+            return 1
+
+        async def fail_assignment_load(_db):
+            raise AssertionError("assignment load should be handled by sync")
+
+        async def fake_list_tools(**_kwargs):
+            return []
+
+        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
+        monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
+        monkeypatch.setattr(tool_state, "_load_active_tool_assignments", fail_assignment_load)
+
+        from framework.services.tool_service import ToolService
+
+        monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
+
+        await tool_state.ensure_loaded()
+
+        assert sync_calls == 1
+        assert tool_state._loaded is True
+        assert tool_state._active_system_tool_names == {"synced_tool"}
+        assert tool_state._tool_target_agents == {"synced_tool": {"MainAgent"}}
+
+    def test_get_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
+        """A disabled tools row is the runtime ceiling even when decorators target an agent."""
+        active_tool = _make_mock_tool("active_tool")
+        disabled_tool = _make_mock_tool("disabled_tool")
+        tool_state._active_system_tool_names = {"active_tool"}
+
+        tools = tool_state.get_tools_for_agent(
+            "MainAgent",
+            {"active_tool": active_tool, "disabled_tool": disabled_tool},
+            {"active_tool": {"MainAgent"}, "disabled_tool": {"MainAgent"}},
+        )
+
+        assert [tool.name for tool in tools] == ["active_tool"]
 
     @pytest.mark.asyncio
     async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state):
@@ -431,6 +496,10 @@ class TestTenantToolState:
         assert agent_tool_inserts
         assert "VALUES (:agent_id, :tool_name, '{}'::jsonb, true)" in agent_tool_inserts[0]
         assert "ON CONFLICT (agent_id, tool_name) DO NOTHING" in agent_tool_inserts[0]
+        tool_upserts = [sql for sql, _ in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql]
+        assert tool_upserts
+        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upserts[0]
+        assert "ELSE tools.is_active" in tool_upserts[0]
 
     @pytest.mark.asyncio
     async def test_decorator_sync_does_not_prune_unscoped_system_tool_rows(self, tool_state):

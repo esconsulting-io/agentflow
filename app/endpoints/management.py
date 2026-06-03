@@ -59,6 +59,15 @@ from framework.services.knowledge_base_assignments import (
     validate_knowledge_base_ids,
 )
 from framework.services.tenant_config_service import get_agent_display_name_override
+from framework.services.tool_service import (
+    _UNSET,
+    TOOL_INACTIVE_REASON_DELETED,
+    TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
+    TOOL_INACTIVE_REASON_KEY,
+    ToolData,
+    ToolService,
+    tool_runtime_from_data,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 # Router with authentication required for all routes
@@ -76,6 +85,18 @@ _RESERVED_TOOL_MODULE_NAMES = {"__init__"}
 class ToolAssignmentState:
     enabled: bool
     config: dict[str, Any]
+    tool_enabled: bool = True
+    tool_id: str | None = None
+    persisted_tool: ToolData | None = None
+
+
+class ToolApprovalUpdate(BaseModel):
+    enabled: StrictBool
+    timeout_seconds: int = Field(300, ge=30, le=3600)
+
+
+class ToolEnabledUpdate(BaseModel):
+    enabled: StrictBool
 
 
 async def _invalidate_agent_cache_after_committed_mutation(agent_id: str, operation: str) -> None:
@@ -83,6 +104,22 @@ async def _invalidate_agent_cache_after_committed_mutation(agent_id: str, operat
         await get_agent_registry().invalidate_cache(agent_id)
     except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
         logger.warning(f"Failed to invalidate agent cache for '{agent_id}' after {operation}: {exc}")
+
+
+def _invalidate_tool_registry_after_committed_mutation(operation: str) -> None:
+    try:
+        tool_registry.invalidate_tenant_state()
+    except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
+        logger.warning(f"Failed to invalidate tool registry tenant state after {operation}: {exc}")
+
+
+async def _invalidate_global_tool_caches_after_committed_mutation(operation: str) -> None:
+    _invalidate_tool_registry_after_committed_mutation(operation)
+
+    try:
+        await get_agent_registry().invalidate_cache()
+    except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
+        logger.warning(f"Failed to invalidate agent cache after {operation}: {exc}")
 
 
 def _tool_error_http_detail(error: ToolError) -> dict:
@@ -98,9 +135,9 @@ def _tool_error_http_detail(error: ToolError) -> dict:
     }
 
 
-def _get_tool_by_identifier(agent, tool_identifier: str):
-    """Look up a tool by ID first, then by name."""
-    entry = agent.tool_manager.get_tool_by_id(tool_identifier) or agent.tool_manager.get_tool(tool_identifier)
+def _get_runtime_tool_by_id(agent, tool_id: str):
+    """Look up an active runtime tool by runtime ID."""
+    entry = agent.tool_manager.get_tool_by_id(tool_id)
     if entry is None or entry.role != ExecutionType.TOOL:
         return None
     return entry
@@ -240,13 +277,14 @@ async def _build_agent_info(
 async def _build_tool_info(
     tool,
     agent,
-    agent_id: str,
-    persisted_lookup: dict[str, dict[str, Any]] | None = None,
+    agent_id: str | None,
     enabled: bool = True,
     assignment_config: dict[str, Any] | None = None,
+    persisted_tool: ToolData | None = None,
 ) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides."""
-    approval_getter = getattr(agent.tool_manager, "get_effective_approval_config", None)
+    tool_manager = getattr(agent, "tool_manager", None)
+    approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
     get_examples = getattr(tool, "get_examples", None)
     examples = get_examples() if callable(get_examples) else []
@@ -274,15 +312,15 @@ async def _build_tool_info(
         name=tool.name,
         decorator_label=getattr(tool, "label", None),
     )
-    persisted = _persisted_tool_from_lookup(tool, persisted_lookup)
     metadata = dict(getattr(tool, "persistent_metadata", None) or {})
     persistent_tool_type = getattr(tool, "persistent_tool_type", None)
-    if persisted is not None:
-        metadata = dict(persisted.metadata or {})
-        is_system_tool = bool(persisted.is_system_tool)
-        persistent_tool_type = persisted.tool_type
+    if persisted_tool is not None:
+        metadata = dict(persisted_tool.metadata or {})
+        is_system_tool = bool(persisted_tool.is_system_tool)
+        persistent_tool_type = persisted_tool.tool_type
     else:
         is_system_tool = not bool(getattr(tool, "function_code", None))
+    tool_info_id = persisted_tool.id if persisted_tool is not None else tool.id
     if metadata.get("origin") == "customer_toolkit" or persistent_tool_type == "customer_toolkit":
         origin = "customer_toolkit"
     elif is_system_tool:
@@ -290,7 +328,7 @@ async def _build_tool_info(
     else:
         origin = "custom"
     return ToolInfo(
-        id=tool.id,
+        id=tool_info_id,
         name=tool.name,
         display_name=display_name,
         description=getattr(tool, "description", None) or "",
@@ -317,7 +355,7 @@ async def _build_tool_info(
         toolkit_id=metadata.get("toolkit_id"),
         toolkit_version=metadata.get("toolkit_version"),
         agent_id=agent_id,
-        agent_name=agent.name,
+        agent_name=getattr(agent, "name", None),
         revision=version,
         version=version,
         updated_at=updated_at_iso,
@@ -339,45 +377,25 @@ async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
     )
 
 
-async def _get_persisted_tool_for_runtime_tool(runtime_tool):
-    """Resolve the persisted tools row for a runtime tool."""
-    from framework.services.tool_service import ToolService
-
-    persisted = await ToolService.get_tool(runtime_tool.id)
-    if persisted is not None:
-        return persisted
-    return await ToolService.get_tool_by_name(runtime_tool.name)
-
-
-def _persisted_tool_from_lookup(runtime_tool, persisted_lookup: dict[str, dict[str, Any]] | None):
-    if persisted_lookup is None:
-        return None
-    tool_id = getattr(runtime_tool, "id", None)
-    if isinstance(tool_id, str) and tool_id:
-        persisted = persisted_lookup["by_id"].get(tool_id)
-        if persisted is not None:
-            return persisted
-    name = getattr(runtime_tool, "name", None)
-    if isinstance(name, str) and name:
-        return persisted_lookup["by_name"].get(name)
-    return None
-
-
-async def _get_persisted_tool_lookup(runtime_tools) -> dict[str, dict[str, Any]]:
-    """Batch-load persisted tool rows for list serialization."""
-    from framework.services.tool_service import ToolService
-
-    tool_ids = {tool_id for tool in runtime_tools if isinstance((tool_id := getattr(tool, "id", None)), str)}
-    names = {name for tool in runtime_tools if isinstance((name := getattr(tool, "name", None)), str)}
-    persisted_tools = await ToolService.get_tools_by_ids_or_names(tool_ids=tool_ids, names=names)
-    return {
-        "by_id": {tool.id: tool for tool in persisted_tools},
-        "by_name": {tool.name: tool for tool in persisted_tools},
-    }
+def _tool_data_from_assignment_row(row) -> ToolData:
+    return ToolData(
+        id=str(row.tool_id),
+        name=str(row.persisted_tool_name),
+        description=row.description,
+        function_code=row.function_code or "",
+        configuration=row.configuration or {},
+        created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
+        is_system_tool=bool(row.is_system_tool),
+        tool_type=row.tool_type or "custom",
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        is_active=bool(row.tool_is_active),
+        metadata=row.metadata or {},
+    )
 
 
 async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[str, ToolAssignmentState]:
-    """Return active/inactive assignment rows for live assignable tools."""
+    """Return persisted assignment rows for admin/settings tool views."""
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await session.execute(
@@ -386,10 +404,21 @@ async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[st
                     at.tool_name,
                     at.is_active,
                     at.config,
+                    t.id AS tool_id,
+                    t.name AS persisted_tool_name,
+                    t.description,
+                    t.function_code,
+                    t.configuration,
+                    t.created_by_user_id,
+                    t.is_active AS tool_is_active,
                     t.is_system_tool,
+                    t.tool_type,
+                    t.created_at,
+                    t.updated_at,
+                    t.extra_metadata AS metadata,
                     a.is_system_agent AS agent_is_system_agent
                 FROM agent_tools at
-                JOIN tools t ON t.name = at.tool_name AND t.is_active = true
+                JOIN tools t ON t.name = at.tool_name
                 JOIN agents a ON a.id = at.agent_id
                 WHERE at.agent_id = :agent_id
             """),
@@ -407,26 +436,34 @@ async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[st
                     status_code=500,
                     detail=f"agent_tools.config for tool '{tool_name}' must be a JSON object",
                 )
-            assignments[tool_name] = ToolAssignmentState(enabled=bool(row.is_active), config=row.config)
+            persisted_tool = _tool_data_from_assignment_row(row)
+            if (persisted_tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+                continue
+            assignments[tool_name] = ToolAssignmentState(
+                enabled=bool(row.is_active and row.tool_is_active),
+                config=row.config,
+                tool_enabled=bool(row.tool_is_active),
+                tool_id=persisted_tool.id,
+                persisted_tool=persisted_tool,
+            )
         return assignments
 
 
-async def _runtime_tools_for_disabled_assignments(tool_names: set[str]) -> list[Any]:
+def _runtime_tools_for_disabled_assignments(
+    disabled_assignments: dict[str, ToolAssignmentState],
+) -> list[Any]:
     """Resolve disabled assignment names to live runtime tool objects."""
-    if not tool_names:
+    if not disabled_assignments:
         return []
 
     resolved: dict[str, Any] = {}
-    for tool_name in sorted(tool_names):
+    for tool_name, assignment in sorted(disabled_assignments.items()):
         tool = tool_registry.get_tool(tool_name)
         if tool is not None:
             resolved[tool_name] = tool
-
-    missing_names = tool_names - set(resolved)
-    if missing_names:
-        from framework.services.tool_service import ToolService, tool_runtime_from_data
-
-        for persisted in await ToolService.get_tools_by_ids_or_names(tool_ids=set(), names=missing_names):
+            continue
+        persisted = assignment.persisted_tool
+        if persisted is not None:
             try:
                 resolved[persisted.name] = tool_runtime_from_data(persisted)
             except ValueError as exc:
@@ -437,25 +474,58 @@ async def _runtime_tools_for_disabled_assignments(tool_names: set[str]) -> list[
     return [resolved[name] for name in sorted(resolved)]
 
 
-async def _resolve_tool_for_enablement(agent, tool_identifier: str):
-    """Resolve active or inactive live tools by runtime id/name or persisted id/name."""
-    tool = _get_tool_by_identifier(agent, tool_identifier)
-    if tool is not None:
-        return tool
+def _runtime_tool_from_catalog_row(persisted_tool):
+    """Resolve a persisted global catalog row to a live runtime tool."""
+    runtime_tool = tool_registry.get_tool(persisted_tool.name)
+    if runtime_tool is not None:
+        return runtime_tool
 
-    tool = tool_registry.get_tool(tool_identifier)
-    if tool is not None:
-        return tool
+    if persisted_tool.is_system_tool:
+        return None
 
-    from framework.services.tool_service import ToolService, tool_runtime_from_data
+    return tool_runtime_from_data(persisted_tool)
 
+
+def _belongs_in_global_tool_catalog(persisted_tool) -> bool:
+    """Return whether a tools row is part of reversible global settings."""
+    if persisted_tool.is_active or persisted_tool.is_system_tool:
+        return True
+    return (persisted_tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+
+
+async def _sync_tool_catalog_for_settings() -> None:
+    db = await get_database()
+    await tool_registry.sync_decorator_targets_to_db(db, raise_on_error=False)
+
+
+async def _resolve_global_tool_for_enablement(tool_identifier: str):
     persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
-        persisted = await ToolService.get_tool_by_name(tool_identifier)
-    if persisted is None:
-        return None
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    if not _belongs_in_global_tool_catalog(persisted):
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found in the global tool catalog")
+
     try:
-        return tool_runtime_from_data(persisted)
+        runtime_tool = _runtime_tool_from_catalog_row(persisted)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Tool '{tool_identifier}' cannot be loaded: {exc}") from exc
+
+    if runtime_tool is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' is not available in the runtime catalog")
+    return persisted, runtime_tool
+
+
+async def _resolve_tool_for_enablement(agent, tool_identifier: str) -> tuple[Any | None, ToolData | None]:
+    """Resolve active or inactive tools by ID only."""
+    persisted = await ToolService.get_tool(tool_identifier)
+    if persisted is None:
+        return _get_runtime_tool_by_id(agent, tool_identifier), None
+
+    tool = agent.tool_manager.get_tool(persisted.name)
+    if tool is not None and tool.role == ExecutionType.TOOL:
+        return tool, persisted
+    try:
+        return _runtime_tool_from_catalog_row(persisted), persisted
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"Tool '{tool_identifier}' cannot be loaded: {exc}") from exc
 
@@ -528,6 +598,82 @@ async def _apply_agent_config_updates(
 # =============================================================================
 # AGENT MANAGEMENT
 # =============================================================================
+
+
+@router.get("/tools/catalog", response_model=list[ToolInfo])
+async def list_global_tools(
+    include_disabled: Annotated[
+        bool, Query(description="Include tenant-global disabled tools for admin settings")
+    ] = False,
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """List tenant-global tools independent of per-agent assignment.
+
+    The settings view also converges decorator-defined system tools into the
+    tenant catalog before reading, so admin pages reflect newly registered code
+    tools without waiting for a separate bootstrap pass.
+    """
+    await _require_agent_control_plane_admin(current_user)
+    await _sync_tool_catalog_for_settings()
+
+    persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
+    tool_infos: list[ToolInfo] = []
+    for persisted in persisted_tools:
+        if not _belongs_in_global_tool_catalog(persisted):
+            continue
+        try:
+            runtime_tool = _runtime_tool_from_catalog_row(persisted)
+        except ValueError as exc:
+            logger.warning(f"Skipping global tool '{persisted.name}' with invalid runtime config: {exc}")
+            continue
+        if runtime_tool is None:
+            continue
+        tool_infos.append(
+            await _build_tool_info(
+                runtime_tool,
+                None,
+                None,
+                enabled=bool(persisted.is_active),
+                persisted_tool=persisted,
+            )
+        )
+
+    return sorted(tool_infos, key=lambda tool: tool.display_name.lower())
+
+
+@router.patch("/tools/catalog/{tool_identifier}/enabled", response_model=ToolInfo)
+async def update_global_tool_enabled(
+    update: ToolEnabledUpdate,
+    tool_identifier: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Enable or disable a tool for the whole tenant environment."""
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope(current_user, "tools:write")
+    await _sync_tool_catalog_for_settings()
+
+    persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
+
+    updated = await ToolService.set_tool_active(persisted.id, update.enabled)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+
+    await _invalidate_global_tool_caches_after_committed_mutation("global tool enablement update")
+
+    try:
+        runtime_tool = _runtime_tool_from_catalog_row(updated)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Tool '{tool_identifier}' cannot be loaded: {exc}") from exc
+    if runtime_tool is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' is not available in the runtime catalog")
+
+    return await _build_tool_info(
+        runtime_tool,
+        None,
+        None,
+        enabled=bool(updated.is_active),
+        persisted_tool=updated,
+    )
 
 
 @router.get("/{id}", response_model=AgentInfo)
@@ -627,15 +773,21 @@ async def list_tools(
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
     runtime_tools = list(agent.tool_manager.list_tools(format="objects"))
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name) if include_disabled else {}
-    enabled_names = {tool.name for tool in runtime_tools}
-    disabled_names = {
-        name for name, assignment in assignment_statuses.items() if not assignment.enabled and name not in enabled_names
+    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    visible_runtime_tools = [
+        tool
+        for tool in runtime_tools
+        if include_disabled or (assignment_statuses.get(tool.name) is None or assignment_statuses[tool.name].enabled)
+    ]
+    enabled_names = {tool.name for tool in visible_runtime_tools}
+    disabled_assignments = {
+        name: assignment
+        for name, assignment in assignment_statuses.items()
+        if include_disabled and not assignment.enabled and name not in enabled_names
     }
-    disabled_tools = await _runtime_tools_for_disabled_assignments(disabled_names) if include_disabled else []
+    disabled_tools = _runtime_tools_for_disabled_assignments(disabled_assignments)
 
-    all_tools = [*runtime_tools, *disabled_tools]
-    persisted_lookup = await _get_persisted_tool_lookup(all_tools)
+    all_tools = [*visible_runtime_tools, *disabled_tools]
     tool_infos: list[ToolInfo] = []
     for tool in all_tools:
         assignment = assignment_statuses.get(tool.name)
@@ -644,9 +796,9 @@ async def list_tools(
                 tool,
                 agent,
                 agent_id,
-                persisted_lookup=persisted_lookup,
                 enabled=assignment.enabled if assignment is not None else True,
                 assignment_config=assignment.config if assignment is not None else None,
+                persisted_tool=assignment.persisted_tool if assignment is not None else None,
             )
         )
     return tool_infos
@@ -659,27 +811,22 @@ async def get_tool_info(
 ):
     """Get detailed information about a specific tool."""
     agent = await get_agent_by_id(id)
-    tool = _get_tool_by_identifier(agent, tool_identifier)
+    persisted = await ToolService.get_tool(tool_identifier)
+    if persisted is not None:
+        tool = agent.tool_manager.get_tool(persisted.name)
+    else:
+        tool = _get_runtime_tool_by_id(agent, tool_identifier)
 
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    _require_tool_entry(tool, tool_identifier)
 
-    persisted_lookup = await _get_persisted_tool_lookup([tool])
     return await _build_tool_info(
         tool,
         agent,
         _resolve_agent_db_id(agent, id),
-        persisted_lookup=persisted_lookup,
+        persisted_tool=persisted,
     )
-
-
-class ToolApprovalUpdate(BaseModel):
-    enabled: StrictBool
-    timeout_seconds: int = Field(300, ge=30, le=3600)
-
-
-class ToolEnabledUpdate(BaseModel):
-    enabled: StrictBool
 
 
 @router.put("/{id}/tools/{tool_identifier}/approval")
@@ -692,7 +839,7 @@ async def update_tool_approval(
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope(current_user, "tools:approve-config")
     agent = await get_agent_by_id(id)
-    tool = await _resolve_tool_for_enablement(agent, tool_identifier)
+    tool, _persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
@@ -734,14 +881,14 @@ async def update_tool_approval(
 async def update_tool_enabled(
     update: ToolEnabledUpdate,
     id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name"),
+    tool_identifier: str = Path(..., description="The tool ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Enable or disable a tool assignment for an agent without deleting the tool."""
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope(current_user, "tools:write")
     agent = await get_agent_by_id(id)
-    tool = await _resolve_tool_for_enablement(agent, tool_identifier)
+    tool, persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
     if tool is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
@@ -754,6 +901,18 @@ async def update_tool_enabled(
         tool_name=tool.name,
         assignments=assignment_statuses,
     )
+    assignment = assignment_statuses.get(tool.name)
+    if update.enabled:
+        if assignment is not None and not assignment.tool_enabled:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Tool '{tool.name}' is disabled globally and cannot be enabled for an individual agent",
+            )
+        if persisted is not None and not persisted.is_active:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Tool '{tool.name}' is disabled globally and cannot be enabled for an individual agent",
+            )
 
     if update.enabled:
         await db.assign_tool_to_agent(agent_id, tool.name)
@@ -763,19 +922,18 @@ async def update_tool_enabled(
         await db.unassign_tool_from_agent(agent_id, tool.name)
         agent.tool_manager.remove_tool(tool.name)
 
-    tool_registry.invalidate_tenant_state()
+    _invalidate_tool_registry_after_committed_mutation("tool enablement update")
     await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool enablement update")
 
     assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
     assignment = assignment_statuses.get(tool.name)
-    persisted_lookup = await _get_persisted_tool_lookup([tool])
     return await _build_tool_info(
         tool,
         agent,
         agent_id,
-        persisted_lookup=persisted_lookup,
         enabled=assignment.enabled if assignment is not None else update.enabled,
         assignment_config=assignment.config if assignment is not None else None,
+        persisted_tool=assignment.persisted_tool if assignment is not None else persisted,
     )
 
 
@@ -797,7 +955,6 @@ async def register_tool(
     """
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope(current_user, "tools:write")
-    from framework.services.tool_service import ToolService, tool_runtime_from_data
     from framework.tools.secure_executor import SecureExecutor
 
     # Async `function_code` only runs under the WASM sandbox; the
@@ -909,9 +1066,7 @@ async def register_tool(
             await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
             sub_agent.register_tool(tool)
 
-    # Invalidate tenant tool state so next agent creation picks up new assignments
-    tool_registry.invalidate_tenant_state()
-    await registry.invalidate_cache()
+    await _invalidate_global_tool_caches_after_committed_mutation("tool registration")
 
     logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
     return {
@@ -1157,24 +1312,22 @@ async def dry_run_tool(
 async def update_tool(
     request: ToolUpdateRequest,
     id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name"),
+    tool_identifier: str = Path(..., description="The tool ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Update a persistent user-created tool and increment its revision."""
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope(current_user, "tools:write")
 
-    from framework.services.tool_service import ToolService, tool_runtime_from_data
-
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
-    runtime_tool = _get_tool_by_identifier(agent, tool_identifier)
-    if not runtime_tool:
-        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
-
-    persisted = await _get_persisted_tool_for_runtime_tool(runtime_tool)
+    persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
         raise HTTPException(status_code=404, detail=f"Persistent tool '{tool_identifier}' not found")
+    runtime_tool = agent.tool_manager.get_tool(persisted.name)
+    if not runtime_tool:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    _require_tool_entry(runtime_tool, tool_identifier)
     try:
         _require_can_mutate_persisted_tool(persisted, current_user)
     except PermissionError as e:
@@ -1231,8 +1384,6 @@ async def update_tool(
         raise HTTPException(status_code=422, detail="No supported tool update fields were provided")
 
     try:
-        from framework.services.tool_service import _UNSET
-
         updated_tool_data = await ToolService.update_tool(
             persisted.id,
             # Pass `_UNSET` for fields not in the payload so the SQL UPDATE
@@ -1255,10 +1406,10 @@ async def update_tool(
     agent.tool_manager.remove_tool(runtime_tool.name)
     agent.register_tool(updated_tool)
 
-    tool_registry.invalidate_tenant_state()
+    _invalidate_tool_registry_after_committed_mutation("tool update")
     await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool update")
 
-    return await _build_tool_info(updated_tool, agent, agent_id)
+    return await _build_tool_info(updated_tool, agent, agent_id, persisted_tool=updated_tool_data)
 
 
 # -----------------------------------------------------------------------------
@@ -1317,15 +1468,20 @@ async def unregister_tool(
     agent = await get_agent_by_id(id)
 
     # Get the tool first to find its name for removal
-    tool = _get_tool_by_identifier(agent, tool_identifier)
+    persisted = await ToolService.get_tool(tool_identifier)
+    if persisted is not None:
+        tool = agent.tool_manager.get_tool(persisted.name)
+    else:
+        tool = _get_runtime_tool_by_id(agent, tool_identifier)
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    _require_tool_entry(tool, tool_identifier)
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
     await db.unassign_tool_from_agent(agent_id, tool.name)
     success = agent.tool_manager.remove_tool(tool.name)
     if success:
-        tool_registry.invalidate_tenant_state()
+        _invalidate_tool_registry_after_committed_mutation("tool disable")
         await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool disable")
         return MessageResponse(message=f"Tool '{tool.name}' disabled for agent '{agent_id}'")
     else:

@@ -53,6 +53,7 @@ class TenantToolState:
     def __init__(self):
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._disabled_tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
+        self._active_system_tool_names: set[str] | None = None
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
         self._load_lock = asyncio.Lock()
@@ -67,7 +68,10 @@ class TenantToolState:
         from sqlalchemy import text
 
         async with db.async_session_factory() as session:
-            result = await session.execute(
+            system_tool_rows = await session.execute(
+                text("SELECT name FROM tools WHERE is_system_tool = true AND is_active = true")
+            )
+            assignment_rows = await session.execute(
                 text("""
                     SELECT at.tool_name, at.is_active, a.name as agent_name
                     FROM agent_tools at
@@ -77,8 +81,10 @@ class TenantToolState:
                       AND (t.name IS NULL OR t.is_active = true)
                 """)
             )
-            assignments = result.fetchall()
+            active_system_tool_names = {row.name for row in system_tool_rows.fetchall()}
+            assignments = assignment_rows.fetchall()
 
+        self._active_system_tool_names = active_system_tool_names
         self._tool_target_agents.clear()
         self._disabled_tool_target_agents.clear()
         for row in assignments:
@@ -105,12 +111,13 @@ class TenantToolState:
                 self._loaded = True
                 return
 
-            # Load tool-agent assignments from agent_tools table
-            try:
-                assignment_count = await self._load_active_tool_assignments(db)
-                logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
-            except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.error(f"Failed to load tool assignments: {e}")
+            await self.sync_decorator_targets_to_db(db, raise_on_error=False)
+            if self._active_system_tool_names is None:
+                try:
+                    assignment_count = await self._load_active_tool_assignments(db)
+                    logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
+                    logger.error(f"Failed to load tool assignments: {e}")
 
             # Load user-created tools from tools table
             try:
@@ -142,8 +149,6 @@ class TenantToolState:
             except (ValueError, TypeError, RuntimeError) as e:
                 logger.warning(f"Error loading user tools: {e}")
 
-            await self.sync_decorator_targets_to_db(db, raise_on_error=False)
-
             self._loaded = True
 
     async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
@@ -156,13 +161,14 @@ class TenantToolState:
 
         Decorators (@tool) are the source of truth for system tools. This:
         1. Inserts new system tools and updates system-owned fields
-           (description, configuration, is_active) on existing system tools.
+           (description, configuration) on existing system tools.
            User-created tools with the same name are never overwritten.
         2. Upserts tool-agent assignments into the agent_tools table
         3. Deactivates system tools removed from code (is_system_tool=true only)
 
         User-created tools (is_system_tool=false) are never touched.
-        Runs once per tenant on first access.
+        This is an idempotent convergence step; callers may invoke it whenever
+        tenant registry state is loaded or invalidated.
         """
         from framework.registry import tool_registry
 
@@ -224,7 +230,11 @@ class TenantToolState:
                             ON CONFLICT (name) DO UPDATE SET
                                 description = EXCLUDED.description,
                                 configuration = EXCLUDED.configuration,
-                                is_active = true,
+                                is_active = CASE
+                                    WHEN tools.configuration->>'disabled_reason' = 'removed_from_code'
+                                    THEN true
+                                    ELSE tools.is_active
+                                END,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE tools.is_system_tool = true
                         """),
@@ -324,7 +334,16 @@ class TenantToolState:
                 if stale_names:
                     result = await session.execute(
                         text("""
-                            UPDATE tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            UPDATE tools
+                            SET
+                                is_active = false,
+                                updated_at = CURRENT_TIMESTAMP,
+                                configuration = jsonb_set(
+                                    COALESCE(configuration, '{}'::jsonb),
+                                    '{disabled_reason}',
+                                    '"removed_from_code"'::jsonb,
+                                    true
+                                )
                             WHERE is_system_tool = true AND is_active = true
                               AND name = ANY(:stale_names)
                         """),
@@ -387,6 +406,8 @@ class TenantToolState:
 
         # Add code tools based on merged decorator + tenant DB assignments
         for tool_name, tool in code_tools.items():
+            if self._active_system_tool_names is not None and tool_name not in self._active_system_tool_names:
+                continue
             if agent_name in self._disabled_tool_target_agents.get(tool_name, set()):
                 continue
             decorator_targets = (global_targets or {}).get(tool_name, set())
@@ -420,6 +441,7 @@ class TenantToolState:
         self._loaded = False
         self._tool_target_agents.clear()
         self._disabled_tool_target_agents.clear()
+        self._active_system_tool_names = None
         self._user_tools.clear()
 
 

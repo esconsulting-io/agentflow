@@ -6,16 +6,25 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.services import tool_service
-from framework.services.tool_service import ToolData, ToolService
+from framework.services.tool_service import (
+    TOOL_INACTIVE_REASON_DELETED,
+    TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
+    ToolData,
+    ToolService,
+)
 
 
 class _FakeResult:
-    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None) -> None:
+    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None) -> None:  # noqa: ANN001
         self.rowcount = rowcount
         self._scalar_value = scalar_value
+        self._row = row
 
     def scalar(self) -> int | None:
         return self._scalar_value
+
+    def fetchone(self):  # noqa: ANN201
+        return self._row
 
 
 class _FakeSession:
@@ -198,6 +207,38 @@ async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
+async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_session = _FakeSession()
+
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+
+    assert await ToolService.set_tool_active("tool-1", False) is None
+
+    sql, params = fake_session.executions[0]
+    assert "jsonb_set" in sql
+    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
+    assert params["inactive_reason"] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+    assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
+    assert params["enabled"] is False
+    assert fake_session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_session = _FakeSession()
+
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+
+    assert await ToolService.set_tool_active("tool-1", True) is None
+
+    sql, params = fake_session.executions[0]
+    assert "COALESCE(extra_metadata, '{}'::jsonb) - 'inactive_reason'" in sql
+    assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
+    assert params["enabled"] is True
+    assert fake_session.commits == 1
+
+
+@pytest.mark.asyncio
 async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_session = _FakeSession(active_assignment_count=0)
 
@@ -210,6 +251,8 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
     assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
     assert any("UPDATE tools" in sql and "is_system_tool = false" in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
+    tool_update_params = next(params for sql, params in fake_session.executions if "UPDATE tools" in sql)
+    assert tool_update_params["inactive_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert fake_session.commits == 1
 
 
