@@ -105,6 +105,64 @@ async def test_create_chat_completion_forwards_per_call_request_timeout(service)
     assert mock_litellm.acompletion.call_args.kwargs["timeout"] == 240
 
 
+@pytest.mark.asyncio
+async def test_non_stream_chat_completion_protocol_leak_fails_at_llm_boundary(service):
+    from framework.llm.litellm_service import LLMProtocolError
+
+    fake_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content='analysis to=slack_get_message {"channel":"C1"}',
+                    tool_calls=None,
+                )
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "slack_get_message",
+                "description": "Fetch a Slack message.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span"),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        with pytest.raises(LLMProtocolError, match="public assistant text"):
+            await service.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=False,
+                tools=tools,
+                tenant_id="tenant-123",
+            )
+
+
 @pytest.mark.parametrize("request_timeout", [True, False, 0, -1, float("nan"), float("inf")])
 def test_resolve_request_timeout_rejects_invalid_values(request_timeout):
     from framework.llm.litellm_service import _resolve_request_timeout

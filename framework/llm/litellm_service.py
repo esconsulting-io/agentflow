@@ -26,6 +26,9 @@ without a migration — other modules (and customer extensions) catch by type.
   same HTTP 429 shape.
 - :class:`LLMRateLimitExceeded` — the tenant or user has exceeded a configured
   shared request-per-minute limit, mapped to HTTP 429.
+- :class:`LLMProtocolError` — provider response data violated AgentFlow's typed
+  LLM channel contract, such as public assistant text carrying tool-call
+  protocol or Responses API events arriving with malformed channel payloads.
 - :class:`ModelPricingMissingError` — cost tracking is enabled but the selected
   chat model is not priced in the registry; callers must add pricing before
   sending provider traffic.
@@ -44,6 +47,7 @@ from datetime import datetime, timezone
 import inspect
 import math
 import os
+import re
 import time
 from types import SimpleNamespace
 from typing import Any, TypedDict, cast
@@ -130,6 +134,46 @@ warnings.filterwarnings(
 
 logger = get_logger()
 
+_RESPONSES_OUTPUT_TEXT_DELTA = "response.output_text.delta"
+_RESPONSES_REASONING_DELTA_TYPES = {
+    "response.reasoning_summary_text.delta",
+    "response.reasoning.delta",
+}
+_RESPONSES_FUNCTION_CALL_ARGUMENTS_DELTA = "response.function_call_arguments.delta"
+_RESPONSES_OUTPUT_ITEM_ADDED = "response.output_item.added"
+_RESPONSES_FUNCTION_CALL_ARGUMENTS_DONE = "response.function_call_arguments.done"
+_RESPONSES_COMPLETED = "response.completed"
+_RESPONSES_IGNORED_EVENT_TYPES = {
+    "response.created",
+    "response.in_progress",
+    "response.output_item.done",
+    "response.content_part.added",
+    "response.content_part.done",
+    "response.output_text.done",
+    "response.reasoning_summary_text.done",
+    "response.reasoning_summary_part.done",
+}
+_RESPONSES_FAILURE_EVENT_TYPES = {
+    "response.failed",
+    "error",
+}
+_RESPONSES_INCOMPLETE = "response.incomplete"
+_RESPONSES_TEXT_ITEM_TYPE = "message"
+_RESPONSES_FUNCTION_ITEM_TYPE = "function_call"
+_PUBLIC_TEXT_PROTOCOL_LOOKBEHIND_CHARS = 256
+_TOOL_CALL_PROTOCOL_MARKERS = (
+    "analysis to=",
+    "assistant to=",
+    "commentary to=",
+    "final to=",
+    "to=",
+)
+_TOOL_CALL_PROTOCOL_TARGET_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_])(?:(?:analysis|assistant|commentary|final)\s+)?to=([A-Za-z_][A-Za-z0-9_.-]{0,127})",
+    re.IGNORECASE,
+)
+_TOOL_CALL_TARGET_EXTRA_CHARS = frozenset({".", "-"})
+
 
 class ResponseMetadata(TypedDict, total=False):
     """Per-turn metadata exchanged between Agent and the LiteLLM Responses API.
@@ -153,8 +197,293 @@ class ResponseMetadata(TypedDict, total=False):
     _usage: dict[str, int]
 
 
+class LLMProtocolError(RuntimeError):
+    """Raised when provider data violates AgentFlow's LLM response channel contract."""
+
+
 def _redact_provider_diagnostic(error: BaseException | str) -> str:
     return redact_text(str(error))
+
+
+def _event_type_value(event: Any) -> str:
+    raw_type = getattr(event, "type", "")
+    return raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+
+
+def _object_to_mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    if hasattr(value, "model_dump"):
+        dumped = value.model_dump()
+        return dict(dumped) if isinstance(dumped, dict) else {}
+    if hasattr(value, "__dict__"):
+        return dict(value.__dict__)
+    return {}
+
+
+def _event_diagnostic(event: Any, *, max_chars: int = 800) -> str:
+    payload = _object_to_mapping(event)
+    if not payload:
+        payload = {"repr": repr(event)}
+    text = repr(payload)
+    if len(text) > max_chars:
+        text = f"{text[:max_chars]}..."
+    return redact_text(text)
+
+
+def _responses_output_index(event: Any) -> int:
+    if not hasattr(event, "output_index"):
+        raise LLMProtocolError(f"Responses stream event {_event_type_value(event)!r} is missing required output_index")
+    raw_index = event.output_index
+    if isinstance(raw_index, int) and not isinstance(raw_index, bool):
+        return raw_index
+    raise LLMProtocolError(
+        f"Responses stream event {_event_type_value(event)!r} has invalid output_index: {raw_index!r}"
+    )
+
+
+def _responses_string_attr(event: Any, attr: str, description: str) -> str:
+    value = getattr(event, attr, None)
+    if isinstance(value, str):
+        return value
+    raise LLMProtocolError(
+        f"Responses stream {description} must be a string (event_type={_event_type_value(event)!r}, "
+        f"event={_event_diagnostic(event)})"
+    )
+
+
+def _responses_item_dict(event: Any) -> dict[str, Any] | None:
+    item = getattr(event, "item", None)
+    if item is None:
+        return None
+    item_dict = _object_to_mapping(item)
+    return item_dict or None
+
+
+def _tool_names_from_response_tools(tools: list[dict[str, Any]] | None) -> set[str]:
+    names: set[str] = set()
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        name = tool.get("name")
+        if isinstance(name, str) and name:
+            names.add(name)
+            continue
+        function = tool.get("function")
+        if isinstance(function, dict):
+            function_name = function.get("name")
+            if isinstance(function_name, str) and function_name:
+                names.add(function_name)
+    return names
+
+
+def _extract_tool_call_protocol_target(text: str, enabled_tool_names: set[str]) -> str | None:
+    """Return leaked tool protocol target in public text, if it violates the provider channel contract."""
+    if not text or "to=" not in text.lower() or not enabled_tool_names:
+        return None
+
+    known_tool_names = {name.lower() for name in enabled_tool_names}
+    for match in _TOOL_CALL_PROTOCOL_TARGET_RE.finditer(text):
+        target = match.group(1)
+        if target.lower() in known_tool_names:
+            return target
+
+    return None
+
+
+def _is_tool_call_target_start_char(char: str) -> bool:
+    return char == "_" or "A" <= char <= "Z" or "a" <= char <= "z"
+
+
+def _is_tool_call_target_char(char: str) -> bool:
+    return _is_tool_call_target_start_char(char) or "0" <= char <= "9" or char in _TOOL_CALL_TARGET_EXTRA_CHARS
+
+
+def _has_tool_call_protocol_boundary(text: str, marker_start: int) -> bool:
+    if marker_start <= 0:
+        return True
+    previous = text[marker_start - 1]
+    return not (_is_tool_call_target_start_char(previous) or "0" <= previous <= "9")
+
+
+def _target_after_marker_could_match_tool(text: str, target_start: int, lower_tool_names: tuple[str, ...]) -> bool:
+    if target_start >= len(text):
+        return True
+    if not _is_tool_call_target_start_char(text[target_start]):
+        return False
+
+    target_end = target_start + 1
+    while target_end < len(text) and _is_tool_call_target_char(text[target_end]):
+        target_end += 1
+    target_prefix = text[target_start:target_end].lower()
+    if target_end == len(text):
+        return any(tool_name.startswith(target_prefix) for tool_name in lower_tool_names)
+    return target_prefix in lower_tool_names
+
+
+def _public_text_protocol_hold_start(text: str, enabled_tool_names: set[str]) -> int | None:
+    tail_start = max(0, len(text) - _PUBLIC_TEXT_PROTOCOL_LOOKBEHIND_CHARS)
+    tail = text[tail_start:].lower()
+    lower_tool_names = tuple(name.lower() for name in enabled_tool_names)
+    hold_starts: list[int] = []
+
+    for marker in _TOOL_CALL_PROTOCOL_MARKERS:
+        marker_index = tail.rfind(marker)
+        if marker_index >= 0:
+            marker_start = tail_start + marker_index
+            if _has_tool_call_protocol_boundary(text, marker_start) and _target_after_marker_could_match_tool(
+                text,
+                marker_start + len(marker),
+                lower_tool_names,
+            ):
+                hold_starts.append(marker_start)
+
+        max_prefix_length = min(len(marker) - 1, len(tail))
+        for prefix_length in range(max_prefix_length, 0, -1):
+            marker_start = len(text) - prefix_length
+            if tail.endswith(marker[:prefix_length]) and _has_tool_call_protocol_boundary(text, marker_start):
+                hold_starts.append(marker_start)
+                break
+
+    if not hold_starts:
+        return None
+    return max(min(hold_starts), tail_start)
+
+
+def _assert_public_text_delta(
+    text: str,
+    *,
+    enabled_tool_names: set[str],
+    model: str,
+    operation: str,
+    event: Any | None = None,
+) -> None:
+    leaked_target = _extract_tool_call_protocol_target(text, enabled_tool_names)
+    if not leaked_target:
+        return
+
+    diagnostic = _event_diagnostic(event) if event is not None else redact_text(repr(text[:800]))
+    logger.error(
+        "LLM response exposed tool-call protocol text on the public assistant text channel",
+        event="llm.protocol.public_text_tool_call_leak",
+        data={
+            "model": model,
+            "operation": operation,
+            "target": leaked_target,
+            "event_type": _event_type_value(event) if event is not None else None,
+            "event": diagnostic,
+        },
+    )
+    raise LLMProtocolError(
+        "LLM provider returned tool-call protocol text as public assistant text; "
+        f"model={model!r}, operation={operation!r}, target={leaked_target!r}"
+    )
+
+
+class _PublicTextProtocolGate:
+    """Validate streamed public text before releasing text that could form leaked tool protocol."""
+
+    def __init__(self, *, enabled_tool_names: set[str], model: str, operation: str) -> None:
+        self._enabled_tool_names = enabled_tool_names
+        self._model = model
+        self._operation = operation
+        self._pending = ""
+
+    def push(self, text: str, *, event: Any | None = None) -> str:
+        if not self._enabled_tool_names:
+            return text
+        candidate = f"{self._pending}{text}"
+        _assert_public_text_delta(
+            candidate,
+            enabled_tool_names=self._enabled_tool_names,
+            model=self._model,
+            operation=self._operation,
+            event=event,
+        )
+        hold_start = _public_text_protocol_hold_start(candidate, self._enabled_tool_names)
+        if hold_start is None:
+            self._pending = ""
+            return candidate
+        if hold_start == 0:
+            self._pending = candidate
+            return ""
+        released = candidate[:hold_start]
+        self._pending = candidate[hold_start:]
+        return released
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self._pending)
+
+    def flush(self) -> str:
+        released = self._pending
+        self._pending = ""
+        return released
+
+
+def _assert_responses_nonstream_output_contract(
+    response: Any,
+    *,
+    enabled_tool_names: set[str],
+    model: str,
+) -> None:
+    response_dict = _object_to_mapping(response)
+    has_output_text = "output_text" in response_dict or hasattr(response, "output_text")
+    output_text = (
+        response_dict.get("output_text") if "output_text" in response_dict else getattr(response, "output_text", None)
+    )
+    if has_output_text and output_text is not None and not isinstance(output_text, str):
+        raise LLMProtocolError(f"Responses non-stream output_text must be a string (got {type(output_text).__name__})")
+    if isinstance(output_text, str) and output_text:
+        _assert_public_text_delta(
+            output_text,
+            enabled_tool_names=enabled_tool_names,
+            model=model,
+            operation="responses_api",
+            event=response,
+        )
+
+    output_items = response_dict.get("output") if "output" in response_dict else getattr(response, "output", None)
+    if output_items is None:
+        return
+    if not isinstance(output_items, list):
+        raise LLMProtocolError(
+            f"Responses non-stream response output must be a list (got {type(output_items).__name__})"
+        )
+
+    for output_item in output_items:
+        output_item_dict = _object_to_mapping(output_item)
+        if not output_item_dict:
+            raise LLMProtocolError("Responses non-stream output item must be an object")
+        item_type = output_item_dict.get("type") or getattr(output_item, "type", None)
+        if not isinstance(item_type, str) or not item_type:
+            raise LLMProtocolError("Responses non-stream output item must carry string type")
+        if item_type != _RESPONSES_TEXT_ITEM_TYPE:
+            continue
+        content_items = (
+            output_item_dict.get("content") if "content" in output_item_dict else getattr(output_item, "content", None)
+        )
+        if not isinstance(content_items, list):
+            raise LLMProtocolError("Responses non-stream message output content must be a list")
+        for content_item in content_items:
+            content_item_dict = _object_to_mapping(content_item)
+            if not content_item_dict:
+                raise LLMProtocolError("Responses non-stream message content item must be an object")
+            content_type = content_item_dict.get("type") or getattr(content_item, "type", None)
+            if not isinstance(content_type, str) or not content_type:
+                raise LLMProtocolError("Responses non-stream message content item must carry string type")
+            if content_type != "output_text":
+                continue
+            text = content_item_dict.get("text") if "text" in content_item_dict else getattr(content_item, "text", None)
+            if not isinstance(text, str):
+                raise LLMProtocolError("Responses non-stream output_text content item must carry string text")
+            _assert_public_text_delta(
+                text,
+                enabled_tool_names=enabled_tool_names,
+                model=model,
+                operation="responses_api",
+                event=response,
+            )
 
 
 class RedactedProviderDiagnosticError(Exception):
@@ -2328,6 +2657,7 @@ class LiteLLMService:
         llmobs_operation: str = "responses_api",
         tenant_id: str | None = None,
         service_tier: str | None = None,
+        expected_tool_names: set[str] | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -2348,6 +2678,12 @@ class LiteLLMService:
         tool_call_slots: dict[int | str, dict[str, Any]] = {}
         completed = False
         stream_error_type: str | None = None
+        enabled_tool_names = expected_tool_names or set()
+        public_text_gate = _PublicTextProtocolGate(
+            enabled_tool_names=enabled_tool_names,
+            model=model,
+            operation=llmobs_operation,
+        )
 
         # ``asyncio.wait_for`` around ``create_response`` only bounds stream
         # *opening*. Once the provider starts streaming, a wedged connection
@@ -2401,17 +2737,27 @@ class LiteLLMService:
                 if usage:
                     last_chunk_usage = usage
 
+                suppress_withheld_content_chunk = False
                 if chunk and hasattr(chunk, "choices") and chunk.choices:
-                    delta = getattr(chunk.choices[0], "delta", None)
+                    choice = chunk.choices[0]
+                    delta = getattr(choice, "delta", None)
+                    tool_calls = None
                     if delta is not None:
                         content = getattr(delta, "content", None)
-                        if isinstance(content, str) and content:
-                            collected_content.append(content)
                         reasoning = getattr(delta, "reasoning_content", None)
-                        if isinstance(reasoning, str) and reasoning:
-                            collected_reasoning.append(reasoning)
                         tool_calls = getattr(delta, "tool_calls", None)
+                        if isinstance(content, str) and content:
+                            released_content = public_text_gate.push(content, event=chunk)
+                            if released_content != content:
+                                delta.content = released_content or None
+                                suppress_withheld_content_chunk = not released_content
+                            if released_content:
+                                collected_content.append(released_content)
+                        if isinstance(reasoning, str) and reasoning:
+                            suppress_withheld_content_chunk = False
+                            collected_reasoning.append(reasoning)
                         if isinstance(tool_calls, list) and tool_calls:
+                            suppress_withheld_content_chunk = False
                             for tc_delta in tool_calls:
                                 # Key by index first: chat-completion argument
                                 # continuations omit the id but keep a stable
@@ -2450,7 +2796,43 @@ class LiteLLMService:
                                     if fn_args:
                                         slot["_argument_parts"].append(fn_args)
 
+                    if public_text_gate.has_pending and (
+                        getattr(choice, "finish_reason", None) is not None
+                        or (isinstance(tool_calls, list) and tool_calls)
+                    ):
+                        flushed_content = public_text_gate.flush()
+                        if flushed_content:
+                            existing_content = getattr(delta, "content", None) if delta is not None else None
+                            if delta is not None:
+                                delta.content = f"{existing_content or ''}{flushed_content}"
+                            else:
+                                chunk.choices[0].delta = SimpleNamespace(
+                                    content=flushed_content,
+                                    tool_calls=None,
+                                    reasoning_content=None,
+                                )
+                            collected_content.append(flushed_content)
+                            suppress_withheld_content_chunk = False
+
+                if (
+                    public_text_gate.has_pending
+                    and usage
+                    and not (chunk and hasattr(chunk, "choices") and chunk.choices)
+                ):
+                    flushed_content = public_text_gate.flush()
+                    if flushed_content:
+                        collected_content.append(flushed_content)
+                        yield self._make_stream_chunk(content=flushed_content)
+
+                if suppress_withheld_content_chunk and not usage:
+                    continue
+
                 yield chunk
+
+            flushed_content = public_text_gate.flush()
+            if flushed_content:
+                collected_content.append(flushed_content)
+                yield self._make_stream_chunk(content=flushed_content)
 
             completed = True
         except OperationCancelled as exc:
@@ -2901,6 +3283,7 @@ class LiteLLMService:
         )
         tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get("tools") else ", tools=0"
         tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
+        expected_tool_names = _tool_names_from_response_tools(tools)
         logger.info(
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s "
             f"with temperature {litellm_params.get('temperature', 'default')}"
@@ -3005,6 +3388,7 @@ class LiteLLMService:
                                 llmobs_operation="chat_completion",
                                 tenant_id=tenant_id,
                                 service_tier=effective_service_tier,
+                                expected_tool_names=expected_tool_names,
                             )
                             return self._managed_stream_response(metrics_stream, _slot.slot_stream)
 
@@ -3067,6 +3451,21 @@ class LiteLLMService:
                         )
                         async with self._llm_semaphore:
                             result = await litellm.acompletion(**litellm_params)
+
+                    _nonstream_content = None
+                    if hasattr(result, "choices") and result.choices:
+                        _choice = result.choices[0]
+                        _msg = getattr(_choice, "message", None)
+                        if _msg is not None:
+                            _nonstream_content = getattr(_msg, "content", None)
+                    if isinstance(_nonstream_content, str) and _nonstream_content:
+                        _assert_public_text_delta(
+                            _nonstream_content,
+                            enabled_tool_names=expected_tool_names,
+                            model=target_model,
+                            operation="chat_completion",
+                            event=result,
+                        )
 
                     request_end = time.perf_counter()
                     request_duration = request_end - request_start
@@ -3551,10 +3950,37 @@ class LiteLLMService:
         )
         return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
 
+    def _capture_responses_terminal_metadata(self, response: Any, response_metadata: ResponseMetadata) -> None:
+        response_metadata["response_id"] = response.id
+        self._extract_reasoning_from_output(response.output or [], response_metadata)
+        # Surface provider-reported usage so _wrap_stream_with_metrics can use
+        # it instead of manually counting tokens. Cache counters come from the
+        # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
+        # fields, and OpenAI nests cached_tokens under a details sub-object. See
+        # _extract_cache_tokens for the normalised reader.
+        usage = getattr(response, "usage", None)
+        if usage:
+            cache_read, cache_create = _extract_cache_tokens(usage)
+            # Responses API usage objects carry input_tokens / output_tokens
+            # natively. The consumer in _wrap_stream_with_metrics reads these
+            # keys strict, so the producer must commit to non-None ints — an
+            # AttributeError here surfaces a real provider-shape regression
+            # rather than silently zeroing usage.
+            response_metadata["_usage"] = {  # type: ignore[misc]
+                "input_tokens": int(usage.input_tokens),
+                "output_tokens": int(usage.output_tokens),
+                "cache_read_tokens": cache_read,
+                "cache_creation_tokens": cache_create,
+                "reasoning_tokens": _extract_reasoning_tokens(usage),
+            }
+
     async def _adapt_responses_stream(
         self,
         stream,
         response_metadata: ResponseMetadata,
+        *,
+        expected_tool_names: set[str] | None = None,
+        model: str = "unknown",
     ):
         """
         Normalize Responses API streaming events to chat-completion-compatible chunks.
@@ -3566,52 +3992,81 @@ class LiteLLMService:
         as the stream is consumed.
         """
         tool_calls_by_index: dict[int, dict[str, Any]] = {}
+        output_item_types_by_index: dict[int, str] = {}
+        enabled_tool_names = expected_tool_names or set()
+        public_text_gate = _PublicTextProtocolGate(
+            enabled_tool_names=enabled_tool_names,
+            model=model,
+            operation="responses_api",
+        )
 
         async for event in stream:
-            raw_type = getattr(event, "type", "")
-            et = raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+            et = _event_type_value(event)
 
             # --- Text deltas ---
-            if "output_text.delta" in et:
+            if et == _RESPONSES_OUTPUT_TEXT_DELTA:
                 # Emit provider text verbatim. Multiple content parts within
                 # one message are contiguous prose — the Responses API does
                 # not delimit them, and any fabricated separator here is read
                 # downstream as literal model output, corrupting the persisted
                 # content buffer and artifact/JSON parsing in Agent.chat().
-                yield self._make_stream_chunk(content=event.delta)
+                idx = _responses_output_index(event)
+                output_item_type = output_item_types_by_index.get(idx)
+                if output_item_type is not None and output_item_type != _RESPONSES_TEXT_ITEM_TYPE:
+                    raise LLMProtocolError(
+                        "Responses stream emitted public text delta for non-message output item "
+                        f"(event_type={et!r}, output_index={idx}, item_type={output_item_type!r}, "
+                        f"event={_event_diagnostic(event)})"
+                    )
+                delta = _responses_string_attr(event, "delta", "text delta")
+                released_delta = public_text_gate.push(delta, event=event)
+                if released_delta:
+                    yield self._make_stream_chunk(content=released_delta)
 
             # --- Reasoning summary deltas ---
-            elif "reasoning_summary_text.delta" in et or "reasoning.delta" in et:
+            elif et in _RESPONSES_REASONING_DELTA_TYPES:
+                delta = _responses_string_attr(event, "delta", "reasoning delta")
                 yield self._make_stream_chunk(
-                    reasoning_content=event.delta,
+                    reasoning_content=delta,
                     reasoning_summary_index=getattr(event, "summary_index", None),
                     reasoning_item_id=getattr(event, "item_id", None),
                 )
 
             # --- Function-call argument deltas ---
-            elif "function_call_arguments.delta" in et:
-                idx = getattr(event, "output_index", 0)
+            elif et == _RESPONSES_FUNCTION_CALL_ARGUMENTS_DELTA:
+                idx = _responses_output_index(event)
+                output_item_type = output_item_types_by_index.get(idx)
+                if output_item_type is not None and output_item_type != _RESPONSES_FUNCTION_ITEM_TYPE:
+                    raise LLMProtocolError(
+                        "Responses stream emitted function-call arguments for non-function output item "
+                        f"(event_type={et!r}, output_index={idx}, item_type={output_item_type!r}, "
+                        f"event={_event_diagnostic(event)})"
+                    )
                 if idx not in tool_calls_by_index:
                     tool_calls_by_index[idx] = {
                         "id": getattr(event, "item_id", ""),
                         "function": {"name": "", "arguments": ""},
                     }
-                tool_calls_by_index[idx]["function"]["arguments"] += event.delta
+                delta = _responses_string_attr(event, "delta", "function-call argument delta")
+                tool_calls_by_index[idx]["function"]["arguments"] += delta
 
             # --- New output item (capture tool call name + call_id) ---
-            elif "output_item.added" in et:
-                item = getattr(event, "item", None)
-                item_dict = (
-                    (
-                        item
-                        if isinstance(item, dict)
-                        else (item.model_dump() if hasattr(item, "model_dump") else item.__dict__)
+            elif et == _RESPONSES_OUTPUT_ITEM_ADDED:
+                item_dict = _responses_item_dict(event)
+                idx = _responses_output_index(event)
+                if item_dict is None:
+                    raise LLMProtocolError(
+                        f"Responses stream output_item.added must carry an object item "
+                        f"(event_type={et!r}, output_index={idx}, event={_event_diagnostic(event)})"
                     )
-                    if item
-                    else None
-                )
-                if item_dict is not None and item_dict.get("type") == "function_call":
-                    idx = getattr(event, "output_index", 0)
+                item_type = item_dict.get("type")
+                if not isinstance(item_type, str) or not item_type:
+                    raise LLMProtocolError(
+                        f"Responses stream output_item.added must carry string item.type "
+                        f"(event_type={et!r}, output_index={idx}, event={_event_diagnostic(event)})"
+                    )
+                output_item_types_by_index[idx] = item_type
+                if item_type == _RESPONSES_FUNCTION_ITEM_TYPE:
                     _call_id = item_dict.get("call_id", item_dict.get("id", ""))
                     _name = item_dict.get("name", "")
                     _existing = tool_calls_by_index.get(idx)
@@ -3628,42 +4083,52 @@ class LiteLLMService:
                         }
 
             # --- Function-call arguments done (finalize name) ---
-            elif "function_call_arguments.done" in et:
-                idx = getattr(event, "output_index", 0)
+            elif et == _RESPONSES_FUNCTION_CALL_ARGUMENTS_DONE:
+                idx = _responses_output_index(event)
+                output_item_type = output_item_types_by_index.get(idx)
+                if output_item_type is not None and output_item_type != _RESPONSES_FUNCTION_ITEM_TYPE:
+                    raise LLMProtocolError(
+                        "Responses stream finalized function-call arguments for non-function output item "
+                        f"(event_type={et!r}, output_index={idx}, item_type={output_item_type!r}, "
+                        f"event={_event_diagnostic(event)})"
+                    )
                 if idx in tool_calls_by_index:
-                    tool_calls_by_index[idx]["function"]["arguments"] = event.arguments
+                    arguments = _responses_string_attr(event, "arguments", "function-call arguments.done")
+                    tool_calls_by_index[idx]["function"]["arguments"] = arguments
 
             # --- Response completed (capture metadata) ---
-            elif "response.completed" in et:
+            elif et == _RESPONSES_COMPLETED:
                 resp = getattr(event, "response", None)
                 if resp:
-                    response_metadata["response_id"] = resp.id
-                    self._extract_reasoning_from_output(resp.output or [], response_metadata)
-                    # Surface provider-reported usage so _wrap_stream_with_metrics
-                    # can use it instead of manually counting tokens. Cache
-                    # counters come from the same payload: Anthropic exposes
-                    # flat ``cache_{read,creation}_input_tokens`` fields, and
-                    # OpenAI nests ``cached_tokens`` under a details sub-object.
-                    # See ``_extract_cache_tokens`` for the normalised reader.
-                    usage = getattr(resp, "usage", None)
-                    if usage:
-                        cache_read, cache_create = _extract_cache_tokens(usage)
-                        # Responses API usage objects carry ``input_tokens`` /
-                        # ``output_tokens`` natively. The consumer in
-                        # ``_wrap_stream_with_metrics`` reads these keys strict,
-                        # so the producer must commit to non-None ints —
-                        # an AttributeError here surfaces a real provider-shape
-                        # regression rather than silently zeroing usage.
-                        response_metadata["_usage"] = {  # type: ignore[misc]
-                            "input_tokens": int(usage.input_tokens),
-                            "output_tokens": int(usage.output_tokens),
-                            "cache_read_tokens": cache_read,
-                            "cache_creation_tokens": cache_create,
-                            "reasoning_tokens": _extract_reasoning_tokens(usage),
-                        }
+                    self._capture_responses_terminal_metadata(resp, response_metadata)
+            elif et == _RESPONSES_INCOMPLETE:
+                resp = getattr(event, "response", None)
+                if resp:
+                    self._capture_responses_terminal_metadata(resp, response_metadata)
+                flushed_text = public_text_gate.flush()
+                if flushed_text:
+                    yield self._make_stream_chunk(content=flushed_text)
+                yield self._make_stream_chunk(finish_reason="length")
+                return
+            elif et in _RESPONSES_FAILURE_EVENT_TYPES:
+                raise LLMProtocolError(
+                    f"Responses stream ended with provider failure event (event_type={et!r}, "
+                    f"event={_event_diagnostic(event)})"
+                )
+            elif et in _RESPONSES_IGNORED_EVENT_TYPES:
+                continue
+            elif getattr(event, "delta", None) is not None or getattr(event, "item", None) is not None:
+                raise LLMProtocolError(
+                    f"Unsupported Responses stream event with output payload (event_type={et!r}, "
+                    f"event={_event_diagnostic(event)})"
+                )
 
         # After stream exhaustion, emit accumulated tool calls as a final chunk
         # so Agent.chat() can process them with the same logic it uses today.
+        flushed_text = public_text_gate.flush()
+        if flushed_text:
+            yield self._make_stream_chunk(content=flushed_text)
+
         if tool_calls_by_index:
             tc_list = [
                 SimpleNamespace(
@@ -4039,6 +4504,12 @@ class LiteLLMService:
                             result = await _litellm_any.aresponses(**params)
 
                     request_duration = time.perf_counter() - request_start
+                    expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
+                    _assert_responses_nonstream_output_contract(
+                        result,
+                        enabled_tool_names=expected_tool_names,
+                        model=target_model,
+                    )
                     response_id = getattr(result, "id", None)
                     if response_id:
                         response_metadata["response_id"] = response_id
@@ -4315,7 +4786,13 @@ class LiteLLMService:
                         )
 
                         _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
-                        adapted = self._adapt_responses_stream(_slot.slot_stream, response_metadata)
+                        expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
+                        adapted = self._adapt_responses_stream(
+                            _slot.slot_stream,
+                            response_metadata,
+                            expected_tool_names=expected_tool_names,
+                            model=target_model,
+                        )
                         metrics_stream = self._wrap_stream_with_metrics(
                             adapted,
                             messages,

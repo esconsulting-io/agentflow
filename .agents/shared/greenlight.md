@@ -32,6 +32,11 @@ Apply these project rules as review criteria. Violations of constraints document
 - Multi-tenant safety, auth propagation, and data isolation risks
 - Agent and sub-agent registration, tool scoping, and content-discovery correctness
 - API and streaming behavior, including cancellation, event sequencing, and contract changes
+- LLM/tool streaming channel ownership. Public assistant text, reasoning, tool-call arguments, tool results, artifacts,
+  and diagnostics must stay on their typed channels. Treat leaked protocol syntax such as `to=<enabled_tool>`,
+  substring event matching, or unknown provider payloads flattened into public text as boundary-contract bugs.
+- Exact structured contracts. Reject malformed IDs, enum-like values, timestamps, JSON object fields, tool names,
+  model IDs, and event types at their owning boundary instead of trimming, coercing, clamping, or repairing them later.
 - Knowledge base, database, migration, and rollback implications
 - Observability and logging compliance, especially `EnhancedLogger` usage
 - Test coverage gaps and missing validation for touched areas

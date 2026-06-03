@@ -13,12 +13,52 @@ import pytest
 from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
+    LLMProtocolError,
     RedactedProviderDiagnosticError,
 )
 
 
 class FakePreviousResponseNotFoundError(Exception):
     pass
+
+
+SLACK_GET_MESSAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "slack_get_message",
+        "description": "Fetch a Slack message.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+@contextmanager
+def mocked_non_stream_responses(fake_result, *, model: str = "xai/grok-4"):
+    with (
+        patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+        ),
+        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span"),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.aresponses = AsyncMock(return_value=fake_result)
+        mock_litellm.num_retries = 3
+        mock_litellm.request_timeout = 60
+        mock_litellm.max_budget = 100
+        mock_litellm.budget_duration = "30d"
+        yield mock_litellm
 
 
 # ---------------------------------------------------------------------------
@@ -231,8 +271,8 @@ class TestStreamAdapter:
         """Text deltas appear as chunk.choices[0].delta.content."""
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Hello ")
-            yield SimpleNamespace(type="response.output_text.delta", delta="world")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello ")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="world")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(
@@ -295,6 +335,48 @@ class TestStreamAdapter:
         assembled = "".join(c.choices[0].delta.content for c in chunks)
         assert assembled == "One shot.I’m checking the remaining two runs now.Quick update: Nvidia is done."
         assert "\n\n" not in assembled
+
+    @pytest.mark.asyncio
+    async def test_response_incomplete_preserves_partial_text_and_finishes_length(self):
+        """Responses truncation is a terminal status, not provider protocol drift."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Partial answer")
+            yield SimpleNamespace(
+                type="response.incomplete",
+                response=SimpleNamespace(
+                    id="resp_incomplete",
+                    output=[],
+                    usage=SimpleNamespace(input_tokens=9, output_tokens=4, total_tokens=13),
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert [(chunk.choices[0].delta.content, chunk.choices[0].finish_reason) for chunk in chunks] == [
+            ("Partial answer", None),
+            (None, "length"),
+        ]
+        assert meta["response_id"] == "resp_incomplete"
+        assert meta["_usage"]["input_tokens"] == 9
+        assert meta["_usage"]["output_tokens"] == 4
+
+    @pytest.mark.parametrize("event_type", ["response.failed", "error"])
+    @pytest.mark.asyncio
+    async def test_response_failure_events_remain_protocol_errors(self, event_type):
+        """Provider failure events are still adapter failures; only incomplete is terminal."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type=event_type, error=SimpleNamespace(message="provider failed"))
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="provider failure event"):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
 
     @pytest.mark.asyncio
     async def test_single_content_part_has_no_extra_separator(self):
@@ -424,6 +506,420 @@ class TestStreamAdapter:
         assert tc.function.arguments == '{"city":"Paris"}'
 
     @pytest.mark.asyncio
+    async def test_function_arguments_with_unicode_never_become_content(self):
+        """Non-ASCII tool arguments stay on the function-call channel."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_item.added",
+                output_index=0,
+                item={
+                    "type": "function_call",
+                    "call_id": "call_slack_1",
+                    "id": "fc_slack_1",
+                    "name": "slack_get_message",
+                    "arguments": "",
+                },
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=0,
+                item_id="fc_slack_1",
+                delta='{"text":"✅ Привет 中文","emoji":"white_check_mark"}',
+            )
+            yield SimpleNamespace(
+                type="response.function_call_arguments.done",
+                output_index=0,
+                item_id="fc_slack_1",
+                arguments='{"text":"✅ Привет 中文","emoji":"white_check_mark"}',
+            )
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_unicode", output=[]))
+
+        service = LiteLLMService()
+        chunks = []
+        async for chunk in service._adapt_responses_stream(
+            fake_stream(),
+            {},
+            expected_tool_names={"slack_get_message"},
+            model="openai/gpt-5.4",
+        ):
+            chunks.append(chunk)
+
+        assert len(chunks) == 1
+        delta = chunks[0].choices[0].delta
+        assert delta.content is None
+        assert delta.tool_calls[0].function.arguments == '{"text":"✅ Привет 中文","emoji":"white_check_mark"}'
+
+    @pytest.mark.asyncio
+    async def test_public_text_tool_protocol_leak_fails_at_responses_boundary(self):
+        """Screenshot-like tool protocol text in output_text is a provider channel violation."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta='I am checking the Slack message.to=slack_get_message 尚度json{"channel":"C1"}',
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="public assistant text"):
+            async for _ in service._adapt_responses_stream(
+                fake_stream(),
+                {},
+                expected_tool_names={"slack_get_message"},
+                model="openai/gpt-5.4",
+            ):
+                pass
+
+    @pytest.mark.asyncio
+    async def test_public_text_tool_protocol_leak_detection_is_case_insensitive(self):
+        """The detector must match protocol casing drift instead of matching only lowercase."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta='assistant To=slack_get_message {"channel":"C1"}',
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="public assistant text"):
+            async for _ in service._adapt_responses_stream(
+                fake_stream(),
+                {},
+                expected_tool_names={"slack_get_message"},
+                model="openai/gpt-5.4",
+            ):
+                pass
+
+    @pytest.mark.asyncio
+    async def test_public_text_tool_protocol_split_across_deltas_fails_before_visible_content(self):
+        """Protocol leakage can be split across provider chunks and must still fail before release."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="analysis to=",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta='slack_get_message {"channel":"C1"}',
+            )
+
+        service = LiteLLMService()
+        visible_content = []
+        with pytest.raises(LLMProtocolError, match="public assistant text"):
+            async for chunk in service._adapt_responses_stream(
+                fake_stream(),
+                {},
+                expected_tool_names={"slack_get_message"},
+                model="openai/gpt-5.4",
+            ):
+                visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == []
+
+    @pytest.mark.asyncio
+    async def test_public_text_harmless_to_marker_streams_without_buffering_until_end(self):
+        """Text that resembles the marker but cannot name an enabled tool should stream normally."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="I am going to=plain_value ",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="without tool protocol.",
+            )
+
+        service = LiteLLMService()
+        visible_content = []
+        async for chunk in service._adapt_responses_stream(
+            fake_stream(),
+            {},
+            expected_tool_names={"slack_get_message"},
+            model="openai/gpt-5.4",
+        ):
+            visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == [
+            "I am going to=plain_value ",
+            "without tool protocol.",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_public_text_protocol_lookbehind_requires_marker_boundary(self):
+        """The streaming lookbehind should not buffer ordinary words or embedded marker text."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="what",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta=" goto=slack_get_message",
+            )
+
+        service = LiteLLMService()
+        visible_content = []
+        async for chunk in service._adapt_responses_stream(
+            fake_stream(),
+            {},
+            expected_tool_names={"slack_get_message"},
+            model="openai/gpt-5.4",
+        ):
+            visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == [
+            "what",
+            " goto=slack_get_message",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_public_text_completed_non_tool_prefix_streams_without_buffering_until_end(self):
+        """A completed token that merely prefixes an enabled tool name is not pending protocol."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="I am going to=slack ",
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="without naming a tool.",
+            )
+
+        service = LiteLLMService()
+        visible_content = []
+        async for chunk in service._adapt_responses_stream(
+            fake_stream(),
+            {},
+            expected_tool_names={"slack_get_message"},
+            model="openai/gpt-5.4",
+        ):
+            visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == [
+            "I am going to=slack ",
+            "without naming a tool.",
+        ]
+
+    @pytest.mark.parametrize(
+        ("text", "tool_name"),
+        [
+            ('I am pulling context.to=slack_history 天天中彩在线大奖?{"channel":"C1"}', "slack_history"),
+            ('analysis to=slack_get_message 尚度 0 code: {"channel":"C1"}', "slack_get_message"),
+            ('to=get_channel_history 大发快3分分彩json{"channel_id":"C1"}', "get_channel_history"),
+            ('中文to=get_channel_history json{"channel_id":"C1"}', "get_channel_history"),
+            ('швкççc_assistant to=get_channel_history code 时时彩 0json{"channel_id":"C1"}', "get_channel_history"),
+            ('assistant to=post_message 天天彩在线与你同行json{"channel_id":"C1"}', "post_message"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_public_text_tool_protocol_leaks_with_cjk_and_cyrillic_fail(self, text, tool_name):
+        """Screenshot-shaped non-English fragments fail because protocol leaked."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta=text,
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="public assistant text"):
+            async for _ in service._adapt_responses_stream(
+                fake_stream(),
+                {},
+                expected_tool_names={tool_name},
+                model="openai/gpt-5.4",
+            ):
+                pass
+
+    @pytest.mark.asyncio
+    async def test_public_unicode_without_tool_protocol_remains_content(self):
+        """Public Unicode is allowed; only hidden tool protocol on the public channel fails."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta="Here is the Slack message text: ✅ Привет 中文",
+            )
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_unicode", output=[]))
+
+        service = LiteLLMService()
+        chunks = []
+        async for chunk in service._adapt_responses_stream(
+            fake_stream(),
+            {},
+            expected_tool_names={"slack_get_message"},
+            model="openai/gpt-5.4",
+        ):
+            chunks.append(chunk)
+
+        assert (
+            "".join(chunk.choices[0].delta.content or "" for chunk in chunks)
+            == "Here is the Slack message text: ✅ Привет 中文"
+        )
+
+    @pytest.mark.asyncio
+    async def test_text_delta_without_output_index_is_protocol_error(self):
+        """Responses output events must carry provider output_index instead of defaulting to zero."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                delta="Hello",
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="missing required output_index"):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+    @pytest.mark.parametrize("output_index", ["0", 0.0, True])
+    @pytest.mark.asyncio
+    async def test_text_delta_with_non_integer_output_index_is_protocol_error(self, output_index):
+        """Responses output_index is an integer contract, not a value to coerce."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=output_index,
+                delta="Hello",
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="invalid output_index"):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+    @pytest.mark.parametrize(
+        ("events", "error_match"),
+        [
+            (
+                [SimpleNamespace(type="response.output_text.delta", output_index=0, delta={"text": "Hello"})],
+                "text delta must be a string",
+            ),
+            (
+                [SimpleNamespace(type="response.reasoning.delta", delta={"text": "thinking"})],
+                "reasoning delta must be a string",
+            ),
+            (
+                [
+                    SimpleNamespace(
+                        type="response.function_call_arguments.delta",
+                        output_index=0,
+                        item_id="fc_1",
+                        delta={"channel": "C1"},
+                    )
+                ],
+                "function-call argument delta must be a string",
+            ),
+            (
+                [
+                    SimpleNamespace(
+                        type="response.output_item.added",
+                        output_index=0,
+                        item={
+                            "type": "function_call",
+                            "call_id": "call_slack_1",
+                            "id": "fc_slack_1",
+                            "name": "slack_get_message",
+                            "arguments": "",
+                        },
+                    ),
+                    SimpleNamespace(
+                        type="response.function_call_arguments.done",
+                        output_index=0,
+                        arguments={"channel": "C1"},
+                    ),
+                ],
+                "function-call arguments.done must be a string",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_response_stream_delta_payloads_must_be_strings(self, events, error_match):
+        """String-bearing Responses deltas must stay exact instead of accepting arbitrary payloads."""
+
+        async def fake_stream():
+            for event in events:
+                yield event
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match=error_match):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+    @pytest.mark.parametrize(
+        ("item", "error_match"),
+        [
+            (None, "must carry an object item"),
+            ({}, "must carry an object item"),
+            ({"id": "msg_1"}, "string item.type"),
+            ({"type": None}, "string item.type"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_output_item_added_with_invalid_item_shape_is_protocol_error(self, item, error_match):
+        """Responses output_item.added must carry typed item metadata."""
+
+        async def fake_stream():
+            event = SimpleNamespace(type="response.output_item.added", output_index=0)
+            if item is not None:
+                event.item = item
+            yield event
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match=error_match):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+    @pytest.mark.asyncio
+    async def test_text_delta_for_function_output_item_is_protocol_error(self):
+        """A function-call output item must never emit output_text deltas."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.output_item.added",
+                output_index=0,
+                item={
+                    "type": "function_call",
+                    "call_id": "call_slack_1",
+                    "id": "fc_slack_1",
+                    "name": "slack_get_message",
+                    "arguments": "",
+                },
+            )
+            yield SimpleNamespace(
+                type="response.output_text.delta",
+                output_index=0,
+                delta='to=slack_get_message {"channel":"C1"}',
+            )
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="non-message output item"):
+            async for _ in service._adapt_responses_stream(
+                fake_stream(),
+                {},
+                expected_tool_names={"slack_get_message"},
+                model="openai/gpt-5.4",
+            ):
+                pass
+
+    @pytest.mark.asyncio
     async def test_tool_call_dict_item_merges_call_id_after_argument_deltas(self):
         """Raw dict items from LiteLLM fallback still produce the real Responses API call_id."""
 
@@ -479,7 +975,7 @@ class TestStreamAdapter:
         """Native providers surface reasoning as summary[].text in response.completed."""
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Four")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Four")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(
@@ -508,7 +1004,7 @@ class TestStreamAdapter:
         """Providers may emit hidden reasoning items without public summary text."""
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Done")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Done")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(
@@ -553,7 +1049,7 @@ class TestStreamAdapter:
         """LiteLLM bridge surfaces reasoning as content[].text (not summary)."""
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Four")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Four")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(
@@ -584,6 +1080,7 @@ class TestStreamAdapter:
             yield SimpleNamespace(type="response.reasoning_summary_text.delta", delta="ing...")
             yield SimpleNamespace(
                 type="response.output_text.delta",
+                output_index=0,
                 delta="Answer",
             )
             yield SimpleNamespace(
@@ -663,6 +1160,225 @@ class TestCreateResponse:
             assert content == "hello"
 
     @pytest.mark.asyncio
+    async def test_chat_completion_public_text_protocol_leak_fails_at_llm_boundary(self):
+        """Chat-completion streams get the same public-text channel validation."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content='analysis to=slack_get_message 尚度json{"channel":"C1"}',
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+            with pytest.raises(LLMProtocolError, match="public assistant text"):
+                async for _ in stream:
+                    pass
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_public_text_protocol_split_across_deltas_fails_before_visible_content(self):
+        """Chat-completion public text validation must handle provider chunk boundaries."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="analysis to=", tool_calls=None),
+                        finish_reason=None,
+                    )
+                ]
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content='slack_get_message {"channel":"C1"}',
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+            visible_content = []
+            with pytest.raises(LLMProtocolError, match="public assistant text"):
+                async for chunk in stream:
+                    visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == []
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_buffered_public_text_flushes_on_terminal_chunk(self):
+        """Withheld safe text must not be emitted after the provider terminal chunk."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="analysis to=", tool_calls=None),
+                        finish_reason=None,
+                    )
+                ]
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=None, tool_calls=None),
+                        finish_reason="stop",
+                    )
+                ]
+            )
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+            chunks = [chunk async for chunk in stream]
+
+        assert [(chunk.choices[0].delta.content, chunk.choices[0].finish_reason) for chunk in chunks] == [
+            ("analysis to=", "stop")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_harmless_to_marker_streams_without_buffering_until_end(self):
+        """Chat-completion public text validation should not buffer marker-shaped prose."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="what", tool_calls=None),
+                        finish_reason=None,
+                    )
+                ]
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=" goto=slack_get_message",
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+            visible_content = []
+            async for chunk in stream:
+                visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == [
+            "what",
+            " goto=slack_get_message",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_completed_non_tool_prefix_streams_without_buffering_until_end(self):
+        """Chat-completion should not buffer a complete non-tool token that prefixes a tool name."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="I am going to=slack ", tool_calls=None),
+                        finish_reason=None,
+                    )
+                ]
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content="without naming a tool.",
+                            tool_calls=None,
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="anthropic/claude-sonnet-4-20250514",
+                temperature=0.7,
+                stream=True,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+            visible_content = []
+            async for chunk in stream:
+                visible_content.append(chunk.choices[0].delta.content or "")
+
+        assert visible_content == [
+            "I am going to=slack ",
+            "without naming a tool.",
+        ]
+
+    @pytest.mark.asyncio
     async def test_anthropic_thinking_blocks_round_trip_through_chat_completions(self):
         """Signed Anthropic ``thinking_blocks`` on assistant history are
         forwarded to LiteLLM's chat-completions adapter verbatim.
@@ -728,7 +1444,7 @@ class TestCreateResponse:
         service = LiteLLMService()
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="ok")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(
@@ -1084,6 +1800,114 @@ class TestCreateResponse:
         assert compute_cost.call_args.kwargs["service_tier"] == "flex"
 
     @pytest.mark.asyncio
+    async def test_non_stream_responses_public_text_protocol_leak_fails_at_llm_boundary(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output_text='analysis to=slack_get_message {"channel":"C1"}',
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result),
+            pytest.raises(LLMProtocolError, match="public assistant text"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+    @pytest.mark.asyncio
+    async def test_non_stream_responses_output_content_protocol_leak_fails_at_llm_boundary(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output=[
+                SimpleNamespace(
+                    type="message",
+                    content=[
+                        SimpleNamespace(
+                            type="output_text",
+                            text='assistant to=slack_get_message {"channel":"C1"}',
+                        )
+                    ],
+                )
+            ],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result),
+            pytest.raises(LLMProtocolError, match="public assistant text"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+    @pytest.mark.asyncio
+    async def test_non_stream_responses_invalid_output_text_type_fails_at_llm_boundary(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output_text={"text": "hello"},
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result),
+            pytest.raises(LLMProtocolError, match="output_text must be a string"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+    @pytest.mark.parametrize(
+        ("output", "error_match"),
+        [
+            ("not-a-list", "output must be a list"),
+            ([SimpleNamespace(type="message", content="not-a-list")], "content must be a list"),
+            ([SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text")])], "string text"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_non_stream_responses_invalid_output_shape_fails_at_llm_boundary(self, output, error_match):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output=output,
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with (
+            mocked_non_stream_responses(fake_result),
+            pytest.raises(LLMProtocolError, match=error_match),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                tools=[SLACK_GET_MESSAGE_TOOL],
+                response_metadata={},
+            )
+
+    @pytest.mark.asyncio
     async def test_create_response_releases_budget_when_api_key_resolution_fails(self):
         service = LiteLLMService()
         context = SimpleNamespace(user_id="auth0|alice")
@@ -1419,7 +2243,7 @@ class TestCreateResponse:
         service = LiteLLMService()
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Hello!")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello!")
             yield SimpleNamespace(
                 type="response.completed",
                 response=SimpleNamespace(id="resp_basic", output=[]),
@@ -1461,7 +2285,7 @@ class TestCreateResponseLLMObs:
         service = LiteLLMService()
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", delta="Hello")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello")
             yield SimpleNamespace(
                 type="response.output_item.added",
                 output_index=0,
