@@ -105,6 +105,7 @@ async def test_prewarm_skips_when_no_client_installed(caplog):
 @pytest.mark.asyncio
 async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
     calls: list[str] = []
+    log_messages: list[str] = []
 
     class FakeResponse:
         status_code = 401
@@ -117,12 +118,17 @@ async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=fake_head)
     http_client._shared_client = fake_client
+    monkeypatch.setattr(http_client.logger, "info", lambda message, *_, **__: log_messages.append(message))
 
     await http_client.prewarm_provider_connections(providers=["openai", "anthropic"])
 
     assert len(calls) == 2
     assert any("api.openai.com" in u for u in calls)
     assert any("api.anthropic.com" in u for u in calls)
+    assert "Prewarmed openai connection" in log_messages
+    assert "Prewarmed anthropic connection" in log_messages
+    assert all("status=" not in message for message in log_messages)
+    assert all("http_version=" not in message for message in log_messages)
 
 
 @pytest.mark.asyncio

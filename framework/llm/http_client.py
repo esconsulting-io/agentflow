@@ -42,7 +42,7 @@ logger = get_logger()
 # Providers we prewarm at startup. Keyed by LiteLLM provider prefix so a
 # deployment that only talks to a subset of providers still gets the
 # warm connections it needs. Each URL is a base host we can send a
-# TLS-handshake-only GET to — we don't care about the response body.
+# TLS-handshake-only HEAD to — we don't care about the response body.
 _PROVIDER_BASE_URLS: dict[str, str] = {
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
@@ -156,7 +156,7 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
 
 
 async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
-    """Fire a single HEAD/GET against a provider to establish TCP+TLS.
+    """Fire a single HEAD against a provider to establish TCP+TLS.
 
     We don't care about the response — a 401/403/404 is totally fine,
     it means the TLS handshake completed and the connection is in the
@@ -169,14 +169,8 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
     ``asyncio.gather(..., return_exceptions=True)`` retrieves it.
     """
     try:
-        # HEAD is lighter than GET on endpoints that support it; fall
-        # through to GET if the provider doesn't. Either way, we just
-        # want the TLS handshake to land.
-        response = await client.head(url, timeout=5.0)
-        http_version = getattr(response, "http_version", "unknown")
-        logger.info(
-            f"Prewarmed {provider} connection (status={response.status_code}, http_version={http_version})",
-        )
+        await client.head(url, timeout=5.0)
+        logger.info(f"Prewarmed {provider} connection")
     except Exception as e:  # noqa: BLE001 — prewarm is best-effort
         logger.debug(f"Prewarm failed for {provider} ({url}): {e}")
 
