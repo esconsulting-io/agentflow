@@ -38,7 +38,7 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
         AgentFactory.clear_registrations()
         agent_data = SimpleNamespace(
             name="UnknownSystemAgent",
-            implementation_type="system",
+            is_system_agent=True,
         )
         mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
 
@@ -117,14 +117,14 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 
 @pytest.mark.asyncio
 async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pytest.MonkeyPatch):
-    """DB-scoped tool loading must not re-add disabled capability tools."""
+    """DB-scoped tool loading must not re-add capability tools disabled by config."""
 
     planning_tool = Tool(name="planning", description="Plan work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
-        implementation_type="system",
+        is_system_agent=True,
         enable_planning=False,
         enable_reflection=False,
     )
@@ -147,6 +147,68 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
         monkeypatch.setattr(
             "framework.agents.agent_factory.tool_registry.get_tools_for_agent_scoped",
             AsyncMock(return_value=[planning_tool, normal_tool]),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
+            lambda: None,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_approval_overrides",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_agent_knowledge_bases",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_sub_agents",
+            AsyncMock(return_value=None),
+        )
+
+        agent = await AgentFactory.create_from_db("agent_123")
+
+        assert agent.tool_manager.get_tool("normal_tool") is normal_tool
+        assert agent.tool_manager.get_tool("planning") is None
+    finally:
+        AgentFactory.clear_registrations()
+        for name, impl in original_implementations.items():
+            AgentFactory.register_implementation(name, impl)
+
+
+@pytest.mark.asyncio
+async def test_create_from_db_filters_capability_tools_disabled_by_tenant_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Tenant assignment enablement is the runtime ceiling, even for enabled capabilities."""
+
+    planning_tool = Tool(name="planning", description="Plan work", func=lambda: None)
+    normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
+    agent_data = AgentConfig(
+        id="agent_123",
+        name="FactoryGateAgent",
+        is_system_agent=True,
+        enable_planning=True,
+        enable_reflection=False,
+    )
+    mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
+    original_implementations = AgentFactory.list_implementations()
+
+    try:
+        AgentFactory.clear_registrations()
+        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
+
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.get_database",
+            AsyncMock(return_value=mock_db),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent.tool_registry.get_capability_tools",
+            lambda: {"planning": planning_tool},
+        )
+        monkeypatch.setattr("framework.agents.agent.tool_registry.get_tools_for_agent", lambda _agent_name: [])
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.tool_registry.get_tools_for_agent_scoped",
+            AsyncMock(return_value=[normal_tool]),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
@@ -242,7 +304,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
-        implementation_type="system",
+        is_system_agent=True,
         enable_planning=False,
         enable_reflection=False,
     )

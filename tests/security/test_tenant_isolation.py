@@ -719,9 +719,7 @@ async def _seed_user_agent(tenant: str, *, agent_id: str, name: str) -> None:
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
-                sa.text(
-                    "INSERT INTO agents (id, name, implementation_type, is_active) VALUES (:id, :name, 'user', true)"
-                ),
+                sa.text("INSERT INTO agents (id, name, is_system_agent, is_active) VALUES (:id, :name, false, true)"),
                 {"id": agent_id, "name": name},
             )
             await session.commit()

@@ -135,7 +135,7 @@ class _FakeAgentLookupSession:
 
     async def execute(self, stmt, params):
         sql = str(stmt)
-        if "SELECT implementation_type, extra_metadata AS metadata" not in sql:
+        if "SELECT is_system_agent, extra_metadata AS metadata" not in sql:
             raise AssertionError(f"Unexpected SQL: {sql}")
         self.select_params.append(params)
         return _FakeRowsResult(self.rows)
@@ -218,7 +218,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     fake_db = _FakeAgentUpsertDb(
         [
             SimpleNamespace(
-                implementation_type="system",
+                is_system_agent=True,
                 metadata={"tenant_label": "preserved"},
                 llm_config={"model": "openai/gpt-5.5-mini", "temperature": 0.0, "max_tokens": 20480},
             )
@@ -257,7 +257,7 @@ async def test_upsert_system_agents_preserves_user_agent_name_collision(monkeypa
             SimpleNamespace(
                 id="agent-user-1",
                 name="ToolAgent",
-                implementation_type="user",
+                is_system_agent=False,
                 extra_metadata=None,
             )
         ]

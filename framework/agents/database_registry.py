@@ -380,7 +380,7 @@ class DatabaseBackedRegistry:
                 )
             return all_agents
 
-        return [agent for agent in all_agents if getattr(agent, "implementation_type", "system") != "system"]
+        return [agent for agent in all_agents if not agent.is_system_agent]
 
     async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         """

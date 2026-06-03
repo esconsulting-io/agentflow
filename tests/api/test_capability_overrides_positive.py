@@ -7,7 +7,8 @@ They test the automatic execution behavior at designated phases:
 - reasoning: POST-TOOL (after non-capability tool calls during conversation)
 - reflection: POST-RESPONSE (after LLM generates response)
 
-These tests do NOT test tool availability (all capability tools are always available).
+These tests assume the default tenant leaves configured capability assignments enabled.
+Tenant assignment disablement is covered by unit tests.
 """
 
 import time
@@ -24,10 +25,19 @@ pytestmark = [
 ]
 
 BASE_URL = "http://localhost:8000"
+API_URL = f"{BASE_URL}/api/v1"
 
 
 class TestCapabilityOverridesPositive:
     """Test capability overrides work when explicitly enabled."""
+
+    @staticmethod
+    def _get_agents() -> list[dict]:
+        response = requests.get(f"{API_URL}/agents")
+        if response.status_code == 500 and "DEV_TENANT_NAME must be set" in response.text:
+            pytest.skip("Local server has DEV_AUTH_BYPASS enabled without DEV_TENANT_NAME")
+        assert response.status_code == 200, response.text
+        return response.json()
 
     @classmethod
     def setup_class(cls):
@@ -48,36 +58,38 @@ class TestCapabilityOverridesPositive:
 
         raise Exception("❌ Server not available after waiting")
 
-    def test_capability_tools_always_available_for_llm(self):
-        """Test that capability tools are always available for LLM function calling, regardless of flags."""
-        agents_response = requests.get(f"{BASE_URL}/agents")
-        assert agents_response.status_code == 200
-        agents = agents_response.json()
+    def test_default_enabled_capability_tools_available_for_llm(self):
+        """Configured capability tools are exposed when their tenant assignments are enabled."""
+        agents = self._get_agents()
 
         main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
         assert main_agent is not None, "MainAgent not found"
+        expected_capabilities = {
+            tool_name
+            for flag_name, tool_name in (
+                ("planning", "planning"),
+                ("reflection", "reflection"),
+            )
+            if main_agent.get("capabilities", {}).get(flag_name)
+        }
 
-        tools_response = requests.get(f"{BASE_URL}/agent/{main_agent['id']}/tools")
+        tools_response = requests.get(f"{API_URL}/agent/{main_agent['id']}/tools")
         assert tools_response.status_code == 200
         tools = tools_response.json()
 
-        # Verify capability tools are registered
         tool_names = {tool["name"] for tool in tools}
-        capability_tools = {"retrieval", "planning", "reasoning", "reflection"}
+        missing_capabilities = expected_capabilities - tool_names
 
-        for capability_tool in capability_tools:
-            assert capability_tool in tool_names, (
-                f"Capability tool '{capability_tool}' should always be available for LLM function calling"
-            )
+        assert not missing_capabilities, (
+            f"Configured capability tools missing from enabled catalog: {missing_capabilities}"
+        )
 
-        print(f"✅ All capability tools are available: {capability_tools & tool_names}")
+        print(f"✅ Configured capability tools are available: {expected_capabilities & tool_names}")
 
     def test_retrieval_override_enables_preconversation(self):
         """Retrieval is now an always-available @tool — this test exercises the
         normal chat path and asserts the agent can still use the retrieval tool."""
-        agents_response = requests.get(f"{BASE_URL}/agents")
-        assert agents_response.status_code == 200
-        agents = agents_response.json()
+        agents = self._get_agents()
 
         main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
         assert main_agent is not None, "MainAgent not found"
@@ -91,7 +103,7 @@ class TestCapabilityOverridesPositive:
         }
 
         response = requests.post(
-            f"{BASE_URL}/agent/{main_agent['id']}/chat",
+            f"{API_URL}/agent/{main_agent['id']}/chat",
             json=chat_data_with_retrieval,
             timeout=60,
         )

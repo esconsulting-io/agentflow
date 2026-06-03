@@ -103,8 +103,8 @@ async def _insert_agent(*, agent_id: str, agent_name: str) -> None:
     db = await get_database()
     sql = sa.text(
         """
-        INSERT INTO agents (id, name, implementation_type, is_active)
-        VALUES (:agent_id, :agent_name, 'user', true)
+        INSERT INTO agents (id, name, is_system_agent, is_active)
+        VALUES (:agent_id, :agent_name, false, true)
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
         """
     )

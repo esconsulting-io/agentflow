@@ -88,7 +88,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "icon_type": config.get("icon_type", "heroicon"),
         "system_prompt": config.get("system_prompt"),
         "custom_instructions": config.get("custom_instructions"),
-        "implementation_type": "system",
+        "is_system_agent": True,
         "is_active": True,
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
@@ -120,7 +120,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     """Return raw agent fields needed by bootstrap without validating llm_config."""
     async with db.async_session_factory() as session:
         result = await session.execute(
-            text("SELECT implementation_type, extra_metadata AS metadata FROM agents WHERE lower(name) = lower(:name)"),
+            text("SELECT is_system_agent, extra_metadata AS metadata FROM agents WHERE lower(name) = lower(:name)"),
             {"name": name},
         )
         return result.one_or_none()
@@ -177,7 +177,7 @@ async def _upsert_system_agents(db: Any) -> int:
 
         agent_data = _build_agent_data(name, agent_config.model_dump())
         existing = await _get_existing_agent_row_by_name(db, name)
-        if existing and existing.implementation_type != "system":
+        if existing and not existing.is_system_agent:
             continue
 
         if existing:
@@ -203,7 +203,7 @@ async def _delete_orphaned_system_agents(db: Any) -> int:
 
     async with db.async_session_factory() as session:
         result = await session.execute(
-            text("DELETE FROM agents WHERE implementation_type = 'system' AND NOT (name = ANY(:names))"),
+            text("DELETE FROM agents WHERE is_system_agent = true AND NOT (name = ANY(:names))"),
             {"names": desired_names},
         )
         await session.commit()
@@ -238,8 +238,7 @@ async def _sync_relationships(db: Any) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT name, id FROM agents "
-                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+                "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
             ),
             {"names": list(all_names)},
         )
@@ -260,8 +259,8 @@ async def _sync_relationships(db: Any) -> int:
         for parent_id, child_id in desired_edges:
             result = await session.execute(
                 text(
-                    "INSERT INTO agent_subagents (parent_id, child_id) "
-                    "VALUES (:parent_id, :child_id) "
+                    "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
+                    "VALUES (:parent_id, :child_id, true) "
                     "ON CONFLICT (parent_id, child_id) DO NOTHING"
                 ),
                 {"parent_id": parent_id, "child_id": child_id},
@@ -305,8 +304,9 @@ async def _sync_counts(db: Any) -> int:
                 " WHERE agent_tools.agent_id = agents.id"
                 " AND agent_tools.is_active = true), "
                 "sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
-                " WHERE agent_subagents.parent_id = agents.id) "
-                "WHERE implementation_type = 'system'"
+                " WHERE agent_subagents.parent_id = agents.id"
+                " AND agent_subagents.is_active = true) "
+                "WHERE is_system_agent = true"
             )
         )
         await session.commit()
@@ -340,8 +340,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT id, name FROM agents "
-                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+                "SELECT id, name FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
             ),
             {"names": agent_names},
         )
@@ -414,8 +413,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
 
             tenant_database = get_current_tenant() or _configured_database_name(db)
             lookup_sql = (
-                "SELECT name, id FROM agents "
-                "WHERE name = ANY(:names) AND implementation_type = 'system' AND is_active = true"
+                "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
             )
             lookup_params: dict[str, Any] = {"names": list(needed)}
             if tenant_database:

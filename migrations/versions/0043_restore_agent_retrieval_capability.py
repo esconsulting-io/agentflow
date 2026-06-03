@@ -19,7 +19,7 @@ depends_on = None
 def upgrade() -> None:
     # Keep the server-side default permanently so raw SQL inserts that don't
     # explicitly set the column (e.g. the tenant-isolation test fixtures'
-    # `INSERT INTO agents (id, name, implementation_type, is_active) VALUES
+    # `INSERT INTO agents (id, name, is_system_agent, is_active) VALUES
     # (...)`) don't trip the NOT NULL constraint. The SQLAlchemy model has
     # `default=False` for ORM-level inserts; the server_default covers every
     # other path (other migrations, ad-hoc SQL, replication backfills).

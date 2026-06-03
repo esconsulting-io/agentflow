@@ -3166,7 +3166,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     icon=agent.icon,
                     icon_type=agent.icon_type or "heroicon",
                     created_by_user_id=getattr(agent, "created_by_user_id", None),  # Auth0 user ID string
-                    implementation_type=getattr(agent, "implementation_type", "system"),
+                    is_system_agent=agent.is_system_agent,
                     tool_count=agent.tool_count,
                     sub_agent_count=agent.sub_agent_count,
                     llm_config=agent.llm_config,
@@ -3348,7 +3348,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         icon=agent_data.get("icon"),
                         icon_type=agent_data.get("icon_type", "heroicon"),
                         created_by_user_id=agent_data.get("created_by_user_id"),  # Auth0 user ID string
-                        implementation_type=agent_data.get("implementation_type", "system"),
+                        is_system_agent=agent_data.get("is_system_agent", True),
                         tool_count=agent_data.get("tool_count", 0),
                         sub_agent_count=agent_data.get("sub_agent_count", 0),
                         llm_config=agent_data.get("llm_config"),
@@ -3530,7 +3530,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         UPDATE agent_tools
                         SET config = COALESCE(config, '{}'::jsonb) || CAST(:patch AS jsonb),
                             updated_at = CURRENT_TIMESTAMP
-                        WHERE agent_id = :agent_id AND tool_name = :tool_name AND is_active = true
+                        WHERE agent_id = :agent_id AND tool_name = :tool_name
                     """),
                     {"agent_id": agent_id, "tool_name": tool_name, "patch": patch_json},
                 )
@@ -5275,7 +5275,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             icon=db_agent.icon,
             icon_type=getattr(db_agent, "icon_type", "heroicon"),
             created_by_user_id=db_agent.created_by_user_id,  # Auth0 user ID string
-            implementation_type=getattr(db_agent, "implementation_type", "system"),
+            is_system_agent=db_agent.is_system_agent,
             tool_count=db_agent.tool_count,
             sub_agent_count=db_agent.sub_agent_count,
             llm_config=db_agent.llm_config or {},

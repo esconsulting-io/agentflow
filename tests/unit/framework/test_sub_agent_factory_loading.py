@@ -14,7 +14,7 @@ pytestmark = pytest.mark.unit
 
 
 class _Result:
-    def __init__(self, rows: list[tuple[str]] | None = None):
+    def __init__(self, rows: list[tuple[Any, ...]] | None = None):
         self._rows = rows or []
 
     def fetchall(self):
@@ -22,13 +22,25 @@ class _Result:
 
 
 class _FakeSession:
-    def __init__(self, relationships: dict[str, list[str]]):
+    def __init__(self, relationships: dict[str, list[str]], tool_states: dict[str, dict[str, bool]] | None = None):
         self.relationships = relationships
+        self.tool_states = tool_states or {}
         self.params_seen: list[dict[str, Any]] = []
+        self.sql_seen: list[str] = []
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None):
+        self.sql_seen.append(str(statement))
         self.params_seen.append(params or {})
         sql = str(statement)
+        if "FROM agent_tools" in sql:
+            agent_id = params["agent_id"]
+            tool_names = set(params["tool_names"])
+            rows = [
+                (tool_name, is_active)
+                for tool_name, is_active in self.tool_states.get(agent_id, {}).items()
+                if tool_name in tool_names
+            ]
+            return _Result(rows=rows)
         if "FROM agent_subagents" in sql:
             return _Result(rows=[(child_id,) for child_id in self.relationships.get(params["parent_id"], [])])
         return _Result(rows=[])
@@ -51,13 +63,13 @@ class _FakeDB:
             "parent": AgentConfig(
                 id="parent",
                 name="Parent",
-                implementation_type="user",
+                is_system_agent=False,
                 metadata={},
             ),
             "child": AgentConfig(
                 id="child",
                 name="Child",
-                implementation_type="user",
+                is_system_agent=False,
                 metadata={},
             ),
         }
@@ -92,6 +104,45 @@ async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instan
     assert eager_child is not None
     assert lazy_child is eager_child
     assert lazy_child._db_agent_id == "child"
+    assert any("is_active = true" in sql for sql in db.session.sql_seen)
+
+
+async def test_user_created_agent_metadata_tools_respect_disabled_assignment_rows(monkeypatch):
+    from framework.registry import tool_registry
+    from framework.tools.tool import Tool
+
+    db = _FakeDB()
+    db.agents["tool_parent"] = AgentConfig(
+        id="tool_parent",
+        name="ToolParent",
+        is_system_agent=False,
+        metadata={"tool_assignments": ["enabled_tool", "disabled_tool", "missing_row_tool"]},
+    )
+    db.session = _FakeSession(
+        relationships={"tool_parent": []},
+        tool_states={"tool_parent": {"enabled_tool": True, "disabled_tool": False}},
+    )
+    tools = {
+        "enabled_tool": Tool(name="enabled_tool", description="Enabled", func=lambda: {"ok": True}),
+        "disabled_tool": Tool(name="disabled_tool", description="Disabled", func=lambda: {"ok": True}),
+        "missing_row_tool": Tool(name="missing_row_tool", description="Missing row", func=lambda: {"ok": True}),
+    }
+
+    async def _get_database():
+        return db
+
+    async def _get_tenant_state():
+        return type("_TenantState", (), {"get_user_tool": lambda _self, _name: None})()
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr(tool_registry, "get_tool", lambda name: tools.get(name))
+    monkeypatch.setattr(tool_registry, "get_tenant_state", _get_tenant_state)
+
+    parent = await AgentFactory.create_from_db("tool_parent")
+
+    assert parent.tool_manager.get_tool("enabled_tool") is not None
+    assert parent.tool_manager.get_tool("disabled_tool") is None
+    assert parent.tool_manager.get_tool("missing_row_tool") is None
 
 
 async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
@@ -105,13 +156,13 @@ async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
     db.agents["good_child"] = AgentConfig(
         id="good_child",
         name="GoodChild",
-        implementation_type="user",
+        is_system_agent=False,
         metadata={},
     )
     db.agents["bad_child"] = AgentConfig(
         id="bad_child",
         name="BadChild",
-        implementation_type="user",
+        is_system_agent=False,
         metadata={},
     )
     db.session = _FakeSession(
@@ -155,7 +206,7 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
         db.agents[agent_id] = AgentConfig(
             id=agent_id,
             name=name,
-            implementation_type="user",
+            is_system_agent=False,
             metadata={},
         )
     db.session = _FakeSession(

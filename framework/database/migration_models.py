@@ -55,8 +55,8 @@ class Agent(Base):
     icon = Column(String(100))
     icon_type = Column(String(50), nullable=False, server_default="heroicon")
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
-    # implementation_type: 'system' (code-defined) or 'user' (UI-created)
-    implementation_type = Column(String(50), default="system", nullable=False)
+    # System agents are code-defined; non-system agents are UI/API-created.
+    is_system_agent = Column(Boolean, default=True, nullable=False)
     tool_count = Column(Integer, default=0, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
@@ -88,7 +88,7 @@ class Agent(Base):
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
-        Index("idx_agents_implementation_type", "implementation_type"),
+        Index("idx_agents_system_agent", "is_system_agent"),
         Index("idx_agents_created_by", "created_by_user_id"),
     )
 
@@ -1187,12 +1187,15 @@ class AgentSubagents(Base):
     parent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     config = Column(JSONB, server_default="{}")
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("parent_id != child_id", name="no_self_reference"),
         Index("idx_agent_subagents_parent", "parent_id"),
         Index("idx_agent_subagents_child", "child_id"),
+        Index("idx_agent_subagents_active", "parent_id", "is_active"),
     )
 
 

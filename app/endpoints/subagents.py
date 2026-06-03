@@ -8,14 +8,14 @@ System sub-agents (code-based) are read-only.
 
 import asyncio
 from datetime import datetime
-from typing import Any, cast
+from typing import Annotated, Any, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
-from pydantic import BaseModel, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import config_to_dict, get_agent_by_id, require_sub_agent
+from app.endpoints.shared import config_to_dict, get_agent_by_id, get_agent_registry, require_sub_agent
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
@@ -55,6 +55,49 @@ def _agent_timestamp(value: datetime | None, field_name: str) -> str:
     if value is None:
         raise ValueError(f"AgentConfig.{field_name} is required for sub-agent responses")
     return value.isoformat()
+
+
+async def _invalidate_agent_caches_after_committed_mutation(operation: str, *agent_ids: str) -> None:
+    registry = get_agent_registry()
+    for agent_id in dict.fromkeys(agent_ids):
+        try:
+            await registry.invalidate_cache(agent_id)
+        except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
+            logger.warning(f"Failed to invalidate agent cache for '{agent_id}' after {operation}: {exc}")
+
+
+def _tool_assignments_from_metadata(metadata: dict[str, Any], subagent_id: str) -> list[str]:
+    raw_assignments = metadata.get("tool_assignments", [])
+    if raw_assignments is None:
+        return []
+    if not isinstance(raw_assignments, list):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"agents.metadata.tool_assignments for sub-agent '{subagent_id}' must be a list",
+        )
+    return list(raw_assignments)
+
+
+async def _set_subagent_tool_assignment_metadata(db, subagent_id: str, tool_name: str, *, assigned: bool) -> None:
+    sub_agent_config = await db.get_agent(subagent_id)
+    if sub_agent_config is None:
+        return
+
+    metadata = dict(sub_agent_config.metadata or {})
+    current_assignments = _tool_assignments_from_metadata(metadata, subagent_id)
+    if assigned:
+        if tool_name in current_assignments:
+            return
+        updated_assignments = [*current_assignments, tool_name]
+    else:
+        if tool_name not in current_assignments:
+            return
+        updated_assignments = [name for name in current_assignments if name != tool_name]
+
+    metadata["tool_assignments"] = updated_assignments
+    updated = await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(updated_assignments)})
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent '{subagent_id}' not found")
 
 
 class SubAgentCreateRequest(BaseModel):
@@ -157,9 +200,9 @@ class SubAgentResponse(BaseModel):
     icon_display: str | None = None  # Display value for the icon
     icon_color: str | None = None
     is_system_agent: bool
-    implementation_type: str
     created_by_user_id: str | None  # Auth0 user ID
     tool_count: int
+    enabled: bool
     enable_planning: bool
     enable_reflection: bool
     voice: str
@@ -176,6 +219,7 @@ async def _build_sub_agent_response(
     kb_ids: list[str],
     *,
     tenant_override: str | None | _Sentinel = _UNSET,
+    enabled: bool = True,
 ) -> SubAgentResponse:
     """Build a consistent SubAgentResponse from an AgentConfig + resolved KB IDs.
 
@@ -205,10 +249,10 @@ async def _build_sub_agent_response(
         icon_url=icon_metadata.get("url"),
         icon_display=icon_metadata.get("display"),
         icon_color=agent.icon_color,
-        is_system_agent=agent.implementation_type == "system",
-        implementation_type=agent.implementation_type,
+        is_system_agent=agent.is_system_agent,
         created_by_user_id=agent.created_by_user_id,
         tool_count=agent.tool_count,
+        enabled=enabled,
         enable_planning=agent.enable_planning,
         enable_reflection=agent.enable_reflection,
         voice=agent.voice,
@@ -232,10 +276,19 @@ async def _require_user_or_sub_agent_control_plane_admin(current_principal: Auth
     await _require_sub_agent_control_plane_admin(current_principal)
 
 
-async def _require_related_sub_agent(parent_agent_id: str, subagent_id: str) -> AgentConfig:
+async def _require_related_sub_agent(
+    parent_agent_id: str,
+    subagent_id: str,
+    *,
+    include_disabled: bool = False,
+) -> AgentConfig:
     """Require that a sub-agent belongs to the parent route scope."""
     try:
-        return await SubAgentService.require_sub_agent(parent_agent_id, subagent_id)
+        return await SubAgentService.require_sub_agent(
+            parent_agent_id,
+            subagent_id,
+            include_disabled=include_disabled,
+        )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
 
@@ -250,21 +303,30 @@ async def _get_parent_and_runtime_sub_agent(parent_agent_id: str, subagent_id: s
 @router.get("", response_model=list[SubAgentResponse])
 async def list_sub_agents(
     id: str = Path(..., description="Parent agent ID"),
+    include_disabled: Annotated[
+        bool,
+        Query(description="Include disabled sub-agent relationships for admin settings"),
+    ] = False,
     current_user: Auth0User = Depends(get_current_principal),
 ):
     """
     List all sub-agents for a parent agent.
 
     Returns system sub-agents + tenant's custom sub-agents.
-    System sub-agents have implementation_type='system' (is_system_agent derived from this).
+    System sub-agents are code-managed and cannot be edited or deleted.
     """
-    await _require_user_or_sub_agent_control_plane_admin(current_user)
+    if include_disabled:
+        await _require_sub_agent_control_plane_admin(current_user)
+    else:
+        await _require_user_or_sub_agent_control_plane_admin(current_user)
     await get_agent_by_id(id)
     db = await get_database()
-    sub_agents = await SubAgentService.list_sub_agents(
+    relationships = await SubAgentService.list_sub_agent_relationships(
         parent_agent_id=id,
         include_system_agents=True,
+        include_disabled=include_disabled,
     )
+    sub_agents = [agent for agent, _enabled in relationships]
 
     kb_id_lists = await asyncio.gather(
         *(db.get_knowledge_bases(a.id) for a in sub_agents),
@@ -276,7 +338,7 @@ async def list_sub_agents(
     overrides = await get_agent_display_name_overrides()
 
     result: list[SubAgentResponse] = []
-    for agent, kb_ids in zip(sub_agents, kb_id_lists, strict=True):
+    for (agent, enabled), kb_ids in zip(relationships, kb_id_lists, strict=True):
         if isinstance(kb_ids, Exception):
             logger.warning(f"Failed to load KB IDs for sub-agent '{agent.id}': {kb_ids}")
             kb_ids = []
@@ -285,6 +347,7 @@ async def list_sub_agents(
                 agent,
                 kb_ids,
                 tenant_override=overrides.get(agent.name),
+                enabled=enabled,
             )
         )
     return result
@@ -331,10 +394,7 @@ async def create_sub_agent(
             detail=str(e),
         ) from e
 
-    from app.endpoints.shared import get_agent_registry
-
-    registry = get_agent_registry()
-    await registry.invalidate_cache(id)
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent create", id)
     tool_registry.invalidate_tenant_state()
 
     db = await get_database()
@@ -359,6 +419,38 @@ async def get_sub_agent(
     return await _build_sub_agent_response(agent, kb_ids)
 
 
+class SubAgentEnabledUpdate(BaseModel):
+    enabled: StrictBool
+
+
+@router.patch("/{subagent_id}/enabled", response_model=SubAgentResponse)
+async def update_sub_agent_enabled(
+    request: SubAgentEnabledUpdate,
+    id: str = Path(..., description="Parent agent ID"),
+    subagent_id: str = Path(..., description="Sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_principal),
+):
+    """Enable or disable a sub-agent relationship for this parent agent."""
+    await _require_sub_agent_control_plane_admin(current_user)
+    await get_agent_by_id(id)
+    try:
+        agent = await SubAgentService.require_sub_agent(id, subagent_id, include_disabled=True)
+        updated = await SubAgentService.set_relationship_enabled(id, subagent_id, request.enabled)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
+
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent enablement update", id, subagent_id)
+    tool_registry.invalidate_tenant_state()
+
+    db = await get_database()
+    kb_ids = await db.get_knowledge_bases(agent.id)
+    return await _build_sub_agent_response(agent, kb_ids, enabled=request.enabled)
+
+
 @router.get("/{subagent_id}/config")
 async def get_sub_agent_config(
     id: str = Path(..., description="Parent agent ID"),
@@ -371,18 +463,31 @@ async def get_sub_agent_config(
     Returns detailed configuration including LLM settings, capabilities, and tool assignments.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
+    try:
+        agent = await _require_related_sub_agent(id, subagent_id)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        missing_exc = exc
+        try:
+            agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
+        except HTTPException as disabled_exc:
+            if disabled_exc.status_code == status.HTTP_404_NOT_FOUND:
+                raise missing_exc from disabled_exc
+            raise
+        await _require_sub_agent_control_plane_admin(current_user)
 
     db = await get_database()
     kb_ids = await db.get_knowledge_bases(subagent_id)
 
-    sub_config = sub_agent.config
+    sub_config = agent
+    child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
     return {
-        "name": sub_agent.name,
-        "description": sub_agent.description,
-        "icon": sub_agent.icon,
+        "name": agent.name,
+        "description": agent.description,
+        "icon": agent.icon,
         "llm_config": config_to_dict(sub_config.llm_config),
-        "system_prompt": sub_agent.system_prompt,
+        "system_prompt": agent.system_prompt,
         "custom_instructions": sub_config.custom_instructions,
         "max_turns": sub_config.max_turns,
         "voice": sub_config.voice,
@@ -392,8 +497,8 @@ async def get_sub_agent_config(
         "enable_reflection": sub_config.enable_reflection,
         "max_reflection_attempts": sub_config.max_reflection_attempts,
         "knowledge_bases": kb_ids,
-        "tool_count": len(sub_agent.list_tools()),
-        "sub_agent_count": len(sub_agent.list_sub_agents()),
+        "tool_count": agent.tool_count,
+        "sub_agent_count": len(child_sub_agents),
     }
 
 
@@ -426,16 +531,15 @@ async def update_sub_agent(
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-    from app.endpoints.shared import get_agent_registry
-
-    registry = get_agent_registry()
-    await registry.invalidate_cache(id)
-    await registry.invalidate_cache(subagent_id)
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent update", id, subagent_id)
     tool_registry.invalidate_tenant_state()
 
     db = await get_database()
     kb_ids = await db.get_knowledge_bases(updated.id)
-    return await _build_sub_agent_response(updated, kb_ids)
+    relationship_enabled = await SubAgentService.get_relationship_enabled(id, updated.id)
+    if relationship_enabled is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
+    return await _build_sub_agent_response(updated, kb_ids, enabled=relationship_enabled)
 
 
 @router.delete("/{subagent_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -463,12 +567,7 @@ async def delete_sub_agent(
     if not success:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-    # Invalidate cache
-    from app.endpoints.shared import get_agent_registry
-
-    registry = get_agent_registry()
-    await registry.invalidate_cache(id)
-    await registry.invalidate_cache(subagent_id)
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent delete", id, subagent_id)
 
     return None
 
@@ -537,22 +636,27 @@ async def assign_tool_to_subagent(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"Tool '{tool.name}' already assigned to sub-agent"
         )
 
-    # Assign tool to sub-agent
-    sub_agent.register_tool(tool)
-
-    # Update tool_assignments in database metadata
     db = await get_database()
-    sub_agent_config = await db.get_agent(subagent_id)
-    if sub_agent_config:
-        metadata = sub_agent_config.metadata or {}
-        tool_assignments = metadata.get("tool_assignments", [])
-        if tool.name not in tool_assignments:
-            tool_assignments.append(tool.name)
-            metadata["tool_assignments"] = tool_assignments
-            await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(tool_assignments)})
+    assigned = await db.assign_tool_to_agent(subagent_id, tool.name)
+    if not assigned:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent '{subagent_id}' not found")
+    try:
+        await _set_subagent_tool_assignment_metadata(db, subagent_id, tool.name, assigned=True)
+    except Exception:
+        try:
+            await db.unassign_tool_from_agent(subagent_id, tool.name)
+        except Exception as rollback_exc:  # noqa: BLE001 - preserve the original metadata failure.
+            logger.warning(
+                f"Failed to roll back tool assignment row for '{tool.name}' on sub-agent '{subagent_id}': "
+                f"{rollback_exc}"
+            )
+        raise
+
+    sub_agent.register_tool(tool)
 
     # Invalidate tenant tool state so next agent creation picks up new assignments
     tool_registry.invalidate_tenant_state()
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent tool assignment", id, subagent_id)
 
     logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
     return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
@@ -586,26 +690,31 @@ async def remove_tool_from_subagent(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not found on sub-agent"
         )
 
-    # Remove tool from sub-agent
-    success = sub_agent.tool_manager.remove_tool(tool.name)
-    if not success:
+    db = await get_database()
+    unassigned = await db.unassign_tool_from_agent(subagent_id, tool.name)
+    if not unassigned:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not assigned to sub-agent"
         )
+    try:
+        await _set_subagent_tool_assignment_metadata(db, subagent_id, tool.name, assigned=False)
+    except Exception:
+        try:
+            await db.assign_tool_to_agent(subagent_id, tool.name)
+        except Exception as rollback_exc:  # noqa: BLE001 - preserve the original metadata failure.
+            logger.warning(
+                f"Failed to restore tool assignment row for '{tool.name}' on sub-agent '{subagent_id}': {rollback_exc}"
+            )
+        raise
 
-    # Update tool_assignments in database metadata
-    db = await get_database()
-    sub_agent_config = await db.get_agent(subagent_id)
-    if sub_agent_config:
-        metadata = sub_agent_config.metadata or {}
-        tool_assignments = metadata.get("tool_assignments", [])
-        if tool.name in tool_assignments:
-            tool_assignments.remove(tool.name)
-            metadata["tool_assignments"] = tool_assignments
-            await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(tool_assignments)})
+    if not sub_agent.tool_manager.remove_tool(tool.name):
+        logger.warning(
+            f"Tool '{tool.name}' was removed from sub-agent '{subagent_id}' persistence but was missing from runtime"
+        )
 
     # Invalidate tenant tool state so next agent creation picks up the removal
     tool_registry.invalidate_tenant_state()
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent tool removal", id, subagent_id)
 
     logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
     return None

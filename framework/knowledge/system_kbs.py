@@ -243,7 +243,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     agent_id_cache[agent_name] = await session.scalar(
                         text(
                             "SELECT id FROM agents "
-                            "WHERE name = :name AND implementation_type = 'system' AND is_active = true "
+                            "WHERE name = :name AND is_system_agent = true AND is_active = true "
                             "LIMIT 1"
                         ),
                         {"name": agent_name},
@@ -276,7 +276,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                         WHERE akb.agent_id = a.id
                           AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
                           AND akb.is_active = true
-                          AND a.implementation_type = 'system'
+                          AND a.is_system_agent = true
                           AND NOT (akb.agent_id::text = ANY(CAST(:desired_agent_ids AS text[])))
                     """),
                     {"kb_id": spec.id, "desired_agent_ids": desired_agent_ids},
@@ -290,7 +290,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                         WHERE akb.agent_id = a.id
                           AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
                           AND akb.is_active = true
-                          AND a.implementation_type = 'system'
+                          AND a.is_system_agent = true
                     """),
                     {"kb_id": spec.id},
                 )
@@ -306,7 +306,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     WHERE akb.knowledge_base_id = kb.id
                       AND akb.agent_id = a.id
                       AND akb.is_active = true
-                      AND a.implementation_type = 'system'
+                      AND a.is_system_agent = true
                       AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                       AND NOT (akb.knowledge_base_id = ANY(CAST(:active_spec_ids AS uuid[])))
                 """),
@@ -321,7 +321,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     WHERE akb.knowledge_base_id = kb.id
                       AND akb.agent_id = a.id
                       AND akb.is_active = true
-                      AND a.implementation_type = 'system'
+                      AND a.is_system_agent = true
                       AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                 """)
             )

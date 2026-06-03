@@ -24,8 +24,8 @@ async def check_relationships():
     for agent in agents:
         agent_id_short = agent.id[:8]
         agent_map[agent.id] = agent.name
-        impl_type = getattr(agent, "implementation_type", "unknown")
-        print(f"  - {agent.name:20s} (ID: {agent_id_short}..., Type: {impl_type})")
+        source = "system" if agent.is_system_agent else "user"
+        print(f"  - {agent.name:20s} (ID: {agent_id_short}..., Type: {source})")
 
     # Check agent_subagents table
     print("\nChecking agent_subagents table...")

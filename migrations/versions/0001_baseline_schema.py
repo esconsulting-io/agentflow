@@ -49,7 +49,7 @@ def upgrade() -> None:
         sa.Column("icon", sa.String(100)),
         sa.Column("icon_type", sa.String(50), nullable=False, server_default="heroicon"),
         sa.Column("created_by_user_id", sa.String(255), nullable=True),
-        sa.Column("implementation_type", sa.String(50), nullable=False, server_default="system"),
+        sa.Column("is_system_agent", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         sa.Column("tool_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("sub_agent_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("llm_config", sa.JSON()),
@@ -73,7 +73,7 @@ def upgrade() -> None:
     op.create_index("idx_agents_icon_type", "agents", ["icon_type"])
     op.create_index("idx_agents_enable_planning", "agents", ["enable_planning"])
     op.create_index("idx_agents_enable_reflection", "agents", ["enable_reflection"])
-    op.create_index("idx_agents_implementation_type", "agents", ["implementation_type"])
+    op.create_index("idx_agents_system_agent", "agents", ["is_system_agent"])
     op.create_index("idx_agents_created_by", "agents", ["created_by_user_id"])
 
     op.create_table(
@@ -279,11 +279,14 @@ def upgrade() -> None:
             primary_key=True,
         ),
         sa.Column("config", postgresql.JSONB(), nullable=False, server_default="{}"),
+        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint("parent_id != child_id", name="no_self_reference"),
     )
     op.create_index("idx_agent_subagents_parent", "agent_subagents", ["parent_id"])
     op.create_index("idx_agent_subagents_child", "agent_subagents", ["child_id"])
+    op.create_index("idx_agent_subagents_active", "agent_subagents", ["parent_id", "is_active"])
 
     op.create_table(
         "agent_tools",

@@ -2827,7 +2827,9 @@ async def _load_sub_agent_child_ids() -> set[str]:
     db = await get_database()
     try:
         async with db.async_session_factory() as session:
-            rows = await session.execute(text("SELECT DISTINCT child_id::text FROM agent_subagents"))
+            rows = await session.execute(
+                text("SELECT DISTINCT child_id::text FROM agent_subagents WHERE is_active = true")
+            )
             return {str(row[0]) for row in rows if row and row[0]}
     except (RuntimeError, ValueError, OSError) as exc:
         logger.warning(f"Failed to load sub-agent IDs for eval listing: {exc}")

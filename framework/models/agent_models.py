@@ -71,8 +71,9 @@ class AgentConfig(BaseAgentInfo):
 
     # Agent ownership fields
     created_by_user_id: str | None = None  # Auth0 user ID who created this agent
-    # implementation_type: 'system' (code-defined, has Python class) or 'user' (UI-created)
-    implementation_type: str = "system"
+    # System agents are code-defined and have registered Python implementations.
+    # Non-system agents are UI/API-created and loaded from DB configuration.
+    is_system_agent: bool = True
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True

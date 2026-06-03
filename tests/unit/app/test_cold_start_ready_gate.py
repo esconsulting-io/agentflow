@@ -60,7 +60,7 @@ def _make_config(agent_id: str, updated_at: datetime) -> AgentConfig:
     return AgentConfig(
         id=agent_id,
         name="DiamondAgent",
-        implementation_type="user",
+        is_system_agent=False,
         metadata={},
         updated_at=updated_at,
     )

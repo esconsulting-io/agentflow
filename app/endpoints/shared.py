@@ -548,6 +548,7 @@ class ToolInfo(BaseModel):
     show_in_panel: bool = False
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
+    enabled: bool
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)

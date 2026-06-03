@@ -184,10 +184,7 @@ class AgentFactory:
         if not agent_data:
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
-        # Check implementation type: 'system' (code-defined) or 'user' (UI-created)
-        implementation_type = getattr(agent_data, "implementation_type", "system")
-
-        if implementation_type == "user":
+        if not agent_data.is_system_agent:
             # User-created agent: No Python class, use base SubAgent
             from framework.agents.sub_agent import SubAgent
 
@@ -205,11 +202,12 @@ class AgentFactory:
             # Initialize to register capability tools
             agent._ensure_initialized()
 
-            # Load tool assignments from metadata
+            # Metadata stores selections; agent_tools.is_active is the runtime ceiling.
             tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
-            if tool_assignments:
+            enabled_tool_assignments = await cls._enabled_metadata_tool_assignments(db, agent_id, tool_assignments)
+            if enabled_tool_assignments:
                 tenant_state = await tool_registry.get_tenant_state()
-                for tool_name in tool_assignments:
+                for tool_name in enabled_tool_assignments:
                     tool = tool_registry.get_tool(tool_name)
                     if not tool:
                         tool = tenant_state.get_user_tool(tool_name)
@@ -223,7 +221,7 @@ class AgentFactory:
             await cls._load_agent_knowledge_bases(db, agent, agent_id)
             await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
 
-            logger.info(f"Created user agent '{agent.name}' with {len(tool_assignments)} assigned tools")
+            logger.info(f"Created user agent '{agent.name}' with {len(enabled_tool_assignments)} assigned tools")
             return agent
 
         # System agent: Has Python class
@@ -256,8 +254,8 @@ class AgentFactory:
         agent._ensure_initialized()
 
         # Apply tenant-scoped tool configuration:
-        # 1. Remove code-registered tools the tenant has deactivated (is_active=false)
-        #    but never remove capability tools — those are config-driven.
+        # 1. Remove code-registered tools the tenant has deactivated (is_active=false),
+        #    including capability tools requested by the agent config.
         # 2. Add tenant-specific tools (DB assignments, user-created tools).
         scoped_tools = [
             tool
@@ -267,7 +265,7 @@ class AgentFactory:
         scope = {t.name for t in scoped_tools}
 
         for name in list(agent.tool_manager.tools.keys()):
-            if name not in scope and name not in agent._capability_tool_names:
+            if name not in scope:
                 agent.tool_manager.remove_tool(name)
 
         agent._register_tools(scoped_tools)
@@ -314,6 +312,28 @@ class AgentFactory:
                 )
 
     @classmethod
+    async def _enabled_metadata_tool_assignments(
+        cls,
+        db: Any,
+        agent_id: str,
+        tool_assignments: list[str],
+    ) -> list[str]:
+        if not tool_assignments:
+            return []
+
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT tool_name, is_active FROM agent_tools "
+                    "WHERE agent_id = :agent_id AND tool_name = ANY(:tool_names)"
+                ),
+                {"agent_id": agent_id, "tool_names": tool_assignments},
+            )
+            assignment_states = {str(row[0]): bool(row[1]) for row in result.fetchall()}
+
+        return [tool_name for tool_name in tool_assignments if assignment_states.get(tool_name) is True]
+
+    @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
         try:
@@ -357,7 +377,7 @@ class AgentFactory:
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
-                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
+                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id AND is_active = true"),
                     {"parent_id": parent_id},
                 )
                 child_ids = [str(row[0]) for row in result.fetchall()]

@@ -67,6 +67,7 @@ class SubAgentService:
             "created_via": "api",
             "parent_agent_id": parent_agent_id,
         }
+        selected_tool_names = tool_assignments or []
         if icon_color is not None:
             metadata["icon_color"] = icon_color
         if animation_type is not None:
@@ -79,7 +80,7 @@ class SubAgentService:
             icon_type=icon_type or "heroicon",
             icon_color=icon_color,
             created_by_user_id=user_id,
-            implementation_type="user",
+            is_system_agent=False,
             tool_count=len(tool_assignments) if tool_assignments else 0,
             sub_agent_count=0,
             llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
@@ -105,6 +106,7 @@ class SubAgentService:
 
         try:
             await SubAgentService._create_agent_relationship(parent_agent_id, agent_id)
+            await SubAgentService.sync_tool_assignment_rows(db, agent_id, selected_tool_names)
 
             # Assign KBs using the junction table. Sequential (not asyncio.gather)
             # so a mid-batch failure stops further writes instead of leaving an
@@ -134,15 +136,16 @@ class SubAgentService:
         """Update a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
         if parent_agent_id is not None:
-            await SubAgentService.require_sub_agent(parent_agent_id, agent_id)
+            await SubAgentService.require_sub_agent(parent_agent_id, agent_id, include_disabled=True)
 
         agent = await db.get_agent(agent_id)
         if not agent:
             return None
-        if getattr(agent, "implementation_type", "user") == "system":
+        if agent.is_system_agent:
             raise PermissionError("Cannot edit system agents")
 
         updates = dict(updates)
+        original_metadata = dict(agent.metadata or {})
         kb_update_requested = "knowledge_bases" in updates
         original_kb_ids: list[str] | None = None
         new_kb_ids: list[str] = []
@@ -151,10 +154,14 @@ class SubAgentService:
             original_kb_ids = await db.get_knowledge_bases(agent_id)
             new_kb_ids = await validate_knowledge_base_ids(db, updates.pop("knowledge_bases") or [])
 
+        tool_assignment_update_requested = "tool_assignments" in updates
+        original_tool_assignments: list[str] = []
+        new_tool_assignments: list[str] = []
         if "tool_assignments" in updates:
-            # Copy to avoid mutating the fetched agent's dict in memory
-            current_metadata = dict(agent.metadata) if agent.metadata else {}
-            current_metadata["tool_assignments"] = updates.pop("tool_assignments")
+            current_metadata = dict(original_metadata)
+            original_tool_assignments = list(current_metadata.get("tool_assignments") or [])
+            new_tool_assignments = updates.pop("tool_assignments") or []
+            current_metadata["tool_assignments"] = new_tool_assignments
             updates["metadata"] = current_metadata
             updates["tool_count"] = len(current_metadata["tool_assignments"])
 
@@ -179,6 +186,7 @@ class SubAgentService:
 
         updates["updated_at"] = utc_now_naive()
         kb_reconciled = False
+        agent_updated = False
         try:
             # Handle knowledge_bases updates via junction table.
             if kb_update_requested:
@@ -187,6 +195,14 @@ class SubAgentService:
                 logger.debug(f"Updated KB ID assignments for sub-agent '{agent_id}': {new_kb_ids}")
 
             updated = await db.update_agent(agent_id, updates)
+            agent_updated = updated is not None
+            if updated is not None and tool_assignment_update_requested:
+                await SubAgentService.sync_tool_assignment_rows(
+                    db,
+                    agent_id,
+                    new_tool_assignments,
+                    previous_tool_names=original_tool_assignments,
+                )
         except Exception:
             if kb_reconciled and original_kb_ids is not None:
                 try:
@@ -196,52 +212,116 @@ class SubAgentService:
                         f"Failed to restore KB IDs for sub-agent '{agent_id}' after update failure: {cleanup_error}",
                         exc_info=True,
                     )
+            if tool_assignment_update_requested and agent_updated:
+                try:
+                    await db.update_agent(
+                        agent_id,
+                        {
+                            "metadata": original_metadata,
+                            "tool_count": len(original_tool_assignments),
+                            "updated_at": utc_now_naive(),
+                        },
+                    )
+                    await SubAgentService.sync_tool_assignment_rows(db, agent_id, original_tool_assignments)
+                except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
+                    logger.error(
+                        f"Failed to restore tool assignments for sub-agent '{agent_id}' after update failure: "
+                        f"{cleanup_error}",
+                        exc_info=True,
+                    )
             raise
 
         logger.info(f"Updated sub-agent '{agent.name}' (ID: {agent_id})")
         return updated
 
     @staticmethod
+    async def sync_tool_assignment_rows(
+        db: Any,
+        agent_id: str,
+        desired_tool_names: list[str],
+        *,
+        previous_tool_names: list[str] | None = None,
+    ) -> None:
+        desired_names = list(dict.fromkeys(desired_tool_names))
+        for tool_name in desired_names:
+            await db.assign_tool_to_agent(agent_id, tool_name)
+
+        desired_name_set = set(desired_names)
+        active_name_set = set(await db.get_agent_tool_names(agent_id))
+        previous_name_set = set(previous_tool_names or [])
+        for tool_name in sorted((active_name_set | previous_name_set) - desired_name_set):
+            await db.unassign_tool_from_agent(agent_id, tool_name)
+
+    @staticmethod
     async def delete_sub_agent(agent_id: str, parent_agent_id: str | None = None) -> bool:
         """Delete a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
         if parent_agent_id is not None:
-            await SubAgentService.require_sub_agent(parent_agent_id, agent_id)
+            await SubAgentService.require_sub_agent(parent_agent_id, agent_id, include_disabled=True)
 
         agent = await db.get_agent(agent_id)
         if not agent:
             return False
-        if getattr(agent, "implementation_type", "user") == "system":
+        if agent.is_system_agent:
             raise PermissionError("Cannot delete system agents")
 
         success = await db.delete_agent(agent_id)
         if success:
+            if parent_agent_id is not None:
+                await SubAgentService._refresh_parent_sub_agent_count(parent_agent_id)
             logger.info(f"Deleted sub-agent '{agent.name}' (ID: {agent_id})")
         return success
 
     @staticmethod
-    async def list_sub_agents(parent_agent_id: str, include_system_agents: bool = True) -> list[AgentConfig]:
-        """List sub-agents assigned to a parent agent in the current tenant."""
+    async def list_sub_agent_relationships(
+        parent_agent_id: str,
+        include_system_agents: bool = True,
+        include_disabled: bool = False,
+    ) -> list[tuple[AgentConfig, bool]]:
+        """List sub-agent relationships assigned to a parent agent."""
         db = await get_database()
         async with db.async_session_factory() as session:
+            where = "WHERE parent_id = :parent_id"
+            if not include_disabled:
+                where += " AND is_active = true"
             result = await session.execute(
-                text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id"),
+                text(f"SELECT child_id, is_active FROM agent_subagents {where} ORDER BY created_at, child_id"),
                 {"parent_id": parent_agent_id},
             )
-            child_ids = [str(row[0]) for row in result.fetchall()]
+            relationship_rows = [(str(row[0]), bool(row[1])) for row in result.fetchall()]
 
-        loaded = await asyncio.gather(*(db.get_agent(cid) for cid in child_ids), return_exceptions=True)
-        sub_agents = []
-        for agent in loaded:
-            if isinstance(agent, Exception) or agent is None:
+        loaded = await asyncio.gather(*(db.get_agent(cid) for cid, _ in relationship_rows), return_exceptions=True)
+        relationships = []
+        for (agent_id, enabled), agent in zip(relationship_rows, loaded, strict=True):
+            if isinstance(agent, BaseException) or agent is None:
+                logger.warning(f"Skipping missing sub-agent relationship child '{agent_id}'")
                 continue
-            is_system = getattr(agent, "implementation_type", "user") == "system"
-            if include_system_agents or not is_system:
-                sub_agents.append(agent)
+            if include_system_agents or not agent.is_system_agent:
+                relationships.append((agent, enabled))
+        return relationships
+
+    @staticmethod
+    async def list_sub_agents(
+        parent_agent_id: str,
+        include_system_agents: bool = True,
+        include_disabled: bool = False,
+    ) -> list[AgentConfig]:
+        """List sub-agents assigned to a parent agent in the current tenant."""
+        relationships = await SubAgentService.list_sub_agent_relationships(
+            parent_agent_id,
+            include_system_agents=include_system_agents,
+            include_disabled=include_disabled,
+        )
+        sub_agents = [agent for agent, _enabled in relationships]
         return sub_agents
 
     @staticmethod
-    async def require_sub_agent(parent_agent_id: str, child_agent_id: str) -> AgentConfig:
+    async def require_sub_agent(
+        parent_agent_id: str,
+        child_agent_id: str,
+        *,
+        include_disabled: bool = False,
+    ) -> AgentConfig:
         """Return a child sub-agent only when it belongs to the given parent."""
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -252,21 +332,44 @@ class SubAgentService:
         if not child_agent:
             raise LookupError(f"Sub-agent '{child_agent_id}' not found")
 
-        if not await SubAgentService.relationship_exists(parent_agent_id, child_agent_id):
+        if not await SubAgentService.relationship_exists(
+            parent_agent_id, child_agent_id, include_disabled=include_disabled
+        ):
             raise LookupError(f"Sub-agent '{child_agent_id}' is not assigned to parent agent '{parent_agent_id}'")
 
         return child_agent
 
     @staticmethod
-    async def relationship_exists(parent_id: str, child_id: str) -> bool:
+    async def relationship_exists(parent_id: str, child_id: str, *, include_disabled: bool = False) -> bool:
         """Return whether a parent-child relationship exists."""
         db = await get_database()
         async with db.async_session_factory() as session:
+            active_clause = "" if include_disabled else " AND is_active = true"
             result = await session.execute(
-                text("SELECT 1 FROM agent_subagents WHERE parent_id = :parent_id AND child_id = :child_id LIMIT 1"),
+                text(
+                    "SELECT 1 FROM agent_subagents "
+                    f"WHERE parent_id = :parent_id AND child_id = :child_id{active_clause} LIMIT 1"
+                ),
                 {"parent_id": parent_id, "child_id": child_id},
             )
             return result.first() is not None
+
+    @staticmethod
+    async def get_relationship_enabled(parent_id: str, child_id: str) -> bool | None:
+        """Return the persisted enabled state for a parent-child relationship."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT is_active FROM agent_subagents "
+                    "WHERE parent_id = :parent_id AND child_id = :child_id LIMIT 1"
+                ),
+                {"parent_id": parent_id, "child_id": child_id},
+            )
+            row = result.first()
+            if row is None:
+                return None
+            return bool(row[0])
 
     @staticmethod
     async def would_create_cycle(parent_id: str, child_id: str) -> bool:
@@ -276,7 +379,9 @@ class SubAgentService:
 
         db = await get_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(text("SELECT parent_id, child_id FROM agent_subagents"))
+            result = await session.execute(
+                text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true")
+            )
             rows = result.fetchall()
 
         children_by_parent: dict[str, set[str]] = {}
@@ -308,10 +413,51 @@ class SubAgentService:
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "INSERT INTO agent_subagents (parent_id, child_id) "
-                    "VALUES (:parent_id, :child_id) "
-                    "ON CONFLICT (parent_id, child_id) DO NOTHING"
+                    "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
+                    "VALUES (:parent_id, :child_id, true) "
+                    "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
+                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
                 ),
                 {"parent_id": parent_id, "child_id": child_id},
             )
+            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
             await session.commit()
+
+    @staticmethod
+    async def set_relationship_enabled(parent_id: str, child_id: str, enabled: bool) -> bool:
+        """Enable or disable an existing parent-child relationship."""
+        db = await get_database()
+        if enabled and await SubAgentService.would_create_cycle(parent_id, child_id):
+            raise ValueError("Sub-agent relationship would create a cycle")
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    "UPDATE agent_subagents "
+                    "SET is_active = :enabled, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE parent_id = :parent_id AND child_id = :child_id"
+                ),
+                {"parent_id": parent_id, "child_id": child_id, "enabled": enabled},
+            )
+            if result.rowcount:
+                await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+            await session.commit()
+            return bool(result.rowcount)
+
+    @staticmethod
+    async def _refresh_parent_sub_agent_count(parent_id: str) -> None:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+            await session.commit()
+
+    @staticmethod
+    async def _write_parent_sub_agent_count(session, parent_id: str) -> None:
+        await session.execute(
+            text(
+                "UPDATE agents SET sub_agent_count = ("
+                "SELECT COUNT(*) FROM agent_subagents "
+                "WHERE parent_id = :parent_id AND is_active = true"
+                ") WHERE id = :parent_id"
+            ),
+            {"parent_id": parent_id},
+        )

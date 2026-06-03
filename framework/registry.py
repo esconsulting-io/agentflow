@@ -263,9 +263,7 @@ class TenantToolState:
                             text("""
                                 INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
                                 VALUES (:agent_id, :tool_name, '{}'::jsonb, true)
-                                ON CONFLICT (agent_id, tool_name) DO UPDATE SET
-                                    is_active = true,
-                                    updated_at = CURRENT_TIMESTAMP
+                                ON CONFLICT (agent_id, tool_name) DO NOTHING
                             """),
                             {"agent_id": agent_id, "tool_name": tool_name},
                         )
@@ -276,7 +274,9 @@ class TenantToolState:
                 # deactivate the (EmailsAgent, send_email) row.
                 reassignments_pruned = 0
                 for tool_name in active_system_tool_names:
-                    agent_names = all_targets.get(tool_name, set())
+                    if tool_name not in all_targets:
+                        continue
+                    agent_names = all_targets[tool_name]
                     valid_agent_ids = [agent_name_to_id[a] for a in agent_names if a in agent_name_to_id]
                     if valid_agent_ids:
                         result = await session.execute(
@@ -373,13 +373,12 @@ class TenantToolState:
         global_targets: dict[str, set[str]] | None = None,
     ) -> list[Tool]:
         """
-        Return code tools filtered by this tenant's assignments + user tools for this agent.
+        Return code tools filtered by decorator scope plus tenant disables, and user tools by tenant assignment.
 
         Args:
             agent_name: Name of the agent to get tools for
             code_tools: Dict of all code-based tools (from GlobalToolRegistry._tools_by_name)
             global_targets: Decorator-based tool targets from GlobalToolRegistry.
-                Merged with tenant DB targets so decorator restrictions are preserved.
 
         Returns:
             List of Tool instances available to this agent for this tenant
@@ -390,10 +389,8 @@ class TenantToolState:
         for tool_name, tool in code_tools.items():
             if agent_name in self._disabled_tool_target_agents.get(tool_name, set()):
                 continue
-            tenant_targets = self._tool_target_agents.get(tool_name, set())
             decorator_targets = (global_targets or {}).get(tool_name, set())
-            target_agents = tenant_targets | decorator_targets
-            if not target_agents or agent_name in target_agents:
+            if not decorator_targets or agent_name in decorator_targets:
                 available_tools.append(tool)
 
         # Add user-created tools only when actively assigned to this agent.
@@ -435,7 +432,7 @@ class GlobalToolRegistry:
 
     Features:
     - Shared tool instances prevent memory waste and duplication logs
-    - Built-in capability tools can be enabled/disabled per agent via enable_* flags
+    - Built-in capability tools are requested by enable_* flags and gated by tenant assignments
     - Thread-safe registration and retrieval
     - Support for agent-specific tool targeting via TenantToolState
     """
@@ -690,6 +687,11 @@ class GlobalToolRegistry:
     def is_capability_tool(self, tool_name: str) -> bool:
         """Check if a tool is a capability tool."""
         return tool_name in self._capability_tools
+
+    def get_decorator_tool_target_agents(self, tool_name: str) -> set[str]:
+        """Return decorator-declared target agents for a code-defined tool."""
+        with self._lock:
+            return set(self._tool_target_agents.get(tool_name, set()))
 
     def get_capability_tools(self) -> dict[str, Tool]:
         """Get all capability tools."""
