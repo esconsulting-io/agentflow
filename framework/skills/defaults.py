@@ -5,9 +5,9 @@ tenant's ``skills`` + ``skill_files`` tables.
 Authoring lives in ``skills/<name>/SKILL.md`` (frontmatter + body) under base
 content roots, the repo root, or extension content roots, with optional support
 files alongside. The folder name is the canonical skill identifier —
-frontmatter carries description and optional agent targeting only. Numeric
-prefixes (``10-foo``) are stripped from the name the same way prompts handle
-ordering.
+frontmatter carries description, optional agent targeting, optional tags, and
+an optional exact environment gate. Numeric prefixes (``10-foo``) are stripped
+from the name the same way prompts handle ordering.
 
 A skill folder may instead use ``SKILL.md.j2`` (and ``.md.j2`` support files)
 to declare a Jinja-templated skill whose body is rendered per-tenant at
@@ -23,6 +23,7 @@ import base64
 import binascii
 from dataclasses import dataclass, field
 import gzip
+import os
 from pathlib import Path
 import re
 import unicodedata
@@ -39,7 +40,7 @@ MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
-ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags"}
+ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags", "enabled_env"}
 GZIP_SUPPORT_FILE_SUFFIX = ".gz"
 BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
 
@@ -48,6 +49,7 @@ BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
 # name share one display + URL convention. This is the only validation
 # anchor — keep the two regexes in sync.
 _TAG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 # Stable namespace so the same skill name always maps to the same UUID
 # across processes and tenants.
@@ -67,6 +69,7 @@ class SkillDefault:
     body: str
     default_agents: list[str]  # agent class names that should auto-receive this skill
     tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
+    enabled_env: str | None = None  # optional env var that must equal "1" for discovery
     files: dict[str, str] = field(default_factory=dict)  # path → content
     is_templated: bool = False  # True when body + files are Jinja templates rendered per-tenant at bootstrap
 
@@ -167,7 +170,9 @@ def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
     out: list[SkillDefault] = []
     for skill_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         try:
-            out.append(_load_one(skill_dir))
+            skill = _load_one(skill_dir)
+            if _skill_enabled(skill):
+                out.append(skill)
         except (ValueError, TypeError) as e:
             if strict:
                 raise
@@ -191,6 +196,7 @@ def _load_one(skill_dir: Path) -> SkillDefault:
     description = str(metadata["description"]).strip()
     default_agents = normalize_agents(metadata.get("agents"))
     tags = _normalize_tags(metadata.get("tags"))
+    enabled_env = _normalize_enabled_env(metadata.get("enabled_env"))
 
     files: dict[str, str] = {}
     for path in sorted(skill_dir.rglob("*")):
@@ -215,6 +221,7 @@ def _load_one(skill_dir: Path) -> SkillDefault:
         body=raw_body.strip(),
         default_agents=default_agents,
         tags=tags,
+        enabled_env=enabled_env,
         files=files,
         is_templated=is_templated,
     )
@@ -299,6 +306,18 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
             if len(unique_stripped) > MAX_TAGS_PER_SKILL:
                 errors.append(f"Field 'tags' exceeds {MAX_TAGS_PER_SKILL} entries ({len(unique_stripped)})")
 
+    enabled_env = metadata.get("enabled_env")
+    if enabled_env is not None:
+        if not isinstance(enabled_env, str) or not enabled_env:
+            errors.append("Field 'enabled_env' must be a non-empty string")
+        elif enabled_env != enabled_env.strip():
+            errors.append("Field 'enabled_env' cannot contain surrounding whitespace")
+        elif not _ENV_NAME_PATTERN.match(enabled_env):
+            errors.append(
+                f"Field 'enabled_env' must be an uppercase environment variable name "
+                f"(matches {_ENV_NAME_PATTERN.pattern})"
+            )
+
     return errors
 
 
@@ -318,6 +337,16 @@ def _normalize_tags(raw: object) -> list[str]:
         if stripped and stripped not in seen:
             seen.append(stripped)
     return seen
+
+
+def _normalize_enabled_env(raw: object) -> str | None:
+    return raw if isinstance(raw, str) else None
+
+
+def _skill_enabled(skill: SkillDefault) -> bool:
+    if skill.enabled_env is None:
+        return True
+    return os.getenv(skill.enabled_env) == "1"
 
 
 __all__ = ["SkillDefault", "load_skill_defaults", "skill_id_for"]

@@ -103,6 +103,7 @@ include = [
     "artifacts*",
     "clients*",
     "config*",
+    "demos*",
     "framework*",
     "knowledge_bases*",
     "migrations*",
@@ -114,6 +115,7 @@ exclude = ["tests*", "scripts*"]
 
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
+demos = ["**/*.csv", "**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]

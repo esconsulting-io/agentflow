@@ -445,6 +445,54 @@ class TestTagsField:
         assert any("Unexpected frontmatter fields" in m for m in warnings)
 
 
+class TestEnabledEnvField:
+    """enabled_env keeps opt-in demo skills out of normal tenant bootstrap."""
+
+    def test_enabled_env_requires_exact_one(self, monkeypatch, tmp_path: Path):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "env-gated-skill",
+            "description: Env gated.\nenabled_env: DEMO_SKILL_ENABLED\ntags:\n  - demo",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        monkeypatch.delenv("DEMO_SKILL_ENABLED", raising=False)
+        assert load_skill_defaults(root=tmp_path) == []
+
+        monkeypatch.setenv("DEMO_SKILL_ENABLED", "true")
+        assert load_skill_defaults(root=tmp_path) == []
+
+        monkeypatch.setenv("DEMO_SKILL_ENABLED", "1")
+        [skill] = load_skill_defaults(root=tmp_path)
+        assert skill.name == "env-gated-skill"
+        assert skill.enabled_env == "DEMO_SKILL_ENABLED"
+
+    @pytest.mark.parametrize(
+        "enabled_env",
+        [
+            "enabled_env: demo_skill_enabled",
+            "enabled_env: ' DEMO_SKILL_ENABLED'",
+            "enabled_env: ''",
+            "enabled_env: 123",
+        ],
+        ids=["lowercase", "padded", "empty", "non-string"],
+    )
+    def test_invalid_enabled_env_rejects_skill(self, monkeypatch, tmp_path: Path, enabled_env: str):
+        _write_skill_with_frontmatter(
+            tmp_path,
+            "bad-env-skill",
+            f"description: Bad env.\n{enabled_env}\ntags:\n  - demo",
+        )
+
+        from framework.skills import defaults as skill_defaults_module
+        from framework.skills.defaults import load_skill_defaults
+
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any("enabled_env" in m for m in warnings)
+
+
 class TestShippedSkillsHaveTags:
     """Smoke test against the framework-shipped skills/ directory: every
     framework-shipped SKILL.md must declare at least one tag, so the
