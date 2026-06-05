@@ -6,6 +6,7 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from tools.records.records_tools import (
+    METRIC_DRILLDOWN_QUERY,
     _days_from_date_preset,
     _field_options_from_mapping,
     _require_limit,
@@ -48,6 +49,11 @@ def patch_graphql(mock_execute: AsyncMock):
         stack.enter_context(patch("tools.records.records_tools.execute_graphql", mock_execute))
         stack.enter_context(patch("tools._record_metadata.execute_graphql", mock_execute))
         yield mock_execute
+
+
+def test_metric_drilldown_query_uses_current_email_identifier_contract():
+    assert "emails {\n        emailId" in METRIC_DRILLDOWN_QUERY
+    assert "emails {\n        id" not in METRIC_DRILLDOWN_QUERY
 
 
 def _tool_required_fields(tool_func) -> set[str]:

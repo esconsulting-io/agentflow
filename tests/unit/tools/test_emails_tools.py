@@ -51,6 +51,8 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
 def test_email_results_use_email_id_as_the_single_email_identifier():
     assert "emailId" in emails_tools.FETCH_EMAILS_QUERY
     assert "emailId" in emails_tools.FETCH_THREAD_EMAILS_QUERY
+    assert "body @include" in emails_tools.SEARCH_EMAIL_BY_ID_QUERY
+    assert "getEmailBody" not in emails_tools.SEARCH_EMAIL_BY_ID_QUERY
     assert "hashedEmailId" not in emails_tools.FETCH_EMAILS_QUERY
     assert "hashedEmailId" not in emails_tools.FETCH_THREAD_EMAILS_QUERY
 
@@ -145,7 +147,9 @@ async def test_emails_rejects_malformed_filters_before_graphql(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatch):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert "getEmailBody" not in query
         if operation_name == "SearchEmailById":
+            assert variables["includeBody"] is True
             return {
                 "searchSynclyEmails": {
                     "data": [
@@ -157,6 +161,7 @@ async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatc
                             "from": [{"email": "alex@example.com"}],
                             "to": [{"email": "sam@example.com"}],
                             "bodyS3Key": "body/key",
+                            "body": "<p>" + ("x" * (emails_tools._MAX_BODY_CHARS + 10)) + "</p>",
                             "attachments": [
                                 {
                                     "id": "att-1",
@@ -172,8 +177,6 @@ async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatc
                     ]
                 }
             }
-        if operation_name == "GetEmailBody":
-            return {"getEmailBody": "<p>" + ("x" * (emails_tools._MAX_BODY_CHARS + 10)) + "</p>"}
         raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
 
     monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)

@@ -276,7 +276,7 @@ query MetricDrilldown($input: MetricDrilldownInput!) {
       numberOfEmails
       lastEmailTimestamp
       emails {
-        id
+        emailId
         messageId
         subject
         direction

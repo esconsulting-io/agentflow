@@ -15,9 +15,6 @@ def test_resolver_xml_attr_normalizes_newlines_and_escapes_values():
 async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
     async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
-        if op_name == "ResolveMentionEmailBody":
-            assert variables == {"bodyS3Key": "body/key"}
-            return {"getEmailBody": "<p>Hello Lisa, thanks for the discovery call.</p>"}
         assert op_name == "ResolveMentionEmail"
         return {
             "searchSynclyEmails": {
@@ -29,6 +26,7 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
                         "messageTimestamp": "2026-05-01T15:00:00Z",
                         "threadId": "thread-1",
                         "bodyS3Key": "body/key",
+                        "body": "<p>Hello Lisa, thanks for the discovery call.</p>",
                         "from": [{"name": "Lisa Patel", "email": "lisa@example.com"}],
                         "to": [{"email": "ae@example.com"}],
                         "accounts": [{"accountId": "acct-1", "accountName": "Acme"}],
@@ -61,8 +59,6 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
 async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
     async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
-        if op_name == "ResolveMentionEmailBody":
-            return {"getEmailBody": "<p>Thread body</p>"}
         assert op_name == "ResolveMentionEmailThread"
         assert variables["input"]["filters"]["threadId"]["values"] == ["thread-1"]
         assert variables["input"]["sorting"] == {"field": "messageTimestamp", "order": "asc"}
@@ -76,6 +72,7 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
                         "messageTimestamp": "2026-05-01T15:00:00Z",
                         "threadId": "thread-1",
                         "bodyS3Key": "body/key",
+                        "body": "<p>Thread body</p>",
                         "from": [{"email": "ae@example.com"}],
                     }
                 ],
@@ -100,8 +97,6 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
 async def test_email_thread_entity_resolver_falls_back_when_body_fetch_fails(monkeypatch):
     async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
-        if op_name == "ResolveMentionEmailBody":
-            raise ToolError("Body unavailable", tool_name="email_entity_resolver")
         assert op_name == "ResolveMentionEmailThread"
         assert variables["input"]["filters"]["threadId"]["values"] == ["thread-1"]
         assert variables["input"]["sorting"] == {"field": "messageTimestamp", "order": "asc"}

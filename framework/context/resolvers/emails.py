@@ -40,6 +40,7 @@ query ResolveMentionEmail($input: SynclyEmailSearchInput!) {
       messageTimestamp
       threadId
       bodyS3Key
+      body
       preview
       snippet
       from { name email }
@@ -66,6 +67,7 @@ query ResolveMentionEmailThread($input: SynclyEmailSearchInput!) {
       messageTimestamp
       threadId
       bodyS3Key
+      body
       preview
       snippet
       from { name email }
@@ -76,13 +78,6 @@ query ResolveMentionEmailThread($input: SynclyEmailSearchInput!) {
     }
     pagination { total }
   }
-}
-"""
-
-
-GET_EMAIL_BODY_QUERY = """
-query ResolveMentionEmailBody($bodyS3Key: String!) {
-  getEmailBody(bodyS3Key: $bodyS3Key)
 }
 """
 
@@ -128,21 +123,9 @@ def _body_fallback(email: dict[str, Any]) -> str:
 
 
 async def _fetch_body_excerpt(email: dict[str, Any]) -> str:
-    body_key = _clean(email.get("bodyS3Key"))
-    if not body_key:
-        return _body_fallback(email)
-    try:
-        data = await execute_graphql(
-            "ResolveMentionEmailBody",
-            GET_EMAIL_BODY_QUERY,
-            variables={"bodyS3Key": body_key},
-            tool_name="email_entity_resolver",
-        )
-        raw_body = data.get("getEmailBody") if isinstance(data, dict) else None
-        if isinstance(raw_body, str) and raw_body.strip():
-            return _strip_html(raw_body)
-    except (RuntimeError, ValueError, TypeError, ToolError) as exc:
-        logger.debug(f"Failed to load email body for mention context: {exc}")
+    raw_body = email.get("body")
+    if isinstance(raw_body, str) and raw_body.strip():
+        return _strip_html(raw_body)
     return _body_fallback(email)
 
 

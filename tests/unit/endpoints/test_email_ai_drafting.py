@@ -322,9 +322,11 @@ async def test_fetch_thread_emails_fetches_explicit_reply_target_outside_thread_
 
     class FakeClient:
         async def execute(self, operation_name, _query, *, variables, **_kwargs):
-            if operation_name == "GetEmailBody":
-                assert variables == {"bodyS3Key": "target-body"}
-                return {"getEmailBody": "<p>Full target body</p>"}
+            if operation_name == "SearchEmailBodyById":
+                assert variables == {"input": {"filters": {"ids": {"values": ["target-email"]}}, "limit": 1}}
+                return {
+                    "searchSynclyEmails": {"data": [{"emailId": "target-email", "body": "<p>Full target body</p>"}]}
+                }
             filters = variables["input"]["filters"]
             if "ids" in filters:
                 assert filters["ids"]["values"] == ["target-email"]

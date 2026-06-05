@@ -226,9 +226,14 @@ query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
 }
 """
 
-GET_EMAIL_BODY_QUERY = """
-query GetEmailBody($bodyS3Key: String!) {
-  getEmailBody(bodyS3Key: $bodyS3Key)
+EMAIL_BODY_BY_ID_QUERY = """
+query SearchEmailBodyById($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId
+      body
+    }
+  }
 }
 """
 
@@ -310,19 +315,24 @@ async def _fetch_thread_emails(
         is_reply_target = index == reply_target_index
         if not is_recent and not is_reply_target:
             return email
-        s3_key = email.get("bodyS3Key")
-        if not s3_key:
+        email_id = email.get("emailId")
+        if not isinstance(email_id, str) or not email_id or email_id != email_id.strip():
+            return email
+        if not email.get("bodyS3Key"):
             return email
         async with sem:
             try:
                 body_data = await client.execute(
-                    "GetEmailBody",
-                    GET_EMAIL_BODY_QUERY,
-                    variables={"bodyS3Key": s3_key},
+                    "SearchEmailBodyById",
+                    EMAIL_BODY_BY_ID_QUERY,
+                    variables={"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
                     profile="default",
                     bearer_token_override=bearer,
                 )
-                raw = extract_graphql_result(body_data, "getEmailBody")
+                search_result = extract_graphql_result(body_data, "searchSynclyEmails")
+                body_rows = search_result.get("data") if isinstance(search_result, dict) else None
+                body_email = body_rows[0] if isinstance(body_rows, list) and body_rows else None
+                raw = body_email.get("body") if isinstance(body_email, dict) else None
                 email["body"] = _strip_html(raw, max_length=MAX_DRAFT_THREAD_BODY_CHARS) if raw else None
             except (ConnectionError, TimeoutError, ValueError):
                 logger.debug(f"Failed to fetch email body for {email.get('emailId')}", exc_info=True)

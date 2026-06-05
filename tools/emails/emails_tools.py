@@ -103,10 +103,11 @@ query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
 """
 
 SEARCH_EMAIL_BY_ID_QUERY = """
-query SearchEmailById($input: SynclyEmailSearchInput!) {
+query SearchEmailById($input: SynclyEmailSearchInput!, $includeBody: Boolean!) {
   searchSynclyEmails(input: $input) {
     data {
       emailId subject messageId direction messageTimestamp threadId bodyS3Key
+      body @include(if: $includeBody)
       from { email }
       to { email }
       cc { email }
@@ -117,12 +118,6 @@ query SearchEmailById($input: SynclyEmailSearchInput!) {
       accounts { accountId accountName }
     }
   }
-}
-"""
-
-GET_EMAIL_BODY_QUERY = """
-query GetEmailBody($bodyS3Key: String!) {
-  getEmailBody(bodyS3Key: $bodyS3Key)
 }
 """
 
@@ -492,7 +487,7 @@ async def _fetch_email_detail(
     data = await execute_graphql(
         "SearchEmailById",
         SEARCH_EMAIL_BY_ID_QUERY,
-        {"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
+        {"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}, "includeBody": include_body},
         tool_name=tool_name,
     )
     payload = data.get("searchSynclyEmails", {}) if isinstance(data, dict) else {}
@@ -500,17 +495,6 @@ async def _fetch_email_detail(
     if not results:
         raise ToolError(f"Email not found: {email_id}", tool_name=tool_name)
     email = results[0]
-
-    if include_body:
-        body_s3_key = email.get("bodyS3Key")
-        if body_s3_key:
-            body_data = await execute_graphql(
-                "GetEmailBody",
-                GET_EMAIL_BODY_QUERY,
-                {"bodyS3Key": body_s3_key},
-                tool_name=tool_name,
-            )
-            email["body"] = body_data.get("getEmailBody") if isinstance(body_data, dict) else None
 
     return email
 
