@@ -797,6 +797,44 @@ class TestTenantAgnosticStartup:
             assert app.registry is not None
 
     @pytest.mark.asyncio
+    async def test_startup_fails_when_configured_startup_tenant_is_unready(self):
+        """A configured startup tenant is required, so prewarm failure must fail startup."""
+        from framework.bootstrap.startup import Application
+
+        app = Application()
+
+        async def record_unready_tenant(tenant_name: str) -> None:
+            app._record_tenant_unready(tenant_name, "database health check failed")
+
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "DATABASE_URL": "postgresql+asyncpg://user:pass@localhost:5432/agentflow",
+                    "TENANT": "agentflow",
+                },
+                clear=True,
+            ),
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agents.register_agent_implementations"),
+            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
+            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
+            pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
+        ):
+            mock_factory.list_implementations.return_value = {}
+
+            await app.startup()
+
+        assert not app.is_initialized()
+        assert app.startup_tenant_readiness() == {
+            "agentflow": {
+                "ready": False,
+                "reason": "database health check failed",
+            }
+        }
+
+    @pytest.mark.asyncio
     async def test_startup_calls_content_validator_after_agent_registration(self):
         """Phase 1 must register agent implementations BEFORE content validation,
         otherwise ``_validate_targeting`` would warn on every block since no

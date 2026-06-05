@@ -305,9 +305,9 @@ async def health_check_database() -> bool:
             try:
                 return await _health_check_unscoped_database()
             except _DATABASE_CONNECTIVITY_ERRORS as fallback_error:
-                logger.error(f"Database health check failed: {fallback_error}")
+                logger.warning(f"Database health check failed: {fallback_error}")
                 return False
-        logger.error(f"Database health check failed: {e}")
+        logger.warning(f"Database health check failed: {e}")
         return False
 
 

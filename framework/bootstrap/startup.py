@@ -114,7 +114,7 @@ class Application:
            - Skip pre-warming, everything loads lazily
 
         Raises:
-            RuntimeError: If startup fails for non-tenant reasons
+            RuntimeError: If startup or configured tenant pre-warming fails
         """
         if self._initialized:
             logger.warning("Application already initialized, skipping startup")
@@ -164,17 +164,18 @@ class Application:
                 "Agents, tools, and KBs will load lazily per-tenant on first request."
             )
 
-        self._initialized = True
         unready_tenants = [
             tenant for tenant, readiness in self._startup_tenant_readiness.items() if not readiness.ready
         ]
         if unready_tenants:
-            logger.warning(
-                "AgentFlow startup completed with unready startup tenants: "
-                f"{', '.join(sorted(unready_tenants))}. /ready will return 503 until this replica is restarted cleanly."
+            details = ", ".join(
+                f"{tenant} ({self._startup_tenant_readiness[tenant].reason or 'unknown reason'})"
+                for tenant in sorted(unready_tenants)
             )
-        else:
-            logger.info("AgentFlow startup completed successfully")
+            raise RuntimeError(f"Startup tenant pre-warming failed: {details}")
+
+        self._initialized = True
+        logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
 
     @staticmethod
@@ -239,12 +240,12 @@ class Application:
                 self.db = await get_database()
                 if not self.db:
                     self._record_tenant_unready(tenant_name, "database unavailable")
-                    logger.error("Failed to connect to database during pre-warming")
+                    logger.error("Failed to connect to database during pre-warming", exc_info=False)
                     return
 
                 if not await self.db.health_check():
                     self._record_tenant_unready(tenant_name, "database health check failed")
-                    logger.error("Database health check failed during pre-warming")
+                    logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
 
                 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant

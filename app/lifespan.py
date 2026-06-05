@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
     set_agent_registry(application.registry)
 
     if not application.main_agent:
-        logger.info("Application initialized (no pre-warmed tenant — lazy loading enabled)")
+        logger.info("Application initialized (no pre-warmed tenant - lazy loading enabled)")
 
     # WORKER_MODE controls which background tasks run in this process:
     #   "web"    — HTTP only, no background workers

@@ -205,8 +205,8 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.error(f"Database health check failed: {e}")
+        except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
+            logger.warning(f"Database health check failed: {e}")
             return False
 
     # SQLAlchemy reserves ``metadata`` for the MetaData registry, so ORM
